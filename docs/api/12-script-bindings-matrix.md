@@ -1871,7 +1871,7 @@ afterwards. `identity.getAttributes()` was never called.
 | Binding | Present | Notes |
 | --- | --- | --- |
 | `accessToken` | yes | `AccessTokenScriptWrapper`. Getters return JS strings and numbers: `getClientId() === "<id>"` is `true`. |
-| `identity` | yes | `ScriptedIdentityScriptWrapper`: `getName`, `getUniversalId`, `exists()`, `getAttributeValues` (a list; `[]` for an attribute it lacks). `getAttribute` and `isExists` are `Cannot find function`. `setAttribute` stages values. On `password`, `store()` persists the user write (verified 2026-11-14 and rechecked 2026-11-15); `authorization_code`, `refresh_token`, implicit and `device_code` behave the same (verified 2026-11-28). On `client_credentials`, `store()` throws a catchable `IdentityUpdateException` and no write persists (verified 2026-11-15). See the [identity persistence probes below](#clientagent-identity-persistence-verified-2026-11-15). For other grants the emulator raises `oauth2-token-unmeasured/identity.store()`. |
+| `identity` | yes | `ScriptedIdentityScriptWrapper`: `getName`, `getUniversalId`, `exists()`, `getAttributeValues` (a list; `[]` for an attribute it lacks). `getAttribute` and `isExists` are `Cannot find function`. `setAttribute` stages values. On `password`, `store()` persists the user write (verified 2026-11-14 and rechecked 2026-11-15); `authorization_code`, `refresh_token`, implicit, `device_code` and JWT bearer behave the same, and token exchange follows the subject token's owner (verified 2026-11-28). On `client_credentials`, `store()` throws a catchable `IdentityUpdateException` and no write persists (verified 2026-11-15). See the [identity persistence probes below](#clientagent-identity-persistence-verified-2026-11-15). For other grants the emulator raises `oauth2-token-unmeasured/identity.store()`. |
 | `session` | **no** | Not bound at all: reading it is `ReferenceError: "session" is not defined.`, where legacy binds `null`. |
 | `scopes` | yes | A Java list: `size()`, `contains()`, `scopes[0]` and `length` work, and `add()` mutates it. |
 | `requestProperties` | yes | Four entries (`size()` is 4): `realm`, `requestHeaders`, `requestParams`, `requestUri`. Param and header values are lists; headers answer to lower and Title case. `requestParams` renders as JSON (`{ "grant_type": [ … ] }`). |
@@ -2021,8 +2021,38 @@ fresh managed read both showed the stored value, and the token was issued (HTTP
 resource-owner user, and `store()` behaves as on `password`. Every object was
 deleted and re-read as HTTP 404.
 
-Still unmeasured: token exchange, JWT and SAML2 bearer, CIBA and UMA. The
-emulator keeps raising `oauth2-token-unmeasured/identity.store()` for them.
+#### JWT bearer and token exchange identity persistence (verified 2026-11-28)
+
+**JWT bearer** (`alpha`): a throwaway Trusted JWT Issuer holding one RSA public
+key, its `allowedSubjects` limited to the throwaway user; a client allowing only
+`urn:ietf:params:oauth:grant-type:jwt-bearer`; an assertion with `sub` set to
+the user's id and `aud` set to the realm issuer from discovery.
+`getGrantType()` returned `urn:ietf:params:oauth:grant-type:jwt-bearer`. The
+identity was the user (36-character name, baseline description), and `store()`
+persisted, caught or not, with the token issued (HTTP 200) both times.
+
+**Token exchange** (`bravo`, the realm whose provider allows the grant): a
+subject client allowing `password` and `client_credentials`, whose next-gen
+may-act script named the acting client; an acting client allowing only the
+exchange grant and carrying the modification scripts. `getGrantType()` returned
+`urn:ietf:params:oauth:grant-type:token-exchange`. The identity is the
+**subject token's** owner, not the acting client:
+
+| Subject token | Identity | `store()` caught | `store()` uncaught |
+| --- | --- | --- | --- |
+| user (`password` grant) | the user (36-character id) | persisted; token 200 | persisted; token 200 |
+| client (`client_credentials` grant) | the subject client's agent (`agentonly=<subject client>`) | throws `IdentityUpdateException`; nothing persisted; token 200 | HTTP **400** `invalid_request`, "Invalid token exchange." |
+
+An uncaught agent `store()` fails the exchange with a 400, not the 500
+`server_error` that `client_credentials` gives. The emulator does not model
+either status; an uncaught throw fails the run in both cases.
+
+Every object (clients, issuer, scripts including the may-act script, user) was
+deleted and re-read as HTTP 404, and the signing key was removed from disk.
+
+Still unmeasured: SAML2 bearer, CIBA and UMA. The emulator keeps raising
+`oauth2-token-unmeasured/identity.store()` for them, and for token exchange when
+a case does not name `exchangeSubject`.
 
 #### `identity.setAttribute` and `identity.store` (verified 2026-11-14)
 

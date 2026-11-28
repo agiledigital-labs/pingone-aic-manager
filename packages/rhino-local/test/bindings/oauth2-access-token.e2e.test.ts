@@ -427,7 +427,7 @@ describe("access-token modification matches the live capture", () => {
       name: "zzemur4emu unmeasured grant",
       context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
       script: 'identity.setAttribute("description", ["example"]); try { identity.store(); } catch(e) {}',
-      given: { engine, accessToken: { grantType: "urn:ietf:params:oauth:grant-type:jwt-bearer" } },
+      given: { engine, accessToken: { grantType: "urn:ietf:params:oauth:grant-type:saml2-bearer" } },
       expect: {},
     }))).rejects.toThrow(/identity.store.*unmeasured/);
   }, 60_000);
@@ -448,6 +448,7 @@ describe("access-token modification matches the live capture", () => {
     "refresh_token",
     "token",
     "urn:ietf:params:oauth:grant-type:device_code",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
   ];
   it.each(USER_GRANTS)("zzemur4emu user (%s) setAttribute is invisible until store, which records the write", async (grantType) => {
     const { effects, verdict } = await runCase(runner, defineCase({
@@ -491,6 +492,70 @@ describe("access-token modification matches the live capture", () => {
       'accessToken.setField("probe", String(accessToken.getGrantType()) + "|" + String(requestProperties.requestParams.get("grant_type")));');
     expect(refresh.effects.accessToken!.final.fields.probe).toBe("refresh_token|[refresh_token]");
   }, 60_000);
+
+  // Token exchange measured 2026-11-28: the identity is the subject token's
+  // owner. A user subject persists; a client subject is that client's agent.
+  const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
+  const storeScript = 'identity.setAttribute("description", ["stored"]);\n' +
+    'try { identity.store(); accessToken.setField("probe", "returned"); } catch (e) { accessToken.setField("probe", e.message); }';
+
+  it("token exchange with a user subject persists store() as the user", async () => {
+    const { verdict } = await runCase(runner, defineCase({
+      name: "exchange user subject",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: storeScript,
+      given: { ...owner, accessToken: { ...owner.accessToken, grantType: EXCHANGE, exchangeSubject: "user" } },
+      expect: {
+        accessToken: { fields: { added: { probe: "returned" } } },
+        identityWrites: [{ identity: "user-1", attribute: "description", values: ["stored"] }],
+      },
+    }));
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
+  it("token exchange with a client subject throws the subject client's agent exception", async () => {
+    const subject = "zzemur4emu-subject";
+    const { effects, verdict } = await runCase(runner, defineCase({
+      name: "exchange client subject",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: storeScript,
+      given: {
+        engine,
+        accessToken: { clientId: CLIENT, grantType: EXCHANGE, exchangeSubject: "client", resourceOwnerId: subject },
+        identity: { name: subject, attributes: {} },
+      },
+      expect: {
+        identityWrites: [],
+        accessToken: { fields: { added: { probe:
+          "org.forgerock.openam.scripting.api.identity.ScriptedIdentityScriptWrapper$IdentityUpdateException: " +
+          "Exception persisting attribute: Plug-in com.sun.identity.idm.plugins.internal.AgentsRepo: " +
+          "Error while setting attributes for agentonly=" + subject } } },
+      },
+    }));
+    expect(verdict.pass, verdict.summary).toBe(true);
+    expect(effects.identityWrites).toEqual([]);
+  }, 60_000);
+
+  it("token exchange without exchangeSubject keeps store() unmeasured", async () => {
+    expectHarnessFault("oauth2-token-unmeasured/identity.store()");
+    await expect(runCase(runner, defineCase({
+      name: "exchange no subject",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: storeScript,
+      given: { ...owner, accessToken: { ...owner.accessToken, grantType: EXCHANGE } },
+      expect: {},
+    }))).rejects.toThrow(/identity.store.*unmeasured/);
+  }, 60_000);
+
+  it("exchangeSubject is refused on any other grant", () => {
+    expect(() => defineCase({
+      name: "subject on password",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: "1;",
+      given: { ...owner, accessToken: { ...owner.accessToken, exchangeSubject: "user" } },
+      expect: {},
+    })).toThrow(/exchangeSubject needs grantType/);
+  });
 
   it("setAttribute without store leaves the attribute and records no write", async () => {
     const { effects, verdict } = await runCase(runner, defineCase({

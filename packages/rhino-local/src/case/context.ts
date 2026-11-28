@@ -230,6 +230,7 @@ const SEED_KEYS = [
   "clientId",
   "resourceOwnerId",
   "grantType",
+  "exchangeSubject",
   "realm",
   "scope",
   "audience",
@@ -303,8 +304,19 @@ export function parseAccessTokenSeed(raw: unknown, path: string): AccessTokenSee
   if (obj.nonce !== undefined) out.nonce = obj.nonce === null ? null : str(obj.nonce, `${path}.nonce`);
   if (obj.authLevel !== undefined) out.authLevel = obj.authLevel === null ? null : integer(obj.authLevel, `${path}.authLevel`);
   if (obj.claims !== undefined) out.claims = obj.claims === null ? null : str(obj.claims, `${path}.claims`);
+  if (obj.exchangeSubject !== undefined) {
+    if (obj.exchangeSubject !== "user" && obj.exchangeSubject !== "client") {
+      throw new Error(`rhino-local: ${path}.exchangeSubject must be "user" or "client"`);
+    }
+    if (out.grantType !== TOKEN_EXCHANGE_GRANT) {
+      throw new Error(`rhino-local: ${path}.exchangeSubject needs grantType "${TOKEN_EXCHANGE_GRANT}"`);
+    }
+    out.exchangeSubject = obj.exchangeSubject;
+  }
   return out;
 }
+
+const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 export function parseIdentitySeed(raw: unknown, path: string): IdentitySeed {
   const obj = plain(raw, path, ["name", "universalId", "exists", "attributes"]);

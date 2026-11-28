@@ -784,13 +784,23 @@ export interface AccessTokenSeed {
    * catchable client/agent IdentityUpdateException, with no write.
    * `"password"`, `"authorization_code"`, `"refresh_token"`, `"token"`
    * (implicit; AIC sends no `grant_type` request parameter) and
-   * `"urn:ietf:params:oauth:grant-type:device_code"` select measured user
-   * persistence; these are the strings `getGrantType()` returns. Other grants
-   * fault as
+   * `"urn:ietf:params:oauth:grant-type:device_code"` and
+   * `"urn:ietf:params:oauth:grant-type:jwt-bearer"` select measured user
+   * persistence; these are the strings `getGrantType()` returns.
+   * `"urn:ietf:params:oauth:grant-type:token-exchange"` takes its identity
+   * from `exchangeSubject`. Other grants fault as
    * unmeasured on store(), including when caught; identity.name alone does
    * not establish a user identity.
    */
   grantType?: string;
+  /**
+   * Token exchange only: whose token was the `subject_token`. On AIC the
+   * identity is the subject token's owner (measured 2026-11-28): `"user"`
+   * persists on store(); `"client"` is that subject client's agent and store()
+   * throws the client IdentityUpdateException (set `given.identity.name` to
+   * the subject client id). Omitted, store() faults as unmeasured.
+   */
+  exchangeSubject?: "user" | "client";
   /** Default `given.realm`, else `"/alpha"`. */
   realm?: string;
   /** Default `[]`. The granted scope, as `getScope()` and the `scope` claim show it. */
