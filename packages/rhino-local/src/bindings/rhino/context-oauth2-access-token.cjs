@@ -47,7 +47,9 @@ var __rhinoLocalAtUserGrants = [
   "refresh_token",
   "token",
   "urn:ietf:params:oauth:grant-type:device_code",
+  "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
+var __rhinoLocalAtExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange";
 __rhinoLocalCtx.noun = "access-token modification";
 
 // The issued aud claim lives in the field map, so expect.accessToken.fields
@@ -514,14 +516,20 @@ function __rhinoLocalSeedAccessToken(given) {
   }
   accessToken = __rhinoLocalAtBuildToken(d.token);
   // Only these grants establish the identity kind: client_credentials is
-  // the client's agent; the rest are the resource-owner user, each measured
+  // the client's agent; the user grants are the resource owner, each measured
   // persisting on store() (password 2026-11-14, the others 2026-11-28; the
-  // strings are what getGrantType() returned). Other grants (token
-  // exchange, JWT/SAML bearer, CIBA, UMA) need their own evidence.
+  // strings are what getGrantType() returned). Token exchange is the subject
+  // token's owner, so the case names it (measured 2026-11-28: a user subject
+  // persists, a client subject is that client's agent). SAML2 bearer, CIBA
+  // and UMA need their own evidence.
+  var exchangeSubject = given.accessToken && given.accessToken.exchangeSubject;
   identity = __rhinoLocalCtxBuildIdentity(d.identity, {
     writes: true,
     kind: d.token.grantType === "client_credentials" ? "agent"
-      : __rhinoLocalAtUserGrants.indexOf(d.token.grantType) >= 0 ? "user" : null,
+      : __rhinoLocalAtUserGrants.indexOf(d.token.grantType) >= 0 ? "user"
+      : d.token.grantType === __rhinoLocalAtExchangeGrant && exchangeSubject === "user" ? "user"
+      : d.token.grantType === __rhinoLocalAtExchangeGrant && exchangeSubject === "client" ? "agent"
+      : null,
   });
   scopes = __rhinoLocalCtxBuildScopes(d.scopes);
   requestProperties = __rhinoLocalCtxBuildRequest(d.request, d.token.realm, null);
