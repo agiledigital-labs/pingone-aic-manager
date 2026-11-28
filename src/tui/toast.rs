@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use ratatui::{
     Frame,
     layout::Rect,
@@ -6,14 +8,23 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::app::App;
 use crate::app::event::ToastKind;
+use crate::app::{App, InputMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Queued,
+    Deferred,
+    Shown,
+}
 
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub kind: ToastKind,
     pub message: String,
     pub ticks_remaining: u8,
+    // Rendering records this per toast without needing mutable access to App.
+    visibility: Cell<Visibility>,
 }
 
 impl Toast {
@@ -28,7 +39,24 @@ impl Toast {
             kind,
             message,
             ticks_remaining: ticks,
+            visibility: Cell::new(Visibility::Queued),
         }
+    }
+
+    pub(crate) fn defer(&self) {
+        if self.visibility.get() == Visibility::Queued
+            && matches!(self.kind, ToastKind::Warning | ToastKind::Error)
+        {
+            self.visibility.set(Visibility::Deferred);
+        }
+    }
+
+    pub(crate) fn is_deferred(&self) -> bool {
+        self.visibility.get() == Visibility::Deferred
+    }
+
+    pub(crate) fn was_shown(&self) -> bool {
+        self.visibility.get() == Visibility::Shown
     }
 }
 
@@ -36,6 +64,12 @@ const TOAST_WIDTH: u16 = 60;
 const TOAST_MIN_HEIGHT: u16 = 3;
 
 pub fn draw(f: &mut Frame, app: &App) {
+    if app.input_mode == InputMode::ProdConfirm {
+        for toast in &app.toasts {
+            toast.defer();
+        }
+        return;
+    }
     if app.toasts.is_empty() {
         return;
     }
@@ -89,6 +123,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
         f.render_widget(para.block(block), rect);
+        toast.visibility.set(Visibility::Shown);
     }
 }
 
@@ -100,6 +135,18 @@ mod tests {
     use crate::undo::UndoId;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
+
+    fn render(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(72, 24)).unwrap();
+        terminal.draw(|f| crate::app::draw::draw(f, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
 
     #[tokio::test]
     async fn cancelling_production_confirmation_preserves_the_deferred_error() {
@@ -154,16 +201,92 @@ mod tests {
             for _ in 0..=filler_lifetime {
                 app.handle_event(AppEvent::Tick).await.unwrap();
             }
-            let mut terminal = Terminal::new(TestBackend::new(72, 24)).unwrap();
-            terminal.draw(|f| crate::app::draw::draw(f, &app)).unwrap();
-            let drawn: String = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect();
+            let drawn = render(&app);
             assert!(drawn.contains("Managed delete failed"), "{drawn}");
         }
+    }
+
+    #[tokio::test]
+    async fn shown_warnings_make_room_for_managed_create_success_and_undo() {
+        for mode in [InputMode::Normal, InputMode::EnvPicker] {
+            let mut app = App::for_test(Vec::new(), View::Managed);
+            app.input_mode = mode;
+            for i in 1..=5 {
+                let message = format!("fixture warning {i}");
+                app.handle_event(AppEvent::Toast(ToastKind::Warning, message.clone()))
+                    .await
+                    .unwrap();
+                assert!(render(&app).contains(&message));
+                app.handle_event(AppEvent::Tick).await.unwrap();
+            }
+
+            app.handle_event(AppEvent::Managed(
+                crate::managed::screen::Event::CreateResult {
+                    tenant: "sandbox".into(),
+                    name: "fixture_widget".into(),
+                    undo_id: UndoId::new(),
+                    result: Ok(serde_json::json!({"objects": [{"name": "fixture_widget"}]})),
+                },
+            ))
+            .await
+            .unwrap();
+            assert!(app.managed.data.contains_key("sandbox"));
+            let drawn = render(&app);
+            assert!(
+                drawn.contains("Created managed object fixture_widget"),
+                "{drawn}"
+            );
+            assert!(drawn.contains("Press ^Z to undo."), "{drawn}");
+            assert_eq!(app.toasts.len(), 5);
+            assert_eq!(app.toasts.back().unwrap().message, "fixture warning 2");
+        }
+    }
+
+    #[tokio::test]
+    async fn rendering_releases_only_the_deferred_warnings_that_fit() {
+        let mut app = App::for_test(Vec::new(), View::Managed);
+        for i in 1..=5 {
+            // The first warning was already queued when the modal opened.
+            if i == 2 {
+                app.input_mode = InputMode::ProdConfirm;
+                app.prod_confirm.pending =
+                    Some(PendingProdAction::Managed(ProdAction::Undo(UndoId::new())));
+                assert!(render(&app).contains("PRODUCTION WRITE"));
+            }
+            app.handle_event(AppEvent::Toast(
+                ToastKind::Warning,
+                format!("fixture warning {i}"),
+            ))
+            .await
+            .unwrap();
+        }
+        app.handle_event(AppEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )))
+        .await
+        .unwrap();
+        let drawn = render(&app);
+        assert!(drawn.contains("fixture warning 3"), "{drawn}");
+        assert!(!drawn.contains("fixture warning 2"), "{drawn}");
+
+        app.handle_event(AppEvent::Toast(ToastKind::Info, "fixture info".into()))
+            .await
+            .unwrap();
+        let messages: Vec<_> = app
+            .toasts
+            .iter()
+            .map(|toast| toast.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "fixture info",
+                "fixture warning 5",
+                "fixture warning 4",
+                "fixture warning 2",
+                "fixture warning 1",
+            ]
+        );
     }
 }

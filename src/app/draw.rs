@@ -55,7 +55,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         InputMode::ProdConfirm => {
             crate::app::prod_confirm::draw(f, app);
             draw_keybind_help(f, app);
-            // Defer notifications until the production decision is made.
+            toast::draw(f, app);
             return;
         }
         InputMode::UndoHistory => {

@@ -437,23 +437,28 @@ impl App {
     }
 
     pub fn push_toast(&mut self, kind: ToastKind, message: impl Into<String>) {
-        let informational = |kind| matches!(kind, ToastKind::Info | ToastKind::Success);
         if self.toasts.len() >= 5 {
-            if let Some(oldest) = self
-                .toasts
-                .iter()
-                .rposition(|toast| informational(toast.kind))
-            {
-                self.toasts.remove(oldest);
-            } else if informational(kind) {
-                // Status notices yield to diagnostics, including ones deferred
-                // by a production confirmation.
-                return;
+            let oldest = self.toasts.len() - 1;
+            let evict = if self.toasts.iter().any(Toast::is_deferred) {
+                self.toasts
+                    .iter()
+                    .rposition(Toast::was_shown)
+                    .or_else(|| self.toasts.iter().rposition(|toast| !toast.is_deferred()))
             } else {
-                self.toasts.pop_back();
-            }
+                Some(oldest)
+            };
+            let index = match evict {
+                Some(index) => index,
+                None if matches!(kind, ToastKind::Info | ToastKind::Success) => return,
+                None => oldest,
+            };
+            self.toasts.remove(index);
         }
-        self.toasts.push_front(Toast::new(kind, message.into()));
+        let toast = Toast::new(kind, message.into());
+        if self.input_mode == InputMode::ProdConfirm {
+            toast.defer();
+        }
+        self.toasts.push_front(toast);
     }
 
     pub fn active_tenant(&self) -> Option<&Tenant> {
