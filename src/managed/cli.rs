@@ -869,8 +869,6 @@ async fn object(command: ObjectCommand) -> Result<()> {
                         )));
                     }
                 }
-            } else if remove_mapping {
-                eprintln!("config/repo.ds has no per-type entry for managed/{name}");
             } else {
                 match ops::deleted_object_mappings(&tenant, &[&name]).await {
                     Ok(names) if !names.is_empty() => {
@@ -879,6 +877,9 @@ async fn object(command: ObjectCommand) -> Result<()> {
                             ops::object_mapping_leftover_notice(&tenant, &name)
                         );
                         body["mappings_leftover"] = serde_json::json!([format!("managed/{name}")]);
+                    }
+                    Ok(_) if remove_mapping => {
+                        eprintln!("config/repo.ds has no per-type entry for managed/{name}");
                     }
                     Ok(_) => {}
                     Err(error) => {

@@ -437,10 +437,23 @@ impl App {
     }
 
     pub fn push_toast(&mut self, kind: ToastKind, message: impl Into<String>) {
-        self.toasts.push_front(Toast::new(kind, message.into()));
-        if self.toasts.len() > 5 {
-            self.toasts.pop_back();
+        let informational = |kind| matches!(kind, ToastKind::Info | ToastKind::Success);
+        if self.toasts.len() >= 5 {
+            if let Some(oldest) = self
+                .toasts
+                .iter()
+                .rposition(|toast| informational(toast.kind))
+            {
+                self.toasts.remove(oldest);
+            } else if informational(kind) {
+                // Status notices yield to diagnostics, including ones deferred
+                // by a production confirmation.
+                return;
+            } else {
+                self.toasts.pop_back();
+            }
         }
+        self.toasts.push_front(Toast::new(kind, message.into()));
     }
 
     pub fn active_tenant(&self) -> Option<&Tenant> {

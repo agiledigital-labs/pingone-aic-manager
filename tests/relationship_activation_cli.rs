@@ -386,6 +386,61 @@ fn object_delete_with_no_per_type_entry_makes_remove_mapping_a_no_op() {
 }
 
 #[test]
+fn object_delete_without_a_plan_reports_an_entry_added_during_the_final_schema_read() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let entry = Tenant::new(false).with_empty_widget_entry().repo
+        ["resourceMapping"]["genericMapping"]["managed/widget"].clone();
+    let mut repo_reads = 0;
+    let mut entry_added = false;
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false),
+        |tenant, request, _| {
+            if request["method"] == "GET" && request["path"] == REPO {
+                repo_reads += 1;
+            } else if request["method"] == "GET"
+                && request["path"] == MANAGED
+                && repo_reads == 2
+                && tenant.writes().is_empty()
+            {
+                tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"] = entry.clone();
+                entry_added = true;
+            }
+            None
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(entry_added && output.status.success(), "{stderr}");
+    assert_eq!(repo_reads, 3);
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(
+        tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"],
+        entry
+    );
+    assert!(
+        stderr.contains("aic managed relationship repair widget --empty-entry --tenant=stub"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("has no per-type entry"), "{stderr}");
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["deleted"], "widget");
+    assert_eq!(body["mappings_leftover"], json!(["managed/widget"]));
+    assert!(body.get("mappings_removed").is_none());
+    assert!(!project.0.join(".aic/backups").exists());
+}
+
+#[test]
 fn bare_object_delete_reports_the_leftover_and_repair_command() {
     let fixture = Tenant::new(false).with_empty_widget_entry();
     let expected_repo = fixture.repo.clone();
@@ -407,31 +462,37 @@ fn bare_object_delete_reports_the_leftover_and_repair_command() {
 }
 
 #[test]
-fn bare_object_delete_reports_a_failed_information_read_after_deleting() {
-    let project = Project::new();
-    let mut command = project.managed_command(true);
-    command.args(["object", "delete", "widget", "--yes", "--json"]);
-    let (output, tenant) = run_command(
-        &project,
-        command,
-        Tenant::new(false),
-        |tenant, request, _| {
-            (request["path"] == REPO).then(|| {
-                assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
-                json!({"type":"api_error","status":403,"body":"fixture: repo.ds read denied"})
-            })
-        },
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        body["mapping_check_error"]
-            .as_str()
-            .unwrap()
-            .contains("403")
-    );
-    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+fn object_delete_without_a_plan_reports_a_failed_information_read() {
+    for remove_mapping in [false, true] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.args(["object", "delete", "widget", "--yes", "--json"]);
+        if remove_mapping {
+            command.arg("--remove-mapping");
+        }
+        let (output, tenant) = run_command(
+            &project,
+            command,
+            Tenant::new(false),
+            |tenant, request, _| {
+                (request["method"] == "GET" && request["path"] == REPO
+                    && tenant.writes().contains(&("PUT", MANAGED))).then(|| {
+                    json!({"type":"api_error","status":403,"body":"fixture: repo.ds read denied"})
+                })
+            },
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(!stderr.contains("has no per-type entry"), "{stderr}");
+        let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            body["mapping_check_error"]
+                .as_str()
+                .unwrap()
+                .contains("403")
+        );
+        assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    }
 }
 
 #[test]

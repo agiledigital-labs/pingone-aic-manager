@@ -821,8 +821,10 @@ or another mapping names it. After consent and before the schema PUT, the CLI
 reads `repo.ds` again and replans against the proposed schema. If a new entry
 appeared where none was planned, the command refuses and asks you to rerun it
 for consent. After replanning it re-reads `config/managed` and refuses if the
-schema changed. When the second `repo.ds` read finds no per-type entry, the
-flag reports that there is no entry to remove.
+schema changed. When the refreshed plan has no entry to remove, the CLI
+checks `repo.ds` after confirming the schema delete and reports leftovers or
+read errors as for a bare delete. It reports no per-type entry only when that
+read confirms absence.
 
 An eligible removal needs a yes at a terminal or `--force`, plus `--yes` for
 production. The CLI confirms the schema delete first, then uses the same

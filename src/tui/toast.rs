@@ -91,3 +91,79 @@ pub fn draw(f: &mut Frame, app: &App) {
         f.render_widget(para.block(block), rect);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{InputMode, View, event::AppEvent, prod_confirm::PendingProdAction};
+    use crate::managed::ops::{self, ProdAction};
+    use crate::undo::UndoId;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[tokio::test]
+    async fn cancelling_production_confirmation_preserves_the_deferred_error() {
+        for filler in [ToastKind::Info, ToastKind::Warning] {
+            let mut app = App::for_test(Vec::new(), View::Managed);
+            app.input_mode = InputMode::ProdConfirm;
+            app.prod_confirm.pending =
+                Some(PendingProdAction::Managed(ProdAction::Undo(UndoId::new())));
+            ops::apply_delete_object_result(
+                &mut app,
+                "sandbox".into(),
+                "widget".into(),
+                0,
+                UndoId::new(),
+                Err("AIC API error: 502 Bad Gateway".into()),
+            );
+            for i in 1..=4 {
+                for _ in 0..7 {
+                    app.handle_event(AppEvent::Tick).await.unwrap();
+                }
+                app.handle_event(AppEvent::Toast(filler, format!("fixture notice {i}")))
+                    .await
+                    .unwrap();
+            }
+            let initial_error = app.toasts.back().unwrap();
+            assert_eq!(initial_error.ticks_remaining, 30);
+            let filler_lifetime = app.toasts.front().unwrap().ticks_remaining;
+
+            app.handle_event(AppEvent::Key(KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            )))
+            .await
+            .unwrap();
+            assert_eq!(app.input_mode, InputMode::Normal);
+            assert!(app.prod_confirm.pending.is_none());
+            assert_eq!(app.toasts.len(), 5);
+            let messages: Vec<_> = app
+                .toasts
+                .iter()
+                .map(|toast| toast.message.as_str())
+                .collect();
+            assert!(messages[4].contains("502 Bad Gateway"), "{messages:?}");
+            if matches!(filler, ToastKind::Info) {
+                assert_eq!(messages[0], "Prod write cancelled");
+                assert!(!messages.contains(&"fixture notice 1"), "{messages:?}");
+            } else {
+                assert_eq!(messages[0], "fixture notice 4");
+                assert!(messages.contains(&"fixture notice 1"), "{messages:?}");
+            }
+
+            for _ in 0..=filler_lifetime {
+                app.handle_event(AppEvent::Tick).await.unwrap();
+            }
+            let mut terminal = Terminal::new(TestBackend::new(72, 24)).unwrap();
+            terminal.draw(|f| crate::app::draw::draw(f, &app)).unwrap();
+            let drawn: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(drawn.contains("Managed delete failed"), "{drawn}");
+        }
+    }
+}
