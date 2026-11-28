@@ -1414,6 +1414,8 @@ fn base_type(kind: &str, property: &Value) -> String {
 #[derive(Debug, Default)]
 pub struct State {
     pub data: HashMap<String, LoadState>,
+    pub(crate) repair_commands: HashMap<String, Vec<String>>,
+    pub(crate) repair_scroll: u16,
     pub refreshing: HashSet<String>,
     pub query: LineEditor,
     pub selected: usize,

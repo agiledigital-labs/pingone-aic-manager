@@ -18,6 +18,7 @@ pub use super::keys::{footer_hints, handle_key, help_lines};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Search,
+    RepairCommands,
     EditField,
     AddChooseKind,
     AddField,
@@ -32,6 +33,12 @@ pub enum Mode {
     RenameObject,
     RenameObjectConfirm,
     NewObject,
+}
+
+pub(super) fn repair_commands(app: &App) -> &[String] {
+    app.active_tenant()
+        .and_then(|tenant| app.managed.repair_commands.get(&tenant.name))
+        .map_or(&[], Vec::as_slice)
 }
 
 #[derive(Debug)]

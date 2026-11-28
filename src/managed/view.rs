@@ -20,10 +20,42 @@ use crate::managed::state::{
 };
 use crate::tui::widgets::draw_bool_row;
 
-pub fn draw_body(f: &mut Frame, app: &App, area: Rect) {
+pub fn draw_body(f: &mut Frame, app: &App, mut area: Rect) {
     let Some(tenant) = app.active_tenant().map(|tenant| tenant.name.clone()) else {
         return;
     };
+    let repair_commands = super::screen::repair_commands(app);
+    if app.input_mode == InputMode::Managed(Mode::RepairCommands) {
+        let [heading, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+        f.render_widget(
+            Paragraph::new("repo.ds repair commands for generated empty entries")
+                .style(Style::default().fg(Color::Yellow)),
+            heading,
+        );
+        f.render_widget(
+            Paragraph::new(repair_commands.join("\n\n"))
+                .wrap(Wrap { trim: false })
+                .scroll((app.managed.repair_scroll, 0)),
+            body,
+        );
+        return;
+    }
+    if !repair_commands.is_empty()
+        && matches!(
+            app.input_mode,
+            InputMode::Normal | InputMode::Managed(Mode::Search)
+        )
+    {
+        let [notice, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        f.render_widget(
+            Paragraph::new("repo.ds repair commands from deletes · / then Ctrl+P")
+                .style(Style::default().fg(Color::Yellow)),
+            notice,
+        );
+        area = rest;
+    }
 
     let doc = match app.managed.data.get(&tenant) {
         None | Some(LoadState::Loading) => {

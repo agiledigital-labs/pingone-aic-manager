@@ -56,13 +56,13 @@ pub struct UndoOutcome {
     pub(crate) description: String,
     pub(crate) object: Option<(String, Value)>,
     pub(crate) doc: Option<Value>,
-    mapping_notices: Vec<String>,
+    mapping_commands: Result<Vec<String>, String>,
 }
 
 #[derive(Debug)]
 pub struct DeleteObjectOutcome {
     doc: Value,
-    mapping_notices: Vec<String>,
+    mapping_commands: Result<Vec<String>, String>,
 }
 
 #[derive(Debug)]
@@ -1799,8 +1799,15 @@ pub(super) async fn deleted_object_mappings(
 }
 
 pub(super) fn scoped_managed_command(command: &str, tenant: &str) -> String {
+    scoped_managed_command_in_project(command, tenant, crate::config::explicit_project_root())
+}
+
+fn scoped_managed_command_in_project(
+    command: &str,
+    tenant: &str,
+    project: Option<&std::path::Path>,
+) -> String {
     use crate::cli::shell_quote;
-    let project = crate::config::explicit_project_root();
     let project_flag = project
         .and_then(std::path::Path::to_str)
         .map_or_else(String::new, |path| {
@@ -1821,17 +1828,31 @@ pub(super) fn object_mapping_leftover_notice(tenant: &str, name: &str) -> String
     format!("config/repo.ds still has managed/{name}. For a generated empty entry, run {command}")
 }
 
-fn object_mapping_leftover_toast(tenant: &str, name: &str) -> String {
-    let command = empty_entry_repair_command(tenant, name, false);
-    format!("{command}\nFor a generated empty repo.ds entry.")
+fn object_mapping_leftover_toast(command: &str) -> String {
+    format!("{command}\nManaged: / then Ctrl+P for the full command.")
 }
 
 pub(super) fn empty_entry_repair_command(tenant: &str, name: &str, dry_run: bool) -> String {
+    empty_entry_repair_command_in_project(
+        tenant,
+        name,
+        dry_run,
+        crate::config::explicit_project_root(),
+    )
+}
+
+fn empty_entry_repair_command_in_project(
+    tenant: &str,
+    name: &str,
+    dry_run: bool,
+    project: Option<&std::path::Path>,
+) -> String {
     let name = crate::cli::shell_quote(name);
     let dry_run = if dry_run { " --dry-run" } else { "" };
-    scoped_managed_command(
+    scoped_managed_command_in_project(
         &format!("relationship repair {name} --empty-entry{dry_run}"),
         tenant,
+        project,
     )
 }
 
@@ -1839,13 +1860,41 @@ pub(super) fn object_mapping_check_failed(error: &crate::Error) -> String {
     format!("Could not check config/repo.ds for leftover per-type entries ({error})")
 }
 
-async fn deleted_object_mapping_notices(tenant: &str, names: &[&str]) -> Vec<String> {
-    match deleted_object_mappings(tenant, names).await {
-        Ok(names) => names
-            .iter()
-            .map(|name| object_mapping_leftover_toast(tenant, name))
-            .collect(),
-        Err(error) => vec![object_mapping_check_failed(&error)],
+async fn deleted_object_mapping_commands(
+    tenant: &str,
+    names: &[&str],
+) -> Result<Vec<String>, String> {
+    deleted_object_mappings(tenant, names)
+        .await
+        .map(|names| {
+            names
+                .iter()
+                .map(|name| empty_entry_repair_command(tenant, name, false))
+                .collect()
+        })
+        .map_err(|error| object_mapping_check_failed(&error))
+}
+
+fn report_object_mapping_commands(
+    app: &mut App,
+    tenant: &str,
+    result: Result<Vec<String>, String>,
+) {
+    match result {
+        Ok(commands) => {
+            for command in commands {
+                app.push_toast(ToastKind::Warning, object_mapping_leftover_toast(&command));
+                let saved = app
+                    .managed
+                    .repair_commands
+                    .entry(tenant.to_string())
+                    .or_default();
+                if !saved.contains(&command) {
+                    saved.push(command);
+                }
+            }
+        }
+        Err(error) => app.push_toast(ToastKind::Warning, error),
     }
 }
 
@@ -2060,11 +2109,11 @@ async fn delete_object_request(
         confirmed_prod,
     )
     .await?;
-    let mapping_notices =
-        deleted_object_mapping_notices(&request.tenant_name, &[&request.object_name]).await;
+    let mapping_commands =
+        deleted_object_mapping_commands(&request.tenant_name, &[&request.object_name]).await;
     Ok(DeleteObjectOutcome {
         doc: new_doc,
-        mapping_notices,
+        mapping_commands,
     })
 }
 
@@ -2111,7 +2160,7 @@ pub fn apply_delete_object_result(
     match result {
         Ok(DeleteObjectOutcome {
             doc,
-            mapping_notices,
+            mapping_commands,
         }) => {
             // The object's hook slots went with it; tracking them would leave
             // each one in `script status` as missing.
@@ -2122,7 +2171,9 @@ pub fn apply_delete_object_result(
                 }
                 Err(error) => format!(" Could not untrack its hooks from script sync: {error}."),
             };
-            app.managed.data.insert(tenant, LoadState::Loaded(doc));
+            app.managed
+                .data
+                .insert(tenant.clone(), LoadState::Loaded(doc));
             let suffix = if inbound_count == 0 {
                 untracked
             } else {
@@ -2132,9 +2183,7 @@ pub fn apply_delete_object_result(
                 ToastKind::Success,
                 format!("Deleted managed object {object_name}. Press ^Z to undo.{suffix}"),
             );
-            for notice in mapping_notices {
-                app.push_toast(ToastKind::Warning, notice);
-            }
+            report_object_mapping_commands(app, &tenant, mapping_commands);
         }
         Err(error) => {
             let _ = app.undo.mark_applied(undo_id, EntryStatus::Expired);
@@ -2758,7 +2807,7 @@ async fn apply_undo_entry(
                 description: entry.description,
                 object: Some((object_name, object)),
                 doc: None,
-                mapping_notices: Vec::new(),
+                mapping_commands: Ok(Vec::new()),
             }
         }
         UndoOp::ManagedConfigReplace { tenant, body } => {
@@ -2789,7 +2838,7 @@ async fn apply_undo_entry(
                 description: entry.description,
                 object: None,
                 doc: Some(body),
-                mapping_notices: deleted_object_mapping_notices(&tenant, &removed).await,
+                mapping_commands: deleted_object_mapping_commands(&tenant, &removed).await,
             }
         }
         _ => {
@@ -2821,7 +2870,7 @@ pub fn apply_undo_result(
             description,
             object,
             doc,
-            mapping_notices,
+            mapping_commands,
         }) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedSuccess) {
                 app.push_toast(
@@ -2841,9 +2890,7 @@ pub fn apply_undo_result(
                     .insert(tenant.clone(), LoadState::Loaded(doc));
             }
             app.push_toast(ToastKind::Success, format!("Undone: {description}"));
-            for notice in mapping_notices {
-                app.push_toast(ToastKind::Warning, notice);
-            }
+            report_object_mapping_commands(app, &tenant, mapping_commands);
         }
         Err(UndoFailure::Conflict(message)) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedConflict) {
@@ -3920,7 +3967,7 @@ mod tests {
             let mut app = App::for_test(Vec::new(), crate::app::View::Managed);
             app.push_toast(
                 ToastKind::Warning,
-                object_mapping_leftover_toast("sandbox", &name),
+                object_mapping_leftover_toast(&empty_entry_repair_command("sandbox", &name, false)),
             );
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             terminal.draw(|f| crate::tui::toast::draw(f, &app)).unwrap();
@@ -3941,6 +3988,75 @@ mod tests {
                 format!("aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox");
             assert!(drawn.contains(&command), "{}", rows.join("\n"));
         }
+    }
+
+    #[tokio::test]
+    async fn managed_repair_commands_show_the_full_scoped_command_after_the_toast_expires() {
+        use crate::app::View;
+        use crate::config::{Provenance, Tenant};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::path::Path;
+
+        let mut app = App::for_test(
+            vec![Tenant {
+                name: "sandbox".into(),
+                base_url: "https://tenant.example.com".into(),
+                theme: TenantTheme::Sandbox,
+                sa_id: None,
+                scopes: Vec::new(),
+                provenance: Provenance::default(),
+            }],
+            View::Managed,
+        );
+        // Deleting the last type must still leave the commands reachable.
+        app.managed.data.insert(
+            "sandbox".into(),
+            LoadState::Loaded(json!({"_id": "managed", "objects": []})),
+        );
+        let name = format!("widget{}", "x".repeat(194));
+        let project = "/home/operator/identity/configuration/projects/production";
+        let command = empty_entry_repair_command_in_project(
+            "sandbox",
+            &name,
+            false,
+            Some(Path::new(project)),
+        );
+        report_object_mapping_commands(&mut app, "sandbox", Ok(vec![command]));
+
+        for _ in 0..17 {
+            app.handle_event(AppEvent::Tick).await.unwrap();
+        }
+        assert!(app.toasts.is_empty());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut render = |app: &App| {
+            terminal.draw(|f| crate::app::draw::draw(f, app)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(render(&app).contains("/ then Ctrl+P"));
+        for key in [
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        ] {
+            app.handle_event(AppEvent::Key(key)).await.unwrap();
+        }
+        assert_eq!(
+            app.input_mode,
+            InputMode::Managed(crate::managed::screen::Mode::RepairCommands)
+        );
+        let drawn = render(&app);
+        let wrapped: String = drawn.chars().filter(|c| !c.is_whitespace()).collect();
+        let expected = format!(
+            "aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox--project={project}"
+        );
+        assert!(wrapped.contains(&expected), "{drawn}");
     }
 
     fn custom_object(required: bool) -> Value {

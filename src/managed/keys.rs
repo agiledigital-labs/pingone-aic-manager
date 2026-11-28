@@ -10,7 +10,7 @@ use crate::app::keymap::{Bind, HintTarget, Trigger, hidden, hint, pick, save_cho
 use crate::app::{App, InputMode};
 use crate::managed::ops;
 use crate::managed::screen::{
-    Mode, relationship_target_matches, request_edit_save, start_add_field,
+    Mode, relationship_target_matches, repair_commands, request_edit_save, start_add_field,
     start_relationship_create,
 };
 use crate::managed::state::{
@@ -21,6 +21,7 @@ use crate::managed::state::{
 pub fn handle_key(app: &mut App, key: KeyEvent, mode: Mode) {
     match mode {
         Mode::Search => handle_search_key(app, key),
+        Mode::RepairCommands => handle_repair_commands_key(app, key),
         Mode::EditField => handle_edit_key(app, key),
         Mode::AddChooseKind => handle_add_choose_key(app, key),
         Mode::AddField => handle_add_field_key(app, key),
@@ -69,7 +70,8 @@ pub fn help_lines(mode: Mode, app: &App) -> Option<Vec<(&'static str, &'static s
 /// chord is conventionally called.
 fn hints(mode: Mode, app: &App, target: HintTarget) -> Vec<(&'static str, &'static str)> {
     match mode {
-        Mode::Search => pick(&search_binds(), target),
+        Mode::Search => pick(&search_binds(!repair_commands(app).is_empty()), target),
+        Mode::RepairCommands => pick(&repair_command_binds(), target),
         Mode::EditField => pick(
             &edit_field_binds(
                 app.managed.editing.as_ref().map(|edit| edit.focused),
@@ -115,14 +117,15 @@ fn hints(mode: Mode, app: &App, target: HintTarget) -> Vec<(&'static str, &'stat
 enum SearchAct {
     Cancel,
     Keep,
+    RepairCommands,
     Up,
     Down,
     PageUp,
     PageDown,
 }
-fn search_binds() -> Vec<Bind<SearchAct>> {
+fn search_binds(has_repair_commands: bool) -> Vec<Bind<SearchAct>> {
     use SearchAct::*;
-    vec![
+    let mut binds = vec![
         hint(&[Trigger::ENTER], "Enter", "keep filter", Keep),
         hint(&[Trigger::ESC], "Esc", "clear + exit", Cancel),
         hidden(&[Trigger::UP], "↑", "move selection", Up),
@@ -139,7 +142,16 @@ fn search_binds() -> Vec<Bind<SearchAct>> {
             "move by page",
             PageDown,
         ),
-    ]
+    ];
+    if has_repair_commands {
+        binds.push(hint(
+            &[Trigger::Ctrl('p')],
+            "^P",
+            "repair commands",
+            RepairCommands,
+        ));
+    }
+    binds
 }
 fn run_search(app: &mut App, act: SearchAct) {
     match act {
@@ -148,10 +160,46 @@ fn run_search(app: &mut App, act: SearchAct) {
             app.input_mode = InputMode::Normal;
         }
         SearchAct::Keep => app.input_mode = InputMode::Normal,
+        SearchAct::RepairCommands => {
+            app.managed.repair_scroll = 0;
+            app.input_mode = InputMode::Managed(Mode::RepairCommands);
+        }
         SearchAct::Up => crate::app::keymap::move_selection(app, -1),
         SearchAct::Down => crate::app::keymap::move_selection(app, 1),
         SearchAct::PageUp => crate::app::keymap::move_selection(app, -10),
         SearchAct::PageDown => crate::app::keymap::move_selection(app, 10),
+    }
+}
+
+fn repair_command_binds() -> Vec<Bind<SimpleAct>> {
+    vec![
+        hint(&[Trigger::UP], "↑", "scroll up", SimpleAct::Up),
+        hint(&[Trigger::DOWN], "↓", "scroll down", SimpleAct::Down),
+        hidden(
+            &[Trigger::Code(KeyCode::PageUp)],
+            "PgUp",
+            "page up",
+            SimpleAct::PageUp,
+        ),
+        hidden(
+            &[Trigger::Code(KeyCode::PageDown)],
+            "PgDn",
+            "page down",
+            SimpleAct::PageDown,
+        ),
+        hint(&[Trigger::ESC], "Esc", "close", SimpleAct::Cancel),
+    ]
+}
+
+fn handle_repair_commands_key(app: &mut App, key: KeyEvent) {
+    let scroll = &mut app.managed.repair_scroll;
+    match Bind::resolve(&repair_command_binds(), &key) {
+        Some(SimpleAct::Up) => *scroll = scroll.saturating_sub(1),
+        Some(SimpleAct::Down) => *scroll = scroll.saturating_add(1),
+        Some(SimpleAct::PageUp) => *scroll = scroll.saturating_sub(10),
+        Some(SimpleAct::PageDown) => *scroll = scroll.saturating_add(10),
+        Some(SimpleAct::Cancel) => app.input_mode = InputMode::Managed(Mode::Search),
+        _ => {}
     }
 }
 
@@ -529,7 +577,7 @@ fn add_hook_binds() -> Vec<Bind<SimpleAct>> {
 }
 
 fn handle_search_key(app: &mut App, key: KeyEvent) {
-    if let Some(act) = Bind::resolve(&search_binds(), &key) {
+    if let Some(act) = Bind::resolve(&search_binds(!repair_commands(app).is_empty()), &key) {
         run_search(app, act);
         return;
     }

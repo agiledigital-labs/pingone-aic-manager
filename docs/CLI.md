@@ -811,8 +811,10 @@ the delete still proceeds and reports the read failure.
 After a bare delete, the CLI and Managed tab report any per-type
 `config/repo.ds` entry left behind and show
 `aic managed relationship repair <object> --empty-entry` with the resolved
-tenant. The hint also carries an explicitly selected project. The CLI includes
-`mappings_leftover` in `--json` with the entry's path when it finds one and
+tenant. The hint also carries an explicitly selected project. The Managed tab
+keeps the full commands for the selected tenant after the toast expires.
+Press `/` then `Ctrl+P` to open them and use the arrow keys to scroll.
+The CLI includes `mappings_leftover` in `--json` with the entry's path when it finds one and
 `mapping_check_error` if the informational read fails. With
 `--remove-mapping`, the CLI checks the removal against the proposed
 post-delete schema before writing either document. It refuses the whole delete

@@ -601,7 +601,9 @@ pub async fn replace_managed_confirmed(
 /// before persisting undo and sending the first PUT. The undo id lets a
 /// definitive rejection retire the entry. The revisionless endpoint cannot
 /// make this check atomic. A resend repeats preflight without persisting undo again.
-pub(super) async fn replace_managed_confirmed_against_base<F: Future<Output = Result<()>>>(
+/// Preflight reports whether it read the tenant so a resend can recheck the base
+/// after those reads.
+pub(super) async fn replace_managed_confirmed_against_base<F: Future<Output = Result<bool>>>(
     tenant: &str,
     base: &Value,
     doc: Value,
@@ -621,7 +623,7 @@ pub(super) async fn replace_managed_confirmed_against_base<F: Future<Output = Re
     .await
 }
 
-async fn replace_managed_confirmed_mode<F: Future<Output = Result<()>>>(
+async fn replace_managed_confirmed_mode<F: Future<Output = Result<bool>>>(
     tenant: &str,
     base: &Value,
     doc: Value,
@@ -661,7 +663,7 @@ where
     G: std::future::Future<Output = Result<Value>>,
     R: std::future::Future<Output = Result<Value>>,
     P: std::future::Future<Output = Result<()>>,
-    F: Future<Output = Result<()>>,
+    F: Future<Output = Result<bool>>,
 {
     if expect.is_empty() {
         return Err(Error::Config(
@@ -723,24 +725,29 @@ where
             return Ok(());
         }
         if attempt + 1 < ATTEMPTS {
-            tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
             let already_confirmed = async {
+                // A later GET may return an older document (Q14). Keep the
+                // failed confirmation read as evidence against a resend.
+                check_base(&fetched)?;
+                tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
                 let fresh = get().await?;
                 if confirmed(&fresh) {
                     return Ok(true);
                 }
                 check_base(&fresh)?;
-                check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
-                if let Some(preflight) = &mut preflight {
-                    preflight().await?;
+                let checked_repo =
+                    check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+                let checked_preflight = match &mut preflight {
+                    Some(preflight) => preflight().await?,
+                    None => false,
+                };
+                if checked_repo || checked_preflight {
+                    let fresh = get().await?;
+                    if confirmed(&fresh) {
+                        return Ok(true);
+                    }
+                    check_base(&fresh)?;
                 }
-                // Both guards can perform network reads. Compare the schema
-                // again after them, as close as possible to the next PUT.
-                let fresh = get().await?;
-                if confirmed(&fresh) {
-                    return Ok(true);
-                }
-                check_base(&fresh)?;
                 Ok::<_, Error>(false)
             }
             .await
@@ -770,13 +777,14 @@ async fn check_repo_transition<R: Future<Output = Result<Value>>>(
     baselines: &[&Value],
     doc: &Value,
     get_repo_ds: impl FnOnce() -> R,
-) -> Result<()> {
+) -> Result<bool> {
     if crate::managed::verify::needs_repo_ds(baselines, doc) {
         let repo_ds = get_repo_ds().await?;
         crate::managed::verify::transition_refusal(baselines, doc, &repo_ds)
             .map_err(Error::Config)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// A `PUT` that errored has not necessarily failed. A server error or a lost

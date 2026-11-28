@@ -827,7 +827,7 @@ async fn object(command: ObjectCommand) -> Result<()> {
                             (None, _) => None,
                         };
                         *removal.borrow_mut() = planned;
-                        Ok(())
+                        Ok(true)
                     },
                     || {
                         let undo_id = undo.try_record(entry)?;
@@ -1366,7 +1366,7 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                             updated.clone(),
                             &expect,
                             ok.confirmed_prod,
-                            || std::future::ready(Ok(())),
+                            || std::future::ready(Ok(false)),
                             // A blocking append here would age the final schema read.
                             || undo.try_record(entry),
                         )

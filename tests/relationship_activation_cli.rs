@@ -862,6 +862,114 @@ fn object_delete_refuses_repo_put_if_the_type_is_recreated_during_the_repo_get()
 }
 
 #[test]
+fn unconfirmed_delete_preserves_drift_seen_before_later_reads_lag() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let fixture = Tenant::new(false).with_empty_widget_entry();
+    let base = fixture.managed.clone();
+    let mut schema_puts = 0;
+    let mut readbacks = 0;
+    let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+        if request["path"] != MANAGED {
+            return None;
+        }
+        if request["method"] == "PUT" {
+            schema_puts += 1;
+            if schema_puts == 1 {
+                tenant.calls.push(("PUT".into(), MANAGED.into()));
+                tenant.managed["objects"][1]["description"] = json!("concurrent edit");
+                return Some(json_reply(base.clone()));
+            }
+        }
+        if schema_puts == 1 && request["method"] == "GET" {
+            readbacks += 1;
+            // Serve the committed edit once, then emulate two lagging reads
+            // that would otherwise clear both resend checks.
+            if (2..=3).contains(&readbacks) {
+                tenant.calls.push(("GET".into(), MANAGED.into()));
+                return Some(json_reply(base.clone()));
+            }
+        }
+        None
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("accepted but its result was not confirmed"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("config/managed changed since the write was planned"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(
+        readbacks, 1,
+        "the first read was enough to refuse the resend"
+    );
+    assert_eq!(tenant.managed["objects"][0]["name"], "widget");
+    assert_eq!(
+        tenant.managed["objects"][1]["description"],
+        "concurrent edit"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn unconfirmed_bare_delete_with_an_identical_base_skips_the_redundant_get() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args(["object", "delete", "widget", "--yes", "--json"]);
+    let mut schema_puts = 0;
+    let mut readbacks = 0;
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false),
+        |tenant, request, _| {
+            if request["path"] != MANAGED {
+                return None;
+            }
+            if request["method"] == "PUT" {
+                schema_puts += 1;
+                if schema_puts == 1 {
+                    tenant.calls.push(("PUT".into(), MANAGED.into()));
+                    return Some(json_reply(tenant.managed.clone()));
+                }
+            }
+            if schema_puts == 1 && request["method"] == "GET" {
+                readbacks += 1;
+                if readbacks == 3 {
+                    return Some(
+                        json!({"type": "api_error", "status": 503, "body": "redundant retry GET"}),
+                    );
+                }
+            }
+            None
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        readbacks, 2,
+        "only the read-back and post-backoff comparison"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED), ("PUT", MANAGED)]);
+    assert_eq!(tenant.managed["objects"][0]["name"], "holder");
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["deleted"], "widget");
+}
+
+#[test]
 fn unconfirmed_object_rename_and_delete_recheck_guarded_documents_before_resending() {
     enum Edit {
         Mapping,
