@@ -116,6 +116,7 @@ pub enum ObjectCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Rename a custom type. Refuses a per-type config/repo.ds entry.
     Rename {
         old: String,
         new: String,
@@ -127,8 +128,17 @@ pub enum ObjectCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Delete a custom type and report any per-type config/repo.ds entry left behind.
     Delete {
         name: String,
+        /// Also remove the generated empty config/repo.ds entry, using the same
+        /// checks as `relationship repair --empty-entry`. Plans before deleting.
+        /// A planned removal needs a yes at a terminal or --force.
+        #[arg(long)]
+        remove_mapping: bool,
+        /// Skip the confirmation prompt for --remove-mapping.
+        #[command(flatten)]
+        force: OperationForce,
         #[arg(long)]
         tenant: Option<String>,
         /// Confirm a write to a production-themed tenant.
@@ -758,34 +768,147 @@ async fn object(command: ObjectCommand) -> Result<()> {
         }
         ObjectCommand::Delete {
             name,
+            remove_mapping,
+            force,
             tenant,
             yes,
             json,
         } => {
+            if force.operation() && !remove_mapping {
+                return Err(crate::Error::Config(
+                    "object delete takes --force only with --remove-mapping; the delete itself \
+                     asks nothing"
+                        .into(),
+                ));
+            }
             let tenant = tenant_for(tenant)?;
             let ok = ensure_prod_confirmed(&tenant, yes)?;
             let doc = api::get_managed(&tenant).await?;
             refuse_shipped(api::object_named(&doc, &name)?, "deleted")?;
             let (updated, inbound) =
                 ops::delete_object_in_doc(&doc, &name).map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_delete_object_undo(&mut undo, &tenant, &name, &doc)?;
-            let expect = [api::ConfigConfirm::ObjectAbsent { name: name.clone() }];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            let removal = if remove_mapping {
+                plan_object_mapping_removal(&tenant, &updated, &name, force.operation()).await?
+            } else {
+                None
+            };
+            let persist_undo = || {
+                let mut undo = DiskLog::load_default()?;
+                ops::record_delete_object_undo(&mut undo, &tenant, &name, &doc)
+            };
+            let absent = api::ConfigConfirm::ObjectAbsent { name: name.clone() };
+            if removal.is_some() {
+                let mut expect = relationship_expectations(&doc, &updated)?;
+                expect.push(absent);
+                api::replace_managed_confirmed_against_base(
+                    &tenant,
+                    &doc,
+                    updated.clone(),
+                    &expect,
+                    ok.confirmed_prod,
+                    persist_undo,
+                )
+                .await
+                .map_err(|error| {
+                    crate::Error::Config(format!(
+                        "{error}. The delete of {name} was not confirmed and the config/repo.ds \
+                         entry was left alone. Check the schema with `aic managed list`"
+                    ))
+                })?;
+            } else {
+                persist_undo()?;
+                put_managed(&ok, &doc, updated.clone(), &[absent]).await?;
+            }
             confirmation(&format!("managed object {name} deleted"));
             for change in &inbound {
                 eprintln!("also changed: {}", change.describe(&name));
             }
             untrack_hooks(&tenant, &name);
-            output(
-                json,
-                &serde_json::json!({
-                    "deleted": name,
-                    "changed": changed_objects(&doc, &updated)?,
-                }),
-            )
+            let mut body = serde_json::json!({
+                "deleted": name,
+                "changed": changed_objects(&doc, &updated)?,
+            });
+            if let Some((plan, permit)) = removal {
+                remove_deleted_object_mapping(&ok, &plan, &permit).await?;
+                body["mappings_removed"] = serde_json::json!([plan.label()]);
+            } else if remove_mapping {
+                eprintln!("config/repo.ds has no per-type entry for managed/{name}");
+            } else {
+                match ops::deleted_object_mappings(&tenant, &[&name]).await {
+                    Ok(names) if !names.is_empty() => {
+                        eprintln!("note: {}", ops::object_mapping_leftover_notice(&name));
+                        body["mappings_leftover"] = serde_json::json!([format!("managed/{name}")]);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let note = ops::object_mapping_check_failed(&error);
+                        eprintln!("note: {note}");
+                        body["mapping_check_error"] = note.into();
+                    }
+                }
+            }
+            output(json, &body)
         }
     }
+}
+
+async fn plan_object_mapping_removal(
+    tenant: &str,
+    updated: &Value,
+    name: &str,
+    force: bool,
+) -> Result<Option<(repair::Plan, repair::WritePermit)>> {
+    let repo = api::get_repo_ds(tenant).await?;
+    if verify::per_type_sections(&repo, name).is_empty() {
+        return Ok(None);
+    }
+    let plan = repair::plan_remove_entry(updated, &repo, name).map_err(|reason| {
+        crate::Error::Config(format!(
+            "refusing object delete {name} --remove-mapping; nothing was written: {reason}"
+        ))
+    })?;
+    eprintln!(
+        "  then remove the config/repo.ds entry for {}",
+        plan.label()
+    );
+    let consented = force
+        || crate::cli::confirm_destructive(
+            "object delete",
+            &format!(
+                "Delete {name} and remove its per-type config/repo.ds entry? The whole \
+                 repo.ds document is backed up locally before replacement"
+            ),
+            "--force",
+        )?;
+    let permit = repair::authorize(false, consented).ok_or_else(|| {
+        crate::Error::Config("object delete not confirmed; nothing written".into())
+    })?;
+    Ok(Some((plan, permit)))
+}
+
+async fn remove_deleted_object_mapping(
+    ok: &WriteOk<'_>,
+    plan: &repair::Plan,
+    permit: &repair::WritePermit,
+) -> Result<()> {
+    let label = plan.label();
+    let check = repair_check(&plan.object, true);
+    let outcome = match send_repo_change(ok, plan, permit).await {
+        Ok(applied) => repair_readback(&label, &check, &applied).map(|()| applied),
+        Err(failure) => Err(repair_failure(&label, &check, failure)),
+    };
+    let applied = outcome.map_err(|error| {
+        crate::Error::Config(format!(
+            "managed object {} was deleted. Could not confirm removal of {label}'s per-type \
+             entry: {error}. Check with {check}",
+            plan.object
+        ))
+    })?;
+    eprintln!(
+        "removed the config/repo.ds entry for {label} (confirmed by re-read; backup {})",
+        applied.backup.display()
+    );
+    Ok(())
 }
 
 async fn field(command: FieldCommand) -> Result<()> {

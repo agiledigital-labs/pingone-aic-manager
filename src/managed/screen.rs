@@ -79,7 +79,7 @@ pub enum Event {
         object_name: String,
         inbound_count: usize,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<ops::DeleteObjectOutcome, String>,
     },
     CreateResult {
         tenant: String,

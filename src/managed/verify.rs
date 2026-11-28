@@ -860,15 +860,25 @@ pub fn repoint_refusal(
     ))
 }
 
-/// Refuses renaming an object that a `repo.ds` relationship mapping names,
-/// as its own `managed/<object>` entry or as another mapping's
-/// `resourcePath`. Inferred, not measured: the mapping would go on naming the
-/// old path, which is the state a retarget was measured to break.
+/// Sections holding an exact per-type entry, including an empty or unfamiliar
+/// layout. The wildcard `managed/*` entry is separate.
+pub(super) fn per_type_sections<'a>(repo_ds: &'a Value, object: &str) -> Vec<&'a str> {
+    let path = format!("managed/{object}");
+    repo_ds
+        .get("resourceMapping")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, entries)| entries.get(&path).is_some())
+        .map(|(section, _)| section.as_str())
+        .collect()
+}
+
+/// Refuses renaming a type with its own storage entry or a relationship
+/// mapping naming it. The mappings stay keyed on the old name.
 pub fn rename_refusal(repo_ds: &Value, object: &str) -> Result<(), String> {
     let path = format!("managed/{object}");
-    // Every section and resource, not only `genericMapping."managed/…"`
-    // (Sol/Astra round 7 of D-S12): an `explicitMapping` entry for the object,
-    // or an `internal/…` reverse reading through it, names it just as well.
+    let sections = per_type_sections(repo_ds, object);
     let ends: Vec<String> = all_relationship_mappings(repo_ds)
         .into_iter()
         .filter(|located| {
@@ -876,13 +886,28 @@ pub fn rename_refusal(repo_ds: &Value, object: &str) -> Result<(), String> {
         })
         .map(|located| located.label())
         .collect();
-    if ends.is_empty() {
+    if sections.is_empty() && ends.is_empty() {
         return Ok(());
     }
+    let mut reasons = Vec::new();
+    if !sections.is_empty() {
+        reasons.push(format!(
+            "config/repo.ds has a per-type entry for {path} (in {}). Records created with the \
+             generated entry use the per-type store (ou={object}). The wildcard managed/* \
+             mapping applies to a new name without its own entry, and the effect on those \
+             records is unmeasured.",
+            sections.join(", ")
+        ));
+    }
+    if !ends.is_empty() {
+        reasons.push(format!(
+            "Renaming would leave relationship mappings ({}) naming {path}.",
+            ends.join(", ")
+        ));
+    }
     Err(format!(
-        "refusing to rename {object}: config/repo.ds maps relationships by its name ({}), and \
-         aic cannot move those mappings. Renaming would leave them naming managed/{object}",
-        ends.join(", ")
+        "refusing to rename {object}: {}",
+        reasons.join(" ")
     ))
 }
 
@@ -964,7 +989,7 @@ fn changed(before: &Value, after: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn object_names(doc: &Value) -> BTreeSet<String> {
+pub(super) fn object_names(doc: &Value) -> BTreeSet<String> {
     crate::managed::api::objects(doc)
         .into_iter()
         .flatten()
@@ -1860,6 +1885,19 @@ mod tests {
     }
 
     #[test]
+    fn rename_with_an_empty_per_type_entry_is_refused_in_any_section() {
+        for section in ["genericMapping", "explicitMapping"] {
+            let mut doc = repo(None, None);
+            doc["resourceMapping"][section] =
+                json!({"managed/a": super::super::storage::generated_entry("a")});
+            let error = rename_refusal(&doc, "a").unwrap_err();
+            assert!(error.contains("per-type entry for managed/a"), "{error}");
+            assert!(error.contains(section) && error.contains("ou=a"), "{error}");
+            assert_eq!(rename_refusal(&doc, "b"), Ok(()));
+        }
+    }
+
+    #[test]
     fn a_delete_names_the_mappings_it_leaves() {
         let forward = repo(Some(reference()), None);
         assert_eq!(
@@ -2164,6 +2202,11 @@ mod tests {
         let bare = json!({"_id": "managed", "objects": [{"name": "b"}]});
         let bare_renamed = json!({"_id": "managed", "objects": [{"name": "a"}]});
         assert!(needs_repo_ds(&[&bare], &bare_renamed));
+        let empty = json!({"resourceMapping": {"genericMapping": {"managed/b":
+            super::super::storage::generated_entry("b")
+        }}});
+        assert!(transition_refusal(&[&bare], &bare_renamed, &empty).is_err());
+        assert!(transition_refusal(&[&bare], &bare_renamed, &json!({})).is_ok());
     }
 
     /// Astra round 7, finding 3: under Q14 the boundary's own read can be

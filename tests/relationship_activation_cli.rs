@@ -1,4 +1,4 @@
-//! Run the real relationship commands against an in-process agent fixture.
+//! Run managed schema commands against an in-process agent fixture.
 //! The socket belongs to a temporary project and never connects to a tenant.
 
 use pingone_aic_manager::undo::{DiskLog, EntryStatus, UndoLog};
@@ -33,6 +33,12 @@ impl Project {
     }
 
     fn command(&self, no_prompt: bool) -> Command {
+        let mut command = self.managed_command(no_prompt);
+        command.arg("relationship");
+        command
+    }
+
+    fn managed_command(&self, no_prompt: bool) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aic"));
         command
             .current_dir(&self.0)
@@ -45,7 +51,7 @@ impl Project {
         if no_prompt {
             command.arg("--no-prompt");
         }
-        command.args(["managed", "relationship"]);
+        command.arg("managed");
         command
     }
 }
@@ -124,6 +130,17 @@ impl Tenant {
             .map(|(method, path)| (method.as_str(), path.as_str()))
             .collect()
     }
+
+    fn with_empty_widget_entry(mut self) -> Self {
+        self.repo["resourceMapping"]["genericMapping"]["managed/widget"] = json!({
+            "dnTemplate": "ou=widget,ou=managed,dc=openidm,dc=example,dc=com",
+            "objectClasses": ["uidObject", "fr-idm-generic-obj"],
+            "jsonAttribute": "fr-idm-json",
+            "jsonQueryEqualityMatchingRule": "caseIgnoreJsonQueryMatch",
+            "properties": {}
+        });
+        self
+    }
 }
 
 fn run(
@@ -135,6 +152,12 @@ fn run(
     let mut command = project.command(true);
     command.args(args);
     run_command(project, command, tenant, respond)
+}
+
+fn run_object(project: &Project, args: &[&str], tenant: Tenant) -> (Output, Tenant) {
+    let mut command = project.managed_command(true);
+    command.arg("object").args(args);
+    run_command(project, command, tenant, |_, _, _| None)
 }
 
 fn run_command(
@@ -225,6 +248,279 @@ fn map_args(capture: &Path) -> [&str; 7] {
 }
 
 #[test]
+fn object_delete_removes_the_generated_empty_properties_entry() {
+    let project = Project::new();
+    let fixture = Tenant::new(false).with_empty_widget_entry();
+    let original_repo = fixture.repo.clone();
+    let (output, tenant) = run_object(
+        &project,
+        &[
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ],
+        fixture,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        tenant.calls,
+        [
+            ("GET".into(), MANAGED.into()),
+            ("GET".into(), REPO.into()),
+            ("GET".into(), MANAGED.into()),
+            ("PUT".into(), MANAGED.into()),
+            ("GET".into(), MANAGED.into()),
+            ("GET".into(), MANAGED.into()),
+            ("GET".into(), REPO.into()),
+            ("PUT".into(), format!("{REPO}?waitForCompletion=true")),
+            ("GET".into(), REPO.into()),
+        ]
+    );
+    assert_eq!(tenant.repo, Tenant::new(false).repo);
+    assert_eq!(
+        tenant.managed["objects"],
+        json!([managed(false)["objects"][1]])
+    );
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["mappings_removed"], json!(["managed/widget"]));
+    assert!(stderr.contains("confirmed by re-read"), "{stderr}");
+    let backups: Vec<_> = std::fs::read_dir(project.0.join(".aic/backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let backup: Value = serde_json::from_slice(&std::fs::read(&backups[0]).unwrap()).unwrap();
+    assert_eq!(backup, original_repo);
+}
+
+fn assert_object_delete_plan_refused(fixture: Tenant, reason: &str) {
+    let project = Project::new();
+    let managed = fixture.managed.clone();
+    let repo = fixture.repo.clone();
+    let (output, tenant) = run_object(
+        &project,
+        &["delete", "widget", "--remove-mapping", "--force", "--yes"],
+        fixture,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("nothing was written") && stderr.contains(reason),
+        "{stderr}"
+    );
+    assert_eq!(tenant.managed, managed);
+    assert_eq!(tenant.repo, repo);
+    assert!(tenant.writes().is_empty());
+    assert!(!project.0.join(".aic/undo.log").exists());
+    assert!(!project.0.join(".aic/backups").exists());
+}
+
+#[test]
+fn object_delete_refuses_a_generated_empty_entry_with_one_extra_field() {
+    let mut fixture = Tenant::new(false).with_empty_widget_entry();
+    fixture.repo["resourceMapping"]["genericMapping"]["managed/widget"]["unusual"] = json!(1);
+    assert_object_delete_plan_refused(fixture, "differs in unusual");
+}
+
+#[test]
+fn object_delete_refuses_an_entry_still_mapping_a_property() {
+    let mut fixture = Tenant::new(true).with_empty_widget_entry();
+    fixture.repo["resourceMapping"]["genericMapping"]["managed/widget"]["properties"]["owner"] =
+        json!({"type":"reference","resourcePath":"managed/holder"});
+    assert_object_delete_plan_refused(fixture, "still maps owner");
+}
+
+#[test]
+fn object_delete_refuses_an_entry_named_by_another_mapping() {
+    let mut fixture = Tenant::new(false).with_empty_widget_entry();
+    fixture.repo["resourceMapping"]["explicitMapping"] = json!({
+        "internal/notification": {"properties": {"target": {
+            "type": "reverseReference", "resourcePath": "managed/widget"
+        }}}
+    });
+    assert_object_delete_plan_refused(fixture, "internal/notification.target (explicitMapping)");
+}
+
+#[test]
+fn object_delete_refuses_an_entry_outside_generic_mapping_or_in_multiple_sections() {
+    for generic in [false, true] {
+        let mut fixture = Tenant::new(false).with_empty_widget_entry();
+        let entry = fixture.repo["resourceMapping"]["genericMapping"]["managed/widget"].clone();
+        if !generic {
+            fixture.repo["resourceMapping"]["genericMapping"]
+                .as_object_mut()
+                .unwrap()
+                .remove("managed/widget");
+        }
+        fixture.repo["resourceMapping"]["explicitMapping"] = json!({"managed/widget": entry});
+        assert_object_delete_plan_refused(
+            fixture,
+            "removal requires a single genericMapping entry",
+        );
+    }
+}
+
+#[test]
+fn object_delete_with_no_per_type_entry_makes_remove_mapping_a_no_op() {
+    let (output, tenant) = run_object(
+        &Project::new(),
+        &["delete", "widget", "--remove-mapping", "--yes", "--json"],
+        Tenant::new(false),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("no per-type entry for managed/widget"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body, json!({"deleted": "widget", "changed": []}));
+}
+
+#[test]
+fn bare_object_delete_reports_the_leftover_and_repair_command() {
+    let fixture = Tenant::new(false).with_empty_widget_entry();
+    let expected_repo = fixture.repo.clone();
+    let (output, tenant) = run_object(
+        &Project::new(),
+        &["delete", "widget", "--yes", "--json"],
+        fixture,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("aic managed relationship repair widget --empty-entry"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(tenant.repo, expected_repo);
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["mappings_leftover"], json!(["managed/widget"]));
+}
+
+#[test]
+fn bare_object_delete_reports_a_failed_information_read_after_deleting() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args(["object", "delete", "widget", "--yes", "--json"]);
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false),
+        |tenant, request, _| {
+            (request["path"] == REPO).then(|| {
+                assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+                json!({"type":"api_error","status":403,"body":"fixture: repo.ds read denied"})
+            })
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        body["mapping_check_error"]
+            .as_str()
+            .unwrap()
+            .contains("403")
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+}
+
+#[test]
+fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+    ]);
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false).with_empty_widget_entry(),
+        |tenant, request, _| {
+            if request["method"] == "PUT" && request["path"] == MANAGED {
+                tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"]["unusual"] =
+                    json!(1);
+            }
+            None
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("managed object widget was deleted"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("config/repo.ds changed since"), "{stderr}");
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(
+        tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"]["unusual"],
+        1
+    );
+    assert!(!project.0.join(".aic/backups").exists());
+}
+
+#[test]
+fn object_delete_cleanup_requires_both_operation_and_production_consent() {
+    for (flag, reason) in [
+        ("--force", "production"),
+        ("--yes", "requires confirmation"),
+    ] {
+        let project = Project::new();
+        let (output, tenant) = run_object(
+            &project,
+            &["delete", "widget", "--remove-mapping", flag],
+            Tenant::new(false).with_empty_widget_entry(),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(reason),
+            "{stderr}"
+        );
+        assert!(tenant.writes().is_empty());
+        assert!(!project.0.join(".aic/undo.log").exists());
+    }
+}
+
+#[test]
+fn object_rename_refuses_an_empty_per_type_entry_and_allows_no_entry() {
+    let (refused, tenant) = run_object(
+        &Project::new(),
+        &["rename", "widget", "renamed", "--yes"],
+        Tenant::new(false).with_empty_widget_entry(),
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("per-type entry for managed/widget") && stderr.contains("ou=widget"),
+        "{stderr}"
+    );
+    assert!(tenant.writes().is_empty());
+    let (allowed, tenant) = run_object(
+        &Project::new(),
+        &["rename", "widget", "renamed", "--yes"],
+        Tenant::new(false),
+    );
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(tenant.managed["objects"][0]["name"], "renamed");
+}
+
+#[test]
 fn hook_edit_after_consent_inventory_refuses_before_any_write() {
     for set in [true, false] {
         let project = Project::new();
@@ -274,7 +570,7 @@ fn observed_managed_drift_refuses_without_writing_or_recording_undo() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("config/managed changed since the relationship was planned"),
+        stderr.contains("config/managed changed since the write was planned"),
         "{stderr}"
     );
     assert!(tenant.writes().is_empty(), "{:?}", tenant.writes());

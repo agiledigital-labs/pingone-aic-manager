@@ -56,6 +56,13 @@ pub struct UndoOutcome {
     pub(crate) description: String,
     pub(crate) object: Option<(String, Value)>,
     pub(crate) doc: Option<Value>,
+    mapping_notices: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct DeleteObjectOutcome {
+    doc: Value,
+    mapping_notices: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1776,6 +1783,42 @@ pub async fn refuse_mapped_rename(tenant: &str, object: &str) -> crate::Result<(
     crate::managed::verify::rename_refusal(&repo_ds, object).map_err(crate::Error::Config)
 }
 
+pub(super) async fn deleted_object_mappings(
+    tenant: &str,
+    names: &[&str],
+) -> crate::Result<Vec<String>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo_ds = crate::managed::api::get_repo_ds(tenant).await?;
+    Ok(names
+        .iter()
+        .filter(|name| !super::verify::per_type_sections(&repo_ds, name).is_empty())
+        .map(|name| name.to_string())
+        .collect())
+}
+
+pub(super) fn object_mapping_leftover_notice(name: &str) -> String {
+    format!(
+        "config/repo.ds still has a per-type entry for managed/{name}. For a generated empty \
+         entry, run `aic managed relationship repair {name} --empty-entry`"
+    )
+}
+
+pub(super) fn object_mapping_check_failed(error: &crate::Error) -> String {
+    format!("Could not check config/repo.ds for leftover per-type entries ({error})")
+}
+
+async fn deleted_object_mapping_notices(tenant: &str, names: &[&str]) -> Vec<String> {
+    match deleted_object_mappings(tenant, names).await {
+        Ok(names) => names
+            .iter()
+            .map(|name| object_mapping_leftover_notice(name))
+            .collect(),
+        Err(error) => vec![object_mapping_check_failed(&error)],
+    }
+}
+
 async fn relationship_write_request(
     request: &RelationshipWriteRequest,
     confirmed_prod: bool,
@@ -1964,7 +2007,7 @@ async fn rename_object_request(
 async fn delete_object_request(
     request: &DeleteObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<DeleteObjectOutcome> {
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     let live_object = crate::managed::api::object_named(&live, &request.object_name)?;
     let snapshot_object =
@@ -1979,16 +2022,20 @@ async fn delete_object_request(
     let expect = [crate::managed::api::ConfigConfirm::ObjectAbsent {
         name: request.object_name.clone(),
     }];
-    let result = new_doc.clone();
     crate::managed::api::replace_managed_confirmed(
         &request.tenant_name,
         &live,
-        new_doc,
+        new_doc.clone(),
         &expect,
         confirmed_prod,
     )
     .await?;
-    Ok(result)
+    let mapping_notices =
+        deleted_object_mapping_notices(&request.tenant_name, &[&request.object_name]).await;
+    Ok(DeleteObjectOutcome {
+        doc: new_doc,
+        mapping_notices,
+    })
 }
 
 pub fn apply_rename_result(
@@ -2026,13 +2073,16 @@ pub fn apply_delete_object_result(
     object_name: String,
     inbound_count: usize,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<DeleteObjectOutcome, String>,
 ) {
     app.managed
         .in_flight_writes
         .remove(&(tenant.clone(), object_name.clone()));
     match result {
-        Ok(doc) => {
+        Ok(DeleteObjectOutcome {
+            doc,
+            mapping_notices,
+        }) => {
             // The object's hook slots went with it; tracking them would leave
             // each one in `script status` as missing.
             let untracked = match crate::scripts::sync::forget_object_hooks(&tenant, &object_name) {
@@ -2052,6 +2102,9 @@ pub fn apply_delete_object_result(
                 ToastKind::Success,
                 format!("Deleted managed object {object_name}. Press ^Z to undo.{suffix}"),
             );
+            for notice in mapping_notices {
+                app.push_toast(ToastKind::Warning, notice);
+            }
         }
         Err(error) => {
             let _ = app.undo.mark_applied(undo_id, EntryStatus::Expired);
@@ -2675,6 +2728,7 @@ async fn apply_undo_entry(
                 description: entry.description,
                 object: Some((object_name, object)),
                 doc: None,
+                mapping_notices: Vec::new(),
             }
         }
         UndoOp::ManagedConfigReplace { tenant, body } => {
@@ -2698,10 +2752,14 @@ async fn apply_undo_entry(
             )
             .await
             .map_err(undo_failure)?;
+            let before = super::verify::object_names(&live);
+            let after = super::verify::object_names(&body);
+            let removed: Vec<_> = before.difference(&after).map(String::as_str).collect();
             UndoOutcome {
                 description: entry.description,
                 object: None,
                 doc: Some(body),
+                mapping_notices: deleted_object_mapping_notices(&tenant, &removed).await,
             }
         }
         _ => {
@@ -2733,6 +2791,7 @@ pub fn apply_undo_result(
             description,
             object,
             doc,
+            mapping_notices,
         }) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedSuccess) {
                 app.push_toast(
@@ -2752,6 +2811,9 @@ pub fn apply_undo_result(
                     .insert(tenant.clone(), LoadState::Loaded(doc));
             }
             app.push_toast(ToastKind::Success, format!("Undone: {description}"));
+            for notice in mapping_notices {
+                app.push_toast(ToastKind::Warning, notice);
+            }
         }
         Err(UndoFailure::Conflict(message)) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedConflict) {

@@ -589,7 +589,7 @@ pub async fn replace_managed_confirmed(
         .await
 }
 
-/// A consented probe checks the observed base immediately before writing.
+/// A consented operation checks the observed base immediately before writing.
 /// Run the caller's undo persistence only after preflight succeeds and before
 /// the first PUT, returning its entry id so a definitive rejection can
 /// retire it. The revisionless endpoint cannot make this check atomic.
@@ -658,7 +658,7 @@ where
     let require_base = before_first_put.is_some();
     let check_base = |observed: &Value| {
         if require_base && observed != base {
-            Err(Error::Config("config/managed changed since the relationship was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
+            Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
         } else {
             Ok(())
         }

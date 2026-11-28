@@ -54,9 +54,10 @@ enum Operation {
     Add(Box<super::storage::Addition>),
     Rollback(super::conversion::Pair),
     Confirm(super::conversion::Pair),
-    /// Remove an empty per-type `genericMapping."managed/<object>"` entry for
-    /// a type `config/managed` no longer declares.
-    RemoveEntry,
+    /// Remove an empty per-type `genericMapping."managed/<object>"` entry.
+    RemoveEntry {
+        require_absent: bool,
+    },
 }
 
 /// A removal or atomic addition computed from one read of each document.
@@ -96,7 +97,7 @@ impl Plan {
 
     pub fn label(&self) -> String {
         match self.operation {
-            Operation::RemoveEntry => format!("managed/{}", self.object),
+            Operation::RemoveEntry { .. } => format!("managed/{}", self.object),
             _ => format!("{}.{}", self.object, self.key),
         }
     }
@@ -282,15 +283,22 @@ pub fn plan(managed: &Value, repo_ds: &Value, object: &str, key: &str) -> Result
 /// as its `resourcePath` (unmeasured).
 pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Result<Plan, String> {
     let label = format!("managed/{object}");
-    let key = format!("managed/{object}");
-    let Some(entry) = repo_ds.pointer(&format!(
-        "/resourceMapping/genericMapping/{}",
-        pointer_token(&key)
-    )) else {
-        return Err(format!(
-            "config/repo.ds has no genericMapping entry for {label}; nothing to remove"
-        ));
-    };
+    match verify::per_type_sections(repo_ds, object).as_slice() {
+        [] => {
+            return Err(format!(
+                "config/repo.ds has no per-type entry for {label}; nothing to remove"
+            ));
+        }
+        ["genericMapping"] => {}
+        sections => {
+            return Err(format!(
+                "refusing to remove {label}'s per-type entry: found in {}; removal requires \
+                 a single genericMapping entry",
+                sections.join(", ")
+            ));
+        }
+    }
+    let entry = &repo_ds["resourceMapping"]["genericMapping"][&label];
     if let Some(properties) = entry.get("properties").and_then(Value::as_object)
         && !properties.is_empty()
     {
@@ -318,7 +326,7 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
     let removed = after
         .pointer_mut("/resourceMapping/genericMapping")
         .and_then(Value::as_object_mut)
-        .and_then(|entries| entries.remove(&key));
+        .and_then(|entries| entries.remove(&label));
     if removed.is_none() {
         return Err(format!("internal: could not locate {label} to remove"));
     }
@@ -348,8 +356,9 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
             differing.join(", ")
         ));
     }
+    let require_absent = crate::managed::api::object_named(managed, object).is_err();
     let mut notes = Vec::new();
-    if crate::managed::api::object_named(managed, object).is_ok() {
+    if !require_absent {
         notes.push(format!(
             "{object} is still declared in config/managed; its records were measured to stay \
              readable and creatable after its empty entry was removed (docs/api/10)"
@@ -360,11 +369,11 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
         key: String::new(),
         mapping: Mapping {
             kind: "per-type entry".into(),
-            resource_path: Some(key),
+            resource_path: Some(label),
             property_name: None,
         },
         notes,
-        operation: Operation::RemoveEntry,
+        operation: Operation::RemoveEntry { require_absent },
         before: repo_ds.clone(),
         after,
     })
@@ -601,7 +610,7 @@ pub fn recheck(plan: &Plan, managed: &Value, repo_ds: &Value) -> Result<(), Stri
             match plan.operation {
                 Operation::Rollback(_) | Operation::Confirm(_) => "rollback-map",
                 Operation::Add(_) => "map",
-                Operation::Remove | Operation::RemoveEntry => "repair",
+                Operation::Remove | Operation::RemoveEntry { .. } => "repair",
             }
         ));
     }
@@ -610,7 +619,19 @@ pub fn recheck(plan: &Plan, managed: &Value, repo_ds: &Value) -> Result<(), Stri
         Operation::Confirm(pair) => plan_confirm(managed, repo_ds, pair)?,
         Operation::Add(_) => plan_add(managed, repo_ds, &plan.object, &plan.key)?,
         Operation::Remove => self::plan(managed, repo_ds, &plan.object, &plan.key)?,
-        Operation::RemoveEntry => plan_remove_entry(managed, repo_ds, &plan.object)?,
+        Operation::RemoveEntry { require_absent } => {
+            let absent = crate::managed::api::ConfigConfirm::ObjectAbsent {
+                name: plan.object.clone(),
+            };
+            if *require_absent && !absent.holds(managed) {
+                return Err(format!(
+                    "could not confirm {} is absent from config/managed as required by the \
+                     plan. The repo.ds entry was left in place",
+                    plan.object
+                ));
+            }
+            plan_remove_entry(managed, repo_ds, &plan.object)?
+        }
     };
     if fresh.after != plan.after {
         return Err(
@@ -1604,6 +1625,23 @@ mod tests {
             good["resourceMapping"]["genericMapping"]["managed/gone"],
             generated
         );
+    }
+
+    #[tokio::test]
+    async fn an_entry_removal_for_a_deleted_type_refuses_if_the_type_reappears() {
+        let repo = repo_with_empty_entry_for_gone();
+        let plan = plan_remove_entry(&managed(), &repo, "gone").unwrap();
+        let mut recreated = managed();
+        recreated["objects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "gone", "schema": {"properties": {}}}));
+        let tenant = Tenant::new(recreated, vec![Ok(repo)], Ok(()));
+        let failure = tenant.run(&plan, 0).await.unwrap_err();
+        assert!(
+            matches!(failure, Failure::NotWritten(message) if message.contains("gone is absent")),
+        );
+        assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
     }
 
     #[tokio::test]

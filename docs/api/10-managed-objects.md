@@ -909,10 +909,19 @@ records creatable; mapping the pair then behaved as in the table.
 types, `relationship set … --wait-activation --force --probe-prefix`, then
 `relationship delete --remove-mapping --force` and `object delete` of both:
 `config/managed` matched its pre-test backup, but `repo.ds` still held
-`genericMapping."managed/<obj>"` with `properties {}`. `relationship repair`
-refuses an object `config/managed` does not declare, so no `aic` verb removes
-it; it was removed by a whole-document `PUT ?waitForCompletion=true` from a
-fresh read, and `repo.ds` then matched its backup.
+`genericMapping."managed/<obj>"` with `properties {}`. It was removed by a
+whole-document `PUT ?waitForCompletion=true` from a fresh read, and `repo.ds`
+then matched its backup. The guarded CLI command for an already-deleted type
+is `aic managed relationship repair <obj> --empty-entry`. Use
+`aic managed object delete <obj> --remove-mapping` to plan both changes
+together. It confirms the schema delete before removing the generated empty
+entry through the same repair workflow. In a second sandbox run on
+2026-11-28, the activation probe was read back and deleted, and both
+throwaway record collections were confirmed empty. After relationship
+deletion left the empty entry, rename refused it and
+`object delete --remove-mapping` removed it. After deleting both types,
+fresh reads of both config documents matched their pre-test backups
+ignoring `_rev`.
 
 **Reported from a client tenant (2026-11-03), not reproduced here:** a record
 created *immediately* after a new per-type entry went in landed in the old
@@ -1478,6 +1487,12 @@ mixed-pair failure above. For an object with no mapped relationships the
 2026-07-27 reading stands — the new name serves an empty collection and any
 searchable-property indexing would need the usual `repo.ds` work.
 
+`aic` refuses a rename when `repo.ds` contains a per-type entry under the
+old name, including an empty entry. Records created with the generated entry
+use the per-type store (`ou=<old>`). A new name without its own entry would
+use the wildcard `managed/*` mapping, and the effect on those records is
+unmeasured.
+
 Practical consequence for tooling: an object rename must repoint every inbound
 relationship (`resourceCollection[].path == "managed/X"` → `"managed/Y"`, across
 all objects) itself — no server-side cascade — and must warn that existing
@@ -1510,8 +1525,8 @@ itself (remove the property, and prune its key from `schema.order` and
 `schema.required` — neither is auto-reconciled), because nothing server-side
 will refuse or clean up the dangling path. `aic`'s `D` (delete object) and
 `aic managed object delete` do this; `D` lists the properties before
-confirming, and the CLI verb, which has no confirmation step, prints them after
-the write. A property that also targets other objects is not removed — only the
+confirming, and the CLI verb prints them after the write. The CLI asks for
+consent when `--remove-mapping` has planned a separate storage removal. A property that also targets other objects is not removed — only the
 deleted object's `resourceCollection` entry goes — and a standard field the
 delete would remove outright is refused. That records' links to the other
 targets survive the narrowing is inferred from the schema edit; it has not been
