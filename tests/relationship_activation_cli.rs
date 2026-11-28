@@ -279,6 +279,7 @@ fn object_delete_removes_the_generated_empty_properties_entry() {
             ("GET".into(), MANAGED.into()),
             ("GET".into(), MANAGED.into()),
             ("GET".into(), REPO.into()),
+            ("GET".into(), MANAGED.into()),
             ("PUT".into(), REPO_PUT.into()),
             ("GET".into(), REPO.into()),
         ]
@@ -598,6 +599,76 @@ fn object_delete_uses_the_fresh_plan_when_an_unrelated_repo_entry_changes() {
 }
 
 #[test]
+fn busy_undo_log_refuses_object_delete_after_the_final_schema_read() {
+    let project = Project::new();
+    let undo_path = project.0.join(".aic/undo.log");
+    let lock =
+        std::fs::File::create(pingone_aic_manager::statefile::lock_path(&undo_path)).unwrap();
+    lock.lock().unwrap();
+    let mut lock = Some(lock);
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut wait = Some(wait);
+    let mut holder = None;
+    let mut repo_reads = 0;
+    let mut edited = false;
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false).with_empty_widget_entry(),
+        |tenant, request, _| {
+            if request["method"] == "GET" && request["path"] == REPO {
+                repo_reads += 1;
+            }
+            if request["method"] == "GET"
+                && request["path"] == MANAGED
+                && repo_reads == 2
+                && !edited
+            {
+                // Return the checked base, then edit the tenant while the lock
+                // is still held. A blocking append would send the stale body.
+                let response = tenant.api(request);
+                tenant.managed["objects"][1]["description"] = json!("concurrent edit");
+                edited = true;
+                let lock = lock.take().unwrap();
+                let wait = wait.take().unwrap();
+                holder = Some(std::thread::spawn(move || {
+                    let _ = wait.recv_timeout(Duration::from_secs(3));
+                    drop(lock);
+                }));
+                return Some(response);
+            }
+            None
+        },
+    );
+    let _ = release.send(());
+    if let Some(holder) = holder {
+        holder.join().unwrap();
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(edited, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("undo log is busy"), "{stderr}");
+    assert!(tenant.writes().is_empty(), "{:?}", tenant.writes());
+    assert_eq!(
+        tenant.managed["objects"][1]["description"],
+        "concurrent edit"
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!undo_path.exists());
+    assert!(!project.0.join(".aic/backups").exists());
+}
+
+#[test]
 fn object_delete_refuses_schema_drift_during_the_repo_replan() {
     for fixture in [
         Tenant::new(false).with_empty_widget_entry(),
@@ -686,8 +757,201 @@ fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
     assert!(!project.0.join(".aic/backups").exists());
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["schema_delete_confirmed"], true);
-    assert_eq!(body["mapping_cleanup"]["status"], "not_written");
-    assert!(body["mapping_cleanup"].get("backup").is_none());
+    let cleanup = &body["mapping_cleanup"];
+    assert_eq!(cleanup["status"], "not_written");
+    assert!(cleanup.get("backup").is_none());
+    assert_no_repo_put_message(&stderr, cleanup);
+}
+
+fn assert_no_repo_put_message(stderr: &str, cleanup: &Value) {
+    let error = cleanup["error"].as_str().unwrap();
+    for message in [stderr, error] {
+        assert!(
+            message.contains("No config/repo.ds PUT was sent"),
+            "{message}"
+        );
+        assert!(!message.contains("nothing was written"), "{message}");
+    }
+}
+
+#[test]
+fn object_delete_reports_a_backup_failure_as_a_skipped_repo_put() {
+    let project = Project::new();
+    std::fs::write(project.0.join(".aic/backups"), "fixture").unwrap();
+    let original = Tenant::new(false).with_empty_widget_entry();
+    let original_repo = original.repo.clone();
+    let (output, tenant) = run_object(
+        &project,
+        &[
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ],
+        original,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("could not create config/repo.ds backup"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(tenant.repo, original_repo);
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["schema_delete_confirmed"], true);
+    let cleanup = &body["mapping_cleanup"];
+    assert_eq!(cleanup["status"], "not_written");
+    assert!(cleanup.get("backup").is_none());
+    assert_no_repo_put_message(&stderr, cleanup);
+}
+
+#[test]
+fn object_delete_refuses_repo_put_if_the_type_is_recreated_during_the_repo_get() {
+    let project = Project::new();
+    let fixture = Tenant::new(false).with_empty_widget_entry();
+    let widget = fixture.managed["objects"][0].clone();
+    let original_repo = fixture.repo.clone();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let mut recreated = false;
+    let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+        if request["method"] == "GET"
+            && request["path"] == REPO
+            && tenant.writes() == [("PUT", MANAGED)]
+            && !recreated
+        {
+            tenant.managed["objects"]
+                .as_array_mut()
+                .unwrap()
+                .push(widget.clone());
+            recreated = true;
+        }
+        None
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(recreated, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("could not confirm widget is absent from config/managed"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(tenant.managed["objects"][1], widget);
+    assert_eq!(tenant.repo, original_repo);
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["schema_delete_confirmed"], true);
+    let cleanup = &body["mapping_cleanup"];
+    assert_eq!(cleanup["status"], "not_written");
+    assert_no_repo_put_message(&stderr, cleanup);
+    let backup = std::fs::read(cleanup["backup"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&backup).unwrap(),
+        original_repo
+    );
+}
+
+#[test]
+fn unconfirmed_object_rename_and_delete_recheck_guarded_documents_before_resending() {
+    enum Edit {
+        Mapping,
+        Schema,
+        None,
+    }
+    for rename in [true, false] {
+        for edit in [Edit::Mapping, Edit::Schema, Edit::None] {
+            let project = Project::new();
+            let with_entry = Tenant::new(false).with_empty_widget_entry();
+            let entry =
+                with_entry.repo["resourceMapping"]["genericMapping"]["managed/widget"].clone();
+            let fixture = if rename {
+                Tenant::new(false)
+            } else {
+                with_entry
+            };
+            let mut expected_schema = fixture.managed.clone();
+            let mut command = project.managed_command(true);
+            if rename {
+                command.args(["object", "rename", "widget", "gadget", "--yes", "--json"]);
+            } else {
+                command.args([
+                    "object",
+                    "delete",
+                    "widget",
+                    "--remove-mapping",
+                    "--force",
+                    "--yes",
+                    "--json",
+                ]);
+            }
+            let mut acknowledged = false;
+            let mut edited = false;
+            let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+                if request["path"] == MANAGED && request["method"] == "PUT" && !acknowledged {
+                    acknowledged = true;
+                    tenant.calls.push(("PUT".into(), MANAGED.into()));
+                    return Some(json_reply(tenant.managed.clone()));
+                }
+                if acknowledged && !edited && request["method"] == "GET" {
+                    match edit {
+                        Edit::Mapping if request["path"] == MANAGED => {
+                            let slot = &mut tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"];
+                            if rename {
+                                *slot = entry.clone();
+                            } else {
+                                slot["extra"] = true.into();
+                            }
+                            edited = true;
+                        }
+                        Edit::Schema if request["path"] == REPO => {
+                            // Edit while the retry's repo guard is reading.
+                            tenant.managed["objects"][1]["description"] = "concurrent edit".into();
+                            expected_schema = tenant.managed.clone();
+                            edited = true;
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(acknowledged);
+            if !matches!(edit, Edit::None) {
+                assert!(edited, "{stderr}");
+                assert_eq!(output.status.code(), Some(1), "{stderr}");
+                assert!(stderr.contains("An earlier config/managed PUT was accepted but its result was not confirmed"), "{stderr}");
+                let reason = match edit {
+                    Edit::Mapping if rename => "refusing to rename widget",
+                    Edit::Mapping => "differs in extra",
+                    Edit::Schema => "config/managed changed since the write was planned",
+                    Edit::None => unreachable!(),
+                };
+                assert!(stderr.contains(reason), "{stderr}");
+                assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+                assert_eq!(tenant.managed, expected_schema);
+                assert!(output.stdout.is_empty());
+            } else {
+                assert!(output.status.success(), "{stderr}");
+                let mut expected = vec![("PUT", MANAGED), ("PUT", MANAGED)];
+                if !rename {
+                    expected.push(("PUT", REPO_PUT));
+                }
+                assert_eq!(tenant.writes(), expected);
+                let undo = std::fs::read_to_string(project.0.join(".aic/undo.log")).unwrap();
+                assert_eq!(undo.lines().count(), 1);
+            }
+        }
+    }
 }
 
 #[test]

@@ -253,9 +253,11 @@ not sufficient, since a later write in the same sequence was still lost.
 
 `aic` does this as of 2026-08-05: every `config/managed` write goes through
 `api::replace_managed_confirmed`, which states what it expects to observe
-(`ConfigConfirm`), re-reads, and retries six times over ~15s before failing with
-an error rather than reporting a success it did not verify. That eliminates the
-deterministic post-`object create` loss. It does **not** make long write
+(`ConfigConfirm`) and re-reads after writing. If the change is still unconfirmed,
+the writer checks the schema base and any applicable `repo.ds` and operation
+guards before it resends. A refusal stops the resends and reports the unconfirmed
+write. The bounded retry allows up to six attempts over about 15 seconds and
+addresses the deterministic post-`object create` loss. It does **not** make long write
 sequences safe — see Q14 for why the residue is platform-side and what to do
 about it.
 

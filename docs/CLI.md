@@ -829,7 +829,10 @@ read confirms absence.
 An eligible removal needs a yes at a terminal or `--force`, plus `--yes` for
 production. The CLI confirms the schema delete first, then uses the same
 recheck, backup, whole-document PUT and read-back as
-`relationship repair --empty-entry`. On success, `--json` includes
+`relationship repair --empty-entry`. It verifies the type is still absent
+after backing up `repo.ds`. Neither `config/managed` nor `repo.ds` supports
+conditional writes. Pause other schema and mapping writers through the
+cleanup. On success, `--json` includes
 `mappings_removed` with the removed entry's path. If cleanup cannot be
 confirmed, the CLI exits nonzero and reports the completed schema delete
 and a dry-run check scoped to the same tenant and explicit project. Before

@@ -591,7 +591,7 @@ pub async fn replace_managed_confirmed(
         doc,
         expect,
         confirmed_prod,
-        None::<(std::future::Ready<_>, fn() -> _)>,
+        None::<(fn() -> std::future::Ready<_>, fn() -> _)>,
     )
     .await
 }
@@ -600,14 +600,14 @@ pub async fn replace_managed_confirmed(
 /// Run the caller's async preflight, then compare the live base one last time
 /// before persisting undo and sending the first PUT. The undo id lets a
 /// definitive rejection retire the entry. The revisionless endpoint cannot
-/// make this check atomic.
-pub(super) async fn replace_managed_confirmed_against_base(
+/// make this check atomic. A resend repeats preflight without persisting undo again.
+pub(super) async fn replace_managed_confirmed_against_base<F: Future<Output = Result<()>>>(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    preflight: impl Future<Output = Result<()>>,
+    preflight: impl FnMut() -> F,
     persist_undo: impl FnOnce() -> Result<UndoId>,
 ) -> Result<()> {
     replace_managed_confirmed_mode(
@@ -621,16 +621,13 @@ pub(super) async fn replace_managed_confirmed_against_base(
     .await
 }
 
-async fn replace_managed_confirmed_mode(
+async fn replace_managed_confirmed_mode<F: Future<Output = Result<()>>>(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: Option<(
-        impl Future<Output = Result<()>>,
-        impl FnOnce() -> Result<UndoId>,
-    )>,
+    before_first_put: Option<(impl FnMut() -> F, impl FnOnce() -> Result<UndoId>)>,
 ) -> Result<()> {
     replace_managed_confirmed_with(
         (base, before_first_put),
@@ -648,18 +645,15 @@ async fn replace_managed_confirmed_mode(
 /// that the repo.ds check runs, and refuses, before anything is sent. Plain
 /// closures returning futures rather than `AsyncFn`: the TUI spawns these
 /// writes, and an async closure's future cannot be proven `Send` there.
-async fn replace_managed_confirmed_with<G, R, P>(
+async fn replace_managed_confirmed_with<G, R, P, F>(
     (base, before_first_put): (
         &Value,
-        Option<(
-            impl Future<Output = Result<()>>,
-            impl FnOnce() -> Result<UndoId>,
-        )>,
+        Option<(impl FnMut() -> F, impl FnOnce() -> Result<UndoId>)>,
     ),
     doc: Value,
     expect: &[ConfigConfirm],
     mut get: impl FnMut() -> G,
-    get_repo_ds: impl FnOnce() -> R,
+    mut get_repo_ds: impl FnMut() -> R,
     mut put: impl FnMut(Value) -> P,
     tenant: &str,
 ) -> Result<()>
@@ -667,38 +661,35 @@ where
     G: std::future::Future<Output = Result<Value>>,
     R: std::future::Future<Output = Result<Value>>,
     P: std::future::Future<Output = Result<()>>,
+    F: Future<Output = Result<()>>,
 {
     if expect.is_empty() {
         return Err(Error::Config(
             "managed config write requires at least one confirmation condition".into(),
         ));
     }
-    let require_base = before_first_put.is_some();
+    let (mut preflight, persist_undo) = before_first_put.unzip();
     let check_base = |observed: &Value| {
-        if require_base && observed != base {
+        if observed != base {
             Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
         } else {
             Ok(())
         }
     };
     let current = get().await?;
-    check_base(&current)?;
-    let baselines = [base, &current];
-    if crate::managed::verify::needs_repo_ds(&baselines, &doc) {
-        let repo_ds = get_repo_ds().await?;
-        crate::managed::verify::transition_refusal(&baselines, &doc, &repo_ds)
-            .map_err(Error::Config)?;
+    if preflight.is_some() {
+        check_base(&current)?;
     }
+    let baselines = [base, &current];
+    check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
 
-    let undo_id = match before_first_put {
-        Some((preflight, persist_undo)) => {
-            preflight.await?;
-            check_base(&get().await?)?;
-            Some(persist_undo()?)
-        }
-        None => None,
-    };
+    if let Some(preflight) = &mut preflight {
+        preflight().await?;
+        check_base(&get().await?)?;
+    }
+    let undo_id = persist_undo.map(|persist| persist()).transpose()?;
 
+    let confirmed = |live: &Value| managed_changes_confirmed(expect, &baselines, &doc, live);
     const ATTEMPTS: u32 = 6;
     let mut failed = None;
     for attempt in 0..ATTEMPTS {
@@ -733,14 +724,34 @@ where
         }
         if attempt + 1 < ATTEMPTS {
             tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
-            if require_base {
+            let already_confirmed = async {
                 let fresh = get().await?;
-                if expect.iter().all(|condition| condition.holds(&fresh)) {
-                    return Ok(());
+                if confirmed(&fresh) {
+                    return Ok(true);
                 }
-                check_base(&fresh).map_err(|error| Error::Config(format!(
-                    "{error}. An earlier config/managed PUT was accepted but its result was not confirmed"
-                )))?;
+                check_base(&fresh)?;
+                check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+                if let Some(preflight) = &mut preflight {
+                    preflight().await?;
+                }
+                // Both guards can perform network reads. Compare the schema
+                // again after them, as close as possible to the next PUT.
+                let fresh = get().await?;
+                if confirmed(&fresh) {
+                    return Ok(true);
+                }
+                check_base(&fresh)?;
+                Ok::<_, Error>(false)
+            }
+            .await
+            .map_err(|error| {
+                Error::Config(format!(
+                    "An earlier config/managed PUT was accepted but its result was not confirmed. \
+                 Refusing to resend it. {error}"
+                ))
+            })?;
+            if already_confirmed {
+                return Ok(());
             }
         }
     }
@@ -750,9 +761,22 @@ where
         ConfigConfirm::description,
     );
     Err(Error::Config(format!(
-        "managed config write for tenant '{tenant}' was accepted but not persisted: expected {failed}; \
+        "managed config write for tenant '{tenant}' was accepted but not confirmed: expected {failed}; \
          see scripts/experiment-managed-lost-updates.sh and docs/api/99-quirks-and-open-questions.md Q14"
     )))
+}
+
+async fn check_repo_transition<R: Future<Output = Result<Value>>>(
+    baselines: &[&Value],
+    doc: &Value,
+    get_repo_ds: impl FnOnce() -> R,
+) -> Result<()> {
+    if crate::managed::verify::needs_repo_ds(baselines, doc) {
+        let repo_ds = get_repo_ds().await?;
+        crate::managed::verify::transition_refusal(baselines, doc, &repo_ds)
+            .map_err(Error::Config)?;
+    }
+    Ok(())
 }
 
 /// A `PUT` that errored has not necessarily failed. A server error or a lost
@@ -783,12 +807,7 @@ fn settle_failed_put(
         return Err(error);
     }
     Err(Error::Config(match reread {
-        Ok(fetched)
-            if expect.iter().all(|condition| condition.holds(&fetched))
-                && baselines
-                    .iter()
-                    .all(|before| intended_changes_visible(before, proposed, &fetched)) =>
-        {
+        Ok(fetched) if managed_changes_confirmed(expect, baselines, proposed, &fetched) => {
             eprintln!(
                 "note: the managed config write answered {error}, but a re-read shows every \
                  change it made"
@@ -807,6 +826,18 @@ fn settle_failed_put(
              retrying"
         ),
     }))
+}
+
+fn managed_changes_confirmed(
+    expect: &[ConfigConfirm],
+    baselines: &[&Value],
+    proposed: &Value,
+    fetched: &Value,
+) -> bool {
+    expect.iter().all(|condition| condition.holds(fetched))
+        && baselines
+            .iter()
+            .all(|before| intended_changes_visible(before, proposed, fetched))
 }
 
 /// Whether `fetched` holds every change from `before` to `proposed`, object by
@@ -1202,7 +1233,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
+                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1237,7 +1268,7 @@ mod tests {
         for (base, refused) in [(&before, true), (&after, false)] {
             let puts = std::cell::Cell::new(0);
             let result = replace_managed_confirmed_with(
-                (base, None::<(std::future::Ready<_>, fn() -> _)>),
+                (base, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(after.clone())),
@@ -1286,7 +1317,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
+                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1358,7 +1389,7 @@ mod tests {
             let stored = std::cell::RefCell::new(before.clone());
             let error = std::cell::RefCell::new(Some(error));
             let result = replace_managed_confirmed_with(
-                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
+                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::ObjectPresent {
                     name: "custom_widget".into(),
@@ -1389,7 +1420,7 @@ mod tests {
         let theirs = json!({"objects": [widget(json!({"y": {}})), other.clone()]});
         let reads = std::cell::RefCell::new(vec![theirs, after.clone()]);
         let result = replace_managed_confirmed_with(
-            (&before, None::<(std::future::Ready<_>, fn() -> _)>),
+            (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
             after.clone(),
             &[ConfigConfirm::ObjectPresent {
                 name: "custom_widget".into(),

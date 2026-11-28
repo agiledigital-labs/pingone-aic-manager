@@ -611,7 +611,7 @@ async fn write_plan(
     .await
     .map_err(|failure| {
         Error::Config(match failure {
-            repair::Failure::NotWritten(error) => format!("mapping not written: {error}"),
+            repair::Failure::NotWritten { error, .. } => format!("mapping not written: {error}"),
             repair::Failure::SendFailed { error, backup } => format!(
                 "mapping send failed ({error}); whether it landed is unknown. Backup {}",
                 backup.display()
