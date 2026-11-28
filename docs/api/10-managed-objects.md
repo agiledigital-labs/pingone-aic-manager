@@ -1460,10 +1460,11 @@ writes against those declarations were **not** exercised.
 
 ### Object-type rename orphans records (verified 2026-07-27)
 
-Renaming a custom object type by changing its `objects[].name` (X → Y) and
-`PUT`ing the whole `config/managed` doc returns 200, but **the record backend is
-keyed by the object name, and records are NOT migrated**. Observed on
-`test_from` (3 records), sandbox:
+The July sandbox probe used a custom type whose storage fell under
+`genericMapping."managed/*"` at both names. Changing `objects[].name` (X → Y)
+and issuing a whole-document `PUT` of `config/managed` returned 200. For
+`test_from` (three records), the original name still identified the stored
+records and the rename did not migrate them.
 
 1. Immediately after the PUT, `GET /openidm/managed/X` still returns the records
    (runtime activation lags a few seconds behind config read-back).
@@ -1473,19 +1474,18 @@ keyed by the object name, and records are NOT migrated**. Observed on
    inaccessible via the managed API under either name.
 3. The orphaning is **soft, not destructive**: renaming Y → X back (restore the
    original config) makes all original records reappear (same `_id`s) once the
-   runtime re-activates. Records are never deleted by a config rename; they
-   simply detach from the API surface while no configured type owns their
-   backend name.
+   runtime re-activates. In this wildcard layout the records survived the
+   rename and detached from the managed API while the old name was absent.
 
 `config/repo.ds` contained **no** references to custom object names when
 checked on 2026-07-27. That no longer holds in general: a custom object with a
 **mapped** relationship has a `genericMapping."managed/<obj>"` entry keyed on
 its name, and its partners' entries carry `resourcePath: "managed/<obj>"`
 ([Relationship storage](#relationship-storage-and-repods-mappings-verified-2026-10-26),
-2026-10-26). What a rename does to those entries is unmeasured; expect the
-mixed-pair failure above. For an object with no mapped relationships the
-2026-07-27 reading stands — the new name serves an empty collection and any
-searchable-property indexing would need the usual `repo.ds` work.
+2026-10-26). The July result applies to the measured wildcard layout, with
+neither name having a per-type entry and no relationship mapping naming the
+old type. The effect of a rename with a per-type entry is unmeasured,
+including an entry with empty properties.
 
 `aic` refuses a rename when `repo.ds` contains a per-type entry under the
 old name, including an empty entry. Records created with the generated entry

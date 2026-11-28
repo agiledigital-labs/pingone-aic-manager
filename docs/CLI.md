@@ -810,14 +810,18 @@ the delete still proceeds and reports the read failure.
 `object delete` reports each inbound relationship it removed or narrowed.
 After a bare delete, the CLI and Managed tab report any per-type
 `config/repo.ds` entry left behind and show
-`aic managed relationship repair <object> --empty-entry`. The CLI includes
+`aic managed relationship repair <object> --empty-entry` with the resolved
+tenant. The hint also carries an explicitly selected project. The CLI includes
 `mappings_leftover` in `--json` with the entry's path when it finds one and
 `mapping_check_error` if the informational read fails. With
 `--remove-mapping`, the CLI checks the removal against the proposed
 post-delete schema before writing either document. It refuses the whole delete
 if the entry has a layout other than the generated one, still maps a property,
-or another mapping names it. If the type has no per-type entry, the CLI
-reports that and performs the schema delete as usual.
+or another mapping names it. After consent and before the schema PUT, the CLI
+reads `repo.ds` again and replans against the proposed schema. If a new entry
+appeared where none was planned, the command refuses and asks you to rerun it
+for consent. When the second read finds no per-type entry, the flag reports
+that there is no entry to remove.
 
 An eligible removal needs a yes at a terminal or `--force`, plus `--yes` for
 production. The CLI confirms the schema delete first, then uses the same
@@ -825,7 +829,11 @@ recheck, backup, whole-document PUT and read-back as
 `relationship repair --empty-entry`. On success, `--json` includes
 `mappings_removed` with the removed entry's path. If cleanup cannot be
 confirmed, the CLI exits nonzero and reports the completed schema delete
-and how to check the entry. TUI undo restores the schema only. The
+and a dry-run check scoped to the same tenant and explicit project. Before
+exiting, `--json` includes `schema_delete_confirmed: true` and
+`mapping_cleanup` with a `status` of `not_written`, `send_failed`, or
+`unconfirmed`, an `error`, and a `backup` path when one was created.
+TUI undo restores the schema only. The
 `repo.ds` backup preserves the original mapping document.
 
 `relationship delete` removes the property and, when it declares one, the

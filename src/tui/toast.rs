@@ -2,7 +2,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
-    text::{Line, Span},
+    text::Text,
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
@@ -33,7 +33,6 @@ impl Toast {
 }
 
 const TOAST_WIDTH: u16 = 60;
-const TOAST_MAX_HEIGHT: u16 = 8;
 const TOAST_MIN_HEIGHT: u16 = 3;
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -41,13 +40,17 @@ pub fn draw(f: &mut Frame, app: &App) {
         return;
     }
     let area = f.area();
+    let width = TOAST_WIDTH.min(area.width.saturating_sub(1));
+    if width < 3 {
+        return;
+    }
     let max_visible = 3usize;
     // Stack toasts from the bottom-right upward, newest (front of the queue)
     // pinned to the bottom. A one-cell margin on the right and bottom keeps
     // them off the very edge.
     let mut next_bottom = area.bottom().saturating_sub(1);
 
-    for toast in app.toasts.iter().take(max_visible) {
+    for (index, toast) in app.toasts.iter().take(max_visible).enumerate() {
         let (border_color, icon) = match toast.kind {
             ToastKind::Info => (Color::Cyan, "ℹ"),
             ToastKind::Success => (Color::Green, "✓"),
@@ -55,22 +58,26 @@ pub fn draw(f: &mut Frame, app: &App) {
             ToastKind::Error => (Color::Red, "✗"),
         };
         let body = format!("{icon} {}", toast.message);
-        let inner_width = TOAST_WIDTH.saturating_sub(2) as usize;
-        let lines_needed = wrapped_line_count(&body, inner_width) as u16;
-        let height = lines_needed
-            .saturating_add(2) // borders
-            .clamp(TOAST_MIN_HEIGHT, TOAST_MAX_HEIGHT);
+        let style = Style::default()
+            .fg(border_color)
+            .add_modifier(Modifier::BOLD);
+        let para = Paragraph::new(Text::styled(body, style)).wrap(Wrap { trim: false });
+        // Measure with the same wrapper and cell width the renderer uses.
+        let needed = para.line_count(width - 2).saturating_add(2);
+        let available = next_bottom.saturating_sub(area.y);
 
-        // Stop once there's no room left above for another toast.
-        if next_bottom < area.y + height {
+        // Give the newest message the available height. Older messages only
+        // appear if they fit above it.
+        if available < TOAST_MIN_HEIGHT || (index > 0 && needed > usize::from(available)) {
             break;
         }
+        let height = needed.min(usize::from(available)) as u16;
         let y = next_bottom - height;
-        let x = area.x + area.width.saturating_sub(TOAST_WIDTH + 1);
+        let x = area.x + area.width - width - 1;
         let rect = Rect {
             x,
             y,
-            width: TOAST_WIDTH,
+            width,
             height,
         };
         next_bottom = y.saturating_sub(1);
@@ -79,29 +86,6 @@ pub fn draw(f: &mut Frame, app: &App) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
-        let para = Paragraph::new(Line::from(Span::styled(
-            body,
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
-        )))
-        .wrap(Wrap { trim: false })
-        .block(block);
-        f.render_widget(para, rect);
+        f.render_widget(para.block(block), rect);
     }
-}
-
-fn wrapped_line_count(text: &str, width: usize) -> usize {
-    if width == 0 || text.is_empty() {
-        return 0;
-    }
-    text.split('\n')
-        .map(|line| {
-            if line.is_empty() {
-                1
-            } else {
-                line.chars().count().div_ceil(width)
-            }
-        })
-        .sum()
 }

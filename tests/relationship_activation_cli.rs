@@ -11,6 +11,7 @@ use std::time::Duration;
 
 const MANAGED: &str = "/openidm/config/managed";
 const REPO: &str = "/openidm/config/repo.ds";
+const REPO_PUT: &str = "/openidm/config/repo.ds?waitForCompletion=true";
 const SYNC: &str = "/openidm/config/sync";
 
 struct Project(PathBuf);
@@ -114,7 +115,7 @@ impl Tenant {
                 self.managed = request["body"].clone();
                 json_reply(self.managed.clone())
             }
-            ("PUT", "/openidm/config/repo.ds?waitForCompletion=true") => {
+            ("PUT", REPO_PUT) => {
                 self.repo = request["body"].clone();
                 json_reply(self.repo.clone())
             }
@@ -272,11 +273,12 @@ fn object_delete_removes_the_generated_empty_properties_entry() {
             ("GET".into(), MANAGED.into()),
             ("GET".into(), REPO.into()),
             ("GET".into(), MANAGED.into()),
+            ("GET".into(), REPO.into()),
             ("PUT".into(), MANAGED.into()),
             ("GET".into(), MANAGED.into()),
             ("GET".into(), MANAGED.into()),
             ("GET".into(), REPO.into()),
-            ("PUT".into(), format!("{REPO}?waitForCompletion=true")),
+            ("PUT".into(), REPO_PUT.into()),
             ("GET".into(), REPO.into()),
         ]
     );
@@ -394,7 +396,7 @@ fn bare_object_delete_reports_the_leftover_and_repair_command() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("aic managed relationship repair widget --empty-entry"),
+        stderr.contains("aic managed relationship repair widget --empty-entry --tenant=stub"),
         "{stderr}"
     );
     assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
@@ -432,6 +434,108 @@ fn bare_object_delete_reports_a_failed_information_read_after_deleting() {
 }
 
 #[test]
+fn object_delete_rechecks_repo_ds_before_either_put() {
+    for (fixture, reason) in [
+        (
+            Tenant::new(false).with_empty_widget_entry(),
+            "differs in unusual",
+        ),
+        (Tenant::new(false), "appeared after planning"),
+    ] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.args([
+            "object",
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ]);
+        let had_entry = fixture.repo["resourceMapping"]["genericMapping"]
+            .get("managed/widget")
+            .is_some();
+        let original_managed = fixture.managed.clone();
+        let mut edit_injected = false;
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["path"] == MANAGED
+                && tenant
+                    .calls
+                    .iter()
+                    .any(|(method, path)| method == "GET" && path == REPO)
+                && !edit_injected
+            {
+                assert_eq!(request["method"], "GET");
+                assert!(tenant.writes().is_empty());
+                let entry = &mut tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"];
+                if had_entry {
+                    entry["unusual"] = json!(1);
+                } else {
+                    // An eligible new entry still needs a plan and consent.
+                    *entry = Tenant::new(false).with_empty_widget_entry().repo
+                        ["resourceMapping"]["genericMapping"]["managed/widget"].clone();
+                }
+                edit_injected = true;
+            }
+            None
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(edit_injected && !output.status.success(), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            tenant.calls.iter().filter(|(_, path)| path == REPO).count(),
+            2
+        );
+        assert!(tenant.writes().is_empty());
+        assert_eq!(tenant.managed, original_managed);
+        assert!(!project.0.join(".aic/undo.log").exists());
+        assert!(!project.0.join(".aic/backups").exists());
+    }
+}
+
+#[test]
+fn object_delete_uses_the_fresh_plan_when_an_unrelated_repo_entry_changes() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+    ]);
+    let mut reads = 0;
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false).with_empty_widget_entry(),
+        |tenant, request, _| {
+            if request["method"] == "GET" && request["path"] == REPO {
+                reads += 1;
+                if reads == 2 {
+                    assert!(tenant.writes().is_empty());
+                    tenant.repo["resourceMapping"]["genericMapping"]["managed/holder"] =
+                        json!({"properties": {}});
+                }
+            }
+            None
+        },
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED), ("PUT", REPO_PUT)]);
+    let entries = &tenant.repo["resourceMapping"]["genericMapping"];
+    assert!(entries.get("managed/widget").is_none());
+    assert_eq!(entries["managed/holder"], json!({"properties": {}}));
+}
+
+#[test]
 fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
     let project = Project::new();
     let mut command = project.managed_command(true);
@@ -442,6 +546,7 @@ fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
         "--remove-mapping",
         "--force",
         "--yes",
+        "--json",
     ]);
     let (output, tenant) = run_command(
         &project,
@@ -468,6 +573,134 @@ fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
         1
     );
     assert!(!project.0.join(".aic/backups").exists());
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["schema_delete_confirmed"], true);
+    assert_eq!(body["mapping_cleanup"]["status"], "not_written");
+    assert!(body["mapping_cleanup"].get("backup").is_none());
+}
+
+#[test]
+fn object_delete_reports_confirmed_schema_and_backup_in_json_after_a_repo_put_502() {
+    let project = Project::new();
+    let fixture = Tenant::new(false).with_empty_widget_entry();
+    let original_repo = fixture.repo.clone();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+        (request["method"] == "PUT" && request["path"] == REPO_PUT).then(|| {
+            tenant.api(request);
+            json!({"type":"api_error","status":502,"body":"fixture: reply lost after write"})
+        })
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("whether it landed is unknown"), "{stderr}");
+    assert!(
+        stderr.contains("repair widget --empty-entry --dry-run --tenant=stub"),
+        "{stderr}"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED), ("PUT", REPO_PUT)]);
+    assert!(
+        tenant.repo["resourceMapping"]["genericMapping"]
+            .get("managed/widget")
+            .is_none()
+    );
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(body["deleted"], "widget");
+    assert_eq!(body["schema_delete_confirmed"], true);
+    let cleanup = &body["mapping_cleanup"];
+    assert_eq!(cleanup["status"], "send_failed");
+    assert!(cleanup["error"].as_str().unwrap().contains("502"));
+    let backup: Value =
+        serde_json::from_slice(&std::fs::read(cleanup["backup"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(backup, original_repo);
+}
+
+#[test]
+fn object_delete_leftover_hint_reuses_the_resolved_tenant_and_explicit_project() {
+    let project = Project::new();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(project.0.join(".aic/config.toml"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[[tenant]]\nname = \"other tenant\"\nbase_url = \"https://tenant.example.com\"\ntheme = \"production\"\nscopes = []"
+    ).unwrap();
+    let mut command = project.managed_command(true);
+    command
+        .current_dir(project.0.parent().unwrap())
+        .args([
+            "object",
+            "delete",
+            "widget",
+            "--tenant",
+            "other tenant",
+            "--yes",
+            "--project",
+        ])
+        .arg(&project.0);
+    let (output, tenant) = run_command(
+        &project,
+        command,
+        Tenant::new(false).with_empty_widget_entry(),
+        |_, request, _| {
+            assert_eq!(request["tenant"], "other tenant");
+            None
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let hint = stderr
+        .lines()
+        .find_map(|line| {
+            let (_, command) = line.split_once("run `aic ")?;
+            command.strip_suffix('`')
+        })
+        .expect("printed repair hint");
+    assert!(hint.contains("--tenant='other tenant'"), "{hint}");
+    assert!(hint.contains("--project="), "{hint}");
+    std::fs::remove_file(project.0.join(".aic/agent.sock")).unwrap();
+    let mut command = Command::new("sh");
+    command
+        .args([
+            "-c",
+            &format!("exec \"$1\" {hint} --no-prompt --dry-run"),
+            "repair-hint",
+            env!("CARGO_BIN_EXE_aic"),
+        ])
+        .current_dir(project.0.parent().unwrap())
+        .env_remove("AIC_PROJECT")
+        .env("XDG_DATA_HOME", project.0.join("data"))
+        .env("XDG_STATE_HOME", project.0.join("state"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (output, tenant) = run_command(&project, command, tenant, |_, request, _| {
+        assert_eq!(request["tenant"], "other tenant");
+        None
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        tenant
+            .calls
+            .iter()
+            .filter(|(method, _)| method == "PUT")
+            .count(),
+        1
+    );
 }
 
 #[test]

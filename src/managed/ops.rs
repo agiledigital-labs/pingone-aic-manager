@@ -1798,10 +1798,35 @@ pub(super) async fn deleted_object_mappings(
         .collect())
 }
 
-pub(super) fn object_mapping_leftover_notice(name: &str) -> String {
-    format!(
-        "config/repo.ds still has a per-type entry for managed/{name}. For a generated empty \
-         entry, run `aic managed relationship repair {name} --empty-entry`"
+pub(super) fn scoped_managed_command(command: &str, tenant: &str) -> String {
+    use crate::cli::shell_quote;
+    let project = crate::config::explicit_project_root();
+    let project_flag = project
+        .and_then(std::path::Path::to_str)
+        .map_or_else(String::new, |path| {
+            format!(" --project={}", shell_quote(path))
+        });
+    let mut hint = format!(
+        "`aic managed {command} --tenant={}{project_flag}`",
+        shell_quote(tenant)
+    );
+    if project.is_some_and(|path| path.to_str().is_none()) {
+        hint.push_str(" from the original project directory");
+    }
+    hint
+}
+
+pub(super) fn object_mapping_leftover_notice(tenant: &str, name: &str) -> String {
+    let command = empty_entry_repair_command(tenant, name, false);
+    format!("config/repo.ds still has managed/{name}. For a generated empty entry, run {command}")
+}
+
+pub(super) fn empty_entry_repair_command(tenant: &str, name: &str, dry_run: bool) -> String {
+    let name = crate::cli::shell_quote(name);
+    let dry_run = if dry_run { " --dry-run" } else { "" };
+    scoped_managed_command(
+        &format!("relationship repair {name} --empty-entry{dry_run}"),
+        tenant,
     )
 }
 
@@ -1813,7 +1838,7 @@ async fn deleted_object_mapping_notices(tenant: &str, names: &[&str]) -> Vec<Str
     match deleted_object_mappings(tenant, names).await {
         Ok(names) => names
             .iter()
-            .map(|name| object_mapping_leftover_notice(name))
+            .map(|name| object_mapping_leftover_notice(tenant, name))
             .collect(),
         Err(error) => vec![object_mapping_check_failed(&error)],
     }
@@ -3880,6 +3905,38 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn long_type_repair_hint_fits_the_toast() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        for (length, width) in [(50, 100), (125, 100), (125, 48)] {
+            let name = format!("widget{}", "x".repeat(length - 6));
+            let mut app = App::for_test(Vec::new(), crate::app::View::Managed);
+            app.push_toast(
+                ToastKind::Warning,
+                object_mapping_leftover_notice("sandbox", &name),
+            );
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|f| crate::tui::toast::draw(f, &app)).unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect();
+            let drawn: String = rows
+                .iter()
+                .filter_map(|row| row.split('│').nth(1))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let command =
+                format!("aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox");
+            assert!(drawn.contains(&command), "{}", rows.join("\n"));
+        }
+    }
 
     fn custom_object(required: bool) -> Value {
         let required_value = if required {
