@@ -161,7 +161,7 @@ fn run_search(app: &mut App, act: SearchAct) {
         }
         SearchAct::Keep => app.input_mode = InputMode::Normal,
         SearchAct::RepairCommands => {
-            app.managed.repair_scroll = 0;
+            app.managed.repair_scroll.set(0);
             app.input_mode = InputMode::Managed(Mode::RepairCommands);
         }
         SearchAct::Up => crate::app::keymap::move_selection(app, -1),
@@ -192,12 +192,12 @@ fn repair_command_binds() -> Vec<Bind<SimpleAct>> {
 }
 
 fn handle_repair_commands_key(app: &mut App, key: KeyEvent) {
-    let scroll = &mut app.managed.repair_scroll;
+    let scroll = &app.managed.repair_scroll;
     match Bind::resolve(&repair_command_binds(), &key) {
-        Some(SimpleAct::Up) => *scroll = scroll.saturating_sub(1),
-        Some(SimpleAct::Down) => *scroll = scroll.saturating_add(1),
-        Some(SimpleAct::PageUp) => *scroll = scroll.saturating_sub(10),
-        Some(SimpleAct::PageDown) => *scroll = scroll.saturating_add(10),
+        Some(SimpleAct::Up) => scroll.set(scroll.get().saturating_sub(1)),
+        Some(SimpleAct::Down) => scroll.set(scroll.get().saturating_add(1)),
+        Some(SimpleAct::PageUp) => scroll.set(scroll.get().saturating_sub(10)),
+        Some(SimpleAct::PageDown) => scroll.set(scroll.get().saturating_add(10)),
         Some(SimpleAct::Cancel) => app.input_mode = InputMode::Managed(Mode::Search),
         _ => {}
     }

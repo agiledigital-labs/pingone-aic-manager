@@ -255,10 +255,13 @@ not sufficient, since a later write in the same sequence was still lost.
 `api::replace_managed_confirmed`, which states what it expects to observe
 (`ConfigConfirm`) and re-reads after writing. If the change is still unconfirmed,
 the failed confirmation read must match the approved base before a retry is
-considered. An observed edit blocks a resend even if a later read could return
-an older document (Q14). The writer then checks the schema base again after
-backoff and after any applicable `repo.ds` or operation reads. A refusal
-reports the accepted write as unconfirmed. The bounded retry allows up to six attempts over about 15 seconds and
+considered. Whole floats and integers with the same value compare equal.
+The writer checks the schema base again after backoff and after any applicable
+`repo.ds` or operation reads. A substantive change to the base blocks a resend
+even if a later read returns an older document (Q14). In that case the writer
+polls up to three more times to confirm the accepted write without another PUT.
+If confirmation remains unavailable, it reports the write as unconfirmed.
+The bounded retry allows up to six attempts over about 15 seconds and
 addresses the deterministic post-`object create` loss. It does **not** make long write
 sequences safe — see Q14 for why the residue is platform-side and what to do
 about it.
@@ -342,10 +345,8 @@ Two further observations from that run:
 
 - **Whole floats are normalised to integers.** A config `PUT` sending
   `"enum": [1.0, 2.0]` reads back as `[1, 2]`, and a record holding integer `2`
-  validates against it. So the float form is not an enforcement hazard — but it
-  does mean a writer that emits `1.0` never sees its own bytes again, which
-  would show as permanent drift to any content-snapshot comparison (§5). Emit
-  integers for whole numbers.
+  validates against it. Managed config comparisons (§5) treat these two
+  representations as equal without rounding distinct numbers together.
 - **Schema changes are not immediately effective for record policy.** A widening
   `PUT` to `config/managed` followed straight away by a record write was
   rejected `403` against the _old_ enum. A second attempt moments later

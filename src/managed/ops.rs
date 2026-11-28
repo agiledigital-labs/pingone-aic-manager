@@ -1829,7 +1829,7 @@ pub(super) fn object_mapping_leftover_notice(tenant: &str, name: &str) -> String
 }
 
 fn object_mapping_leftover_toast(command: &str) -> String {
-    format!("{command}\nManaged: / then Ctrl+P for the full command.")
+    format!("Managed tab · / then Ctrl+P\n {command}")
 }
 
 pub(super) fn empty_entry_repair_command(tenant: &str, name: &str, dry_run: bool) -> String {
@@ -2814,7 +2814,7 @@ async fn apply_undo_entry(
             let live = crate::managed::api::get_managed(&tenant)
                 .await
                 .map_err(undo_failure)?;
-            if live != expected_current {
+            if !crate::managed::api::object_content_equal(&live, &expected_current) {
                 return Err(UndoFailure::Conflict(
                     "managed config changed since the rename; refresh and retry".into(),
                 ));
@@ -3991,7 +3991,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn managed_repair_commands_show_the_full_scoped_command_after_the_toast_expires() {
+    async fn history_undo_locates_the_full_scoped_repair_command_in_managed() {
         use crate::app::View;
         use crate::config::{Provenance, Tenant};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -4007,7 +4007,7 @@ mod tests {
                 scopes: Vec::new(),
                 provenance: Provenance::default(),
             }],
-            View::Managed,
+            View::Access,
         );
         // Deleting the last type must still leave the commands reachable.
         app.managed.data.insert(
@@ -4022,12 +4022,35 @@ mod tests {
             false,
             Some(Path::new(project)),
         );
-        report_object_mapping_commands(&mut app, "sandbox", Ok(vec![command]));
+        let undo_id = record_create_object_undo(
+            app.undo.as_mut(),
+            "sandbox",
+            &name,
+            "",
+            "",
+            &json!({"objects": []}),
+        )
+        .unwrap();
+        app.handle_event(AppEvent::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::CONTROL,
+        )))
+        .await
+        .unwrap();
+        assert_eq!(app.input_mode, InputMode::UndoHistory);
+        app.handle_event(AppEvent::Managed(Event::UndoResult {
+            tenant: "sandbox".into(),
+            undo_id,
+            result: Ok(UndoOutcome {
+                description: "Delete managed object".into(),
+                object: None,
+                doc: Some(json!({"objects": []})),
+                mapping_commands: Ok(vec![command]),
+            }),
+        }))
+        .await
+        .unwrap();
 
-        for _ in 0..17 {
-            app.handle_event(AppEvent::Tick).await.unwrap();
-        }
-        assert!(app.toasts.is_empty());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut render = |app: &App| {
             terminal.draw(|f| crate::app::draw::draw(f, app)).unwrap();
@@ -4040,6 +4063,20 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let history = render(&app);
+        assert!(history.contains("Managed tab · / then Ctrl+P"), "{history}");
+        for _ in 0..17 {
+            app.handle_event(AppEvent::Tick).await.unwrap();
+        }
+        assert!(app.toasts.is_empty());
+        app.handle_event(AppEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )))
+        .await
+        .unwrap();
+        assert_eq!(app.active_view, View::Access);
+        app.active_view = View::Managed;
         assert!(render(&app).contains("/ then Ctrl+P"));
         for key in [
             KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
@@ -4057,6 +4094,48 @@ mod tests {
             "aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox--project={project}"
         );
         assert!(wrapped.contains(&expected), "{drawn}");
+    }
+
+    #[tokio::test]
+    async fn repair_commands_page_down_keeps_a_short_command_visible() {
+        use crate::app::View;
+        use crate::config::{Provenance, Tenant};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::for_test(
+            vec![Tenant {
+                name: "sandbox".into(),
+                base_url: "https://tenant.example.com".into(),
+                theme: TenantTheme::Sandbox,
+                sa_id: None,
+                scopes: Vec::new(),
+                provenance: Provenance::default(),
+            }],
+            View::Managed,
+        );
+        let command = empty_entry_repair_command_in_project("sandbox", "widget", false, None);
+        app.managed
+            .repair_commands
+            .insert("sandbox".into(), vec![command.clone()]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for key in [
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        ] {
+            app.handle_event(AppEvent::Key(key)).await.unwrap();
+            terminal.draw(|f| crate::app::draw::draw(f, &app)).unwrap();
+        }
+        assert_eq!(app.managed.repair_scroll.get(), 0);
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(drawn.contains(&command), "{drawn}");
     }
 
     fn custom_object(required: bool) -> Value {

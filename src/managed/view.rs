@@ -33,12 +33,20 @@ pub fn draw_body(f: &mut Frame, app: &App, mut area: Rect) {
                 .style(Style::default().fg(Color::Yellow)),
             heading,
         );
-        f.render_widget(
-            Paragraph::new(repair_commands.join("\n\n"))
-                .wrap(Wrap { trim: false })
-                .scroll((app.managed.repair_scroll, 0)),
-            body,
-        );
+        let commands = repair_commands.join("\n\n");
+        let lines = wrap_repair_commands(&commands, body.width);
+        let height = usize::from(body.height);
+        let max_scroll = lines.len().saturating_sub(height);
+        let scroll = app.managed.repair_scroll.get().min(max_scroll);
+        // Clamp the saved offset too, so repeated scrolling and layout changes
+        // use the last visible position.
+        app.managed.repair_scroll.set(scroll);
+        let visible = lines
+            .into_iter()
+            .skip(scroll)
+            .take(height)
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(visible), body);
         return;
     }
     if !repair_commands.is_empty()
@@ -111,6 +119,27 @@ pub fn draw_body(f: &mut Frame, app: &App, mut area: Rect) {
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area);
     draw_list(f, app, summaries.len(), &matches, columns[0]);
     draw_detail(f, app, doc, &summaries, &matches, columns[1]);
+}
+
+fn wrap_repair_commands(commands: &str, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let mut lines = Vec::new();
+    for command in commands.lines() {
+        let span = Span::raw(command);
+        let mut line = String::new();
+        let mut cells = 0;
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let grapheme_width = Span::raw(grapheme.symbol).width();
+            if cells > 0 && cells + grapheme_width > width {
+                lines.push(Line::raw(std::mem::take(&mut line)));
+                cells = 0;
+            }
+            line.push_str(grapheme.symbol);
+            cells += grapheme_width;
+        }
+        lines.push(Line::raw(line));
+    }
+    lines
 }
 
 fn draw_list(f: &mut Frame, app: &App, total: usize, matches: &[ManagedMatch], area: Rect) {

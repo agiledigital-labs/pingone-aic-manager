@@ -862,66 +862,140 @@ fn object_delete_refuses_repo_put_if_the_type_is_recreated_during_the_repo_get()
 }
 
 #[test]
-fn unconfirmed_delete_preserves_drift_seen_before_later_reads_lag() {
-    let project = Project::new();
-    let mut command = project.managed_command(true);
-    command.args([
-        "object",
-        "delete",
-        "widget",
-        "--remove-mapping",
-        "--force",
-        "--yes",
-        "--json",
-    ]);
-    let fixture = Tenant::new(false).with_empty_widget_entry();
-    let base = fixture.managed.clone();
-    let mut schema_puts = 0;
-    let mut readbacks = 0;
-    let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
-        if request["path"] != MANAGED {
-            return None;
-        }
-        if request["method"] == "PUT" {
-            schema_puts += 1;
-            if schema_puts == 1 {
-                tenant.calls.push(("PUT".into(), MANAGED.into()));
-                tenant.managed["objects"][1]["description"] = json!("concurrent edit");
-                return Some(json_reply(base.clone()));
+fn accepted_delete_treats_normalized_enums_as_the_same_base() {
+    for landed in [true, false] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.args([
+            "object",
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ]);
+        let mut fixture = Tenant::new(false).with_empty_widget_entry();
+        fixture.managed["objects"][1]["schema"]["properties"]["n"] =
+            json!({"type": "number", "enum": [1.0, 2.0]});
+        let mut normalized_base = fixture.managed.clone();
+        normalized_base["objects"][1]["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
+        let mut schema_puts = 0;
+        let mut first_readback = true;
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["path"] != MANAGED {
+                return None;
             }
-        }
-        if schema_puts == 1 && request["method"] == "GET" {
-            readbacks += 1;
-            // Serve the committed edit once, then emulate two lagging reads
-            // that would otherwise clear both resend checks.
-            if (2..=3).contains(&readbacks) {
+            if request["method"] == "PUT" {
+                schema_puts += 1;
+                if schema_puts == 1 && !landed {
+                    tenant.calls.push(("PUT".into(), MANAGED.into()));
+                    tenant.managed = normalized_base.clone();
+                    return Some(json_reply(tenant.managed.clone()));
+                }
+                tenant.api(request);
+                tenant.managed["objects"][0]["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
+                return Some(json_reply(tenant.managed.clone()));
+            }
+            if schema_puts == 1 && std::mem::take(&mut first_readback) {
                 tenant.calls.push(("GET".into(), MANAGED.into()));
-                return Some(json_reply(base.clone()));
+                return Some(json_reply(normalized_base.clone()));
             }
+            None
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "first PUT landed={landed}: {stderr}"
+        );
+        let mut expected_writes = vec![("PUT", MANAGED)];
+        if !landed {
+            expected_writes.push(("PUT", MANAGED));
         }
-        None
-    });
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("accepted but its result was not confirmed"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("config/managed changed since the write was planned"),
-        "{stderr}"
-    );
-    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
-    assert_eq!(
-        readbacks, 1,
-        "the first read was enough to refuse the resend"
-    );
-    assert_eq!(tenant.managed["objects"][0]["name"], "widget");
-    assert_eq!(
-        tenant.managed["objects"][1]["description"],
-        "concurrent edit"
-    );
-    assert!(output.stdout.is_empty());
+        expected_writes.push(("PUT", REPO_PUT));
+        assert_eq!(tenant.writes(), expected_writes);
+        assert_eq!(
+            tenant.managed["objects"],
+            json!([normalized_base["objects"][1]])
+        );
+        assert!(tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"].is_null());
+    }
+}
+
+#[test]
+fn accepted_delete_preserves_drift_even_if_later_reads_lag() {
+    for landed in [false, true] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.args([
+            "object",
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ]);
+        let fixture = Tenant::new(false).with_empty_widget_entry();
+        let base = fixture.managed.clone();
+        let mut edited = base.clone();
+        edited["objects"][1]["description"] = json!("concurrent edit");
+        let mut schema_puts = 0;
+        let mut readbacks = 0;
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["path"] != MANAGED {
+                return None;
+            }
+            if request["method"] == "PUT" {
+                schema_puts += 1;
+                if schema_puts == 1 {
+                    tenant.calls.push(("PUT".into(), MANAGED.into()));
+                    tenant.managed = edited.clone();
+                    if landed {
+                        tenant.managed["objects"].as_array_mut().unwrap().remove(0);
+                    }
+                    return Some(json_reply(tenant.managed.clone()));
+                }
+            }
+            if schema_puts == 1 && request["method"] == "GET" {
+                readbacks += 1;
+                // The first read sees the edit and still sees widget. The next
+                // two lag and return the old base, then reads catch up.
+                let stale = match readbacks {
+                    1 => Some(&edited),
+                    2 | 3 => Some(&base),
+                    _ => None,
+                };
+                if let Some(stale) = stale {
+                    tenant.calls.push(("GET".into(), MANAGED.into()));
+                    return Some(json_reply(stale.clone()));
+                }
+            }
+            None
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if landed {
+            assert!(output.status.success(), "{stderr}");
+            assert_eq!(tenant.writes(), [("PUT", MANAGED), ("PUT", REPO_PUT)]);
+        } else {
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains("accepted but its result was not confirmed"),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains("config/managed changed since the write was planned"),
+                "{stderr}"
+            );
+            assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+            assert_eq!(tenant.managed["objects"][0]["name"], "widget");
+            assert!(output.stdout.is_empty());
+        }
+        assert_eq!(
+            tenant.managed["objects"].as_array().unwrap().last(),
+            Some(&edited["objects"][1])
+        );
+    }
 }
 
 #[test]

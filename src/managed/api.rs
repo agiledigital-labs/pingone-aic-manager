@@ -14,7 +14,7 @@ use serde_json::Value;
 /// to see and the write is retried until the tenant agrees.
 #[derive(Debug)]
 pub enum ConfigConfirm {
-    /// The object exists and its content equals this exactly.
+    /// The object exists and its content equals this after numeric normalization.
     ObjectContent { name: String, content: Value },
     /// The object exists; content unconstrained.
     ObjectPresent { name: String },
@@ -37,7 +37,7 @@ impl ConfigConfirm {
                     .iter()
                     .any(|object| object.get("name").and_then(Value::as_str) == Some(name))
             }),
-            Self::DocumentEquals(expected) => doc == expected,
+            Self::DocumentEquals(expected) => object_content_equal(doc, expected),
         }
     }
 
@@ -672,7 +672,7 @@ where
     }
     let (mut preflight, persist_undo) = before_first_put.unzip();
     let check_base = |observed: &Value| {
-        if observed != base {
+        if !object_content_equal(observed, base) {
             Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
         } else {
             Ok(())
@@ -724,41 +724,58 @@ where
         if failed.is_none() {
             return Ok(());
         }
-        if attempt + 1 < ATTEMPTS {
-            let already_confirmed = async {
-                // A later GET may return an older document (Q14). Keep the
-                // failed confirmation read as evidence against a resend.
-                check_base(&fetched)?;
-                tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+        // A later GET may return an older document (Q14). Keep every
+        // substantive base mismatch as evidence against a resend.
+        let mut schema_drift = false;
+        let mut recheck_base = |observed: &Value| {
+            let result = check_base(observed);
+            schema_drift |= result.is_err();
+            result
+        };
+        let already_confirmed = async {
+            recheck_base(&fetched)?;
+            if attempt + 1 == ATTEMPTS {
+                return Ok(false);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+            let fresh = get().await?;
+            if confirmed(&fresh) {
+                return Ok(true);
+            }
+            recheck_base(&fresh)?;
+            let checked_repo = check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+            let checked_preflight = match &mut preflight {
+                Some(preflight) => preflight().await?,
+                None => false,
+            };
+            if checked_repo || checked_preflight {
                 let fresh = get().await?;
                 if confirmed(&fresh) {
                     return Ok(true);
                 }
-                check_base(&fresh)?;
-                let checked_repo =
-                    check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
-                let checked_preflight = match &mut preflight {
-                    Some(preflight) => preflight().await?,
-                    None => false,
-                };
-                if checked_repo || checked_preflight {
-                    let fresh = get().await?;
-                    if confirmed(&fresh) {
-                        return Ok(true);
-                    }
-                    check_base(&fresh)?;
-                }
-                Ok::<_, Error>(false)
+                recheck_base(&fresh)?;
             }
-            .await
-            .map_err(|error| {
-                Error::Config(format!(
+            Ok::<_, Error>(false)
+        }
+        .await;
+        match already_confirmed {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                if schema_drift {
+                    // The accepted PUT may still become visible alongside
+                    // the edit. Poll for it without sending another PUT.
+                    for delay in [500, 1000, 2000] {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        if get().await.is_ok_and(|live| confirmed(&live)) {
+                            return Ok(());
+                        }
+                    }
+                }
+                return Err(Error::Config(format!(
                     "An earlier config/managed PUT was accepted but its result was not confirmed. \
-                 Refusing to resend it. {error}"
-                ))
-            })?;
-            if already_confirmed {
-                return Ok(());
+                     Refusing to resend it. {error}"
+                )));
             }
         }
     }
@@ -849,9 +866,9 @@ fn managed_changes_confirmed(
 }
 
 /// Whether `fetched` holds every change from `before` to `proposed`, object by
-/// object (keyed by `name`): each object `proposed` changed or added is in
-/// `fetched` exactly as sent, and each it removed is absent. Objects the write
-/// did not touch may differ, since another writer may own them.
+/// object (keyed by `name`): each object `proposed` changed or added has the
+/// requested content in `fetched`, and each it removed is absent. Objects the
+/// write did not touch may differ, since another writer may own them.
 fn intended_changes_visible(before: &Value, proposed: &Value, fetched: &Value) -> bool {
     fn by_name(doc: &Value) -> Option<std::collections::BTreeMap<&str, &Value>> {
         objects(doc)
@@ -867,8 +884,16 @@ fn intended_changes_visible(before: &Value, proposed: &Value, fetched: &Value) -
     };
     proposed
         .iter()
-        .filter(|(name, object)| before.get(*name) != Some(*object))
-        .all(|(name, object)| fetched.get(name) == Some(object))
+        .filter(|(name, object)| {
+            before
+                .get(*name)
+                .is_none_or(|prior| !object_content_equal(prior, object))
+        })
+        .all(|(name, object)| {
+            fetched
+                .get(name)
+                .is_some_and(|live| object_content_equal(live, object))
+        })
         && before
             .keys()
             .filter(|name| !proposed.contains_key(*name))
@@ -930,11 +955,40 @@ pub fn replace_object(doc: &mut Value, name: &str, object: Value) -> Result<()> 
     Ok(())
 }
 
-/// Content comparison for managed object subtrees. `serde_json::Value`
-/// equality compares object maps independent of key insertion order, which is
-/// exactly what we need for snapshot-based drift checks.
+/// Content comparison for managed config. Object key order is immaterial and
+/// AIC may return whole numbers as integers even if they were sent as floats.
 pub fn object_content_equal(a: &Value, b: &Value) -> bool {
-    a == b
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            a == b
+                || whole_number(a)
+                    .zip(whole_number(b))
+                    .is_some_and(|(a, b)| a == b)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| object_content_equal(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| object_content_equal(a, b)))
+        }
+        _ => a == b,
+    }
+}
+
+fn whole_number(number: &serde_json::Number) -> Option<i128> {
+    if let Some(value) = number.as_i64() {
+        return Some(value.into());
+    }
+    if let Some(value) = number.as_u64() {
+        return Some(value.into());
+    }
+    // Convert only in this direction so an adjacent large integer cannot
+    // round to the same float. The upper bound rounds to 2^64, hence exclusive.
+    let value = number.as_f64()?;
+    (value.fract() == 0.0 && value >= i64::MIN as f64 && value < u64::MAX as f64)
+        .then_some(value as i128)
 }
 
 /// An editable hook: an object-valued property with a string `source` and a
@@ -1167,6 +1221,23 @@ mod tests {
         let a = json!({"name": "alpha_user", "schema": {"required": ["a"], "properties": {}}});
         let b = json!({"schema": {"properties": {}, "required": ["a"]}, "name": "alpha_user"});
         assert!(object_content_equal(&a, &b));
+    }
+
+    #[test]
+    fn object_content_equal_allows_numeric_normalization_without_rounding_integers() {
+        assert!(object_content_equal(
+            &json!({"enum": [1.0, 2.0, -3.0, -0.0, 9007199254740992.0]}),
+            &json!({"enum": [1, 2, -3, 0, 9007199254740992u64]}),
+        ));
+        assert!(!object_content_equal(
+            &json!(9007199254740993u64),
+            &json!(9007199254740992.0),
+        ));
+        assert!(!object_content_equal(
+            &json!(u64::MAX),
+            &json!(18446744073709551616.0),
+        ));
+        assert!(!object_content_equal(&json!(1.5), &json!(1)));
     }
 
     #[test]
