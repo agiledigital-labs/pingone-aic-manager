@@ -437,28 +437,10 @@ impl App {
     }
 
     pub fn push_toast(&mut self, kind: ToastKind, message: impl Into<String>) {
-        if self.toasts.len() >= 5 {
-            let oldest = self.toasts.len() - 1;
-            let evict = if self.toasts.iter().any(Toast::is_deferred) {
-                self.toasts
-                    .iter()
-                    .rposition(Toast::was_shown)
-                    .or_else(|| self.toasts.iter().rposition(|toast| !toast.is_deferred()))
-            } else {
-                Some(oldest)
-            };
-            let index = match evict {
-                Some(index) => index,
-                None if matches!(kind, ToastKind::Info | ToastKind::Success) => return,
-                None => oldest,
-            };
-            self.toasts.remove(index);
+        self.toasts.push_front(Toast::new(kind, message.into()));
+        if self.toasts.len() > 5 {
+            self.toasts.pop_back();
         }
-        let toast = Toast::new(kind, message.into());
-        if self.input_mode == InputMode::ProdConfirm {
-            toast.defer();
-        }
-        self.toasts.push_front(toast);
     }
 
     pub fn active_tenant(&self) -> Option<&Tenant> {
@@ -634,16 +616,14 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if self.input_mode != InputMode::ProdConfirm {
-            self.toasts.retain_mut(|t| {
-                if t.ticks_remaining == 0 {
-                    false
-                } else {
-                    t.ticks_remaining -= 1;
-                    true
-                }
-            });
-        }
+        self.toasts.retain_mut(|t| {
+            if t.ticks_remaining == 0 {
+                false
+            } else {
+                t.ticks_remaining -= 1;
+                true
+            }
+        });
 
         // Background poll for the resource the user is currently viewing.
         // 30s cadence is a tradeoff between freshness and sandbox load —
