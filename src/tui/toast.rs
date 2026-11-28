@@ -62,7 +62,9 @@ pub fn draw(f: &mut Frame, app: &App) {
             .fg(border_color)
             .add_modifier(Modifier::BOLD);
         let para = Paragraph::new(Text::styled(body, style)).wrap(Wrap { trim: false });
-        // Measure with the same wrapper and cell width the renderer uses.
+        // Use Ratatui's unstable line-count API so measurement and rendering
+        // share the same wrapper. The long repair hint renderer test guards
+        // this on dependency updates.
         let needed = para.line_count(width - 2).saturating_add(2);
         let available = next_bottom.saturating_sub(area.y);
 

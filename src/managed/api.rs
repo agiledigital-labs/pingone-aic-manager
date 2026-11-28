@@ -591,22 +591,24 @@ pub async fn replace_managed_confirmed(
         doc,
         expect,
         confirmed_prod,
-        None::<std::future::Ready<_>>,
+        None::<(std::future::Ready<_>, fn() -> _)>,
     )
     .await
 }
 
 /// A consented operation checks the observed base immediately before writing.
-/// After the shared preflight, run the caller's final checks and undo
-/// persistence before the first PUT. The returned entry id lets a definitive
-/// rejection retire it. The revisionless endpoint cannot make this check atomic.
+/// Run the caller's async preflight, then compare the live base one last time
+/// before persisting undo and sending the first PUT. The undo id lets a
+/// definitive rejection retire the entry. The revisionless endpoint cannot
+/// make this check atomic.
 pub(super) async fn replace_managed_confirmed_against_base(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: impl Future<Output = Result<UndoId>>,
+    preflight: impl Future<Output = Result<()>>,
+    persist_undo: impl FnOnce() -> Result<UndoId>,
 ) -> Result<()> {
     replace_managed_confirmed_mode(
         tenant,
@@ -614,7 +616,7 @@ pub(super) async fn replace_managed_confirmed_against_base(
         doc,
         expect,
         confirmed_prod,
-        Some(before_first_put),
+        Some((preflight, persist_undo)),
     )
     .await
 }
@@ -625,7 +627,10 @@ async fn replace_managed_confirmed_mode(
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: Option<impl Future<Output = Result<UndoId>>>,
+    before_first_put: Option<(
+        impl Future<Output = Result<()>>,
+        impl FnOnce() -> Result<UndoId>,
+    )>,
 ) -> Result<()> {
     replace_managed_confirmed_with(
         (base, before_first_put),
@@ -644,7 +649,13 @@ async fn replace_managed_confirmed_mode(
 /// closures returning futures rather than `AsyncFn`: the TUI spawns these
 /// writes, and an async closure's future cannot be proven `Send` there.
 async fn replace_managed_confirmed_with<G, R, P>(
-    (base, before_first_put): (&Value, Option<impl Future<Output = Result<UndoId>>>),
+    (base, before_first_put): (
+        &Value,
+        Option<(
+            impl Future<Output = Result<()>>,
+            impl FnOnce() -> Result<UndoId>,
+        )>,
+    ),
     doc: Value,
     expect: &[ConfigConfirm],
     mut get: impl FnMut() -> G,
@@ -677,13 +688,14 @@ where
         let repo_ds = get_repo_ds().await?;
         crate::managed::verify::transition_refusal(&baselines, &doc, &repo_ds)
             .map_err(Error::Config)?;
-        if require_base {
-            check_base(&get().await?)?;
-        }
     }
 
     let undo_id = match before_first_put {
-        Some(preflight) => Some(preflight.await?),
+        Some((preflight, persist_undo)) => {
+            preflight.await?;
+            check_base(&get().await?)?;
+            Some(persist_undo()?)
+        }
         None => None,
     };
 
@@ -1190,7 +1202,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<std::future::Ready<_>>),
+                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1225,7 +1237,7 @@ mod tests {
         for (base, refused) in [(&before, true), (&after, false)] {
             let puts = std::cell::Cell::new(0);
             let result = replace_managed_confirmed_with(
-                (base, None::<std::future::Ready<_>>),
+                (base, None::<(std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(after.clone())),
@@ -1274,7 +1286,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<std::future::Ready<_>>),
+                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1346,7 +1358,7 @@ mod tests {
             let stored = std::cell::RefCell::new(before.clone());
             let error = std::cell::RefCell::new(Some(error));
             let result = replace_managed_confirmed_with(
-                (&before, None::<std::future::Ready<_>>),
+                (&before, None::<(std::future::Ready<_>, fn() -> _)>),
                 after.clone(),
                 &[ConfigConfirm::ObjectPresent {
                     name: "custom_widget".into(),
@@ -1377,7 +1389,7 @@ mod tests {
         let theirs = json!({"objects": [widget(json!({"y": {}})), other.clone()]});
         let reads = std::cell::RefCell::new(vec![theirs, after.clone()]);
         let result = replace_managed_confirmed_with(
-            (&before, None::<std::future::Ready<_>>),
+            (&before, None::<(std::future::Ready<_>, fn() -> _)>),
             after.clone(),
             &[ConfigConfirm::ObjectPresent {
                 name: "custom_widget".into(),

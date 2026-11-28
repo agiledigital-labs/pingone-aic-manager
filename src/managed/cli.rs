@@ -822,6 +822,9 @@ async fn object(command: ObjectCommand) -> Result<()> {
                             }
                             (None, _) => None,
                         };
+                        Ok(())
+                    },
+                    || {
                         let undo_id = persist_undo()?;
                         preflight_complete = true;
                         Ok(undo_id)
@@ -1353,8 +1356,9 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                             updated.clone(),
                             &expect,
                             ok.confirmed_prod,
+                            std::future::ready(Ok(())),
                             // A blocking append here would age the final schema read.
-                            async { undo.try_record(entry) },
+                            || undo.try_record(entry),
                         )
                         .await
                     } else {

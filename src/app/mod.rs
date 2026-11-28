@@ -616,14 +616,16 @@ impl App {
     }
 
     fn tick(&mut self) {
-        self.toasts.retain_mut(|t| {
-            if t.ticks_remaining == 0 {
-                false
-            } else {
-                t.ticks_remaining -= 1;
-                true
-            }
-        });
+        if self.input_mode != InputMode::ProdConfirm {
+            self.toasts.retain_mut(|t| {
+                if t.ticks_remaining == 0 {
+                    false
+                } else {
+                    t.ticks_remaining -= 1;
+                    true
+                }
+            });
+        }
 
         // Background poll for the resource the user is currently viewing.
         // 30s cadence is a tradeoff between freshness and sandbox load —

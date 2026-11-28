@@ -274,6 +274,7 @@ fn object_delete_removes_the_generated_empty_properties_entry() {
             ("GET".into(), REPO.into()),
             ("GET".into(), MANAGED.into()),
             ("GET".into(), REPO.into()),
+            ("GET".into(), MANAGED.into()),
             ("PUT".into(), MANAGED.into()),
             ("GET".into(), MANAGED.into()),
             ("GET".into(), MANAGED.into()),
@@ -533,6 +534,55 @@ fn object_delete_uses_the_fresh_plan_when_an_unrelated_repo_entry_changes() {
     let entries = &tenant.repo["resourceMapping"]["genericMapping"];
     assert!(entries.get("managed/widget").is_none());
     assert_eq!(entries["managed/holder"], json!({"properties": {}}));
+}
+
+#[test]
+fn object_delete_refuses_schema_drift_during_the_repo_replan() {
+    for fixture in [
+        Tenant::new(false).with_empty_widget_entry(),
+        Tenant::new(false),
+    ] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.args([
+            "object",
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--json",
+        ]);
+        let mut repo_reads = 0;
+        let original_repo = fixture.repo.clone();
+        let concurrent = json!({"type": "string"});
+        let mut expected_managed = fixture.managed.clone();
+        expected_managed["objects"][1]["schema"]["properties"]["concurrent"] = concurrent.clone();
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["method"] == "GET" && request["path"] == REPO {
+                repo_reads += 1;
+                if repo_reads == 2 {
+                    assert!(tenant.writes().is_empty());
+                    tenant.managed["objects"][1]["schema"]["properties"]["concurrent"] =
+                        concurrent.clone();
+                }
+            }
+            None
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(repo_reads, 2);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("config/managed changed since the write was planned"),
+            "{stderr}"
+        );
+        assert!(tenant.writes().is_empty());
+        assert_eq!(tenant.managed, expected_managed);
+        assert_eq!(tenant.repo, original_repo);
+        assert!(output.stdout.is_empty());
+        assert!(!project.0.join(".aic/undo.log").exists());
+        assert!(!project.0.join(".aic/backups").exists());
+    }
 }
 
 #[test]
