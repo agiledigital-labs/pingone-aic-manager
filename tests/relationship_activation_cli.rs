@@ -862,8 +862,89 @@ fn object_delete_refuses_repo_put_if_the_type_is_recreated_during_the_repo_get()
 }
 
 #[test]
-fn accepted_delete_treats_normalized_enums_as_the_same_base() {
+fn accepted_delete_confirms_normalized_enums_or_completes_on_a_fresh_run() {
+    let args = [
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ];
     for landed in [true, false] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.arg("object").args(args);
+        let mut fixture = Tenant::new(false).with_empty_widget_entry();
+        let original_repo = fixture.repo.clone();
+        fixture.managed["objects"][1]["schema"]["properties"]["n"] =
+            json!({"type": "number", "enum": [1.0, 2.0]});
+        let mut normalized_base = fixture.managed.clone();
+        normalized_base["objects"][1]["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
+        let mut schema_puts = 0;
+        let mut first_readback = true;
+        let (mut output, mut tenant) =
+            run_command(&project, command, fixture, |tenant, request, _| {
+                if request["path"] != MANAGED {
+                    return None;
+                }
+                if request["method"] == "PUT" {
+                    schema_puts += 1;
+                    if schema_puts == 1 && !landed {
+                        tenant.calls.push(("PUT".into(), MANAGED.into()));
+                        tenant.managed = normalized_base.clone();
+                        return Some(json_reply(tenant.managed.clone()));
+                    }
+                    tenant.api(request);
+                    tenant.managed["objects"][0]["schema"]["properties"]["n"]["enum"] =
+                        json!([1, 2]);
+                    return Some(json_reply(tenant.managed.clone()));
+                }
+                if schema_puts == 1 && std::mem::take(&mut first_readback) {
+                    tenant.calls.push(("GET".into(), MANAGED.into()));
+                    return Some(json_reply(normalized_base.clone()));
+                }
+                None
+            });
+        if !landed {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains("accepted but its result was not confirmed"),
+                "{stderr}"
+            );
+            assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+            assert_eq!(tenant.repo, original_repo);
+            assert_eq!(tenant.managed, normalized_base);
+
+            // Run the same command against the persisted normalized schema.
+            std::fs::remove_file(project.0.join(".aic/agent.sock")).unwrap();
+            tenant.calls.clear();
+            (output, tenant) = run_object(&project, &args, tenant);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "first PUT landed={landed}: {stderr}"
+        );
+        assert_eq!(tenant.writes(), [("PUT", MANAGED), ("PUT", REPO_PUT)]);
+        assert_eq!(
+            tenant.managed["objects"],
+            json!([normalized_base["objects"][1]])
+        );
+        assert!(tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"].is_null());
+    }
+}
+
+#[test]
+fn accepted_delete_does_not_resend_over_raw_wire_numeric_edits() {
+    for (base, edit) in [
+        ("9007199254740992", "9007199254740993.0"),
+        ("1", "1.0000000000000001"),
+        ("-9223372036854775808", "-9223372036854775809"),
+        ("9007199254740992", "9007199254740993"),
+        ("1.0", "1.0000000000000001"),
+    ] {
         let project = Project::new();
         let mut command = project.managed_command(true);
         command.args([
@@ -876,49 +957,42 @@ fn accepted_delete_treats_normalized_enums_as_the_same_base() {
             "--json",
         ]);
         let mut fixture = Tenant::new(false).with_empty_widget_entry();
+        let original_repo = fixture.repo.clone();
         fixture.managed["objects"][1]["schema"]["properties"]["n"] =
-            json!({"type": "number", "enum": [1.0, 2.0]});
-        let mut normalized_base = fixture.managed.clone();
-        normalized_base["objects"][1]["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
-        let mut schema_puts = 0;
-        let mut first_readback = true;
+            json!({"type": "number", "default": "WIRE_NUMBER"});
+        let template = fixture.managed.to_string();
+        let edited_wire = template.replace("\"WIRE_NUMBER\"", edit);
+        let mut stored_wire = template.replace("\"WIRE_NUMBER\"", base);
+        let mut acknowledged = false;
         let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
             if request["path"] != MANAGED {
                 return None;
             }
             if request["method"] == "PUT" {
-                schema_puts += 1;
-                if schema_puts == 1 && !landed {
+                if !acknowledged {
+                    acknowledged = true;
+                    // Drop the first PUT and persist the independent edit.
                     tenant.calls.push(("PUT".into(), MANAGED.into()));
-                    tenant.managed = normalized_base.clone();
-                    return Some(json_reply(tenant.managed.clone()));
+                    stored_wire.clone_from(&edited_wire);
+                    return Some(json_reply(request["body"].clone()));
                 }
-                tenant.api(request);
-                tenant.managed["objects"][0]["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
-                return Some(json_reply(tenant.managed.clone()));
+                // An unexpected resend replaces the stored schema.
+                stored_wire = request["body"].to_string();
+                return None;
             }
-            if schema_puts == 1 && std::mem::take(&mut first_readback) {
-                tenant.calls.push(("GET".into(), MANAGED.into()));
-                return Some(json_reply(normalized_base.clone()));
-            }
-            None
+            tenant.calls.push(("GET".into(), MANAGED.into()));
+            let wire = format!("{{\"type\":\"json\",\"value\":{stored_wire}}}\n");
+            Some(json!({"fixture_raw": wire}))
         });
         let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{base} → {edit}: {stderr}");
         assert!(
-            output.status.success(),
-            "first PUT landed={landed}: {stderr}"
+            stderr.contains("accepted but its result was not confirmed"),
+            "{base} → {edit}: {stderr}"
         );
-        let mut expected_writes = vec![("PUT", MANAGED)];
-        if !landed {
-            expected_writes.push(("PUT", MANAGED));
-        }
-        expected_writes.push(("PUT", REPO_PUT));
-        assert_eq!(tenant.writes(), expected_writes);
-        assert_eq!(
-            tenant.managed["objects"],
-            json!([normalized_base["objects"][1]])
-        );
-        assert!(tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"].is_null());
+        assert_eq!(tenant.writes(), [("PUT", MANAGED)], "{base} → {edit}");
+        assert_eq!(stored_wire, edited_wire, "{base} → {edit}");
+        assert_eq!(tenant.repo, original_repo, "{base} → {edit}");
     }
 }
 

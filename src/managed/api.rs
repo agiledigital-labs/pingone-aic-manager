@@ -724,13 +724,19 @@ where
         if failed.is_none() {
             return Ok(());
         }
-        // A later GET may return an older document (Q14). Keep every
-        // substantive base mismatch as evidence against a resend.
-        let mut schema_drift = false;
+        // A later GET may return an older document (Q14). Require proof
+        // that the base matches on every read before resending.
+        let mut base_unverified = false;
         let mut recheck_base = |observed: &Value| {
-            let result = check_base(observed);
-            schema_drift |= result.is_err();
-            result
+            if resend_base_matches(base, observed) {
+                return Ok(());
+            }
+            base_unverified = true;
+            Err(Error::Config(
+                "config/managed changed since the write was planned or its numeric values \
+                 could not be compared exactly. Re-read the configuration and retry"
+                    .into(),
+            ))
         };
         let already_confirmed = async {
             recheck_base(&fetched)?;
@@ -762,7 +768,7 @@ where
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) => {
-                if schema_drift {
+                if base_unverified {
                     // The accepted PUT may still become visible alongside
                     // the edit. Poll for it without sending another PUT.
                     for delay in [500, 1000, 2000] {
@@ -788,6 +794,23 @@ where
         "managed config write for tenant '{tenant}' was accepted but not confirmed: expected {failed}; \
          see scripts/experiment-managed-lost-updates.sh and docs/api/99-quirks-and-open-questions.md Q14"
     )))
+}
+
+fn resend_base_matches(base: &Value, observed: &Value) -> bool {
+    fn has_inexact_numbers(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number.is_f64(),
+            Value::Array(items) => items.iter().any(has_inexact_numbers),
+            Value::Object(fields) => fields.values().any(has_inexact_numbers),
+            _ => false,
+        }
+    }
+
+    // Even two identical decoded floats may have come from distinct wire
+    // tokens. Decimals, exponents and out-of-range integer tokens can all
+    // arrive as f64. Only an equal document with exact integers can authorize
+    // another PUT. Value equality already distinguishes integers and floats.
+    base == observed && !has_inexact_numbers(observed)
 }
 
 async fn check_repo_transition<R: Future<Output = Result<Value>>>(
@@ -955,8 +978,9 @@ pub fn replace_object(doc: &mut Value, name: &str, object: Value) -> Result<()> 
     Ok(())
 }
 
-/// Content comparison for managed config. Object key order is immaterial and
-/// AIC may return whole numbers as integers even if they were sent as floats.
+/// Decoded content comparison for managed config. Object key order is
+/// immaterial and AIC may return whole numbers as integers. Use
+/// `resend_base_matches` to authorize an automatic resend after a PUT.
 pub fn object_content_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => {
@@ -1224,20 +1248,27 @@ mod tests {
     }
 
     #[test]
-    fn object_content_equal_allows_numeric_normalization_without_rounding_integers() {
-        assert!(object_content_equal(
-            &json!({"enum": [1.0, 2.0, -3.0, -0.0, 9007199254740992.0]}),
-            &json!({"enum": [1, 2, -3, 0, 9007199254740992u64]}),
+    fn resend_base_matches_rejects_ambiguous_numbers_in_nested_content() {
+        let integers = json!({"enum": [1, 2, i64::MIN, u64::MAX]});
+        let floats = json!({"enum": [1.0, 2.0, i64::MIN, u64::MAX]});
+        assert!(object_content_equal(&integers, &floats));
+        assert!(resend_base_matches(&integers, &integers));
+        assert!(!resend_base_matches(&integers, &floats));
+        assert!(!resend_base_matches(&floats, &integers));
+
+        let decoded = |wire| serde_json::from_str::<Value>(wire).unwrap();
+        let decimal = decoded("1.0");
+        let edited = decoded("1.0000000000000001");
+        assert_eq!(decimal, edited);
+        assert!(!resend_base_matches(&decimal, &edited));
+        assert!(!resend_base_matches(
+            &decoded("-9223372036854775809"),
+            &decoded("-9223372036854775810"),
         ));
-        assert!(!object_content_equal(
-            &json!(9007199254740993u64),
-            &json!(9007199254740992.0),
+        assert!(!resend_base_matches(
+            &decoded("9007199254740992"),
+            &decoded("9007199254740993"),
         ));
-        assert!(!object_content_equal(
-            &json!(u64::MAX),
-            &json!(18446744073709551616.0),
-        ));
-        assert!(!object_content_equal(&json!(1.5), &json!(1)));
     }
 
     #[test]
