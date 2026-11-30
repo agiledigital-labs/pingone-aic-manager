@@ -48,7 +48,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # JWT signing from JWK (service-account RFC7523 bearer flow).
 # Pure-Rust stack — avoids the openssl-sys system dependency.
 # jsonwebtoken handles RS256; rsa parses the JWK components into a key.
-jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 rsa = "0.9"
 sha2 = "0.11"
 base64 = "0.23"

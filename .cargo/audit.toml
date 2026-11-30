@@ -9,16 +9,10 @@ ignore = [
   # rsa 0.9 — Marvin timing side channel. No fixed release exists. `aic` uses
   # RSA only to sign its own service-account JWT assertion, locally, with a key
   # held in the vault, and an attacker needs to time many private-key
-  # operations to exploit this. Reached directly and via jsonwebtoken. Remove
-  # when an rsa release with constant-time operations ships.
+  # operations to exploit this. Reached only through `aic`'s direct rsa 0.9
+  # dependency (JWK parsing and key generation); jsonwebtoken 12 uses rsa 0.10,
+  # which this advisory does not flag. Remove when `aic` moves to rsa 0.10.
   "RUSTSEC-2023-0071",
-  # crypto-bigint 0.5 — timing variability in operations meant to be
-  # constant-time. Fixed only in 0.7.6, which elliptic-curve 0.13 cannot use.
-  # It arrives via jsonwebtoken's `rust_crypto` feature (p256/p384), which
-  # jsonwebtoken 11.1 still pins to 0.13. `aic` uses RS256 only and never
-  # signs or verifies with an elliptic-curve key, so no EC operation runs.
-  # Remove when jsonwebtoken depends on p256/p384 0.14 or later.
-  "RUSTSEC-2026-0387",
   # chrono — unmaintained, informational; every version is affected and no
   # successor release exists. No vulnerability is reported. `aic` uses it for
   # timestamps across ~29 modules and through duckdb's `chrono` feature, so

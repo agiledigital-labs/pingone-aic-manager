@@ -1338,5 +1338,23 @@ mod tests {
         let header = jsonwebtoken::decode_header(&token).unwrap();
         assert_eq!(header.kid.as_deref(), Some("fixed-kid"));
         assert_eq!(header.alg, jsonwebtoken::Algorithm::RS256);
+
+        // The signature must verify against the JWK's public half, so a
+        // jsonwebtoken or rsa upgrade that changes the signing path fails here
+        // rather than at the tenant.
+        let public = jsonwebtoken::DecodingKey::from_rsa_components(
+            jwk["n"].as_str().unwrap(),
+            jwk["e"].as_str().unwrap(),
+        )
+        .unwrap();
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+        validation.set_audience(&["audience"]);
+        validation.validate_exp = false;
+        let verified = jsonwebtoken::decode::<Value>(&token, &public, &validation).unwrap();
+        assert_eq!(verified.claims["sub"], "user-id");
+
+        let mut tampered = token.clone();
+        tampered.push('A');
+        assert!(jsonwebtoken::decode::<Value>(&tampered, &public, &validation).is_err());
     }
 }
