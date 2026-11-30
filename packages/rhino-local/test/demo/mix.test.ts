@@ -161,6 +161,70 @@ describe("seeded users", () => {
   });
 });
 
+describe("users.first: a journey's own range of people", () => {
+  const plain = [{ share: 1, record: { kind: "plain" } }];
+  const locked = [{ share: 1, record: { kind: "locked" } }];
+  const two = (a: object, b: object): any => {
+    const m = clone();
+    const base = m.journeys["tree-a"];
+    m.journeys = { "tree-a": { ...structuredClone(base), users: { domain: "example.com", ...a } }, "tree-b": { ...structuredClone(base), users: { domain: "example.com", ...b } } };
+    return m;
+  };
+
+  it("person i of the range is global person first + i: username, email, id and record", () => {
+    const mix = parseMix(two({ count: 40, records: plain }, { first: 40, count: 20, records: locked }));
+    const b = mix.journeys["tree-b"]!.users;
+    expect(person(b, 0)).toEqual({ username: "user0041", email: "user0041@example.com", userId: "00000000-0000-4000-8000-000000000029" });
+    expect(seededRecord(b, 0)).toEqual({ kind: "locked" });
+  });
+
+  it("disjoint ranges with different records do not conflict", () => {
+    const mix = parseMix(two({ count: 40, records: plain }, { first: 40, count: 20, records: locked }));
+    const plan = seedPlan(Object.values(mix.journeys), "alpha");
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.entries).toHaveLength(60);
+    expect(plan.entries.filter((e) => e.record["kind"] === "locked").map((e) => e.person.username)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `user${String(41 + i).padStart(4, "0")}`),
+    );
+  });
+
+  it("overlapping ranges with different records are refused, naming the first shared person", () => {
+    expect(() => parseMix(two({ count: 40, records: plain }, { first: 30, count: 20, records: locked }))).toThrow(
+      /journeys "tree-a" and "tree-b" seed managed\/<realm>_user\/00000000-0000-4000-8000-00000000001f \(person 31\) with different records/,
+    );
+  });
+
+  // Discriminating: a record drawn by the range's own index (not the global one) gives person 10
+  // of tree-a one record and the same person, tree-b's 0, another, which is a conflict.
+  it("overlapping ranges with the same weighted records agree, because the draw is by global index", () => {
+    const mixed = [{ share: 1, record: { kind: "plain" } }, { share: 1, record: { kind: "staff" } }];
+    const mix = parseMix(two({ count: 40, records: mixed }, { first: 10, count: 50, records: structuredClone(mixed) }));
+    expect(seedPlan(Object.values(mix.journeys), "alpha").conflicts).toEqual([]);
+  });
+
+  it("pads usernames to the mix's largest index, so a person has one username everywhere", () => {
+    const mix = parseMix(two({ count: 40, records: plain }, { first: 9_990, count: 20, records: locked }));
+    // Index 10,009 needs five digits; tree-a's people take the same width.
+    expect(person(mix.journeys["tree-a"]!.users, 0).username).toBe("user00001");
+    expect(person(mix.journeys["tree-b"]!.users, 19).username).toBe("user10010");
+    expect(person(mix.requests[0]!.users, 0).username).toBe("user00001");
+    // The control: a mix under 10,000 keeps four digits.
+    expect(person(parseMix(two({ count: 40 }, { first: 100, count: 20 })).journeys["tree-a"]!.users, 0).username).toBe("user0001");
+  });
+
+  it.each([
+    ["a negative first", { first: -1, count: 5 }, /users\.first: must be a number from 0/],
+    ["a fractional first", { first: 1.5, count: 5 }, /users\.first: must be a whole number/],
+  ])("refuses %s", (_name, users, message) => {
+    expect(() => parseMix(two({ count: 5 }, users))).toThrow(message);
+  });
+  it("is a journey's: a request's users cannot set it", () => {
+    const m = clone();
+    m.requests[0].users = { count: 5, first: 3 };
+    expect(() => parseMix(m)).toThrow(/requests\[0\]\.users\.first: unknown field/);
+  });
+});
+
 describe("seed volume", () => {
   const record = [{ share: 1, record: { kind: "plain" } }];
   const mixWith = (users: object[]): any => {
@@ -178,6 +242,14 @@ describe("seed volume", () => {
     expect(() => parseMix(mixWith([{ count: 60_000 }, { count: 60_000 }]))).not.toThrow();
     expect(() => parseMix(mixWith([{ count: 60_000 }, { count: 60_000, object: "alpha_staff" }]))).toThrow(/seed 120000 people in all/);
   });
+  // Discriminating: the largest count (60,000 and 60,000) admits the overlapping pair below, and a
+  // sum (120,000) refuses the adjacent pair; only the union gets both right.
+  it("counts the union of the ranges seeding one object", () => {
+    expect(() => parseMix(mixWith([{ count: 60_000 }, { first: 50_000, count: 60_000 }]))).toThrow(/seed 110000 people in all/);
+    expect(() => parseMix(mixWith([{ count: 60_000 }, { first: 60_000, count: 40_000 }]))).not.toThrow();
+    expect(() => parseMix(mixWith([{ count: 60_000 }, { first: 20_000, count: 30_000 }, { first: 70_000, count: 30_000 }]))).not.toThrow();
+  });
+
   it("the control: users without records seed nobody, so their count is not limited", () => {
     const m = mixWith([{ count: MAX_SEEDED * 2 }]);
     delete m.journeys["tree-0"].users.records;

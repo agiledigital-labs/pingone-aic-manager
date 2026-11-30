@@ -285,6 +285,13 @@ describe("per-journey request extras", () => {
   }, 60_000);
 
   // parseMix refuses a query naming the selector; a mix built past it still cannot move the journey.
+  it("a journey with users.first draws only its own range of people", async () => {
+    const own = { users: { count: 3, first: 100, domain: "example.com" }, request: { headers: { "X-Demo-User": "{username}" } } };
+    const { sent } = await drive(mixOf({ "tree-a": journey([answer("good", { NameCallback: "{username}" })], own) }));
+    const names = new Set(sent.map((r) => r.headers?.["X-Demo-User"]?.[0]));
+    expect(names).toEqual(new Set(["user0101", "user0102", "user0103"]));
+  }, 60_000);
+
   it("a query cannot override the journey selector, even in a mix that skipped the parser", async () => {
     const mix = mixOf({ "tree-a": journey([answer("good", { NameCallback: "{username}" })]) });
     const spec = mix.journeys["tree-a"]!;

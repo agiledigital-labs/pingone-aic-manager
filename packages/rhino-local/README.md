@@ -3297,6 +3297,17 @@ conflict as soon as a record carries `{email}`. The IDM emulator runs without a
 policy evaluator here, so a schema with `required` or `enum` faults each write
 as unmodelled (501): keep those out of a demo's `idm` schema.
 
+A journey's `users.first` (a whole number, default 0) gives it its own range of
+people: its person `i` is global person `first + i`, and the username, email,
+`userId` and seeded record all follow the global index. So a journey with
+`{"first": 9000, "count": 50, "records": [...locked...]}` seeds people 9001 to
+9050 with its own records without conflicting with a shared population below
+9000; ranges that overlap with different records are still refused. Usernames
+are padded to one width for the whole mix: four digits, or the digits of the
+largest global index any journey or request names, so a person has the same
+username everywhere. The seeding limit counts the union of the ranges in each
+object.
+
 Seeding is fast enough to do eagerly: on this machine (22 cores, host JVM, a
 six-property record, no `onCreate` hooks), 30 journeys x 500 users in one
 object (500 distinct people) seeded in 11-17 ms, and 30 journeys x 500 users in
@@ -3344,6 +3355,13 @@ journeys per virtual second (84,000-108,000 per virtual hour), well above the
 default peak of one a virtual second. It is also above what the log quota lets a
 puller read at that rate: 60 pages of 1,000 records per real minute is about 1,000
 records, or roughly 100 journeys, per real second, under 7 per virtual second.
+
+That figure is for a toy tree. A realistic journeys file costs far more per
+journey: on one of about 70 trees and several hundred scripts, with 10,000
+seeded users that identity nodes look up, a flat-out run at concurrency 8 makes
+about 55-60 journeys per real second, roughly 55% of it waiting on the JVM. Each
+lookup scans the managed object's records, so the cost grows with the seeded
+population.
 
 **Default rates.** The example above, scaled to a peak of 3,600 journeys per
 virtual hour (60 a minute), plus 300 token and 200 read requests an hour,

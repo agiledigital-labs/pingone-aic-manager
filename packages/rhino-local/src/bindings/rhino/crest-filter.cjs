@@ -661,25 +661,78 @@ var __rhinoLocalCrestFilter = (function () {
   };
   var unicodeReadings = [identity, mapToNothing, nfkc, transforms.nfkcMapped];
 
+  // Every reading of one string, memoised. A query compares the same stored
+  // values against a literal record after record, and query after query; the
+  // readings (a regex callback per character, NFKC) cost far more than the
+  // comparison, so a collection of thousands of records made every query
+  // slow. Element (u * cases.length + c) * spaces.length + s of a string's
+  // readings is cases[c](spaces[s](unicodeReadings[u](text))). One cache per
+  // (cases, spaces) pair, matched by identity; a cache is emptied whole once
+  // it holds READINGS_CAP strings, and the list of caches once it holds
+  // READING_CACHES_CAP pairs (a caller passing fresh lists each call).
+  var READINGS_CAP = 32768;
+  var READING_CACHES_CAP = 16;
+  var readingCaches = [];
+  function readingCache(cases, spaces) {
+    var i;
+    for (i = 0; i < readingCaches.length; i += 1) {
+      if (readingCaches[i].cases === cases && readingCaches[i].spaces === spaces) {
+        return readingCaches[i];
+      }
+    }
+    if (readingCaches.length >= READING_CACHES_CAP) {
+      readingCaches = [];
+    }
+    var made = { cases: cases, spaces: spaces, size: 0, byText: Object.create(null) };
+    readingCaches.push(made);
+    return made;
+  }
+  function readingsOf(text, cache) {
+    // Prefixed, so no text is read as a special property name.
+    var key = "s" + text;
+    var hit = cache.byText[key];
+    if (hit !== undefined) {
+      return hit;
+    }
+    var out = [];
+    var c, s, u;
+    for (u = 0; u < unicodeReadings.length; u += 1) {
+      var unicode = unicodeReadings[u](text);
+      for (c = 0; c < cache.cases.length; c += 1) {
+        for (s = 0; s < cache.spaces.length; s += 1) {
+          out.push(cache.cases[c](cache.spaces[s](unicode)));
+        }
+      }
+    }
+    if (cache.size >= READINGS_CAP) {
+      cache.byText = Object.create(null);
+      cache.size = 0;
+    }
+    cache.byText[key] = out;
+    cache.size += 1;
+    return out;
+  }
+
   // The answer under the first case and space reading (the lane's applied
   // rule), and the dimension of the first reading that disagrees, if any.
   function readStrings(candidate, op, expected, cases, spaces) {
-    function run(c, s, u) {
-      return compareText(c(s(u(candidate))), op, c(s(u(expected))));
-    }
-    var answer = run(cases[0], spaces[0], identity);
-    var c, s, u;
-    for (u = 0; u < unicodeReadings.length; u += 1) {
-      for (c = 0; c < cases.length; c += 1) {
-        for (s = 0; s < spaces.length; s += 1) {
-          if (run(cases[c], spaces[s], unicodeReadings[u]) === answer) {
-            continue;
-          }
-          var dimension = run(cases[c], spaces[0], identity) !== answer ? "case"
-            : run(cases[c], spaces[s], identity) !== answer ? "space" : "unicode";
-          return { answer: answer, dimension: dimension };
-        }
+    var cache = readingCache(cases, spaces);
+    var left = readingsOf(candidate, cache);
+    var right = readingsOf(expected, cache);
+    var answer = compareText(left[0], op, right[0]);
+    var k;
+    // Ascending k is unicode, then case, then space order: the first reading
+    // that disagrees is the one the nested loops would have found.
+    for (k = 1; k < left.length; k += 1) {
+      if ((op === "eq" ? left[k] === right[k] : compareText(left[k], op, right[k])) === answer) {
+        continue;
       }
+      var s = k % spaces.length;
+      var c = Math.floor(k / spaces.length) % cases.length;
+      var caseOnly = c * spaces.length;
+      var dimension = compareText(left[caseOnly], op, right[caseOnly]) !== answer ? "case"
+        : compareText(left[caseOnly + s], op, right[caseOnly + s]) !== answer ? "space" : "unicode";
+      return { answer: answer, dimension: dimension };
     }
     return { answer: answer, dimension: null };
   }

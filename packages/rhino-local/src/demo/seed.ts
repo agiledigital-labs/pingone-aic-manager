@@ -15,6 +15,16 @@ export type SeedRecord = { readonly share: number; readonly record: Readonly<Rec
 export type Users = {
   readonly count: number;
   readonly domain: string;
+  /**
+   * The global index of this spec's first person (default 0): its person `i` is global person
+   * `first + i`, whose username, email, id and seeded record every spec naming that index shares.
+   */
+  readonly first?: number;
+  /**
+   * Digits in a username (default: 4, or more for a larger index). `parseMix` sets one width for
+   * the whole mix, the digits of its largest index, so a global index has one username everywhere.
+   */
+  readonly width?: number;
   /** The managed object seeded records go to; undefined means `<realm>_user`. */
   readonly object?: string;
   /** Weighted records, one per person; empty means nobody is seeded. */
@@ -23,13 +33,22 @@ export type Users = {
 
 export type Person = { readonly username: string; readonly email: string; readonly userId: string };
 
-/** The synthetic person with index `i` (0-based): `user0001`, `user0001@example.com`, a fixed id. */
-export function person(spec: Pick<Users, "count" | "domain">, i: number): Person {
-  const n = String(i + 1).padStart(Math.max(4, String(spec.count).length), "0");
+/** Digits in a username for people up to global index `last` (0-based): at least 4. */
+export function usernameWidth(last: number): number {
+  return Math.max(4, String(last + 1).length);
+}
+
+/**
+ * The synthetic person `i` (0-based) of a spec, which is global person `first + i`: `user0001`,
+ * `user0001@example.com` and a fixed id for global index 0.
+ */
+export function person(spec: Pick<Users, "count" | "domain" | "first" | "width">, i: number): Person {
+  const g = (spec.first ?? 0) + i;
+  const n = String(g + 1).padStart(spec.width ?? usernameWidth((spec.first ?? 0) + spec.count - 1), "0");
   return {
     username: `user${n}`,
     email: `user${n}@${spec.domain}`,
-    userId: `00000000-0000-4000-8000-${(i + 1).toString(16).padStart(12, "0")}`,
+    userId: `00000000-0000-4000-8000-${(g + 1).toString(16).padStart(12, "0")}`,
   };
 }
 
@@ -49,7 +68,9 @@ function personaliseDeep(value: JsonValue, p: Person): JsonValue {
 /** The record person `i` is seeded with, personalised, or undefined when `users` seeds nobody. */
 export function seededRecord(users: Users, i: number): Record<string, JsonValue> | undefined {
   if (users.records.length === 0) return undefined;
-  const chosen = users.records[Rng.derive("seed-user", users.domain, i).weighted(users.records.map((r) => r.share))] as SeedRecord;
+  // Keyed by the global index, so the person is drawn the same record from any spec naming them.
+  const g = (users.first ?? 0) + i;
+  const chosen = users.records[Rng.derive("seed-user", users.domain, g).weighted(users.records.map((r) => r.share))] as SeedRecord;
   return personaliseDeep(chosen.record, person(users, i)) as Record<string, JsonValue>;
 }
 
@@ -58,16 +79,26 @@ export const MAX_SEEDED = 100_000;
 
 /**
  * How many distinct people `seedPlan` would write, without drawing a record: a person is fixed by
- * (object, index), so each object holds as many as the largest count seeding it.
+ * (object, global index), so each object holds the union of the index ranges seeding it.
  */
 export function seedVolume(journeys: readonly { readonly users: Users }[], realm: string): number {
-  const largest = new Map<string, number>();
+  const ranges = new Map<string, [number, number][]>();
   for (const { users } of journeys) {
     if (users.records.length === 0) continue;
     const object = users.object ?? `${realm}_user`;
-    largest.set(object, Math.max(largest.get(object) ?? 0, users.count));
+    const first = users.first ?? 0;
+    ranges.set(object, [...(ranges.get(object) ?? []), [first, first + users.count]]);
   }
-  return [...largest.values()].reduce((a, b) => a + b, 0);
+  let total = 0;
+  for (const list of ranges.values()) {
+    let end = -1;
+    for (const [from, to] of list.sort((a, b) => a[0] - b[0])) {
+      const start = Math.max(from, end);
+      if (to > start) total += to - start;
+      end = Math.max(end, to);
+    }
+  }
+  return total;
 }
 
 export type SeedEntry = {
@@ -119,7 +150,7 @@ export function seedPlan(
           reported.add(pair);
           conflicts.push(
             `journeys ${JSON.stringify(before.entry.tree)} and ${JSON.stringify(tree)} seed managed/${object}/${p.userId} ` +
-              `(person ${i + 1}) with different records; a person's id depends only on the index, so journeys whose users overlap must agree`,
+              `(person ${(users.first ?? 0) + i + 1}) with different records; a person's id depends only on the index, so journeys whose users overlap must agree`,
           );
         }
       }

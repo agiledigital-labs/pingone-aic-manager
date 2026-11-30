@@ -8,7 +8,7 @@
 import type { JsonValue } from "../protocol.ts";
 import { Check } from "./check.ts";
 import { parseCidr, type Cidr } from "./cidr.ts";
-import { MAX_SEEDED, seedPlan, seedVolume, type SeedRecord, type Users } from "./seed.ts";
+import { MAX_SEEDED, seedPlan, seedVolume, usernameWidth, type SeedRecord, type Users } from "./seed.ts";
 
 export { person } from "./seed.ts";
 export type { Users } from "./seed.ts";
@@ -166,9 +166,14 @@ function shared(c: Check, items: readonly { share: number }[], path: string): vo
 function users(c: Check, value: unknown, path: string, seeds = false): Users {
   const fallback: Users = { count: 1000, domain: "example.com", records: [] };
   if (value === undefined) return fallback;
-  const rec = c.object(value, path, seeds ? ["count", "domain", "object", "records"] : ["count", "domain"]);
+  const rec = c.object(value, path, seeds ? ["count", "first", "domain", "object", "records"] : ["count", "domain"]);
   if (rec === undefined) return fallback;
   const count = c.number(rec["count"], `${path}.count`, 1, 1e7);
+  let first: number | undefined;
+  if (rec["first"] !== undefined) {
+    first = c.number(rec["first"], `${path}.first`, 0, 1e7);
+    if (first !== undefined && !Number.isInteger(first)) c.bad(`${path}.first`, "must be a whole number");
+  }
   const domain = rec["domain"] === undefined ? "example.com" : c.string(rec["domain"], `${path}.domain`);
   if (domain !== undefined && !SYNTHETIC_DOMAIN.test(domain)) {
     c.bad(`${path}.domain`, "synthetic people only: use example.com, example.net, example.org or a .example/.test/.invalid name");
@@ -195,6 +200,7 @@ function users(c: Check, value: unknown, path: string, seeds = false): Users {
   return {
     count: count !== undefined ? Math.floor(count) : 1,
     domain: domain ?? "example.com",
+    ...(first === undefined || first === 0 ? {} : { first }),
     ...(object === undefined ? {} : { object }),
     records,
   };
@@ -496,6 +502,13 @@ export function parseMix(input: string | unknown): Mix {
     const names = requests.map((r) => r.name);
     for (const n of new Set(names.filter((x, i) => names.indexOf(x) !== i))) c.bad("mix.requests", `name ${JSON.stringify(n)} is used twice`);
   }
+  // One username width for the whole mix, the digits of its largest global index, so a person has
+  // one username in every journey and request. A mix whose indexes stay under 10,000 keeps four.
+  const width = usernameWidth(
+    Math.max(0, ...[...Object.values(journeys), ...requests].map((spec) => (spec.users.first ?? 0) + spec.users.count - 1)),
+  );
+  for (const [tree, spec] of Object.entries(journeys)) journeys[tree] = { ...spec, users: { ...spec.users, width } };
+  for (const [i, spec] of requests.entries()) requests[i] = { ...spec, users: { ...spec.users, width } };
   if (c.problems.length === 0) {
     // Only on an otherwise valid mix: a half-parsed users block would report conflicts that are not there.
     // The volume first, because the plan draws every record in memory.
