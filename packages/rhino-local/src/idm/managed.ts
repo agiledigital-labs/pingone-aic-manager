@@ -14,6 +14,9 @@ import type { Evidence } from "./provenance.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
 
+/** The encoded password body is unmeasured beyond its shape; its HMAC key is the id source, random unless seeded. */
+const PASSWORD_BODY_ASSUMED = "opaque password body uses 70 hex characters from an HMAC-SHA512 keyed by the IDM id source (random unless seeded); commit timing is unmeasured";
+
 export type Operation = {
   request: RestRequest;
   context: Document;
@@ -48,6 +51,7 @@ export class ManagedStore {
   private readonly jsonStored: (type: string, field: string) => JsonStorage;
   /** The sync mappings with this type as source (`IdmConfig.syncMappings`). */
   private readonly syncMappings: (type: string) => readonly SyncMapping[];
+  private readonly newId: () => string;
   constructor(
     records: Map<string, Document>,
     scripts: Scripts,
@@ -55,7 +59,10 @@ export class ManagedStore {
     policy: PolicyEvaluator | undefined,
     jsonStored: (type: string, field: string) => JsonStorage,
     syncMappings: (type: string) => readonly SyncMapping[],
+    /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
+    newId: () => string = randomUUID,
   ) {
+    this.newId = newId;
     this.records = records;
     this.scripts = scripts;
     this.evidence = evidence;
@@ -125,7 +132,7 @@ export class ManagedStore {
     if (request.method === "POST") {
       if (action === undefined) this.evidence.assumed("bare managed POST maps to create");
       const body = document(request.body);
-      return this.create(type, id ?? (typeof body._id === "string" ? body._id : randomUUID()), op);
+      return this.create(type, id ?? (typeof body._id === "string" ? body._id : this.newId()), op);
     }
     if (id === undefined) missing(this.evidence, `managed collection method ${request.method}`);
     if (request.method === "PUT") {
@@ -237,7 +244,7 @@ export class ManagedStore {
     if (type.name === "bravo_user") missing(this.evidence, "bravo_user password semantics");
     if (type.name !== "alpha_user") return;
     if (typeof object.password !== "string") missing(this.evidence, "alpha_user password without measured string value");
-    this.evidence.assumed("opaque password body uses 70 hex characters from a randomly keyed HMAC-SHA512; commit timing is unmeasured");
+    this.evidence.assumed(PASSWORD_BODY_ASSUMED);
     if (object.password.startsWith("{PBKDF2-HMAC-SHA256}")) {
       if (!this.passwordTokens.has(object.password)) missing(this.evidence, "alpha_user password prefixed body is unmeasured");
       this.evidence.measured("alpha_user encoded password survives update, password PATCH and cross-record create verbatim", "orchestrator p25, 2026-11-02; docs/api/10-managed-objects.md");
@@ -245,7 +252,7 @@ export class ManagedStore {
     }
     if (/^\{[^}]*\}/.test(object.password)) missing(this.evidence, "alpha_user password scheme is unmeasured");
     const plain = object.password;
-    object.password = "{PBKDF2-HMAC-SHA256}" + createHmac("sha512", randomBytes(32)).update(plain).digest("hex").slice(0, 70);
+    object.password = "{PBKDF2-HMAC-SHA256}" + createHmac("sha512", this.newId()).update(plain).digest("hex").slice(0, 70);
     this.passwordTokens.set(object.password, plain);
   }
 
@@ -272,7 +279,7 @@ export class ManagedStore {
         if (typeof result.password !== "string") missing(this.evidence, "alpha_user password without measured string value");
         if (!result.password.startsWith("{PBKDF2-HMAC-SHA256}")) missing(this.evidence, "alpha_user password representation after retrieval hooks");
         this.evidence.measured("alpha_user internal read/query exposes encoded password prefix", "orchestrator p22/p23, 2026-11-02; docs/api/10-managed-objects.md");
-        this.evidence.assumed("opaque password body uses 70 hex characters from a randomly keyed HMAC-SHA512; commit timing is unmeasured");
+        this.evidence.assumed(PASSWORD_BODY_ASSUMED);
       }
     } else {
       this.evidence.measured("alpha_user HTTP GET omits password", "docs/api/10-managed-objects.md");

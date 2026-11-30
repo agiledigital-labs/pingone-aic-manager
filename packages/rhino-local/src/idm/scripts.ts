@@ -23,13 +23,17 @@ export class Scripts {
   private readonly environmentProperties: Record<string, JsonValue>;
   private readonly runtime: RuntimeScripts;
   private readonly onCall: (call: HostCall, context: Document) => ReturnType<NonNullable<EvalOptions["onCall"]>>;
+  /** Carries the caller's context (the id source) into the script's host calls, which arrive from the runner. */
+  private readonly bindCall: <A extends unknown[], T>(fn: (...args: A) => T) => (...args: A) => T;
   constructor(
     runner: RhinoRunner,
     evidence: Evidence,
     onCall: (call: HostCall, context: Document) => ReturnType<NonNullable<EvalOptions["onCall"]>>,
     properties: Record<string, JsonValue>,
     runtime: RuntimeScripts,
+    bindCall: <A extends unknown[], T>(fn: (...args: A) => T) => (...args: A) => T = (fn) => fn,
   ) {
+    this.bindCall = bindCall;
     this.runner = runner;
     this.runtime = runtime;
     this.evidence = evidence;
@@ -53,7 +57,7 @@ export class Scripts {
       properties: this.environmentProperties, internalValues: true,
       engine: "idm", source, sourceName: script.file ?? context, idmRequire: true,
       bindings: { ...script.globals, ...bindings }, resourceNameBindings: ["resourceName"], reportMissing: true, crestBindings: true,
-    }, { onCall: this.evidence.bind((call) => this.onCall(call, isDocument(bindings.context) ? bindings.context : {})) });
+    }, { onCall: this.bindCall(this.evidence.bind((call) => this.onCall(call, isDocument(bindings.context) ? bindings.context : {}))) });
     for (const measurement of response.measured ?? []) this.evidence.measured(measurement, "docs/api/24-idm-script-runtime.md");
     for (const entry of response.provenance ?? []) if (entry.kind !== "missing") this.evidence.add(entry.kind, entry.behavior, entry.source);
     for (const assumption of response.assumed ?? []) this.evidence.assumed(assumption);

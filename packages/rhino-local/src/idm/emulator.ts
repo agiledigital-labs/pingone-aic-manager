@@ -1,6 +1,7 @@
 import { EmulationFailure, EmulationFailureJournal, emulationFailure } from "../emulation.ts";
 /** REST seam and script-facing host adapter. State belongs to an instance; config is shared. */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import type { EmulationFailureInfo, HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
 import { IdmConfig } from "./config.ts";
@@ -23,6 +24,9 @@ export class IdmEmulator {
   private readonly evidence = new Evidence();
   private failures = new EmulationFailureJournal();
   private readonly chain = new AsyncLocalStorage<Document>();
+  /** The id source of the caller in scope (`withIds`), for a create that names no `_id`. */
+  private readonly ids = new AsyncLocalStorage<() => string>();
+  private readonly newId: () => string;
   private readonly scripts: Scripts;
   private readonly managed: ManagedStore;
 
@@ -36,23 +40,32 @@ export class IdmEmulator {
    * fault `idm-runtime-script/<path>`. A directory must be absolute or a `file:`
    * URL, and is validated and indexed here.
    */
-  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts } = {}) {
+  /**
+   * `newId` makes the `_id` of a created object that names none (default: a random UUID, which
+   * is what AIC gives), and keys the encoded body of an alpha_user password, so a seeded source
+   * also seeds those. A caller can override it for the calls it makes with `withIds`.
+   */
+  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string } = {}) {
     this.config = config;
+    this.newId = options.newId ?? randomUUID;
     this.runner = runner;
     this.policy = options.policy;
     this.properties = structuredClone(options.properties ?? {});
     this.runtimeScripts = options.runtimeScripts instanceof RuntimeScripts ? options.runtimeScripts : new RuntimeScripts(options.runtimeScripts);
     this.records = new Map();
     this.scripts = new Scripts(runner, this.evidence, (call, context) => this.chain.run(context, () => this.host(call)), this.properties,
-      this.runtimeScripts);
+      this.runtimeScripts, (fn) => {
+        const ids = this.ids.getStore();
+        return ids === undefined ? fn : (...args) => this.ids.run(ids, () => fn(...args));
+      });
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      (type) => config.syncMappings(type));
+      (type) => config.syncMappings(type), () => (this.ids.getStore() ?? this.newId)());
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
   fork(): IdmEmulator {
     const fork = new IdmEmulator(this.config, this.runner, { ...(this.policy ? { policy: this.policy } : {}), properties: this.properties,
-      runtimeScripts: this.runtimeScripts });
+      runtimeScripts: this.runtimeScripts, newId: this.newId });
     for (const [key, value] of this.records) fork.records.set(key, structuredClone(value));
     fork.managed.inheritCookies(this.managed);
     fork.managed.inheritMaterialized(this.managed);
@@ -66,6 +79,14 @@ export class IdmEmulator {
    * Data Store Decision). Fidelity, not security: the emulator keeps the plain text of every password it encodes.
    */
   verifyPassword(token: string, candidate: string): boolean { return this.managed.verifyPassword(token, candidate); }
+
+  /**
+   * Runs `fn` with `ids` as the source of created objects' ids, for every IDM call made inside it,
+   * nested script calls included; `undefined` leaves the emulator's own source.
+   */
+  withIds<T>(ids: (() => string) | undefined, fn: () => T): T {
+    return ids === undefined ? fn() : this.ids.run(ids, fn);
+  }
 
   /** Forks share the audit view; verdict ownership belongs to each operation. */
   get emulationFailures() { return this.failures.entries; }

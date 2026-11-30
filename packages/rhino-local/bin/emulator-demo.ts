@@ -57,7 +57,7 @@ try {
 
   const mix = parseMix(readFileSync(values.mix, "utf8"));
   const breaks = values.breaks === undefined ? [] : parseBreaks(readFileSync(values.breaks, "utf8"));
-  const { config, idm } = loadJourneys(values.journeys);
+  const { config, idm, engine } = loadJourneys(values.journeys);
   const clock = clockFromEnv();
   const store = new LogStore({ clock, retentionNs: BigInt(days) * 24n * 3600n * 1_000_000_000n });
   const server = await startLogsServer({ store, clock, keys: { id, secret }, port, host: values.host, requestsPerMinute: rpm });
@@ -67,6 +67,8 @@ try {
     mix,
     config,
     makeEngine: (options) => new JourneyEmulator(config, runner, idmEmulator, options),
+    engine,
+    idm: idmEmulator,
     sink: store,
     pacer: clockPacer(clock),
     seed: values.seed,

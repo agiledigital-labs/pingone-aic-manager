@@ -45,6 +45,8 @@ it("a run whose journeys the engine answered 501 exits 1 and reports them", asyn
   expect(text).toContain(`errored with HTTP 501: ${report.journeys.errored}`);
   expect(text).toContain("node type: InventedNode");
   expect(statusLine(report, report.toNs)).toContain(`errored ${report.journeys.errored}`);
+  const n = report.journeys.errored;
+  expect(text).toContain(`tree tree-a: started ${n}, ok 0, failed 0, abandoned 0, broken by endpoint 0, errored ${n} (HTTP 501 x${n})`);
 }, 120_000);
 
 it("a clean run exits 0", async () => {
@@ -52,4 +54,9 @@ it("a clean run exits 0", async () => {
   expect(report.journeys.started).toBeGreaterThan(0);
   expect(report.journeys.errored).toBe(0);
   expect(exitCode(report)).toBe(0);
+  const t = report.byTree["tree-a"]!;
+  const text = finalReport(report);
+  expect(text).toContain(`tree tree-a: started ${t.started}, ok ${t.succeeded}, failed ${t.failed}, abandoned ${t.abandoned},`);
+  expect(text).toContain(`  answers: bad ${t.answers["bad"]}, good ${t.answers["good"]}`);
+  expect(text).not.toContain("seeded");
 }, 120_000);

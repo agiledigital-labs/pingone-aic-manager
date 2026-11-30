@@ -5,7 +5,13 @@
  *
  * See README "Demo driver" for the format with an example.
  */
+import type { JsonValue } from "../protocol.ts";
+import { Check } from "./check.ts";
 import { parseCidr, type Cidr } from "./cidr.ts";
+import { MAX_SEEDED, seedPlan, seedVolume, usernameWidth, type SeedRecord, type Users } from "./seed.ts";
+
+export { person } from "./seed.ts";
+export type { Users } from "./seed.ts";
 
 export class MixError extends Error {
   readonly problems: readonly string[];
@@ -23,15 +29,27 @@ export type RateCurve =
 
 export type Latency = { readonly medianMs: number; readonly p95Ms: number };
 export type Network = { readonly cidr: Cidr; readonly share: number };
-export type Users = { readonly count: number; readonly domain: string };
 
 export type Answer = {
   readonly label: string;
   /** What the author intends this answer to lead to; the driver tallies by it. */
   readonly outcome: "success" | "failure" | "error";
   readonly share: number;
-  /** Callback type to the value put in its first input. `{username}`, `{email}` and `{userId}` are filled in. */
-  readonly fill: Readonly<Record<string, string>>;
+  /**
+   * What goes in each callback's first input: by callback type (an object), or by position in the
+   * round (an array, `null` keeping that callback's default). Only string values have
+   * `{username}`, `{email}` and `{userId}` filled in.
+   */
+  readonly fill: Readonly<Record<string, FillValue>> | readonly (FillValue | null)[];
+};
+
+export type FillValue = string | number | boolean;
+
+/** Extras sent on every authenticate round of a journey; string values take the same placeholders as `fill`. */
+export type RequestExtras = {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly query: Readonly<Record<string, string>>;
+  readonly cookies: Readonly<Record<string, string>>;
 };
 
 export type Step = {
@@ -57,6 +75,7 @@ export type JourneySpec = {
   /** Share of journeys that stop part way and never return. */
   readonly abandon: number;
   readonly http: readonly HttpRule[];
+  readonly request: RequestExtras;
 };
 
 export type StatusSpec = {
@@ -101,46 +120,6 @@ const DEFAULT_AGENT = "Mozilla/5.0 (X11; Linux x86_64) demo-client/1.0";
 const SYNTHETIC_DOMAIN = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|[a-z0-9-]+\.(?:example|test|invalid))$/;
 const CORE_STREAMS = ["am-core", "idm-core"];
 
-class Check {
-  readonly problems: string[] = [];
-  bad(path: string, message: string): void {
-    this.problems.push(`${path}: ${message}`);
-  }
-  object(value: unknown, path: string, allowed: readonly string[]): Record<string, unknown> | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      this.bad(path, "must be an object");
-      return undefined;
-    }
-    const rec = value as Record<string, unknown>;
-    for (const key of Object.keys(rec)) {
-      if (!allowed.includes(key)) this.bad(`${path}.${key}`, `unknown field (allowed: ${allowed.join(", ")})`);
-    }
-    return rec;
-  }
-  array(value: unknown, path: string, min = 0): unknown[] | undefined {
-    if (!Array.isArray(value)) {
-      this.bad(path, "must be an array");
-      return undefined;
-    }
-    if (value.length < min) this.bad(path, `must have at least ${min} item${min === 1 ? "" : "s"}`);
-    return value;
-  }
-  number(value: unknown, path: string, lo: number, hi: number): number | undefined {
-    if (typeof value !== "number" || !Number.isFinite(value) || value < lo || value > hi) {
-      this.bad(path, `must be a number from ${lo} to ${hi}`);
-      return undefined;
-    }
-    return value;
-  }
-  string(value: unknown, path: string): string | undefined {
-    if (typeof value !== "string" || value === "") {
-      this.bad(path, "must be a non-empty string");
-      return undefined;
-    }
-    return value;
-  }
-}
-
 function rate(c: Check, value: unknown, path: string): RateCurve | undefined {
   const rec = c.object(value, path, ["perHour", "daily", "weekly", "byHourOfWeek"]);
   if (rec === undefined) return undefined;
@@ -183,17 +162,83 @@ function shared(c: Check, items: readonly { share: number }[], path: string): vo
   if (items.length > 0 && !(total > 0)) c.bad(path, "shares must not all be zero");
 }
 
-function users(c: Check, value: unknown, path: string): Users {
-  const fallback: Users = { count: 1000, domain: "example.com" };
+/** A journey's `users` may also seed records (`records`, `object`); a request's may not. */
+function users(c: Check, value: unknown, path: string, seeds = false): Users {
+  const fallback: Users = { count: 1000, domain: "example.com", records: [] };
   if (value === undefined) return fallback;
-  const rec = c.object(value, path, ["count", "domain"]);
+  const rec = c.object(value, path, seeds ? ["count", "first", "domain", "object", "records"] : ["count", "domain"]);
   if (rec === undefined) return fallback;
   const count = c.number(rec["count"], `${path}.count`, 1, 1e7);
+  let first: number | undefined;
+  if (rec["first"] !== undefined) {
+    first = c.number(rec["first"], `${path}.first`, 0, 1e7);
+    if (first !== undefined && !Number.isInteger(first)) c.bad(`${path}.first`, "must be a whole number");
+  }
   const domain = rec["domain"] === undefined ? "example.com" : c.string(rec["domain"], `${path}.domain`);
   if (domain !== undefined && !SYNTHETIC_DOMAIN.test(domain)) {
     c.bad(`${path}.domain`, "synthetic people only: use example.com, example.net, example.org or a .example/.test/.invalid name");
   }
-  return { count: count !== undefined ? Math.floor(count) : 1, domain: domain ?? "example.com" };
+  const records: SeedRecord[] = [];
+  if (rec["records"] !== undefined) {
+    const arr = c.array(rec["records"], `${path}.records`, 1) ?? [];
+    for (const [i, raw] of arr.entries()) {
+      const p = `${path}.records[${i}]`;
+      const r = c.object(raw, p, ["share", "record"]);
+      if (r === undefined) continue;
+      const share = c.number(r["share"], `${p}.share`, 0, 1e9);
+      const record = c.object(r["record"], `${p}.record`, Object.keys((r["record"] ?? {}) as object));
+      if (share !== undefined && record !== undefined) records.push({ share, record: record as Record<string, JsonValue> });
+    }
+    shared(c, records, `${path}.records`);
+  }
+  let object: string | undefined;
+  if (rec["object"] !== undefined) {
+    object = c.string(rec["object"], `${path}.object`);
+    if (object !== undefined && !/^[A-Za-z0-9_-]+$/.test(object)) c.bad(`${path}.object`, "must be a managed object name such as alpha_user");
+    if (object !== undefined && records.length === 0) c.bad(`${path}.object`, "names where records go, so it needs records");
+  }
+  return {
+    count: count !== undefined ? Math.floor(count) : 1,
+    domain: domain ?? "example.com",
+    ...(first === undefined || first === 0 ? {} : { first }),
+    ...(object === undefined ? {} : { object }),
+    records,
+  };
+}
+
+/** A string map whose keys are free (headers, query, cookies). */
+function strings(c: Check, value: unknown, path: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (value === undefined) return out;
+  const rec = c.object(value, path, Object.keys((value ?? {}) as object));
+  for (const [k, v] of Object.entries(rec ?? {})) {
+    // An own `__proto__` from JSON.parse would set the map's prototype on assignment and vanish.
+    if (k === "__proto__") c.bad(`${path}.__proto__`, "is not a usable name");
+    else if (typeof v !== "string") c.bad(`${path}.${k}`, "must be a string");
+    else out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The journey selector is the driver's: the tree is the mix's key. Refused in any case and with
+ * surrounding space too, since a lookalike would reach the access log as a second selector.
+ */
+const SELECTOR = new Set(["authindextype", "authindexvalue"]);
+
+function extras(c: Check, value: unknown, path: string): RequestExtras {
+  const none: RequestExtras = { headers: {}, query: {}, cookies: {} };
+  if (value === undefined) return none;
+  const rec = c.object(value, path, ["headers", "query", "cookies"]);
+  if (rec === undefined) return none;
+  const headers = strings(c, rec["headers"], `${path}.headers`);
+  const lower = Object.keys(headers).map((h) => h.toLowerCase());
+  for (const h of new Set(lower.filter((x, i) => lower.indexOf(x) !== i))) c.bad(`${path}.headers`, `${JSON.stringify(h)} is named twice (header names ignore case)`);
+  const query = strings(c, rec["query"], `${path}.query`);
+  for (const k of Object.keys(query)) {
+    if (SELECTOR.has(k.trim().toLowerCase())) c.bad(`${path}.query.${k}`, "is the journey selector, which the driver sets from the tree name");
+  }
+  return { headers, query, cookies: strings(c, rec["cookies"], `${path}.cookies`) };
 }
 
 function networks(c: Check, value: unknown, path: string): Network[] {
@@ -222,8 +267,35 @@ function agents(c: Check, value: unknown, path: string): string[] {
   return out.length > 0 ? out : [DEFAULT_AGENT];
 }
 
+const isFillValue = (v: unknown): v is FillValue =>
+  typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
+
+/** An answer's fill: an object by callback type, or an array by position with `null` for "leave it". */
+function fillOf(c: Check, value: unknown, path: string): Answer["fill"] {
+  const bad = (p: string, nullable: boolean) => c.bad(p, `must be a string, number or boolean${nullable ? ", or null to keep the default" : ""}`);
+  if (Array.isArray(value)) {
+    const out: (FillValue | null)[] = [];
+    for (const [i, v] of value.entries()) {
+      if (v === null || isFillValue(v)) out.push(v);
+      else bad(`${path}[${i}]`, true);
+    }
+    return out;
+  }
+  if (typeof value !== "object" || value === null) {
+    c.bad(path, "must be an object by callback type or an array by position");
+    return {};
+  }
+  const rec = value as Record<string, unknown>;
+  const out: Record<string, FillValue> = {};
+  for (const [k, v] of Object.entries(rec ?? {})) {
+    if (isFillValue(v)) out[k] = v;
+    else bad(`${path}.${k}`, false);
+  }
+  return out;
+}
+
 function journey(c: Check, tree: string, value: unknown, path: string): JourneySpec | undefined {
-  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "abandon", "http"]);
+  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "abandon", "http", "request"]);
   if (rec === undefined) return undefined;
   const r = rate(c, rec["rate"], `${path}.rate`);
   const stepsRaw = rec["steps"] === undefined ? [] : (c.array(rec["steps"], `${path}.steps`) ?? []);
@@ -256,12 +328,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
       if (outcome !== "success" && outcome !== "failure" && outcome !== "error") {
         c.bad(`${ap}.outcome`, 'must be "success", "failure" or "error"');
       }
-      const fillRec = c.object(ar["fill"], `${ap}.fill`, Object.keys((ar["fill"] ?? {}) as object));
-      const fill: Record<string, string> = {};
-      for (const [k, v] of Object.entries(fillRec ?? {})) {
-        if (typeof v !== "string") c.bad(`${ap}.fill.${k}`, "must be a string");
-        else fill[k] = v;
-      }
+      const fill = fillOf(c, ar["fill"], `${ap}.fill`);
       const label = ar["label"] === undefined ? `answer ${j}` : c.string(ar["label"], `${ap}.label`);
       if (share !== undefined && (outcome === "success" || outcome === "failure" || outcome === "error") && label !== undefined) {
         answers.push({ label, outcome, share, fill });
@@ -310,13 +377,14 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
   return {
     tree,
     rate: r,
-    users: users(c, rec["users"], `${path}.users`),
+    users: users(c, rec["users"], `${path}.users`, true),
     networks: networks(c, rec["networks"], `${path}.networks`),
     userAgents: agents(c, rec["userAgents"], `${path}.userAgents`),
     latency: latency(c, rec["latencyMs"], `${path}.latencyMs`),
     steps,
     abandon: abandon ?? 0,
     http,
+    request: extras(c, rec["request"], `${path}.request`),
   };
 }
 
@@ -434,6 +502,20 @@ export function parseMix(input: string | unknown): Mix {
     const names = requests.map((r) => r.name);
     for (const n of new Set(names.filter((x, i) => names.indexOf(x) !== i))) c.bad("mix.requests", `name ${JSON.stringify(n)} is used twice`);
   }
+  // One username width for the whole mix, the digits of its largest global index, so a person has
+  // one username in every journey and request. A mix whose indexes stay under 10,000 keeps four.
+  const width = usernameWidth(
+    Math.max(0, ...[...Object.values(journeys), ...requests].map((spec) => (spec.users.first ?? 0) + spec.users.count - 1)),
+  );
+  for (const [tree, spec] of Object.entries(journeys)) journeys[tree] = { ...spec, users: { ...spec.users, width } };
+  for (const [i, spec] of requests.entries()) requests[i] = { ...spec, users: { ...spec.users, width } };
+  if (c.problems.length === 0) {
+    // Only on an otherwise valid mix: a half-parsed users block would report conflicts that are not there.
+    // The volume first, because the plan draws every record in memory.
+    const volume = seedVolume(Object.values(journeys), realm ?? "<realm>");
+    if (volume > MAX_SEEDED) c.bad("mix.journeys", `seed ${volume} people in all; at most ${MAX_SEEDED} can be seeded`);
+    else for (const conflict of seedPlan(Object.values(journeys), realm ?? "<realm>").conflicts) c.bad("mix.journeys", conflict);
+  }
   if (Object.keys(journeys).length === 0 && requests.length === 0 && c.problems.length === 0) {
     c.bad("mix", "has no journeys and no requests, so there would be no traffic");
   }
@@ -457,14 +539,4 @@ export function ratePerHour(curve: RateCurve, ns: bigint): number {
   const { week, day, dow } = hourOfWeek(ns);
   if (curve.kind === "hours") return curve.byHourOfWeek[week % WEEK_HOURS] ?? 0;
   return curve.perHour * (curve.daily[day] ?? 1) * (curve.weekly[dow] ?? 1);
-}
-
-/** The synthetic person with index `i` (0-based): `user0001`, `user0001@example.com`, a fixed id. */
-export function person(spec: Users, i: number): { username: string; email: string; userId: string } {
-  const n = String(i + 1).padStart(Math.max(4, String(spec.count).length), "0");
-  return {
-    username: `user${n}`,
-    email: `user${n}@${spec.domain}`,
-    userId: `00000000-0000-4000-8000-${(i + 1).toString(16).padStart(12, "0")}`,
-  };
 }

@@ -88,6 +88,11 @@ export type JourneyOptions = {
   maxTransitions?: number;
   timeoutMs?: number;
   /**
+   * The `_id` source for managed objects this engine's journeys create without naming one
+   * (`IdmEmulator.withIds`); default: the IDM emulator's own.
+   */
+  idmIds?: () => string;
+  /**
    * Where the AIC log records of each authenticate request go. Without a sink nothing is
    * emitted and nothing else changes. `origin` and `latencyMs` are the knobs of
    * src/journey/emit.ts; `origin` is also the host a persistent cookie's `Domain` names when the
@@ -377,7 +382,7 @@ export class JourneyEmulator {
       log?.attempt();
       const { value, provenance } = await this.evidence.run(async () => {
         try {
-          return await this.authenticate(request, log);
+          return await this.idm.withIds(this.options.idmIds, () => this.authenticate(request, log));
         } catch (error) {
           const fatal = emulationFailure(error) ?? {
             kind: "internal" as const,
@@ -1361,7 +1366,8 @@ export class JourneyEmulator {
   private async host(call: HostCall): Promise<JsonValue> {
     if (call.method !== "http") {
       try {
-        const result = await this.idm.onCall(call, true);
+        // Script host calls arrive from the runner, outside the request's context.
+        const result = await this.idm.withIds(this.options.idmIds, () => this.idm.onCall(call, true));
         this.checkHostValue(result);
         return result;
       } catch (error) {

@@ -21,12 +21,12 @@ function withoutClock(): NodeJS.ProcessEnv {
   return env;
 }
 /** Runs the bin until it has driven journeys for `ms`, then SIGINTs it. */
-async function runBin(name: string, journeys: unknown, ms = 4000): Promise<{ code: number | null; stderr: string }> {
+async function runBin(name: string, journeys: unknown, ms = 4000, mix?: unknown): Promise<{ code: number | null; stderr: string }> {
   const journeysPath = join(dir, `${name}-journeys.json`);
   const mixPath = join(dir, `${name}-mix.json`);
   writeFileSync(journeysPath, JSON.stringify(journeys));
   // 36,000 an hour is ten a second, so a few seconds always start journeys; no other traffic.
-  writeFileSync(mixPath, JSON.stringify({ ...(mixJson({ perHour: 36_000, abandon: 0 }) as object), requests: [] }));
+  writeFileSync(mixPath, JSON.stringify(mix ?? { ...(mixJson({ perHour: 36_000, abandon: 0 }) as object), requests: [] }));
   const child = spawn(
     process.execPath,
     [BIN, "--journeys", journeysPath, "--mix", mixPath, "--port", "0", "--requests-per-minute", "off"],
@@ -68,6 +68,30 @@ it("exits 0 when every journey ran (the discriminating case for a bin that alway
   const { code, stderr } = await runBin("good", configInput());
   expect(stderr).toMatch(/journeys [1-9]\d*: ok [1-9]/);
   expect(stderr).not.toMatch(/errored with HTTP/);
+  expect(code).toBe(0);
+}, 120_000);
+
+// The bin hands the journeys file's engine settings to every engine and seeds the mix's users into
+// the IDM the engines read. Discriminating: without the settings the check script routes false, so
+// no journey succeeds; without the IDM the driver refuses to start.
+it("passes the journeys file's engine settings to the engines and seeds users", async () => {
+  const input = configInput();
+  const journeys = {
+    ...input,
+    scripts: {
+      ...input.scripts,
+      pass: { ...input.scripts["pass"], script: Buffer.from("action.goTo(systemEnv.getProperty('esv.demo.flag') === 'on' ? 'true' : 'false');").toString("base64") },
+    },
+    idm: { sync: { mappings: [] }, managed: { objects: [{ name: "alpha_user", schema: { properties: { userName: { type: "string" } } } }] } },
+    engine: { esv: { "esv.demo.flag": "on" } },
+  };
+  const mix = mixJson({ perHour: 36_000, abandon: 0 }) as { journeys: Record<string, { users: object }> };
+  const users = { count: 50, domain: "example.com", records: [{ share: 1, record: { userName: "{username}" } }] };
+  const seeded = { ...mix, requests: [], journeys: { "tree-a": { ...mix.journeys["tree-a"], users } } };
+  const { code, stderr } = await runBin("engine", journeys, 4000, seeded);
+  expect(stderr).toMatch(/journeys [1-9]\d*: ok [1-9]/);
+  expect(stderr).toContain("seeded 50 users into IDM");
+  expect(stderr).toMatch(/tree tree-a: started [1-9]/);
   expect(code).toBe(0);
 }, 120_000);
 
