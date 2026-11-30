@@ -16,15 +16,23 @@
  * break), never from a shared sequence, and every record's timestamp comes from
  * the schedule, never from the wall clock. Same seed, same records, however
  * the real-time execution interleaves.
+ *
+ * Seeded users: before the first event, every person a mix journey gives a
+ * `users.records` entry is written to the IDM emulator (`options.idm`) with
+ * `PUT managed/<object>/<userId>`, once per person however many journeys name
+ * them. A failed write stops the start.
  */
 import type { JourneyConfig } from "../journey/config.ts";
 import type { JourneyEmulator, JourneyOptions } from "../journey/engine.ts";
 import type { AuthenticateRequest, HttpMock } from "../journey/types.ts";
+import type { RestRequest, RestResult } from "../idm/types.ts";
 import type { Clock } from "../logs/clock.ts";
 import type { LogRecord, LogSink } from "../logs/record.ts";
 import { address } from "./cidr.ts";
 import { endpointEffect, fill, inWindow, nodeFails, templateVoice, type Break } from "./breaks.ts";
-import { person, ratePerHour, type JourneySpec, type Mix, type Network, type RequestSpec } from "./mix.ts";
+import type { EngineSettings } from "./load.ts";
+import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec } from "./mix.ts";
+import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
 import { Rng } from "./rng.ts";
 import { amAccessAttempt, amAccessOutcome, coreLine, idmAccess, type Where } from "./records.ts";
 
@@ -241,6 +249,10 @@ export type DriverOptions = {
   readonly config: JourneyConfig;
   /** Builds an engine with the options given. One is built per journey. */
   readonly makeEngine: (options: JourneyOptions) => JourneyEmulator;
+  /** Tenant settings every engine is given (the journeys file's `engine`). */
+  readonly engine?: EngineSettings;
+  /** Where seeded users are written: the IDM the engines read. Required when the mix seeds any. */
+  readonly idm?: { request(request: RestRequest): Promise<RestResult> };
   readonly sink: LogSink;
   readonly pacer: Pacer;
   readonly seed: string | number;
@@ -258,6 +270,24 @@ export type DriverOptions = {
 };
 
 export type LagReport = { maxNs: bigint; over: number; events: number };
+
+/** One tree's finished journeys and what its answers did. */
+export type TreeReport = {
+  started: number;
+  succeeded: number;
+  failed: number;
+  abandoned: number;
+  brokenByEndpoint: number;
+  errored: number;
+  erroredByStatus: Record<string, number>;
+  /** Answers drawn, by label. */
+  answers: Record<string, number>;
+  /**
+   * Rounds where a positional fill's length differed from the number of callbacks, by round (0
+   * is the first callback response, as `steps[0]`). Not an error: a page can change shape.
+   */
+  fillMismatch: Record<string, number>;
+};
 
 export type Report = {
   fromNs: bigint;
@@ -277,6 +307,10 @@ export type Report = {
     erroredByStatus: Record<string, number>;
   };
   journeysByTree: Record<string, number>;
+  /** Started and finished journeys, answers and fill mismatches, by tree. */
+  byTree: Record<string, TreeReport>;
+  /** Users written to IDM before the run, and how long it took (real time). */
+  seeded: { users: number; ms: number };
   requests: number;
   answers: Record<string, number>;
   records: { total: number; bySource: Record<string, number> };
@@ -348,7 +382,9 @@ type Journey = {
   readonly userAgent: string;
   /** Counter for the ids of records the driver itself writes (an endpoint-failed request). */
   failId: number;
-  readonly user: { username: string; email: string; userId: string };
+  readonly user: Person;
+  /** The mix's request extras with the user's placeholders filled: the same on every round. */
+  readonly extras: RequestExtras;
   /** Index of the callback response the journey stops at, or -1. */
   readonly abandonAt: number;
   authId: string | undefined;
@@ -373,6 +409,8 @@ export class Driver {
   #lag: { overall: LagReport; byTag: Map<string, LagReport> };
   #lastBehindCall = 0;
   readonly #concurrency: number;
+  readonly #seeds: readonly SeedEntry[];
+  #seeded: { users: number; ms: number } | undefined;
 
   constructor(options: DriverOptions) {
     this.#o = options;
@@ -394,6 +432,14 @@ export class Driver {
     this.#concurrency = options.concurrency ?? 8;
     if (!Number.isSafeInteger(this.#concurrency) || this.#concurrency < 1)
       throw new Error(`concurrency must be a positive integer, not ${String(options.concurrency)}`);
+    this.#seeds = seedPlan(
+      this.#trees.map((tree) => options.mix.journeys[tree] as JourneySpec),
+      this.#realm,
+    ).entries;
+    if (this.#seeds.length > 0 && options.idm === undefined) throw new Error("the mix seeds users, so the driver needs the IDM to write them to");
+    // One engine with the settings alone, so a setting the engine refuses stops the start here
+    // instead of failing every journey of the run as an engine error.
+    options.makeEngine({ ...options.engine });
     this.#report = this.#blank(0n);
     this.#lag = { overall: { maxNs: 0n, over: 0, events: 0 }, byTag: new Map() };
   }
@@ -405,6 +451,8 @@ export class Driver {
       realMs: 0,
       journeys: { started: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {} },
       journeysByTree: {},
+      byTree: {},
+      seeded: this.#seeded ?? { users: 0, ms: 0 },
       requests: 0,
       answers: {},
       records: { total: 0, bySource: {} },
@@ -422,6 +470,8 @@ export class Driver {
     const r = this.#report;
     return {
       ...r,
+      journeys: { ...r.journeys, erroredByStatus: { ...r.journeys.erroredByStatus } },
+      byTree: structuredClone(r.byTree),
       records: { total: this.#sink.total, bySource: { ...this.#sink.bySource } },
       lag: { overall: { ...this.#lag.overall }, byTag: Object.fromEntries([...this.#lag.byTag].map(([k, v]) => [k, { ...v }])) },
       behind: this.#lag.overall.over > 0,
@@ -434,6 +484,7 @@ export class Driver {
    */
   async run(options: { until?: bigint; signal?: AbortSignal } = {}): Promise<Report> {
     const start = this.#o.pacer.nowNs();
+    await this.#seedUsers();
     this.#report = this.#blank(start);
     this.#schedule(start, options.until);
     const real0 = performance.now();
@@ -485,6 +536,34 @@ export class Driver {
     out.journeysPerRealSecond = out.journeys.started / seconds;
     out.recordsPerRealSecond = out.records.total / seconds;
     return out;
+  }
+
+  /** Writes every seeded person to IDM, once per driver. A failed write throws, naming the person. */
+  async #seedUsers(): Promise<void> {
+    if (this.#seeded !== undefined) return;
+    const idm = this.#o.idm;
+    const real0 = performance.now();
+    for (const { object, person: p, record, tree } of this.#seeds) {
+      const path = `managed/${object}/${p.userId}`;
+      const result = await (idm as NonNullable<DriverOptions["idm"]>).request({ method: "PUT", path, body: record });
+      if (result.status < 200 || result.status > 299) {
+        const message = (result.body as { message?: unknown } | null)?.message;
+        throw new Error(
+          `seeding ${p.username} (${path}, from journey ${JSON.stringify(tree)}): IDM answered ${result.status}` +
+            `${typeof message === "string" ? `: ${message}` : ""}`,
+        );
+      }
+    }
+    this.#seeded = { users: this.#seeds.length, ms: performance.now() - real0 };
+  }
+
+  #tree(tree: string): TreeReport {
+    let entry = this.#report.byTree[tree];
+    if (entry === undefined) {
+      entry = { started: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {}, answers: {}, fillMismatch: {} };
+      this.#report.byTree[tree] = entry;
+    }
+    return entry;
   }
 
   #noteLag(lagNs: bigint, tag: string): void {
@@ -592,6 +671,7 @@ export class Driver {
     };
     const run = { t0: 0n, k: 0, elapsedMs: 0 };
     const engine = this.#o.makeEngine({
+      ...this.#o.engine,
       http,
       logSink: stableIds(this.#sink, uuid),
       // Records are stamped from the schedule: the request's time, a hundred microseconds apart.
@@ -600,9 +680,13 @@ export class Driver {
       latencyMs: () => run.elapsedMs,
       failAt: ({ nodeId }) => nodeFails(this.#breaks, this.#seed, run.t0, nodeId, key),
     });
-    const j: Journey = { treeIdx, idx, spec, rng, engine, run, uuid, ip, userAgent, failId: 5_000_000, user, abandonAt, authId: undefined, callbacks: undefined, round: 0, received: 0 };
+    const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
+      Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, user)]));
+    const extras: RequestExtras = { headers: own(spec.request.headers), query: own(spec.request.query), cookies: own(spec.request.cookies) };
+    const j: Journey = { treeIdx, idx, spec, rng, engine, run, uuid, ip, userAgent, failId: 5_000_000, user, extras, abandonAt, authId: undefined, callbacks: undefined, round: 0, received: 0 };
     this.#report.journeys.started += 1;
     this.#report.journeysByTree[spec.tree] = (this.#report.journeysByTree[spec.tree] ?? 0) + 1;
+    this.#tree(spec.tree).started += 1;
     return this.#journeyStep(j, t);
   }
 
@@ -615,19 +699,26 @@ export class Driver {
     const elapsedNs = BigInt(Math.max(1_000_000, Math.round(baseMs * (fault?.slower ?? 1) * 1e6)));
     const transactionId = rng.uuid();
     j.round += 1;
+    const tally = this.#tree(spec.tree);
     if (fault !== undefined) {
       this.#failAuthenticate(j, t, elapsedNs, transactionId);
       this.#report.journeys.brokenByEndpoint += 1;
+      tally.brokenByEndpoint += 1;
       return;
     }
+    const extras = j.extras;
     j.run.t0 = t;
     j.run.k = 0;
     j.run.elapsedMs = Number(elapsedNs) / 1e6;
     const request: AuthenticateRequest = {
       method: "POST",
       path: `/am/json/realms/root/realms/${this.#realm}/authenticate`,
-      query: { authIndexType: "service", authIndexValue: spec.tree },
+      query: { ...extras.query, authIndexType: "service", authIndexValue: spec.tree },
       ...(j.authId === undefined ? {} : { body: { authId: j.authId, callbacks: j.callbacks } as never }),
+      ...(Object.keys(extras.headers).length === 0
+        ? {}
+        : { headers: Object.fromEntries(Object.entries(extras.headers).map(([k, v]) => [k, [v]])) }),
+      ...(Object.keys(extras.cookies).length === 0 ? {} : { cookies: extras.cookies }),
       url: path,
       clientIp: j.ip,
       userAgent: j.userAgent,
@@ -643,17 +734,24 @@ export class Driver {
       const think = step === undefined ? 0 : rng.between(step.thinkSeconds[0], step.thinkSeconds[1]);
       if (step === undefined || answer === undefined || j.abandonAt === at || j.round >= (this.#o.maxRoundTrips ?? 12)) {
         this.#report.journeys.abandoned += 1;
+        tally.abandoned += 1;
         return;
       }
       this.#report.answers[`${spec.tree}: ${answer.label} (${answer.outcome})`] =
         (this.#report.answers[`${spec.tree}: ${answer.label} (${answer.outcome})`] ?? 0) + 1;
+      tally.answers[answer.label] = (tally.answers[answer.label] ?? 0) + 1;
       j.authId = reply.authId;
-      j.callbacks = (reply.callbacks as { type?: string; input?: { name: string; value: unknown }[] }[]).map((cb) => {
+      const callbacks = reply.callbacks as { type?: string; input?: { name: string; value: unknown }[] }[];
+      const fill = answer.fill;
+      const positional = Array.isArray(fill);
+      if (positional && fill.length !== callbacks.length) tally.fillMismatch[String(at)] = (tally.fillMismatch[String(at)] ?? 0) + 1;
+      j.callbacks = callbacks.map((cb, n) => {
         const copy = structuredClone(cb);
-        const value = cb.type === undefined ? undefined : answer.fill[cb.type];
+        const byType = fill as Readonly<Record<string, string | number | boolean>>;
+        const value = positional ? fill[n] : cb.type !== undefined && Object.hasOwn(byType, cb.type) ? byType[cb.type] : undefined;
         const first = copy.input?.[0];
-        if (value !== undefined && first !== undefined) {
-          first.value = value.replaceAll("{username}", j.user.username).replaceAll("{email}", j.user.email).replaceAll("{userId}", j.user.userId);
+        if (value !== undefined && value !== null && first !== undefined) {
+          first.value = typeof value === "string" ? personalise(value, j.user) : value;
         }
         return copy;
       });
@@ -661,12 +759,17 @@ export class Driver {
       this.#push({ t: next, k1: 1_000_000 + j.treeIdx, k2: j.idx, k3: j.round, tag: spec.tree, run: () => this.#journeyStep(j, next) });
       return;
     }
-    if (result.status === 200) this.#report.journeys.succeeded += 1;
-    else if (result.status === 401) this.#report.journeys.failed += 1;
-    else {
+    if (result.status === 200) {
+      this.#report.journeys.succeeded += 1;
+      tally.succeeded += 1;
+    } else if (result.status === 401) {
+      this.#report.journeys.failed += 1;
+      tally.failed += 1;
+    } else {
       this.#report.journeys.errored += 1;
-      const byStatus = this.#report.journeys.erroredByStatus;
-      byStatus[String(result.status)] = (byStatus[String(result.status)] ?? 0) + 1;
+      tally.errored += 1;
+      for (const byStatus of [this.#report.journeys.erroredByStatus, tally.erroredByStatus])
+        byStatus[String(result.status)] = (byStatus[String(result.status)] ?? 0) + 1;
       const message = String((result.body as { message?: unknown } | null)?.message ?? result.status).slice(0, 160);
       this.#report.engineErrors[message] = (this.#report.engineErrors[message] ?? 0) + 1;
     }
@@ -678,7 +781,7 @@ export class Driver {
       origin: this.#origin,
       path: `/am/json/realms/root/realms/${this.#realm}/authenticate`,
       method: "POST",
-      query: { authIndexType: "service", authIndexValue: j.spec.tree },
+      query: { ...j.extras.query, authIndexType: "service", authIndexValue: j.spec.tree },
       ip: j.ip,
       userAgent: j.userAgent,
     };

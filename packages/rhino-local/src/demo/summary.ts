@@ -28,6 +28,18 @@ export function finalReport(report: Report): string {
       `broken by endpoint ${j.brokenByEndpoint}, errored ${j.errored}`,
     `requests ${report.requests}, records ${report.records.total}`,
   ];
+  if (report.seeded.users > 0) lines.push(`seeded ${report.seeded.users} users into IDM in ${Math.round(report.seeded.ms)} ms`);
+  for (const [tree, t] of Object.entries(report.byTree).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const statuses = Object.entries(t.erroredByStatus).sort().map(([status, n]) => `HTTP ${status} x${n}`);
+    lines.push(
+      `tree ${tree}: started ${t.started}, ok ${t.succeeded}, failed ${t.failed}, abandoned ${t.abandoned}, ` +
+        `broken by endpoint ${t.brokenByEndpoint}, errored ${t.errored}${statuses.length > 0 ? ` (${statuses.join(", ")})` : ""}`,
+    );
+    const answers = Object.entries(t.answers).sort();
+    if (answers.length > 0) lines.push(`  answers: ${answers.map(([label, n]) => `${label} ${n}`).join(", ")}`);
+    for (const [round, n] of Object.entries(t.fillMismatch).sort(([a], [b]) => Number(a) - Number(b)))
+      lines.push(`  positional fill length differed from the callbacks at round ${round}: ${n}`);
+  }
   for (const [status, count] of Object.entries(j.erroredByStatus).sort())
     lines.push(`errored with HTTP ${status}: ${count}`);
   for (const [message, count] of Object.entries(report.engineErrors).sort())
