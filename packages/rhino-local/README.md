@@ -2066,7 +2066,10 @@ A create that names no `_id` gets a random UUID, as on AIC. The `newId` option
 (`new IdmEmulator(config, runner, { newId })`) replaces that source, and a fork
 keeps it. `idm.withIds(source, fn)` uses `source` for every create made inside
 `fn`, including nested creates by hooks and other scripts. A `JourneyEmulator`'s
-`idmIds` option does the same for its journeys' creates.
+`idmIds` option does the same for its journeys' creates. The same source keys the
+encoded body an `alpha_user` password is stored as, so a seeded source seeds
+those too: an IDM hook that reads a user's stored `password` sees the same value
+on every run.
 
 Namespace roots (`managed`, `endpoint`, `config`, and `config/endpoint`) are
 unmeasured and fail as `missing`, regardless of completeness declarations.
@@ -3311,7 +3314,11 @@ people: its person `i` is global person `first + i`, and the username, email,
 9000; ranges that overlap with different records are still refused. Usernames
 are padded to one width for the whole mix: four digits, or the digits of the
 largest global index any journey or request names, so a person has the same
-username everywhere. The seeding limit counts the union of the ranges in each
+username everywhere. This is a behaviour change from 0.4.0-emulator.4, which
+padded each journey to its own count and so could give one person two usernames:
+a mix whose largest index reaches 10,000 now pads every username to that width,
+with or without `first`. A journey of count 50 beside one of count 20000 gives
+its first person `user00001`, where 0.4.0-emulator.4 gave `user0001`. The seeding limit counts the union of the ranges in each
 object.
 
 Seeding is fast enough to do eagerly: on this machine (22 cores, host JVM, a
@@ -3343,7 +3350,8 @@ run without it (tested for each kind, and for two breaks at once).
   seed gives the same records at any `--concurrency`. That includes the `_id` of
   a managed object a journey creates without naming one: each journey's engine
   draws those from its own stream (`idmIds`, through `IdmEmulator.withIds`),
-  where IDM alone would give a random UUID. Randomness a journey's own script
+  where IDM alone would give a random UUID, and the encoded body of a created
+  user's password, which an IDM hook can read and log. Randomness a journey's own script
   makes (`java.util.UUID.randomUUID()`, `Math.random()`) is the script's and is
   not seeded: records that carry it differ from run to run.
 - The driver emits nothing at or before the instant it starts, which is the

@@ -42,7 +42,8 @@ export class IdmEmulator {
    */
   /**
    * `newId` makes the `_id` of a created object that names none (default: a random UUID, which
-   * is what AIC gives). A caller can override it for the calls it makes with `withIds`.
+   * is what AIC gives), and keys the encoded body of an alpha_user password, so a seeded source
+   * also seeds those. A caller can override it for the calls it makes with `withIds`.
    */
   constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string } = {}) {
     this.config = config;

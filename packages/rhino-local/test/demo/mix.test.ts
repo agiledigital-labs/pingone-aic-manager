@@ -212,6 +212,17 @@ describe("users.first: a journey's own range of people", () => {
     expect(person(parseMix(two({ count: 40 }, { first: 100, count: 20 })).journeys["tree-a"]!.users, 0).username).toBe("user0001");
   });
 
+  // A behaviour change since 0.4.0-emulator.4, pinned so it stays deliberate: that release padded
+  // each journey to its own count, so the count-50 journey's first person was `user0001` while the
+  // count-20000 journey's was `user00001`, which gave one person two usernames. The mix-wide width
+  // applies without `first`.
+  it("pads a small journey to a large one's width with no first (changed since 0.4.0-emulator.4)", () => {
+    const mix = parseMix(two({ count: 50 }, { count: 20_000 }));
+    expect(person(mix.journeys["tree-a"]!.users, 0).username).toBe("user00001");
+    expect(person(mix.journeys["tree-b"]!.users, 0).username).toBe("user00001");
+    expect(person(mix.journeys["tree-b"]!.users, 19_999).username).toBe("user20000");
+  });
+
   it.each([
     ["a negative first", { first: -1, count: 5 }, /users\.first: must be a number from 0/],
     ["a fractional first", { first: 1.5, count: 5 }, /users\.first: must be a whole number/],

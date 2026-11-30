@@ -56,7 +56,7 @@ export class ManagedStore {
     policy: PolicyEvaluator | undefined,
     jsonStored: (type: string, field: string) => JsonStorage,
     syncMappings: (type: string) => readonly SyncMapping[],
-    /** The `_id` of a created object that names none. */
+    /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
   ) {
     this.newId = newId;
@@ -249,7 +249,7 @@ export class ManagedStore {
     }
     if (/^\{[^}]*\}/.test(object.password)) missing(this.evidence, "alpha_user password scheme is unmeasured");
     const plain = object.password;
-    object.password = "{PBKDF2-HMAC-SHA256}" + createHmac("sha512", randomBytes(32)).update(plain).digest("hex").slice(0, 70);
+    object.password = "{PBKDF2-HMAC-SHA256}" + createHmac("sha512", this.newId()).update(plain).digest("hex").slice(0, 70);
     this.passwordTokens.set(object.password, plain);
   }
 

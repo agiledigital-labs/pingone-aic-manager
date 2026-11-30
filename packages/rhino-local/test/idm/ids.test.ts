@@ -59,6 +59,29 @@ describe("ids of created objects", () => {
   });
 });
 
+describe("an alpha_user password's encoded body", () => {
+  const users = (newId?: () => string) =>
+    new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: "alpha_user",
+      schema: { properties: { userName: { type: "string" }, password: { type: "string" } } } }] } }), runner, newId === undefined ? {} : { newId });
+  const stored = async (emu: IdmEmulator, ids?: () => string): Promise<string> => {
+    const create = () => send(emu, { method: "POST", path: "managed/alpha_user", query: { _action: "create" }, body: { _id: id("own", 9), userName: "u", password: "Secret-1" } }, 201);
+    await (ids === undefined ? create() : emu.withIds(ids, create));
+    // An IDM script's read exposes the stored body (HTTP omits it), so a hook can log it.
+    const read = await emu.hostRequest({ type: "call", id: "probe", seq: 1, method: "read", args: [`managed/alpha_user/${id("own", 9)}`] });
+    const password = (read.body as { password: string }).password;
+    expect(password).toMatch(/^\{PBKDF2-HMAC-SHA256\}[0-9a-f]{70}$/);
+    expect(emu.verifyPassword(password, "Secret-1")).toBe(true);
+    return password;
+  };
+
+  it("is keyed by the id source: the same source gives the same body, the default a fresh one", async () => {
+    // Discriminating: a randomly keyed body differs between two emulators given the same source.
+    expect(await stored(users(counter("own")))).toBe(await stored(users(counter("own"))));
+    expect(await stored(users(), counter("scoped"))).toBe(await stored(users(), counter("scoped")));
+    expect(await stored(users())).not.toBe(await stored(users()));
+  });
+});
+
 describe("a journey engine's idmIds", () => {
   const script = (source: string) => ({ name: "s", evaluatorVersion: "2.0", language: "JAVASCRIPT", script: Buffer.from(source).toString("base64") });
   const users = () =>
