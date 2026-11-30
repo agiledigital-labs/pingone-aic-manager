@@ -155,7 +155,12 @@ export function parseJourneys(text: string): LoadedJourneys {
   const config = new JourneyConfig(rest as unknown as JourneyConfigInput);
   let settings: EngineSettings = {};
   if (engine !== undefined) {
-    const nodeIds = new Set(Object.values(config.trees).flatMap((tree) => Object.keys(tree.nodes)));
+    // A page's children are not in their tree's node map, only in the `nodes` buckets, and the engine
+    // honours a declaration on one; so both places name a node.
+    const nodeIds = new Set([
+      ...Object.values(config.trees).flatMap((tree) => Object.keys(tree.nodes)),
+      ...Object.values(config.nodes).flatMap((bucket) => Object.keys(bucket ?? {})),
+    ]);
     const c = new Check();
     settings = engineSettings(c, engine, nodeIds);
     if (c.problems.length > 0) throw new JourneysError(c.problems);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { JourneysError, loadJourneys, parseJourneys } from "../../src/demo/load.ts";
+import { SUCCESS_NODE_ID } from "../../src/aic/constants.ts";
 import { configInput } from "./rig.ts";
 
 const file = (engine: unknown): string => JSON.stringify({ ...configInput(), engine });
@@ -47,6 +48,28 @@ describe("journeys file engine settings", () => {
   it.each(cases)("refuses %s, by its path", (_name, engine, message) => {
     expect(() => parseJourneys(file(engine))).toThrow(JourneysError);
     expect(() => parseJourneys(file(engine))).toThrow(message);
+  });
+
+  // Discriminating: a page child is in the `nodes` buckets but not in its tree's node map, so a
+  // check of tree maps alone refuses it.
+  describe("declaredOutcomes on a page child", () => {
+    const paged = (declared: Record<string, string>): string => {
+      const input = configInput();
+      return JSON.stringify({
+        ...input,
+        trees: { ...input.trees, paged: { entryNodeId: "pg", nodes: { pg: { nodeType: "PageNode", displayName: "Page", connections: { outcome: SUCCESS_NODE_ID } } } } },
+        nodes: { ...input.nodes, PageNode: { pg: { nodes: [{ _id: "inv1", nodeType: "InventedNode", displayName: "Invented" }] } }, InventedNode: { inv1: {} } },
+        engine: { declaredOutcomes: declared },
+      });
+    };
+    it("accepts an id that only a page names", () => {
+      const loaded = parseJourneys(paged({ inv1: "outcome" }));
+      expect(Object.keys(loaded.config.trees["paged"]!.nodes)).not.toContain("inv1");
+      expect(loaded.engine.declaredOutcomes).toEqual({ inv1: "outcome" });
+    });
+    it("the control: an id in no tree and no bucket is still refused", () => {
+      expect(() => parseJourneys(paged({ nowhere: "outcome" }))).toThrow(/engine\.declaredOutcomes\["nowhere"\]: names no node/);
+    });
   });
 
   it("lists every problem at once", () => {

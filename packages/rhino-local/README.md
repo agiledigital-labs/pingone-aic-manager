@@ -3197,7 +3197,8 @@ the tenant settings every engine the driver makes is given, the same ones a
 
 `esv` names are full (`esv.` first) and feed both `systemEnv.getProperty` in
 scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes`
-id must name a node in the journeys, and one for a node type the emulator
+id must name a node in the journeys (a tree's node, or any node in the `nodes`
+buckets, which is where a page's children are), and one for a node type the emulator
 implements stops the start (the engine refuses it). Unknown keys and wrong types
 are refused with their path in the file, all at once. The driver's own hooks
 (`http`, `logSink`, `now`, `origin`, `latencyMs`, `failAt`) are not settings and
