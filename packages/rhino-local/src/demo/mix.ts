@@ -8,7 +8,7 @@
 import type { JsonValue } from "../protocol.ts";
 import { Check } from "./check.ts";
 import { parseCidr, type Cidr } from "./cidr.ts";
-import { seedPlan, type SeedRecord, type Users } from "./seed.ts";
+import { MAX_SEEDED, seedPlan, seedVolume, type SeedRecord, type Users } from "./seed.ts";
 
 export { person } from "./seed.ts";
 export type { Users } from "./seed.ts";
@@ -206,14 +206,19 @@ function strings(c: Check, value: unknown, path: string): Record<string, string>
   if (value === undefined) return out;
   const rec = c.object(value, path, Object.keys((value ?? {}) as object));
   for (const [k, v] of Object.entries(rec ?? {})) {
-    if (typeof v !== "string") c.bad(`${path}.${k}`, "must be a string");
+    // An own `__proto__` from JSON.parse would set the map's prototype on assignment and vanish.
+    if (k === "__proto__") c.bad(`${path}.__proto__`, "is not a usable name");
+    else if (typeof v !== "string") c.bad(`${path}.${k}`, "must be a string");
     else out[k] = v;
   }
   return out;
 }
 
-/** The journey selector is the driver's: the tree is the mix's key. */
-const SELECTOR = ["authIndexType", "authIndexValue"];
+/**
+ * The journey selector is the driver's: the tree is the mix's key. Refused in any case and with
+ * surrounding space too, since a lookalike would reach the access log as a second selector.
+ */
+const SELECTOR = new Set(["authindextype", "authindexvalue"]);
 
 function extras(c: Check, value: unknown, path: string): RequestExtras {
   const none: RequestExtras = { headers: {}, query: {}, cookies: {} };
@@ -224,7 +229,9 @@ function extras(c: Check, value: unknown, path: string): RequestExtras {
   const lower = Object.keys(headers).map((h) => h.toLowerCase());
   for (const h of new Set(lower.filter((x, i) => lower.indexOf(x) !== i))) c.bad(`${path}.headers`, `${JSON.stringify(h)} is named twice (header names ignore case)`);
   const query = strings(c, rec["query"], `${path}.query`);
-  for (const k of SELECTOR) if (Object.hasOwn(query, k)) c.bad(`${path}.query.${k}`, "is the journey selector, which the driver sets from the tree name");
+  for (const k of Object.keys(query)) {
+    if (SELECTOR.has(k.trim().toLowerCase())) c.bad(`${path}.query.${k}`, "is the journey selector, which the driver sets from the tree name");
+  }
   return { headers, query, cookies: strings(c, rec["cookies"], `${path}.cookies`) };
 }
 
@@ -491,7 +498,10 @@ export function parseMix(input: string | unknown): Mix {
   }
   if (c.problems.length === 0) {
     // Only on an otherwise valid mix: a half-parsed users block would report conflicts that are not there.
-    for (const conflict of seedPlan(Object.values(journeys), realm ?? "<realm>").conflicts) c.bad("mix.journeys", conflict);
+    // The volume first, because the plan draws every record in memory.
+    const volume = seedVolume(Object.values(journeys), realm ?? "<realm>");
+    if (volume > MAX_SEEDED) c.bad("mix.journeys", `seed ${volume} people in all; at most ${MAX_SEEDED} can be seeded`);
+    else for (const conflict of seedPlan(Object.values(journeys), realm ?? "<realm>").conflicts) c.bad("mix.journeys", conflict);
   }
   if (Object.keys(journeys).length === 0 && requests.length === 0 && c.problems.length === 0) {
     c.bad("mix", "has no journeys and no requests, so there would be no traffic");

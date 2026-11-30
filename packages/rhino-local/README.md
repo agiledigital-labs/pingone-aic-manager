@@ -3275,7 +3275,9 @@ response, `steps[0]`).
 `request` adds headers, query parameters and cookies to every authenticate round
 of the journey, with the same placeholders as `fill`. Headers are sent in the
 engine's `string[]` form. The query cannot name `authIndexType` or
-`authIndexValue`: the driver selects the journey from its key in the mix.
+`authIndexValue`, in any case or with surrounding space: the driver selects the
+journey from its key in the mix, and a lookalike would reach the access log as a
+second selector. No query, header or cookie may be named `__proto__`.
 
 **Seeded users.** A journey's `users.records` gives each synthetic person a
 managed-object record, chosen by weight. The draw is keyed by the person alone
@@ -3299,7 +3301,10 @@ six-property record, no `onCreate` hooks), 30 journeys x 500 users in one
 object (500 distinct people) seeded in 11-17 ms, and 30 journeys x 500 users in
 30 objects (15,000 distinct writes) in 825-853 ms, about 0.06 ms a write.
 Parsing that mix, conflict check included, took about 90 ms. Hooks that run
-scripts on create would add their own cost per write.
+scripts on create would add their own cost per write. Planning holds every
+record in memory (a million people took about 4 s and 700 MB), so a mix that
+seeds more than 100,000 distinct people is refused when parsed; people one
+object shares between journeys count once.
 
 **Breaks** are read from kikori-aic's break file as it is (the same file drives
 the generator and the emulator): `endpoint` (a share of requests under a path
@@ -3318,8 +3323,8 @@ run without it (tested for each kind, and for two breaks at once).
   virtual hour boundary. Every random choice is keyed by (seed, journey or
   request), and every timestamp is scheduled, not read from a clock, so the same
   seed gives the same records at any `--concurrency`.
-- The driver emits nothing at or before the instant it starts; the first record
-  is strictly after it. That is the history-to-live handoff: a puller's
+- The driver emits nothing at or before the instant it starts, which is the
+  clock's time once seeding has finished; the first record is strictly after it. That is the history-to-live handoff: a puller's
   `beginTime` is exclusive.
 - `--scale` multiplies base rates (not breaks). `--concurrency` bounds journeys
   in flight; waiting for a slot delays a journey but never changes what it does.

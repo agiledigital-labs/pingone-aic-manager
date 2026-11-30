@@ -479,12 +479,13 @@ export class Driver {
   }
 
   /**
-   * Runs from the pacer's now until virtual time `until` (forever when absent,
+   * Seeds users, then runs from the pacer's now until virtual time `until` (forever when absent,
    * until `signal` aborts), then waits for events in flight.
    */
   async run(options: { until?: bigint; signal?: AbortSignal } = {}): Promise<Report> {
-    const start = this.#o.pacer.nowNs();
+    // After seeding, which takes real time: a start taken before it stamps the first events late.
     await this.#seedUsers();
+    const start = this.#o.pacer.nowNs();
     this.#report = this.#blank(start);
     this.#schedule(start, options.until);
     const real0 = performance.now();

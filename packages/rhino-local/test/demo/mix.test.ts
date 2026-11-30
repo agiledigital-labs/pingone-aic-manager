@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MixError, parseMix, ratePerHour } from "../../src/demo/mix.ts";
 import { BreakError, endpointEffect, parseBreaks } from "../../src/demo/breaks.ts";
 import { mixJson } from "./rig.ts";
-import { person, seededRecord, seedPlan } from "../../src/demo/seed.ts";
+import { MAX_SEEDED, person, seededRecord, seedPlan } from "../../src/demo/seed.ts";
 import { parseRfc3339Ns } from "../../src/logs/time.ts";
 
 // A mix is mutated by path in the table below; its shape is what is under test, so it is untyped here.
@@ -39,6 +39,13 @@ describe("mix validation", () => {
     ["all-zero record shares", (m) => (m.journeys["tree-a"].users.records = [{ share: 0, record: {} }]), /users.records: shares must not all be zero/],
     ["a query that sets authIndexType", (m) => (m.journeys["tree-a"].request = { query: { authIndexType: "composite_advice" } }), /request.query.authIndexType: is the journey selector/],
     ["a query that sets authIndexValue", (m) => (m.journeys["tree-a"].request = { query: { authIndexValue: "other-tree" } }), /request.query.authIndexValue: is the journey selector/],
+    ["the selector in another case (AuthIndexValue)", (m) => (m.journeys["tree-a"].request = { query: { AuthIndexValue: "x" } }), /request.query.AuthIndexValue: is the journey selector/],
+    ["the selector in lower case (authindexvalue)", (m) => (m.journeys["tree-a"].request = { query: { authindexvalue: "x" } }), /request.query.authindexvalue: is the journey selector/],
+    ["the selector with a trailing space", (m) => (m.journeys["tree-a"].request = { query: { "authIndexValue ": "x" } }), /request.query.authIndexValue : is the journey selector/],
+    // JSON.parse gives an own `__proto__` key; an object literal would set the prototype instead.
+    ["a __proto__ query name", (m) => (m.journeys["tree-a"].request = { query: JSON.parse('{"__proto__":"x","a":"b"}') }), /request.query.__proto__: is not a usable name/],
+    ["a __proto__ header name", (m) => (m.journeys["tree-a"].request = { headers: JSON.parse('{"__proto__":"x"}') }), /request.headers.__proto__: is not a usable name/],
+    ["a __proto__ cookie name", (m) => (m.journeys["tree-a"].request = { cookies: JSON.parse('{"__proto__":"x"}') }), /request.cookies.__proto__: is not a usable name/],
     ["a non-string header", (m) => (m.journeys["tree-a"].request = { headers: { "X-A": 1 } }), /request.headers.X-A: must be a string/],
     ["one header named twice in two cases", (m) => (m.journeys["tree-a"].request = { headers: { "X-A": "1", "x-a": "2" } }), /"x-a" is named twice/],
     ["an unknown request extra", (m) => (m.journeys["tree-a"].request = { body: {} }), /request.body: unknown field/],
@@ -119,6 +126,19 @@ describe("seeded users", () => {
     }
   });
 
+  // Discriminating: comparing records by JSON.stringify would see a reordered record as a conflict.
+  it("accepts the same record written with its keys in another order", () => {
+    const reordered = records.map(({ share, record }) => ({ share, record: Object.fromEntries(Object.entries(structuredClone(record)).reverse()) }));
+    expect(Object.keys(reordered[0]!.record)).not.toEqual(Object.keys(records[0]!.record));
+    const mix = parseMix(two(reordered));
+    expect(seedPlan(Object.values(mix.journeys), "alpha").conflicts).toEqual([]);
+  });
+
+  it("the control: the reordered record with one value changed is refused", () => {
+    const changed = records.map(({ share, record }) => ({ share, record: { ...Object.fromEntries(Object.entries(structuredClone(record)).reverse()), mail: "x-{email}" } }));
+    expect(() => parseMix(two(changed))).toThrow(/with different records/);
+  });
+
   it("refuses the same records over two domains: the id is shared, the email is not", () => {
     expect(() => parseMix(two(structuredClone(records), { domain: "example.net" }))).toThrow(/with different records/);
   });
@@ -138,6 +158,30 @@ describe("seeded users", () => {
     expect(plan.entries).toHaveLength(60);
     expect(new Set(plan.entries.map((e) => `${e.object}/${e.person.userId}`)).size).toBe(60);
     expect(plan.entries.every((e) => e.object === "alpha_user")).toBe(true);
+  });
+});
+
+describe("seed volume", () => {
+  const record = [{ share: 1, record: { kind: "plain" } }];
+  const mixWith = (users: object[]): any => {
+    const m = clone();
+    const base = m.journeys["tree-a"];
+    m.journeys = Object.fromEntries(users.map((u, i) => [`tree-${i}`, { ...structuredClone(base), users: { domain: "example.com", records: record, ...u } }]));
+    return m;
+  };
+  it(`refuses a mix that seeds more than ${MAX_SEEDED} people, naming the figure`, () => {
+    expect(() => parseMix(mixWith([{ count: MAX_SEEDED + 1 }]))).toThrow(`mix.journeys: seed ${MAX_SEEDED + 1} people in all; at most ${MAX_SEEDED} can be seeded`);
+  });
+  // Discriminating: two journeys over one object share their people, so the figure is the larger
+  // count, not the sum; over two objects it is the sum.
+  it("counts people once per object: shared people are not counted twice", () => {
+    expect(() => parseMix(mixWith([{ count: 60_000 }, { count: 60_000 }]))).not.toThrow();
+    expect(() => parseMix(mixWith([{ count: 60_000 }, { count: 60_000, object: "alpha_staff" }]))).toThrow(/seed 120000 people in all/);
+  });
+  it("the control: users without records seed nobody, so their count is not limited", () => {
+    const m = mixWith([{ count: MAX_SEEDED * 2 }]);
+    delete m.journeys["tree-0"].users.records;
+    expect(() => parseMix(m)).not.toThrow();
   });
 });
 

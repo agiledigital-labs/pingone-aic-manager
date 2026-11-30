@@ -110,7 +110,11 @@ const mixOf = (journeys: Record<string, unknown>): Mix => parseMix({ version: 1,
 type Run = { report: Report; sent: AuthenticateRequest[]; records: Recording["records"]; idm: IdmEmulator; puts: { path: string; recordsBefore: number }[] };
 
 /** Runs the real driver for `minutes` virtual minutes; every authenticate request the engines got is in `sent`. */
-async function drive(mix: Mix, o: { engine?: EngineSettings | undefined; minutes?: bigint; concurrency?: number; seed?: string } = {}): Promise<Run> {
+async function drive(
+  mix: Mix,
+  o: { engine?: EngineSettings | undefined; minutes?: bigint; concurrency?: number; seed?: string; seedWriteNs?: bigint } = {},
+): Promise<Run> {
+  const pacer = manualPacer(T0);
   const loaded = parseJourneys(journeysFile("engine" in o ? o.engine : ENGINE));
   const cfg: JourneyConfig = loaded.config;
   const idm = new IdmEmulator(new IdmConfig(loaded.idm), runner);
@@ -124,6 +128,8 @@ async function drive(mix: Mix, o: { engine?: EngineSettings | undefined; minutes
     idm: {
       request: (request) => {
         puts.push({ path: request.path, recordsBefore: sink.records.length });
+        // Seeding takes real time; this moves the clock by `seedWriteNs` per write.
+        if (o.seedWriteNs !== undefined) pacer.set(pacer.nowNs() + o.seedWriteNs);
         return idm.request(request);
       },
     },
@@ -137,7 +143,7 @@ async function drive(mix: Mix, o: { engine?: EngineSettings | undefined; minutes
       return engine;
     },
     sink,
-    pacer: manualPacer(T0),
+    pacer,
     seed: o.seed ?? "journeys",
     concurrency: o.concurrency ?? 8,
   });
@@ -235,6 +241,22 @@ describe("positional and non-string fills", () => {
     // The one entry given is for the text output, which has no input; the confirmation keeps its default (yes).
     expect(t.succeeded).toBe(t.started);
   }, 60_000);
+
+  // Discriminating: a check for a short fill only (`<`) misses this one.
+  it("tallies a positional fill longer than the round's callbacks", async () => {
+    const { report } = await drive(mixOf({ "esv-msg": journey([answer("long", [null, 0, 0])]) }));
+    const t = report.byTree["esv-msg"]!;
+    expect(t.started).toBeGreaterThan(0);
+    expect(t.fillMismatch).toEqual({ "0": t.started });
+    expect(t.succeeded).toBe(t.started);
+  }, 60_000);
+
+  it("the control: a fill of exactly the round's length tallies nothing", async () => {
+    const { report } = await drive(mixOf({ "esv-msg": journey([answer("exact", [null, 0])]) }));
+    const t = report.byTree["esv-msg"]!;
+    expect(t.started).toBeGreaterThan(0);
+    expect(t.fillMismatch).toEqual({});
+  }, 60_000);
 });
 
 describe("per-journey request extras", () => {
@@ -306,6 +328,18 @@ describe("seeded users", () => {
       kinds[kind] = (kinds[kind] ?? 0) + 1;
     }
     expect(Object.keys(kinds).sort()).toEqual(["plain", "staff"]);
+  }, 60_000);
+
+  // Discriminating: a start taken before seeding schedules from T0, so the first events are 50
+  // minutes behind the clock, which the lag's maximum and `fromNs` show.
+  it("starts the schedule from the clock after seeding, so nothing is stamped before the handoff", async () => {
+    const { report, records: written } = await drive(seeded(), { minutes: 70n, seedWriteNs: MINUTE });
+    expect(report.seeded.users).toBe(50);
+    expect(report.fromNs).toBe(T0 + 50n * MINUTE);
+    expect(report.journeys.started).toBeGreaterThan(0);
+    // A flat-out manual clock lags a little anyway (82 events over 30 s here); not by the seeding's 50 minutes.
+    expect(report.lag.overall.maxNs).toBeLessThan(10n * MINUTE);
+    expect(written.length).toBeGreaterThan(0);
   }, 60_000);
 
   it("a write IDM refuses stops the start, naming the person and the error", async () => {

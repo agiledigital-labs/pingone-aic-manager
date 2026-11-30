@@ -53,6 +53,23 @@ export function seededRecord(users: Users, i: number): Record<string, JsonValue>
   return personaliseDeep(chosen.record, person(users, i)) as Record<string, JsonValue>;
 }
 
+/** The most people a mix may seed. Planning holds every record in memory: a million took ~4 s and ~700 MB. */
+export const MAX_SEEDED = 100_000;
+
+/**
+ * How many distinct people `seedPlan` would write, without drawing a record: a person is fixed by
+ * (object, index), so each object holds as many as the largest count seeding it.
+ */
+export function seedVolume(journeys: readonly { readonly users: Users }[], realm: string): number {
+  const largest = new Map<string, number>();
+  for (const { users } of journeys) {
+    if (users.records.length === 0) continue;
+    const object = users.object ?? `${realm}_user`;
+    largest.set(object, Math.max(largest.get(object) ?? 0, users.count));
+  }
+  return [...largest.values()].reduce((a, b) => a + b, 0);
+}
+
 export type SeedEntry = {
   readonly object: string;
   readonly person: Person;
