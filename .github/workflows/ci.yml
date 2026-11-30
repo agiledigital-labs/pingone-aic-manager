@@ -331,7 +331,7 @@ jobs:
       # 2026-11-28). Keyed on jvm.ts, which holds the pin and its sha256; the
       # harness re-verifies the hash of whatever this restores.
       - name: Cache the pinned Rhino jar
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/aic-script-tester/jars
           key: rhino-jar-${{ hashFiles('packages/rhino-local/src/jvm.ts') }}
