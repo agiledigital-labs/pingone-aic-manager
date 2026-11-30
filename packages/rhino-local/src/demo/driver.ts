@@ -680,6 +680,8 @@ export class Driver {
       ...(this.#origin === "" ? {} : { origin: this.#origin }),
       latencyMs: () => run.elapsedMs,
       failAt: ({ nodeId }) => nodeFails(this.#breaks, this.#seed, run.t0, nodeId, key),
+      // Created users get ids from the journey's own stream, so they do not depend on concurrency.
+      idmIds: ((ids) => () => ids.uuid())(Rng.derive(this.#seed, "idm-id", spec.tree, idx)),
     });
     const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
       Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, user)]));

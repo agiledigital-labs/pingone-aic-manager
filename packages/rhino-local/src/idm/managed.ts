@@ -48,6 +48,7 @@ export class ManagedStore {
   private readonly jsonStored: (type: string, field: string) => JsonStorage;
   /** The sync mappings with this type as source (`IdmConfig.syncMappings`). */
   private readonly syncMappings: (type: string) => readonly SyncMapping[];
+  private readonly newId: () => string;
   constructor(
     records: Map<string, Document>,
     scripts: Scripts,
@@ -55,7 +56,10 @@ export class ManagedStore {
     policy: PolicyEvaluator | undefined,
     jsonStored: (type: string, field: string) => JsonStorage,
     syncMappings: (type: string) => readonly SyncMapping[],
+    /** The `_id` of a created object that names none. */
+    newId: () => string = randomUUID,
   ) {
+    this.newId = newId;
     this.records = records;
     this.scripts = scripts;
     this.evidence = evidence;
@@ -125,7 +129,7 @@ export class ManagedStore {
     if (request.method === "POST") {
       if (action === undefined) this.evidence.assumed("bare managed POST maps to create");
       const body = document(request.body);
-      return this.create(type, id ?? (typeof body._id === "string" ? body._id : randomUUID()), op);
+      return this.create(type, id ?? (typeof body._id === "string" ? body._id : this.newId()), op);
     }
     if (id === undefined) missing(this.evidence, `managed collection method ${request.method}`);
     if (request.method === "PUT") {

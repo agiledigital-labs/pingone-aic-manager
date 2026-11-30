@@ -2062,6 +2062,12 @@ of IDM's own runtime scripts, which come from the `runtimeScripts` provider
 (below). The caller owns the runner and closes it after every emulator/fork
 using it has finished.
 
+A create that names no `_id` gets a random UUID, as on AIC. The `newId` option
+(`new IdmEmulator(config, runner, { newId })`) replaces that source, and a fork
+keeps it. `idm.withIds(source, fn)` uses `source` for every create made inside
+`fn`, including nested creates by hooks and other scripts. A `JourneyEmulator`'s
+`idmIds` option does the same for its journeys' creates.
+
 Namespace roots (`managed`, `endpoint`, `config`, and `config/endpoint`) are
 unmeasured and fail as `missing`, regardless of completeness declarations.
 Unimplemented routes fail as `missing`. Supplying managed types or endpoint
@@ -3334,7 +3340,12 @@ run without it (tested for each kind, and for two breaks at once).
 - Arrivals are Poisson per journey and per request stream, redrawn at each
   virtual hour boundary. Every random choice is keyed by (seed, journey or
   request), and every timestamp is scheduled, not read from a clock, so the same
-  seed gives the same records at any `--concurrency`.
+  seed gives the same records at any `--concurrency`. That includes the `_id` of
+  a managed object a journey creates without naming one: each journey's engine
+  draws those from its own stream (`idmIds`, through `IdmEmulator.withIds`),
+  where IDM alone would give a random UUID. Randomness a journey's own script
+  makes (`java.util.UUID.randomUUID()`, `Math.random()`) is the script's and is
+  not seeded: records that carry it differ from run to run.
 - The driver emits nothing at or before the instant it starts, which is the
   clock's time once seeding has finished; the first record is strictly after it. That is the history-to-live handoff: a puller's
   `beginTime` is exclusive.

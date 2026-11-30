@@ -52,6 +52,10 @@ const JOURNEYS = {
         tc: { nodeType: "AcceptTermsAndConditionsNode", connections: { outcome: SUCCESS_NODE_ID } },
       },
     },
+    creates: {
+      entryNodeId: "mk",
+      nodes: { mk: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS_NODE_ID } } },
+    },
     declared: {
       entryNodeId: "whoD",
       nodes: {
@@ -64,6 +68,7 @@ const JOURNEYS = {
     ScriptedDecisionNode: { ...configInput().nodes["ScriptedDecisionNode"], flag: { script: "flag", outcomes: ["true", "false"] },
       whoT: { script: "who", outcomes: ["true"] },
       whoD: { script: "who", outcomes: ["true"] },
+      mk: { script: "mk", outcomes: ["true"] },
     },
     MessageNode: { msg: { message: { en: "Hello &{esv.demo.text}" } } },
     AcceptTermsAndConditionsNode: { tc: {} },
@@ -74,6 +79,8 @@ const JOURNEYS = {
     // A journey succeeds only with a user in shared state (doc 25), so each tree names one first.
     flag: script("nodeState.putShared('username','someone');action.goTo(systemEnv.getProperty('esv.demo.flag') === 'on' ? 'true' : 'false');"),
     who: script("nodeState.putShared('username','someone');action.goTo('true');"),
+    // Creates a user without naming its id, and logs the id IDM gave it.
+    mk: script("var made=openidm.create('managed/alpha_user',null,{userName:'created',kind:'new'});logger.error('created '+made._id);nodeState.putShared('username','someone');action.goTo('true');"),
   },
   idm: {
     sync: { mappings: [] },
@@ -397,6 +404,22 @@ describe("report by tree", () => {
     }
     expect(Object.values(report.byTree).reduce((n, t) => n + t.started, 0)).toBe(report.journeys.started);
   }, 60_000);
+});
+
+describe("determinism with journeys that create users", () => {
+  // Discriminating: IDM's default id source is random, so the logged ids (and the records) of two
+  // runs differ, at any concurrency, unless the driver hands each journey its own seeded source.
+  it("gives created users the same ids at concurrency 1 and 8", async () => {
+    const mix = () => mixOf({ creates: journey([]), "tree-a": journey([answer("good", { NameCallback: "{username}" })]) });
+    const one = await drive(mix(), { concurrency: 1, minutes: 10n });
+    const eight = await drive(mix(), { concurrency: 8, minutes: 10n });
+    const created = (records: Run["records"]) =>
+      records.map((r) => String((r.payload as { message?: unknown }).message ?? "")).filter((m) => m.startsWith("created "));
+    expect(created(one.records).length).toBeGreaterThan(3);
+    expect(created(one.records).every((m) => /^created [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(m))).toBe(true);
+    expect(new Set(created(one.records)).size).toBe(created(one.records).length);
+    expect(canon(eight.records)).toEqual(canon(one.records));
+  }, 120_000);
 });
 
 describe("determinism with seeded users and request extras", () => {
