@@ -653,7 +653,7 @@ aic managed list [--json]                        # object types with property + 
 aic managed get alpha_user [--fields GLOB] [--hook-sources] [--schema-only | --property NAME] [--json]
 aic managed object create custom_widget [--title T] [--description D] [--yes] [--json]
 aic managed object rename custom_widget custom_gadget [--yes] [--json]
-aic managed object delete custom_gadget [--yes] [--json]
+aic managed object delete custom_gadget [--remove-mapping [--force]] [--yes] [--json]
 aic managed field add custom_widget.code --type string|boolean|number|string[]|object|object[] [--nullable] [--after KEY] [--title T] [--required false] [--enum value[:Title] ...] [--default VALUE] [--yes] [--json]
 aic managed field edit custom_widget.code --searchable true [--enum value[:Title] ... | --clear-enum] [--default VALUE | --clear-default] [--force] [--yes] [--json]
 aic managed field rename custom_widget.code external_code [--yes] [--json]
@@ -745,9 +745,8 @@ hook's presence, `type` and `globals` are still compared. `--strict` applies
 neither. It exits non-zero when anything differs; `--json` prints
 `{"object", "normalised", "differences"}`.
 
-Object rename and delete protection is based on the object name only. A custom
-object carrying `"type": "Managed Object"` remains renameable and deletable
-without `--force`; Ping-shipped names remain refused.
+Object rename and delete both refuse Ping-shipped names. A custom object can
+carry `"type": "Managed Object"` and still be eligible for either operation.
 
 `--json` on a write prints what it changed, never the whole `config/managed`
 document: `object create`/`object rename`, `field …` and `hook add`/`hook delete` print the
@@ -789,20 +788,76 @@ other not, a mapping naming a target its end no longer declares, a
 `reverseReference` reading through a key that is not its partner's, both ends
 holding the reference, a non-relationship property at a key mapped as a
 relationship, or an object renamed away — by `object rename` or by undoing one —
-while a mapping names it. A disagreement already present between the same ends
+while a mapping names it. Any per-type entry under the old name, including an
+empty entry, also blocks a rename. With a generated entry, records created for
+that name use the per-type store (`ou=<old>`). A new name without its own entry
+would use `managed/*`, and the effect on those records is unmeasured. A
+disagreement already present between the same ends
 in every earlier read of the document does not block an unrelated write;
 `relationship verify` reports it. The check reads `repo.ds` only when the write
-adds a property, changes one's relationship shape, or renames an object,
-compared with both the document the change was built from and a fresh read; if
-a stale read (Q14) makes those two disagree, even a hook push reads `repo.ds`
-and fails when it cannot. Two refusals come
-earlier, with their own wording: `relationship set` retargeting an end when
+adds a property, changes one's relationship shape, or renames an object.
+Before writing, the fresh schema must match the planned document, and the
+writer rechecks that match after any mapping reads. Two other refusals come
+with their own wording: `relationship set` retargeting an end when
 either old end is mapped (measured to break a mapped end with no reverse;
 refusing it for a mapped reverse is a precaution), and `object rename` of an
-object a mapping names (inferred). `relationship delete` proceeds and notes on
-stderr which mappings it leaves behind, which `relationship repair` removes; when `repo.ds` cannot be read for that
-note it says so and deletes anyway. `object delete` prints
-each inbound relationship it removed or narrowed.
+object with a per-type entry or a relationship mapping that names it.
+`relationship delete` proceeds and notes on stderr which mappings it leaves
+behind, which `relationship repair` removes. If the informational read fails,
+the delete still proceeds and reports the read failure.
+
+`object delete` reports each inbound relationship it removed or narrowed.
+After a bare delete, the CLI and Managed tab report any per-type
+`config/repo.ds` entry left behind and show
+`aic managed relationship repair <object> --empty-entry` with the resolved
+tenant. The hint also carries an explicitly selected project. The Managed tab
+keeps the full commands for the selected tenant after the toast expires.
+The warning points to the Managed tab even when an undo from History triggered
+it. In Managed, press `/` then `Ctrl+P` and use the arrow keys to scroll.
+The CLI includes `mappings_leftover` in `--json` with the entry's path when it finds one and
+`mapping_check_error` if the informational read fails. With
+`--remove-mapping`, the CLI checks the removal against the proposed
+post-delete schema before writing either document. It refuses the whole delete
+if the entry has a layout other than the generated one, still maps a property,
+or another mapping names it. After consent and before the schema PUT, the CLI
+reads `repo.ds` again and replans against the proposed schema. If a new entry
+appeared where none was planned, the command refuses and asks you to rerun it
+for consent. After replanning it re-reads `config/managed` and refuses if the
+schema changed. When the refreshed plan has no entry to remove, the CLI
+checks `repo.ds` after confirming the schema delete and reports leftovers or
+read errors as for a bare delete. It reports no per-type entry only when that
+read confirms absence.
+
+An eligible removal needs a yes at a terminal or `--force`, plus `--yes` for
+production. The CLI confirms the schema delete first, then uses the same
+recheck, backup, whole-document PUT and read-back as
+`relationship repair --empty-entry`. It verifies the type is still absent
+after backing up `repo.ds`. Neither `config/managed` nor `repo.ds` supports
+conditional writes. Pause other schema and mapping writers through the
+cleanup. On success, `--json` includes
+`mappings_removed` with the removed entry's path. If cleanup cannot be
+confirmed, the CLI exits nonzero and reports the completed schema delete
+and a dry-run check scoped to the same tenant and explicit project. Before
+exiting, `--json` includes `schema_delete_confirmed: true` and
+`mapping_cleanup` with a `status` of `not_written`, `send_failed`, or
+`unconfirmed`, an `error`, and a `backup` path when one was created.
+
+If the schema PUT was accepted but the delete remains unconfirmed, the
+`repo.ds` entry is left alone. Any decoded float anywhere in the schema
+blocks an automatic resend. Run the printed `aic managed list` command to
+check whether the type still exists. If it does, re-run the delete to plan
+from the current schema. If it is gone, run the printed
+`aic managed relationship repair <object> --empty-entry --dry-run` command to
+inspect the leftover, then run the repair without `--dry-run` if eligible.
+The printed commands carry the resolved tenant and any explicit project.
+
+TUI undo restores the schema only. The `repo.ds` backup preserves the original
+mapping document. The CLI checks for a busy history log before the final
+schema reads. It releases the lock for tenant I/O and tries it again without
+waiting to append the attempt before the PUT. A history entry becomes
+actionable when the confirming read supplies its conflict snapshot. Changes
+within the scope of the inverse that appear during confirmation can leave the
+undo unavailable. Those attempts remain visible as expired entries.
 
 `relationship delete` removes the property and, when it declares one, the
 reverse property on the target, in one write. It refuses when the declared
@@ -1250,17 +1305,19 @@ entry: the backup is the way back (`docs/api/10-managed-objects.md`,
 "Removing a stale mapping").
 
 `relationship repair <object> --empty-entry` removes the empty per-type
-`genericMapping."managed/<object>"` entry that deleting a type
-(`managed object delete` leaves it) or its last mapped property leaves behind.
+`genericMapping."managed/<object>"` entry that a bare `managed object delete`
+or removal of its last mapped property leaves behind.
 It works for a deleted type and for one that still exists (measured 2026-11-10:
 records stayed readable and creatable, `docs/api/10`), but only when the entry
 is exactly the layout `aic` itself generates for that type (`dnTemplate`,
 `objectClasses`, `jsonAttribute`, `jsonQueryEqualityMatchingRule` with the
-generated values, and `properties: {}`). Any other value or extra field is
+generated values and empty `properties`). A missing `properties` member is
+also treated as empty. Any other value or extra field is
 refused and named; there is no `--force` for it, because those values decide
 where records are stored and no other layout was measured. It also refuses an
-entry that still maps a property or that another mapping names as its
-`resourcePath`. It uses the same recheck, local backup, whole-document `PUT` and
+entry that still maps a property, that another mapping names as its
+`resourcePath`, or that appears outside `genericMapping`. It uses the same
+recheck, local backup, whole-document `PUT` and
 read-back as the mapping removal, with the same `--dry-run`, `--force`, `--yes`
 and `--json`.
 

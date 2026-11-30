@@ -116,6 +116,7 @@ pub enum ObjectCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Rename a custom type. Refuses a per-type config/repo.ds entry.
     Rename {
         old: String,
         new: String,
@@ -127,8 +128,17 @@ pub enum ObjectCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Delete a custom type and report any per-type config/repo.ds entry left behind.
     Delete {
         name: String,
+        /// Also remove the generated empty config/repo.ds entry, using the same
+        /// checks as `relationship repair --empty-entry`. Plans before deleting.
+        /// A planned removal needs a yes at a terminal or --force.
+        #[arg(long)]
+        remove_mapping: bool,
+        /// Skip the confirmation prompt for --remove-mapping.
+        #[command(flatten)]
+        force: OperationForce,
         #[arg(long)]
         tenant: Option<String>,
         /// Confirm a write to a production-themed tenant.
@@ -722,10 +732,10 @@ async fn object(command: ObjectCommand) -> Result<()> {
             let description = description.unwrap_or_default();
             let updated = ops::create_object_in_doc(&doc, &name, &title, &description)
                 .map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_create_object_undo(&mut undo, &tenant, &name, &title, &description, &doc)?;
+            let entry =
+                ops::config_undo_entry(&tenant, &doc, format!("Remove managed object {name}"));
             let expect = [api::ConfigConfirm::ObjectPresent { name: name.clone() }];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
             confirmation(&format!("managed object {name} created"));
             output(json, api::object_named(&updated, &name)?)
         }
@@ -746,46 +756,241 @@ async fn object(command: ObjectCommand) -> Result<()> {
             ops::refuse_mapped_rename(&tenant, &old).await?;
             let (updated, _) =
                 ops::rename_object_in_doc(&doc, &old, &new).map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_rename_object_undo(&mut undo, &tenant, &old, &new, &doc)?;
+            let entry = ops::config_undo_entry(
+                &tenant,
+                &doc,
+                format!("Revert managed object rename {new}"),
+            );
             let expect = [
                 api::ConfigConfirm::ObjectAbsent { name: old.clone() },
                 api::ConfigConfirm::ObjectPresent { name: new.clone() },
             ];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
             confirmation(&format!("managed object {old} renamed to {new}"));
             output(json, api::object_named(&updated, &new)?)
         }
         ObjectCommand::Delete {
             name,
+            remove_mapping,
+            force,
             tenant,
             yes,
             json,
         } => {
+            if force.operation() && !remove_mapping {
+                return Err(crate::Error::Config(
+                    "object delete takes --force only with --remove-mapping; the delete itself \
+                     asks nothing"
+                        .into(),
+                ));
+            }
             let tenant = tenant_for(tenant)?;
             let ok = ensure_prod_confirmed(&tenant, yes)?;
             let doc = api::get_managed(&tenant).await?;
             refuse_shipped(api::object_named(&doc, &name)?, "deleted")?;
             let (updated, inbound) =
                 ops::delete_object_in_doc(&doc, &name).map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_delete_object_undo(&mut undo, &tenant, &name, &doc)?;
-            let expect = [api::ConfigConfirm::ObjectAbsent { name: name.clone() }];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            let permit = if remove_mapping {
+                authorize_object_mapping_removal(&tenant, &updated, &name, force.operation())
+                    .await?
+            } else {
+                None
+            };
+            let entry =
+                ops::config_undo_entry(&tenant, &doc, format!("Restore managed object {name}"));
+            let absent = api::ConfigConfirm::ObjectAbsent { name: name.clone() };
+            let removal = std::cell::RefCell::new(None);
+            if remove_mapping {
+                let mut expect = relationship_expectations(&doc, &updated)?;
+                expect.push(absent);
+                let id = entry.id;
+                let mut undo = DiskLog::load_default()?;
+                api::replace_managed_recorded(
+                    &tenant,
+                    &doc,
+                    updated.clone(),
+                    &expect,
+                    ok.confirmed_prod,
+                    (&mut undo, entry),
+                    Some(|| async {
+                        let repo = api::get_repo_ds(&tenant).await?;
+                        let fresh_plan = object_mapping_removal_plan(&updated, &repo, &name)
+                            .map_err(crate::Error::Config)?;
+                        let planned = match (fresh_plan, permit.as_ref()) {
+                            (Some(plan), Some(permit)) => Some((plan, permit)),
+                            (Some(_), None) => {
+                                return Err(crate::Error::Config(format!(
+                                    "a per-type entry for managed/{name} appeared after planning. \
+                                     Re-run the delete to approve its removal"
+                                )));
+                            }
+                            (None, _) => None,
+                        };
+                        *removal.borrow_mut() = planned;
+                        Ok(true)
+                    }),
+                )
+                .await
+                .map_err(|error| {
+                    if undo.load(id).is_ok() {
+                        let list = ops::scoped_managed_command("list", &tenant);
+                        let preview = ops::empty_entry_repair_command(&tenant, &name, true);
+                        let apply = ops::empty_entry_repair_command(&tenant, &name, false);
+                        crate::Error::Config(format!(
+                            "{error}\nThe delete of {name} was not confirmed and the \
+                             config/repo.ds entry was left alone. Check the schema with {list}. \
+                             If {name} is still present, re-run the delete. If it is gone, \
+                             run {preview} to inspect the leftover, then run {apply} to apply the repair."
+                        ))
+                    } else {
+                        error
+                    }
+                })?;
+            } else {
+                put_managed(&ok, &doc, updated.clone(), &[absent], entry).await?;
+            }
             confirmation(&format!("managed object {name} deleted"));
             for change in &inbound {
                 eprintln!("also changed: {}", change.describe(&name));
             }
             untrack_hooks(&tenant, &name);
-            output(
-                json,
-                &serde_json::json!({
-                    "deleted": name,
-                    "changed": changed_objects(&doc, &updated)?,
-                }),
-            )
+            let mut body = serde_json::json!({
+                "deleted": name,
+                "changed": changed_objects(&doc, &updated)?,
+            });
+            if let Some((plan, permit)) = removal.into_inner() {
+                match remove_deleted_object_mapping(&ok, &plan, permit).await {
+                    Ok(()) => body["mappings_removed"] = serde_json::json!([plan.label()]),
+                    Err(failure) => {
+                        body["schema_delete_confirmed"] = true.into();
+                        body["mapping_cleanup"] = serde_json::to_value(&failure)?;
+                        output(json, &body)?;
+                        return Err(crate::Error::Config(format!(
+                            "managed object {name} was deleted. Could not confirm removal of \
+                             its per-type entry. {}",
+                            failure.error
+                        )));
+                    }
+                }
+            } else {
+                match ops::deleted_object_mappings(&tenant, &[&name]).await {
+                    Ok(names) if !names.is_empty() => {
+                        eprintln!(
+                            "note: {}",
+                            ops::object_mapping_leftover_notice(&tenant, &name)
+                        );
+                        body["mappings_leftover"] = serde_json::json!([format!("managed/{name}")]);
+                    }
+                    Ok(_) if remove_mapping => {
+                        eprintln!("config/repo.ds has no per-type entry for managed/{name}");
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let note = ops::object_mapping_check_failed(&error);
+                        eprintln!("note: {note}");
+                        body["mapping_check_error"] = note.into();
+                    }
+                }
+            }
+            output(json, &body)
         }
     }
+}
+
+fn object_mapping_removal_plan(
+    updated: &Value,
+    repo: &Value,
+    name: &str,
+) -> std::result::Result<Option<repair::Plan>, String> {
+    if verify::per_type_sections(repo, name).is_empty() {
+        return Ok(None);
+    }
+    repair::plan_remove_entry(updated, repo, name).map(Some)
+}
+
+async fn authorize_object_mapping_removal(
+    tenant: &str,
+    updated: &Value,
+    name: &str,
+    force: bool,
+) -> Result<Option<repair::WritePermit>> {
+    let repo = api::get_repo_ds(tenant).await?;
+    let Some(plan) = object_mapping_removal_plan(updated, &repo, name).map_err(|reason| {
+        crate::Error::Config(format!(
+            "object delete {name} --remove-mapping was refused and nothing was written. {reason}"
+        ))
+    })?
+    else {
+        return Ok(None);
+    };
+    eprintln!(
+        "  then remove the config/repo.ds entry for {}",
+        plan.label()
+    );
+    let consented = force
+        || crate::cli::confirm_destructive(
+            "object delete",
+            &format!(
+                "Delete {name} and remove its per-type config/repo.ds entry? The whole \
+                 repo.ds document is backed up locally before replacement"
+            ),
+            "--force",
+        )?;
+    let permit = repair::authorize(false, consented).ok_or_else(|| {
+        crate::Error::Config("object delete not confirmed; nothing written".into())
+    })?;
+    Ok(Some(permit))
+}
+
+#[derive(Serialize)]
+struct ObjectMappingCleanupFailure {
+    status: &'static str,
+    error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup: Option<String>,
+}
+
+async fn remove_deleted_object_mapping(
+    ok: &WriteOk<'_>,
+    plan: &repair::Plan,
+    permit: &repair::WritePermit,
+) -> std::result::Result<(), ObjectMappingCleanupFailure> {
+    let label = plan.label();
+    let check = repair_check(ok.tenant, &plan.object, true);
+    let applied = send_repo_change(ok, plan, permit)
+        .await
+        .map_err(|failure| {
+            let (status, backup) = match &failure {
+                repair::Failure::NotWritten { backup, .. } => (
+                    "not_written",
+                    backup.as_ref().map(|path| path.display().to_string()),
+                ),
+                repair::Failure::SendFailed { backup, .. } => {
+                    ("send_failed", Some(backup.display().to_string()))
+                }
+            };
+            let error = repair_failure(&label, &check, failure).to_string();
+            let error = if status == "not_written" {
+                format!("{error} Check with {check}.")
+            } else {
+                error
+            };
+            ObjectMappingCleanupFailure {
+                status,
+                error,
+                backup,
+            }
+        })?;
+    repair_readback(&label, &check, &applied).map_err(|error| ObjectMappingCleanupFailure {
+        status: "unconfirmed",
+        error: error.to_string(),
+        backup: Some(applied.backup.display().to_string()),
+    })?;
+    eprintln!(
+        "removed the config/repo.ds entry for {label} (confirmed by re-read; backup {})",
+        applied.backup.display()
+    );
+    Ok(())
 }
 
 async fn field(command: FieldCommand) -> Result<()> {
@@ -1142,30 +1347,28 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     if let Some((added, pending)) = prepared {
                         pending.recheck_before_write(&tenant, added).await?;
                     }
-                    let entry = config_undo_entry(
+                    let entry = ops::config_undo_entry(
                         &tenant,
                         &doc,
-                        &updated,
                         format!("Revert relationship {source_object}.{key}"),
                     );
-                    let mut undo = DiskLog::load_default()?;
                     if prepared
                         .as_ref()
                         .is_some_and(|(_, pending)| pending.will_probe())
                     {
-                        api::replace_managed_confirmed_against_base(
+                        let mut undo = DiskLog::load_default()?;
+                        api::replace_managed_recorded(
                             &tenant,
                             &doc,
                             updated.clone(),
                             &expect,
                             ok.confirmed_prod,
-                            // A blocking append here would age the final schema read.
-                            || undo.try_record(entry),
+                            (&mut undo, entry),
+                            Some(|| std::future::ready(Ok(false))),
                         )
                         .await
                     } else {
-                        undo.record(entry)?;
-                        put_managed(&ok, &doc, updated.clone(), &expect).await
+                        put_managed(&ok, &doc, updated.clone(), &expect, entry).await
                     }
                 },
                 async |pending| {
@@ -1363,14 +1566,13 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     )
                 })?)
             };
-            record_config_undo(
+            let entry = ops::config_undo_entry(
                 &tenant,
                 &doc,
-                &updated,
                 format!("Restore relationship {source_object}.{key}"),
-            )?;
+            );
             let expect = relationship_expectations(&doc, &updated)?;
-            if let Err(error) = put_managed(&ok, &doc, updated.clone(), &expect).await {
+            if let Err(error) = put_managed(&ok, &doc, updated.clone(), &expect, entry).await {
                 if permit.is_none() {
                     return Err(error);
                 }
@@ -1386,13 +1588,15 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                 for (index, plan) in removals.iter().enumerate() {
                     let label = plan.label();
                     let outcome = match send_repo_change(&ok, plan, permit).await {
-                        Ok(applied) => {
-                            repair_readback(&label, &repair_check(&plan.object, false), &applied)
-                                .map(|()| applied)
-                        }
+                        Ok(applied) => repair_readback(
+                            &label,
+                            &repair_check(&tenant, &plan.object, false),
+                            &applied,
+                        )
+                        .map(|()| applied),
                         Err(failure) => Err(repair_failure(
                             &label,
-                            &repair_check(&plan.object, false),
+                            &repair_check(&tenant, &plan.object, false),
                             failure,
                         )),
                     };
@@ -1546,14 +1750,13 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                 eprintln!("nothing to restore: the metadata already matches the snapshot");
             } else if !dry_run {
                 let ok = ensure_prod_confirmed(&tenant, yes)?;
-                record_config_undo(
+                let entry = ops::config_undo_entry(
                     &tenant,
                     &doc,
-                    &updated,
                     format!("Revert relationship restore from {}", file.display()),
-                )?;
+                );
                 let expect = relationship_expectations(&doc, &updated)?;
-                put_managed(&ok, &doc, updated.clone(), &expect).await?;
+                put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
                 confirmation("relationship metadata restored");
             }
             output(
@@ -2321,7 +2524,7 @@ async fn apply_mapping(
 ) -> Result<repair::Applied> {
     let field = plan.label();
     let applied = send_repo_change(ok, plan, permit).await.map_err(|failure| crate::Error::Config(match failure {
-        repair::Failure::NotWritten(error) => format!(
+        repair::Failure::NotWritten { error, .. } => format!(
             "mapping {field} was not written: {error}. This command sent no mapping PUT. \
              If no other writer changed it, the pair remains consistent and generic. \
              Verify its current state, then finish with `aic managed relationship map {field} --force{retry_probe}` \
@@ -2426,7 +2629,7 @@ async fn relationship_repair(
     match send_repo_change(&ok, &plan, &permit).await {
         Err(failure) => Err(repair_failure(
             &field,
-            &repair_check(&object, empty_entry),
+            &repair_check(&tenant, &object, empty_entry),
             failure,
         )),
         Ok(applied) => {
@@ -2434,7 +2637,11 @@ async fn relationship_repair(
             if json {
                 print_json(&serde_json::json!({ "plan": &plan, "applied": &applied }))?;
             }
-            repair_readback(&field, &repair_check(&object, empty_entry), &applied)?;
+            repair_readback(
+                &field,
+                &repair_check(&tenant, &object, empty_entry),
+                &applied,
+            )?;
             // No undo entry: the backup above is the way back.
             if empty_entry {
                 eprintln!("removed {field}'s per-type config/repo.ds entry (confirmed by re-read)");
@@ -2484,21 +2691,25 @@ async fn send_repo_change(
 /// the object out of `config/managed`, so it refuses a type that is no longer
 /// declared, which is the usual subject of `--empty-entry`: that path is pointed
 /// at the repair's own dry run, which reports whether the entry is still there.
-fn repair_check(object: &str, empty_entry: bool) -> String {
+fn repair_check(tenant: &str, object: &str, empty_entry: bool) -> String {
     if empty_entry {
-        format!(
-            "`aic managed relationship repair {object} --empty-entry --dry-run` \
-             (`relationship verify` refuses a type config/managed no longer declares)"
-        )
+        ops::empty_entry_repair_command(tenant, object, true)
     } else {
-        format!("`aic managed relationship verify {object}`")
+        ops::scoped_managed_command(
+            &format!("relationship verify {}", crate::cli::shell_quote(object)),
+            tenant,
+        )
     }
 }
 
 fn repair_failure(field: &str, check: &str, failure: repair::Failure) -> crate::Error {
     crate::Error::Config(match failure {
-        repair::Failure::NotWritten(message) => {
-            format!("relationship repair {field}: {message}")
+        repair::Failure::NotWritten { error, backup } => {
+            let mut message = format!("relationship repair {field}: {error}");
+            if let Some(backup) = backup {
+                message.push_str(&format!(". Backup at {}", backup.display()));
+            }
+            message
         }
         repair::Failure::SendFailed { error, backup } => format!(
             "relationship repair {field}: the write failed ({error}), and whether it landed is \
@@ -3821,47 +4032,14 @@ async fn replace_object_write(
     previous: &Value,
     updated: Value,
 ) -> Result<()> {
-    let mut undo = DiskLog::load_default()?;
-    ops::record_replace_undo(&mut undo, ok.tenant, object, previous, &updated)?;
+    let entry = ops::object_undo_entry(ok.tenant, object, previous);
     let base = doc.clone();
     api::replace_object(doc, object, updated.clone())?;
     let expect = [api::ConfigConfirm::ObjectContent {
         name: object.to_string(),
         content: updated,
     }];
-    put_managed(ok, &base, doc.clone(), &expect).await
-}
-
-fn record_config_undo(
-    tenant: &str,
-    previous: &Value,
-    updated: &Value,
-    description: String,
-) -> Result<crate::undo::UndoId> {
-    DiskLog::load_default()?.record(config_undo_entry(tenant, previous, updated, description))
-}
-
-fn config_undo_entry(
-    tenant: &str,
-    previous: &Value,
-    updated: &Value,
-    description: String,
-) -> crate::undo::UndoEntry {
-    use crate::undo::{Capability, ConflictCheck, Sensitivity, UndoEntry, UndoOp};
-    UndoEntry::pending(
-        tenant.to_string(),
-        "managed",
-        description,
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant.to_string(),
-            body: previous.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter {
-            body: updated.clone(),
-        },
-    )
+    put_managed(ok, &base, doc.clone(), &expect, entry).await
 }
 
 pub(super) fn parse_object_key(value: &str) -> Result<(String, String)> {
@@ -4038,7 +4216,7 @@ fn untrack_hooks(tenant: &str, object: &str) {
 }
 
 fn confirmation(message: &str) {
-    eprintln!("{message}; undo it from the TUI history overlay");
+    eprintln!("{message}");
 }
 /// The only path from a mutated document to the tenant.
 async fn put_managed(
@@ -4046,8 +4224,19 @@ async fn put_managed(
     base: &Value,
     doc: Value,
     expect: &[api::ConfigConfirm],
+    entry: crate::undo::UndoEntry,
 ) -> Result<()> {
-    api::replace_managed_confirmed(ok.tenant, base, doc, expect, ok.confirmed_prod).await
+    let mut log = DiskLog::load_default()?;
+    api::replace_managed_recorded(
+        ok.tenant,
+        base,
+        doc,
+        expect,
+        ok.confirmed_prod,
+        (&mut log, entry),
+        api::NO_PREFLIGHT,
+    )
+    .await
 }
 
 fn relationship_expectations(previous: &Value, updated: &Value) -> Result<Vec<api::ConfigConfirm>> {
@@ -4126,7 +4315,7 @@ mod tests {
                 error: "boom".into(),
             },
         };
-        let entry = repair_readback("thing", &repair_check("thing", true), &applied)
+        let entry = repair_readback("thing", &repair_check("dev", "thing", true), &applied)
             .unwrap_err()
             .to_string();
         assert!(
@@ -4137,11 +4326,15 @@ mod tests {
             !entry.contains("Run `aic managed relationship verify"),
             "{entry}"
         );
-        let mapping = repair_readback("thing.owner", &repair_check("thing", false), &applied)
-            .unwrap_err()
-            .to_string();
+        let mapping = repair_readback(
+            "thing.owner",
+            &repair_check("dev", "thing", false),
+            &applied,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
-            mapping.contains("`aic managed relationship verify thing`"),
+            mapping.contains("`aic managed relationship verify thing --tenant=dev`"),
             "{mapping}"
         );
     }

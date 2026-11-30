@@ -20,6 +20,7 @@ pub enum ProdAction {
     WriteRelationship(Box<RelationshipWriteRequest>),
     Undo(crate::undo::UndoId),
 }
+use crate::managed::api::{ConfirmedWrite, WriteAttempt, object_undo_snapshot, write_base_matches};
 use crate::managed::screen::Event;
 use crate::managed::spec::{
     AddFieldSpec, DefaultChange, DeleteFieldSpec, EnumChange, EnumSpec, EnumValue, FieldEditSpec,
@@ -47,6 +48,7 @@ pub struct ObjectReplacePlan {
 #[derive(Debug)]
 pub struct UpdateOutcome {
     pub(crate) object: Value,
+    undo_snapshot: crate::Result<Value>,
     pub(crate) searchable_changed: bool,
     pub(crate) success_message: String,
 }
@@ -56,6 +58,13 @@ pub struct UndoOutcome {
     pub(crate) description: String,
     pub(crate) object: Option<(String, Value)>,
     pub(crate) doc: Option<Value>,
+    mapping_commands: Result<Vec<String>, String>,
+}
+
+#[derive(Debug)]
+pub struct DeleteObjectOutcome {
+    confirmed: ConfirmedWrite,
+    mapping_commands: Result<Vec<String>, String>,
 }
 
 #[derive(Debug)]
@@ -1464,13 +1473,11 @@ pub fn start_object_record_count(app: &mut App, draft: DeleteObjectState) {
 }
 
 pub fn execute_rename_object(app: &mut App, request: RenameObjectRequest, confirmed_prod: bool) {
-    let undo_id = match record_rename_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.old_name,
-        &request.new_name,
         &request.previous_doc,
-    ) {
+        format!("Revert managed object rename {}", request.new_name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1504,12 +1511,11 @@ pub fn execute_rename_object(app: &mut App, request: RenameObjectRequest, confir
 /// Deletes a custom managed object through a guarded whole-document replace.
 pub fn execute_delete_object(app: &mut App, request: DeleteObjectRequest, confirmed_prod: bool) {
     let inbound_count = inbound_relationships(&request.previous_doc, &request.object_name).len();
-    let undo_id = match record_delete_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.object_name,
         &request.previous_doc,
-    ) {
+        format!("Restore managed object {}", request.object_name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1541,14 +1547,11 @@ pub fn execute_delete_object(app: &mut App, request: DeleteObjectRequest, confir
 }
 
 pub fn execute_create_object(app: &mut App, request: CreateObjectRequest, confirmed_prod: bool) {
-    let undo_id = match record_create_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.name,
-        &request.title,
-        &request.description,
         &request.previous_doc,
-    ) {
+        format!("Remove managed object {}", request.name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1687,27 +1690,13 @@ pub fn execute_relationship_write(
     request: RelationshipWriteRequest,
     confirmed_prod: bool,
 ) {
-    let undo_id = match app.undo.record(UndoEntry::pending(
-        request.tenant_name.clone(),
-        "managed",
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
+        &request.tenant_name,
+        &request.previous_doc,
         format!(
             "Revert relationship {}.{}",
             request.source_object, request.spec.key
         ),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: request.tenant_name.clone(),
-            body: request.previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter {
-            body: apply_relationship_spec(
-                &request.previous_doc,
-                &request.spec,
-                request.previous.as_ref(),
-            )
-            .unwrap_or(Value::Null),
-        },
     )) {
         Ok(id) => id,
         Err(error) => {
@@ -1776,10 +1765,125 @@ pub async fn refuse_mapped_rename(tenant: &str, object: &str) -> crate::Result<(
     crate::managed::verify::rename_refusal(&repo_ds, object).map_err(crate::Error::Config)
 }
 
+pub(super) async fn deleted_object_mappings(
+    tenant: &str,
+    names: &[&str],
+) -> crate::Result<Vec<String>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo_ds = crate::managed::api::get_repo_ds(tenant).await?;
+    Ok(names
+        .iter()
+        .filter(|name| !super::verify::per_type_sections(&repo_ds, name).is_empty())
+        .map(|name| name.to_string())
+        .collect())
+}
+
+pub(super) fn scoped_managed_command(command: &str, tenant: &str) -> String {
+    scoped_managed_command_in_project(command, tenant, crate::config::explicit_project_root())
+}
+
+fn scoped_managed_command_in_project(
+    command: &str,
+    tenant: &str,
+    project: Option<&std::path::Path>,
+) -> String {
+    use crate::cli::shell_quote;
+    let project_flag = project
+        .and_then(std::path::Path::to_str)
+        .map_or_else(String::new, |path| {
+            format!(" --project={}", shell_quote(path))
+        });
+    let mut hint = format!(
+        "`aic managed {command} --tenant={}{project_flag}`",
+        shell_quote(tenant)
+    );
+    if project.is_some_and(|path| path.to_str().is_none()) {
+        hint.push_str(" from the original project directory");
+    }
+    hint
+}
+
+pub(super) fn object_mapping_leftover_notice(tenant: &str, name: &str) -> String {
+    let command = empty_entry_repair_command(tenant, name, false);
+    format!("config/repo.ds still has managed/{name}. For a generated empty entry, run {command}")
+}
+
+fn object_mapping_leftover_toast(command: &str) -> String {
+    format!("Managed tab · / then Ctrl+P\n {command}")
+}
+
+pub(super) fn empty_entry_repair_command(tenant: &str, name: &str, dry_run: bool) -> String {
+    empty_entry_repair_command_in_project(
+        tenant,
+        name,
+        dry_run,
+        crate::config::explicit_project_root(),
+    )
+}
+
+fn empty_entry_repair_command_in_project(
+    tenant: &str,
+    name: &str,
+    dry_run: bool,
+    project: Option<&std::path::Path>,
+) -> String {
+    let name = crate::cli::shell_quote(name);
+    let dry_run = if dry_run { " --dry-run" } else { "" };
+    scoped_managed_command_in_project(
+        &format!("relationship repair {name} --empty-entry{dry_run}"),
+        tenant,
+        project,
+    )
+}
+
+pub(super) fn object_mapping_check_failed(error: &crate::Error) -> String {
+    format!("Could not check config/repo.ds for leftover per-type entries ({error})")
+}
+
+async fn deleted_object_mapping_commands(
+    tenant: &str,
+    names: &[&str],
+) -> Result<Vec<String>, String> {
+    deleted_object_mappings(tenant, names)
+        .await
+        .map(|names| {
+            names
+                .iter()
+                .map(|name| empty_entry_repair_command(tenant, name, false))
+                .collect()
+        })
+        .map_err(|error| object_mapping_check_failed(&error))
+}
+
+fn report_object_mapping_commands(
+    app: &mut App,
+    tenant: &str,
+    result: Result<Vec<String>, String>,
+) {
+    match result {
+        Ok(commands) => {
+            for command in commands {
+                app.push_toast(ToastKind::Warning, object_mapping_leftover_toast(&command));
+                let saved = app
+                    .managed
+                    .repair_commands
+                    .entry(tenant.to_string())
+                    .or_default();
+                if !saved.contains(&command) {
+                    saved.push(command);
+                }
+            }
+        }
+        Err(error) => app.push_toast(ToastKind::Warning, error),
+    }
+}
+
 async fn relationship_write_request(
     request: &RelationshipWriteRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     refuse_mapped_retarget(
         &request.tenant_name,
         &request.spec,
@@ -1802,16 +1906,15 @@ async fn relationship_write_request(
             })
         })
         .collect::<Vec<_>>();
-    let result = updated.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         updated,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 pub fn apply_relationship_result(
@@ -1820,13 +1923,14 @@ pub fn apply_relationship_result(
     source_object: String,
     key: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     match result {
-        Ok(doc) => {
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             app.managed
                 .data
-                .insert(tenant.clone(), LoadState::Loaded(doc));
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             app.managed
                 .in_flight_writes
                 .remove(&(tenant.clone(), source_object.clone()));
@@ -1843,7 +1947,7 @@ pub fn apply_relationship_result(
             }
             app.push_toast(
                 ToastKind::Success,
-                format!("Saved relationship {source_object}.{key}. Press ^Z to undo."),
+                format!("Saved relationship {source_object}.{key}.{hint}"),
             );
         }
         Err(error) => {
@@ -1862,7 +1966,7 @@ pub fn apply_relationship_result(
 async fn create_object_request(
     request: &CreateObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     if crate::managed::api::object_named(&live, &request.name).is_ok() {
         return Err(crate::Error::Config(format!(
@@ -1875,16 +1979,15 @@ async fn create_object_request(
     let expect = [crate::managed::api::ConfigConfirm::ObjectPresent {
         name: request.name.clone(),
     }];
-    let result = new_doc.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         new_doc,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 pub fn apply_create_result(
@@ -1892,13 +1995,14 @@ pub fn apply_create_result(
     tenant: String,
     name: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     match result {
-        Ok(doc) => {
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             app.managed
                 .data
-                .insert(tenant.clone(), LoadState::Loaded(doc));
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             if app
                 .active_tenant()
                 .is_some_and(|active| active.name == tenant)
@@ -1913,7 +2017,7 @@ pub fn apply_create_result(
             }
             app.push_toast(
                 ToastKind::Success,
-                format!("Created managed object {name}. Press ^Z to undo."),
+                format!("Created managed object {name}.{hint}"),
             );
         }
         Err(error) => {
@@ -1929,12 +2033,12 @@ pub fn apply_create_result(
 async fn rename_object_request(
     request: &RenameObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     refuse_mapped_rename(&request.tenant_name, &request.old_name).await?;
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     let live_old = crate::managed::api::object_named(&live, &request.old_name)?;
     let snapshot_old = crate::managed::api::object_named(&request.previous_doc, &request.old_name)?;
-    if !crate::managed::api::object_content_equal(live_old, snapshot_old) {
+    if !write_base_matches(snapshot_old, live_old, WriteAttempt::First) {
         return Err(crate::Error::Config(
             "managed object changed since you opened it; refresh and retry".into(),
         ));
@@ -1949,27 +2053,26 @@ async fn rename_object_request(
             name: request.new_name.clone(),
         },
     ];
-    let result = new_doc.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         new_doc,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 async fn delete_object_request(
     request: &DeleteObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<DeleteObjectOutcome> {
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     let live_object = crate::managed::api::object_named(&live, &request.object_name)?;
     let snapshot_object =
         crate::managed::api::object_named(&request.previous_doc, &request.object_name)?;
-    if !crate::managed::api::object_content_equal(live_object, snapshot_object) {
+    if !write_base_matches(snapshot_object, live_object, WriteAttempt::First) {
         return Err(crate::Error::Config(
             "managed object changed since you opened it; refresh and retry".into(),
         ));
@@ -1979,8 +2082,7 @@ async fn delete_object_request(
     let expect = [crate::managed::api::ConfigConfirm::ObjectAbsent {
         name: request.object_name.clone(),
     }];
-    let result = new_doc.clone();
-    crate::managed::api::replace_managed_confirmed(
+    let confirmed = crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         new_doc,
@@ -1988,7 +2090,12 @@ async fn delete_object_request(
         confirmed_prod,
     )
     .await?;
-    Ok(result)
+    let mapping_commands =
+        deleted_object_mapping_commands(&request.tenant_name, &[&request.object_name]).await;
+    Ok(DeleteObjectOutcome {
+        confirmed: confirmed.with_undo_base(&request.previous_doc, &live),
+        mapping_commands,
+    })
 }
 
 pub fn apply_rename_result(
@@ -1997,17 +2104,20 @@ pub fn apply_rename_result(
     old_name: String,
     new_name: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     app.managed
         .in_flight_writes
         .remove(&(tenant.clone(), old_name.clone()));
     match result {
-        Ok(doc) => {
-            app.managed.data.insert(tenant, LoadState::Loaded(doc));
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
+            app.managed
+                .data
+                .insert(tenant, LoadState::Loaded(confirmed.doc));
             app.push_toast(
                 ToastKind::Success,
-                format!("Renamed managed object {old_name} to {new_name}. Press ^Z to undo."),
+                format!("Renamed managed object {old_name} to {new_name}.{hint}"),
             );
         }
         Err(error) => {
@@ -2026,13 +2136,17 @@ pub fn apply_delete_object_result(
     object_name: String,
     inbound_count: usize,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<DeleteObjectOutcome, String>,
 ) {
     app.managed
         .in_flight_writes
         .remove(&(tenant.clone(), object_name.clone()));
     match result {
-        Ok(doc) => {
+        Ok(DeleteObjectOutcome {
+            confirmed,
+            mapping_commands,
+        }) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             // The object's hook slots went with it; tracking them would leave
             // each one in `script status` as missing.
             let untracked = match crate::scripts::sync::forget_object_hooks(&tenant, &object_name) {
@@ -2042,7 +2156,9 @@ pub fn apply_delete_object_result(
                 }
                 Err(error) => format!(" Could not untrack its hooks from script sync: {error}."),
             };
-            app.managed.data.insert(tenant, LoadState::Loaded(doc));
+            app.managed
+                .data
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             let suffix = if inbound_count == 0 {
                 untracked
             } else {
@@ -2050,8 +2166,9 @@ pub fn apply_delete_object_result(
             };
             app.push_toast(
                 ToastKind::Success,
-                format!("Deleted managed object {object_name}. Press ^Z to undo.{suffix}"),
+                format!("Deleted managed object {object_name}.{hint}{suffix}"),
             );
+            report_object_mapping_commands(app, &tenant, mapping_commands);
         }
         Err(error) => {
             let _ = app.undo.mark_applied(undo_id, EntryStatus::Expired);
@@ -2314,13 +2431,11 @@ pub fn execute_update_plan(app: &mut App, plan: ObjectReplacePlan, confirmed_pro
         success_message,
     } = plan;
 
-    let undo_id = match record_replace_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(object_undo_entry(
         &tenant_name,
         &object_name,
         &previous_object,
-        &new_object,
-    ) {
+    )) {
         Ok(undo_id) => undo_id,
         Err(error) => {
             app.push_toast(
@@ -2367,102 +2482,48 @@ pub fn execute_update_plan(app: &mut App, plan: ObjectReplacePlan, confirmed_pro
     });
 }
 
-pub(crate) fn record_replace_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    object_name: &str,
-    previous_object: &Value,
-    new_object: &Value,
-) -> crate::Result<UndoId> {
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
+pub(super) fn object_undo_entry(tenant: &str, object_name: &str, previous: &Value) -> UndoEntry {
+    UndoEntry::pending(
+        tenant.to_string(),
         "managed",
         format!("Revert managed object {object_name}"),
         Sensitivity::TenantConfig,
         Capability::Undoable,
         Some(UndoOp::ManagedObjectReplace {
-            tenant: tenant_name.to_string(),
+            tenant: tenant.to_string(),
             object_name: object_name.to_string(),
-            body: previous_object.clone(),
+            body: previous.clone(),
         }),
-        ConflictCheck::ContentEqualsAfter {
-            body: new_object.clone(),
-        },
-    ))
+        ConflictCheck::None,
+    )
 }
 
-/// Records the undo entry for a whole-document managed-object creation.
-pub fn record_create_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    name: &str,
-    title: &str,
-    description: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = create_object_in_doc(previous_doc, name, title, description)
-        .map_err(crate::Error::Config)?;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
+pub(super) fn config_undo_entry(tenant: &str, previous: &Value, description: String) -> UndoEntry {
+    UndoEntry::pending(
+        tenant.to_string(),
         "managed",
-        format!("Remove managed object {name}"),
+        description,
         Sensitivity::TenantConfig,
         Capability::Undoable,
         Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
+            tenant: tenant.to_string(),
+            body: previous.clone(),
         }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
+        ConflictCheck::None,
+    )
 }
 
-/// Records the undo entry for a whole-document managed-object rename.
-pub fn record_rename_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    old_name: &str,
-    new_name: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = rename_object_in_doc(previous_doc, old_name, new_name)
-        .map_err(crate::Error::Config)?
-        .0;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
-        "managed",
-        format!("Revert managed object rename {new_name}"),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
-}
-
-/// Records the undo entry for a whole-document managed-object deletion.
-pub fn record_delete_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    name: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = delete_object_in_doc(previous_doc, name)
-        .map_err(crate::Error::Config)?
-        .0;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
-        "managed",
-        format!("Restore managed object {name}"),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
+fn confirm_undo(app: &mut App, id: UndoId, snapshot: crate::Result<Value>) -> &'static str {
+    match snapshot.and_then(|body| app.undo.confirm(id, body)) {
+        Ok(()) => " Press ^Z to undo.",
+        Err(error) => {
+            app.push_toast(
+                ToastKind::Warning,
+                format!("Managed schema write confirmed, but undo is unavailable: {error}"),
+            );
+            ""
+        }
+    }
 }
 
 async fn replace_object_request(
@@ -2486,8 +2547,10 @@ async fn replace_object_request(
         confirmed_prod,
     )
     .await?;
+    let undo_snapshot = object_undo_snapshot(&new_object, &confirmed);
     Ok(UpdateOutcome {
         object: confirmed,
+        undo_snapshot,
         searchable_changed,
         success_message,
     })
@@ -2502,7 +2565,7 @@ async fn replace_object_with_snapshot(
 ) -> crate::Result<Value> {
     let (mut doc, current_object) =
         crate::managed::api::get_managed_with_object(tenant_name, object_name).await?;
-    if !crate::managed::api::object_content_equal(&current_object, expected_current) {
+    if !write_base_matches(expected_current, &current_object, WriteAttempt::First) {
         return Err(crate::Error::Config(format!(
             "remote managed object '{object_name}' changed since you opened it; refresh and retry"
         )));
@@ -2514,7 +2577,7 @@ async fn replace_object_with_snapshot(
         name: object_name.to_string(),
         content: replacement.clone(),
     }];
-    crate::managed::api::replace_managed_confirmed(
+    let confirmed = crate::managed::api::replace_managed_readback(
         tenant_name,
         &base,
         doc,
@@ -2522,7 +2585,7 @@ async fn replace_object_with_snapshot(
         confirmed_prod,
     )
     .await?;
-    Ok(replacement.clone())
+    crate::managed::api::object_named(&confirmed.doc, object_name).cloned()
 }
 
 pub fn apply_update_result(
@@ -2539,14 +2602,22 @@ pub fn apply_update_result(
     match result {
         Ok(UpdateOutcome {
             object,
+            undo_snapshot,
             searchable_changed,
             success_message,
         }) => {
+            let undo_available = !confirm_undo(app, undo_id, undo_snapshot).is_empty();
             set_cached_object(app, &tenant, &object_name, object);
             app.managed
                 .failed_writes
                 .remove(&(tenant.clone(), object_name.clone()));
-            let mut message = success_message;
+            let mut message = if undo_available {
+                success_message
+            } else {
+                success_message
+                    .trim_end_matches(" Press ^Z to undo.")
+                    .to_string()
+            };
             if searchable_changed {
                 // This flag only changes the managed schema. Full directory
                 // indexing also requires repo.ds mapping/index work, which is
@@ -2675,33 +2746,38 @@ async fn apply_undo_entry(
                 description: entry.description,
                 object: Some((object_name, object)),
                 doc: None,
+                mapping_commands: Ok(Vec::new()),
             }
         }
         UndoOp::ManagedConfigReplace { tenant, body } => {
             let live = crate::managed::api::get_managed(&tenant)
                 .await
                 .map_err(undo_failure)?;
-            if live != expected_current {
+            if !write_base_matches(&expected_current, &live, WriteAttempt::First) {
                 return Err(UndoFailure::Conflict(
-                    "managed config changed since the rename; refresh and retry".into(),
+                    "managed config changed since the write; refresh and retry".into(),
                 ));
             }
             let expect = [crate::managed::api::ConfigConfirm::DocumentEquals(
                 body.clone(),
             )];
-            crate::managed::api::replace_managed_confirmed(
+            let confirmed = crate::managed::api::replace_managed_readback(
                 &tenant,
                 &live,
-                body.clone(),
+                body,
                 &expect,
                 confirmed_prod,
             )
             .await
             .map_err(undo_failure)?;
+            let before = super::verify::object_names(&live);
+            let after = super::verify::object_names(&confirmed.doc);
+            let removed: Vec<_> = before.difference(&after).map(String::as_str).collect();
             UndoOutcome {
                 description: entry.description,
                 object: None,
-                doc: Some(body),
+                doc: Some(confirmed.doc),
+                mapping_commands: deleted_object_mapping_commands(&tenant, &removed).await,
             }
         }
         _ => {
@@ -2733,6 +2809,7 @@ pub fn apply_undo_result(
             description,
             object,
             doc,
+            mapping_commands,
         }) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedSuccess) {
                 app.push_toast(
@@ -2752,6 +2829,7 @@ pub fn apply_undo_result(
                     .insert(tenant.clone(), LoadState::Loaded(doc));
             }
             app.push_toast(ToastKind::Success, format!("Undone: {description}"));
+            report_object_mapping_commands(app, &tenant, mapping_commands);
         }
         Err(UndoFailure::Conflict(message)) => {
             if let Err(error) = app.undo.mark_applied(undo_id, EntryStatus::AppliedConflict) {
@@ -3818,6 +3896,188 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn long_type_repair_hint_fits_the_toast() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        for (length, width) in [(50, 100), (125, 100)] {
+            let name = format!("widget{}", "x".repeat(length - 6));
+            let mut app = App::for_test(Vec::new(), crate::app::View::Managed);
+            app.push_toast(
+                ToastKind::Warning,
+                object_mapping_leftover_toast(&empty_entry_repair_command("sandbox", &name, false)),
+            );
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|f| crate::tui::toast::draw(f, &app)).unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect();
+            let drawn: String = rows
+                .iter()
+                .filter_map(|row| row.split('│').nth(1))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let command =
+                format!("aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox");
+            assert!(drawn.contains(&command), "{}", rows.join("\n"));
+        }
+    }
+
+    #[tokio::test]
+    async fn history_undo_locates_the_full_scoped_repair_command_in_managed() {
+        use crate::app::View;
+        use crate::config::{Provenance, Tenant};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::path::Path;
+
+        let mut app = App::for_test(
+            vec![Tenant {
+                name: "sandbox".into(),
+                base_url: "https://tenant.example.com".into(),
+                theme: TenantTheme::Sandbox,
+                sa_id: None,
+                scopes: Vec::new(),
+                provenance: Provenance::default(),
+            }],
+            View::Access,
+        );
+        // Deleting the last type must still leave the commands reachable.
+        app.managed.data.insert(
+            "sandbox".into(),
+            LoadState::Loaded(json!({"_id": "managed", "objects": []})),
+        );
+        let name = format!("widget{}", "x".repeat(194));
+        let project = "/home/operator/identity/configuration/projects/production";
+        let command = empty_entry_repair_command_in_project(
+            "sandbox",
+            &name,
+            false,
+            Some(Path::new(project)),
+        );
+        let undo_id = app
+            .undo
+            .record_unconfirmed(config_undo_entry(
+                "sandbox",
+                &json!({"objects": []}),
+                format!("Remove managed object {name}"),
+            ))
+            .unwrap();
+        app.undo
+            .confirm(undo_id, json!({"objects": [{"name": name}]}))
+            .unwrap();
+        app.handle_event(AppEvent::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::CONTROL,
+        )))
+        .await
+        .unwrap();
+        assert_eq!(app.input_mode, InputMode::UndoHistory);
+        app.handle_event(AppEvent::Managed(Event::UndoResult {
+            tenant: "sandbox".into(),
+            undo_id,
+            result: Ok(UndoOutcome {
+                description: "Delete managed object".into(),
+                object: None,
+                doc: Some(json!({"objects": []})),
+                mapping_commands: Ok(vec![command]),
+            }),
+        }))
+        .await
+        .unwrap();
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut render = |app: &App| {
+            terminal.draw(|f| crate::app::draw::draw(f, app)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let history = render(&app);
+        assert!(history.contains("Managed tab · / then Ctrl+P"), "{history}");
+        for _ in 0..17 {
+            app.handle_event(AppEvent::Tick).await.unwrap();
+        }
+        assert!(app.toasts.is_empty());
+        app.handle_event(AppEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )))
+        .await
+        .unwrap();
+        assert_eq!(app.active_view, View::Access);
+        app.active_view = View::Managed;
+        assert!(render(&app).contains("/ then Ctrl+P"));
+        for key in [
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        ] {
+            app.handle_event(AppEvent::Key(key)).await.unwrap();
+        }
+        assert_eq!(
+            app.input_mode,
+            InputMode::Managed(crate::managed::screen::Mode::RepairCommands)
+        );
+        let drawn = render(&app);
+        let wrapped: String = drawn.chars().filter(|c| !c.is_whitespace()).collect();
+        let expected = format!(
+            "aicmanagedrelationshiprepair{name}--empty-entry--tenant=sandbox--project={project}"
+        );
+        assert!(wrapped.contains(&expected), "{drawn}");
+    }
+
+    #[tokio::test]
+    async fn repair_commands_page_down_keeps_a_short_command_visible() {
+        use crate::app::View;
+        use crate::config::{Provenance, Tenant};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::for_test(
+            vec![Tenant {
+                name: "sandbox".into(),
+                base_url: "https://tenant.example.com".into(),
+                theme: TenantTheme::Sandbox,
+                sa_id: None,
+                scopes: Vec::new(),
+                provenance: Provenance::default(),
+            }],
+            View::Managed,
+        );
+        let command = empty_entry_repair_command_in_project("sandbox", "widget", false, None);
+        app.managed
+            .repair_commands
+            .insert("sandbox".into(), vec![command.clone()]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for key in [
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        ] {
+            app.handle_event(AppEvent::Key(key)).await.unwrap();
+            terminal.draw(|f| crate::app::draw::draw(f, &app)).unwrap();
+        }
+        assert_eq!(app.managed.repair_scroll.get(), 0);
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(drawn.contains(&command), "{drawn}");
+    }
 
     fn custom_object(required: bool) -> Value {
         let required_value = if required {

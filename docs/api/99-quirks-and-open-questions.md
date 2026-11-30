@@ -6,6 +6,16 @@ new things are learned.
 
 ---
 
+## 2026-11-30 — does AIC preserve managed schema numbers beyond `f64` precision?
+
+**Open.** Whether AIC preserves JSON numbers beyond `f64` precision in
+`config/managed` is unmeasured. The `aic` client decodes floating-point numbers
+into `f64` and reserializes the whole document on a write. An untouched decimal
+such as `1.0000000000000001` can therefore be sent back as `1.0`. An offline
+socket fixture demonstrates this client behavior.
+
+---
+
 ## 2026-11-08 — an invalid `default` freezes all of `config/managed`
 
 `10-managed-objects.md` said a type-mismatched `default` bricks only its own

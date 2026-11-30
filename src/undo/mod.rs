@@ -251,6 +251,28 @@ impl UndoEntry {
     pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
         (now - self.created_at).num_seconds() >= UNDO_TTL_SECS
     }
+
+    fn unconfirmed(mut self) -> Self {
+        // Reuse the existing non-executable status so older readers can see
+        // the crash trace without offering it as an undo.
+        self.status = EntryStatus::Expired;
+        self.conflict_check = ConflictCheck::None;
+        self
+    }
+
+    fn confirm(&mut self, body: serde_json::Value) -> Result<()> {
+        if self.status != EntryStatus::Expired
+            || !matches!(self.conflict_check, ConflictCheck::None)
+        {
+            return Err(Error::Config(format!(
+                "undo entry {} is not awaiting confirmation",
+                self.id
+            )));
+        }
+        self.conflict_check = ConflictCheck::ContentEqualsAfter { body };
+        self.status = EntryStatus::Pending;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +304,16 @@ impl From<&UndoEntry> for UndoSummary {
 
 pub trait UndoLog: Send {
     fn record(&mut self, entry: UndoEntry) -> Result<UndoId>;
+    /// Keep a crash trace before dispatch. History can execute it only after confirmation.
+    fn record_unconfirmed(&mut self, entry: UndoEntry) -> Result<UndoId> {
+        self.record(entry.unconfirmed())
+    }
+    /// Publish the confirmed conflict snapshot and make the staged entry pending.
+    fn confirm(&mut self, _id: UndoId, _body: serde_json::Value) -> Result<()> {
+        Err(Error::Config(
+            "this undo log does not support confirmation".into(),
+        ))
+    }
     fn list(&self, limit: usize) -> Vec<UndoSummary>;
     fn load(&self, id: UndoId) -> Result<UndoEntry>;
     fn mark_applied(&mut self, id: UndoId, status: EntryStatus) -> Result<()>;
@@ -330,6 +362,14 @@ impl UndoLog for MemoryLog {
         Ok(id)
     }
 
+    fn confirm(&mut self, id: UndoId, body: serde_json::Value) -> Result<()> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| Error::Config(format!("undo entry not found: {id}")))?
+            .confirm(body)
+    }
+
     fn list(&self, limit: usize) -> Vec<UndoSummary> {
         summaries(&self.entries, limit)
     }
@@ -376,6 +416,23 @@ pub struct DiskLog {
 enum LockWait {
     Blocking,
     NoWait,
+}
+
+pub(crate) struct DiskLogGuard<'a> {
+    log: &'a mut DiskLog,
+    _lock: fs::File,
+}
+
+impl DiskLogGuard<'_> {
+    pub(crate) fn append_unconfirmed(&mut self, entry: UndoEntry) -> Result<UndoId> {
+        let entry = entry.unconfirmed();
+        let id = entry.id;
+        if persistable(entry.sensitivity) {
+            self.log.append_locked(&entry)?;
+        }
+        self.log.entries.push(entry);
+        Ok(id)
+    }
 }
 
 impl DiskLog {
@@ -437,6 +494,15 @@ impl DiskLog {
         self.record_with(entry, LockWait::NoWait)
     }
 
+    /// Reserve the mutation lock before checking a write's final precondition.
+    pub(crate) fn try_lock(&mut self) -> Result<DiskLogGuard<'_>> {
+        let lock = self.lock_mutations(LockWait::NoWait)?;
+        Ok(DiskLogGuard {
+            log: self,
+            _lock: lock,
+        })
+    }
+
     fn record_with(&mut self, entry: UndoEntry, wait: LockWait) -> Result<UndoId> {
         let id = entry.id;
         if persistable(entry.sensitivity) {
@@ -448,6 +514,10 @@ impl DiskLog {
 
     fn append_entry(&self, entry: &UndoEntry, wait: LockWait) -> Result<()> {
         let _lock = self.lock_mutations(wait)?;
+        self.append_locked(entry)
+    }
+
+    fn append_locked(&self, entry: &UndoEntry) -> Result<()> {
         #[cfg(test)]
         if let Some((paused, resume)) = &self.append_pause {
             paused.send(()).unwrap();
@@ -516,6 +586,21 @@ impl DiskLog {
 impl UndoLog for DiskLog {
     fn record(&mut self, entry: UndoEntry) -> Result<UndoId> {
         self.record_with(entry, LockWait::Blocking)
+    }
+
+    fn record_unconfirmed(&mut self, entry: UndoEntry) -> Result<UndoId> {
+        self.try_record(entry.unconfirmed())
+    }
+
+    fn confirm(&mut self, id: UndoId, body: serde_json::Value) -> Result<()> {
+        self.update_entries(|entries| {
+            entries
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| Error::Config(format!("undo entry not found: {id}")))?
+                .confirm(body)?;
+            Ok(((), true))
+        })
     }
 
     fn list(&self, limit: usize) -> Vec<UndoSummary> {
@@ -784,6 +869,73 @@ mod tests {
         let listed = reloaded.list(10);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].tenant, "uat");
+    }
+
+    #[test]
+    fn disk_log_guard_excludes_a_second_handle_before_append() {
+        let dir = crate::config::TestDir::new();
+        let path = dir.path("undo.log");
+        let mut first = DiskLog::load(path.clone()).unwrap();
+        let mut second = DiskLog::load(path.clone()).unwrap();
+        let mut guard = first.try_lock().unwrap();
+        assert!(!path.exists());
+        assert!(
+            second
+                .try_lock()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("undo log is busy")
+        );
+        assert!(second.try_record(entry("competing write")).is_err());
+        let id = guard
+            .append_unconfirmed(entry("write about to dispatch"))
+            .unwrap();
+        let stored = DiskLog::load(path.clone()).unwrap();
+        assert_eq!(stored.load(id).unwrap().status, EntryStatus::Expired);
+        assert!(matches!(
+            stored.load(id).unwrap().conflict_check,
+            ConflictCheck::None
+        ));
+        assert!(
+            stored
+                .latest_pending("sandbox", UndoExecutor::Esv)
+                .is_none()
+        );
+        assert!(second.try_lock().is_err());
+        drop(guard);
+        assert!(second.try_lock().is_ok());
+    }
+
+    #[test]
+    fn disk_log_confirmation_publishes_only_the_confirming_snapshot() {
+        let dir = crate::config::TestDir::new();
+        let path = dir.path("undo.log");
+        let mut writer = DiskLog::load(path.clone()).unwrap();
+        let mut second = DiskLog::load(path.clone()).unwrap();
+        let id = writer
+            .record_unconfirmed(entry("write about to dispatch"))
+            .unwrap();
+        // Simulate a concurrent append from a different open log.
+        let other = second
+            .record(entry_for("other", "unrelated write"))
+            .unwrap();
+        let body = serde_json::json!({"enum": [1, 2]});
+        writer.confirm(id, body.clone()).unwrap();
+        let stored = DiskLog::load(path).unwrap();
+        assert_eq!(
+            stored
+                .latest_pending("sandbox", UndoExecutor::Esv)
+                .unwrap()
+                .id,
+            id
+        );
+        assert_eq!(stored.load(other).unwrap().status, EntryStatus::Pending);
+        assert!(matches!(
+            stored.load(id).unwrap().conflict_check,
+            ConflictCheck::ContentEqualsAfter { body: snapshot } if snapshot == body
+        ));
+        assert!(writer.confirm(id, serde_json::Value::Null).is_err());
     }
 
     #[test]

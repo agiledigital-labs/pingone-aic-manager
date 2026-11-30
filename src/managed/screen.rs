@@ -18,6 +18,7 @@ pub use super::keys::{footer_hints, handle_key, help_lines};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Search,
+    RepairCommands,
     EditField,
     AddChooseKind,
     AddField,
@@ -32,6 +33,12 @@ pub enum Mode {
     RenameObject,
     RenameObjectConfirm,
     NewObject,
+}
+
+pub(super) fn repair_commands(app: &App) -> &[String] {
+    app.active_tenant()
+        .and_then(|tenant| app.managed.repair_commands.get(&tenant.name))
+        .map_or(&[], Vec::as_slice)
 }
 
 #[derive(Debug)]
@@ -72,27 +79,27 @@ pub enum Event {
         old_name: String,
         new_name: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
     DeleteObjectResult {
         tenant: String,
         object_name: String,
         inbound_count: usize,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<ops::DeleteObjectOutcome, String>,
     },
     CreateResult {
         tenant: String,
         name: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
     RelationshipResult {
         tenant: String,
         source_object: String,
         key: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
 }
 

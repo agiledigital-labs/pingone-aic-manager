@@ -54,9 +54,10 @@ enum Operation {
     Add(Box<super::storage::Addition>),
     Rollback(super::conversion::Pair),
     Confirm(super::conversion::Pair),
-    /// Remove an empty per-type `genericMapping."managed/<object>"` entry for
-    /// a type `config/managed` no longer declares.
-    RemoveEntry,
+    /// Remove an empty per-type `genericMapping."managed/<object>"` entry.
+    RemoveEntry {
+        require_absent: bool,
+    },
 }
 
 /// A removal or atomic addition computed from one read of each document.
@@ -96,7 +97,7 @@ impl Plan {
 
     pub fn label(&self) -> String {
         match self.operation {
-            Operation::RemoveEntry => format!("managed/{}", self.object),
+            Operation::RemoveEntry { .. } => format!("managed/{}", self.object),
             _ => format!("{}.{}", self.object, self.key),
         }
     }
@@ -282,15 +283,22 @@ pub fn plan(managed: &Value, repo_ds: &Value, object: &str, key: &str) -> Result
 /// as its `resourcePath` (unmeasured).
 pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Result<Plan, String> {
     let label = format!("managed/{object}");
-    let key = format!("managed/{object}");
-    let Some(entry) = repo_ds.pointer(&format!(
-        "/resourceMapping/genericMapping/{}",
-        pointer_token(&key)
-    )) else {
-        return Err(format!(
-            "config/repo.ds has no genericMapping entry for {label}; nothing to remove"
-        ));
-    };
+    match verify::per_type_sections(repo_ds, object).as_slice() {
+        [] => {
+            return Err(format!(
+                "config/repo.ds has no per-type entry for {label}; nothing to remove"
+            ));
+        }
+        ["genericMapping"] => {}
+        sections => {
+            return Err(format!(
+                "refusing to remove {label}'s per-type entry: found in {}; removal requires \
+                 a single genericMapping entry",
+                sections.join(", ")
+            ));
+        }
+    }
+    let entry = &repo_ds["resourceMapping"]["genericMapping"][&label];
     if let Some(properties) = entry.get("properties").and_then(Value::as_object)
         && !properties.is_empty()
     {
@@ -318,7 +326,7 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
     let removed = after
         .pointer_mut("/resourceMapping/genericMapping")
         .and_then(Value::as_object_mut)
-        .and_then(|entries| entries.remove(&key));
+        .and_then(|entries| entries.remove(&label));
     if removed.is_none() {
         return Err(format!("internal: could not locate {label} to remove"));
     }
@@ -348,8 +356,9 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
             differing.join(", ")
         ));
     }
+    let require_absent = crate::managed::api::object_named(managed, object).is_err();
     let mut notes = Vec::new();
-    if crate::managed::api::object_named(managed, object).is_ok() {
+    if !require_absent {
         notes.push(format!(
             "{object} is still declared in config/managed; its records were measured to stay \
              readable and creatable after its empty entry was removed (docs/api/10)"
@@ -360,11 +369,11 @@ pub fn plan_remove_entry(managed: &Value, repo_ds: &Value, object: &str) -> Resu
         key: String::new(),
         mapping: Mapping {
             kind: "per-type entry".into(),
-            resource_path: Some(key),
+            resource_path: Some(label),
             property_name: None,
         },
         notes,
-        operation: Operation::RemoveEntry,
+        operation: Operation::RemoveEntry { require_absent },
         before: repo_ds.clone(),
         after,
     })
@@ -595,13 +604,13 @@ pub fn plan_sequence(
 pub fn recheck(plan: &Plan, managed: &Value, repo_ds: &Value) -> Result<(), String> {
     if repo_ds != &plan.before {
         return Err(format!(
-            "config/repo.ds changed since it was read for {}; nothing was written. Run {} \
+            "config/repo.ds changed since it was read for {}. Run {} \
              again to plan against the current document",
             plan.label(),
             match plan.operation {
                 Operation::Rollback(_) | Operation::Confirm(_) => "rollback-map",
                 Operation::Add(_) => "map",
-                Operation::Remove | Operation::RemoveEntry => "repair",
+                Operation::Remove | Operation::RemoveEntry { .. } => "repair",
             }
         ));
     }
@@ -610,12 +619,27 @@ pub fn recheck(plan: &Plan, managed: &Value, repo_ds: &Value) -> Result<(), Stri
         Operation::Confirm(pair) => plan_confirm(managed, repo_ds, pair)?,
         Operation::Add(_) => plan_add(managed, repo_ds, &plan.object, &plan.key)?,
         Operation::Remove => self::plan(managed, repo_ds, &plan.object, &plan.key)?,
-        Operation::RemoveEntry => plan_remove_entry(managed, repo_ds, &plan.object)?,
+        Operation::RemoveEntry { require_absent } => {
+            if *require_absent {
+                check_type_absent(managed, &plan.object)?;
+            }
+            plan_remove_entry(managed, repo_ds, &plan.object)?
+        }
     };
     if fresh.after != plan.after {
-        return Err(
-            "relationship schema changed since planning; nothing written. Plan again".into(),
-        );
+        return Err("relationship schema changed since planning. Plan again".into());
+    }
+    Ok(())
+}
+
+fn check_type_absent(managed: &Value, object: &str) -> Result<(), String> {
+    let absent = super::api::ConfigConfirm::ObjectAbsent {
+        name: object.to_string(),
+    };
+    if !absent.holds(managed) {
+        return Err(format!(
+            "could not confirm {object} is absent from config/managed as required by the plan"
+        ));
     }
     Ok(())
 }
@@ -652,11 +676,23 @@ pub fn judge(plan: &Plan, read: &Value) -> Readback {
 /// Where a repair stopped, and whether anything reached the tenant.
 #[derive(Debug)]
 pub enum Failure {
-    /// Refused or failed before the `PUT` was sent: nothing was written.
-    NotWritten(String),
+    /// Refused or failed before dispatching the repo.ds PUT.
+    NotWritten {
+        error: String,
+        backup: Option<PathBuf>,
+    },
     /// The `PUT` failed. Whether it landed is unknown — a lost response looks
     /// the same as a refusal from here.
     SendFailed { error: String, backup: PathBuf },
+}
+
+impl Failure {
+    fn not_written(error: &str, backup: Option<PathBuf>) -> Self {
+        Self::NotWritten {
+            error: format!("No config/repo.ds PUT was sent. {error}"),
+            backup,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -682,11 +718,34 @@ pub async fn apply_with(
     delays: &[Duration],
 ) -> Result<Applied, Failure> {
     let not_written =
-        |error: crate::Error| Failure::NotWritten(super::conversion::config_detail(error));
+        |error: crate::Error| Failure::not_written(&super::conversion::config_detail(error), None);
     let managed = read_managed().await.map_err(not_written)?;
     let repo_ds = read_repo_ds().await.map_err(not_written)?;
-    recheck(plan, &managed, &repo_ds).map_err(Failure::NotWritten)?;
-    let backup = backup(&repo_ds).map_err(not_written)?;
+    recheck(plan, &managed, &repo_ds).map_err(|error| Failure::not_written(&error, None))?;
+    let backup = backup(&repo_ds).map_err(|error| {
+        let error = super::conversion::config_detail(error);
+        // The shared backup helper also serves single-document commands.
+        // Here the schema write may already be confirmed.
+        let reason = error
+            .strip_suffix("; nothing was written to the tenant")
+            .unwrap_or(&error);
+        Failure::not_written(reason, None)
+    })?;
+
+    if matches!(
+        plan.operation,
+        Operation::RemoveEntry {
+            require_absent: true
+        }
+    ) {
+        let still_absent = read_managed()
+            .await
+            .map_err(super::conversion::config_detail)
+            .and_then(|managed| check_type_absent(&managed, &plan.object));
+        if let Err(error) = still_absent {
+            return Err(Failure::not_written(&error, Some(backup)));
+        }
+    }
 
     if let Err(error) = send(&plan.after).await {
         return Err(Failure::SendFailed {
@@ -1280,7 +1339,9 @@ mod tests {
         before["dbType"] = json!("other");
         let tenant = Tenant::new(managed(), vec![Ok(before)], Ok(()));
         let failure = tenant.run(&plan, 0).await.unwrap_err();
-        assert!(matches!(failure, Failure::NotWritten(ref m) if m.contains("changed since")));
+        assert!(
+            matches!(failure, Failure::NotWritten { ref error, .. } if error.contains("changed since"))
+        );
         assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
     }
 
@@ -1402,7 +1463,9 @@ mod tests {
             json!({"type": "relationship", "resourceCollection": [{"path": "managed/b"}]});
         let tenant = Tenant::new(declared, vec![Ok(before)], Ok(()));
         let failure = tenant.run(&plan, 0).await.unwrap_err();
-        assert!(matches!(failure, Failure::NotWritten(ref m) if m.contains("declares it")));
+        assert!(
+            matches!(failure, Failure::NotWritten { ref error, .. } if error.contains("declares it"))
+        );
         assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
     }
 
@@ -1412,7 +1475,9 @@ mod tests {
         let mut tenant = Tenant::new(managed(), vec![Ok(before)], Ok(()));
         tenant.backup_fails = true;
         let failure = tenant.run(&plan, 0).await.unwrap_err();
-        assert!(matches!(failure, Failure::NotWritten(ref m) if m.contains("disk full")));
+        assert!(
+            matches!(failure, Failure::NotWritten { ref error, .. } if error.contains("disk full"))
+        );
         assert_eq!(
             *tenant.log.borrow(),
             ["read managed", "read repo.ds", "backup"]
@@ -1456,7 +1521,7 @@ mod tests {
         let tenant = Tenant::new(changed, vec![Ok(before.clone())], Ok(()));
         assert!(matches!(
             tenant.run(&plan, 0).await,
-            Err(Failure::NotWritten(_))
+            Err(Failure::NotWritten { .. })
         ));
         assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
         let mut mixed = before;
@@ -1465,7 +1530,7 @@ mod tests {
         let tenant = Tenant::new(managed(), vec![Ok(mixed)], Ok(()));
         assert!(matches!(
             tenant.run(&plan, 0).await,
-            Err(Failure::NotWritten(_))
+            Err(Failure::NotWritten { .. })
         ));
         assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
     }
@@ -1607,6 +1672,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_entry_removal_for_a_deleted_type_refuses_if_the_type_reappears() {
+        let repo = repo_with_empty_entry_for_gone();
+        let plan = plan_remove_entry(&managed(), &repo, "gone").unwrap();
+        let mut recreated = managed();
+        recreated["objects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "gone", "schema": {"properties": {}}}));
+        let tenant = Tenant::new(recreated, vec![Ok(repo)], Ok(()));
+        let failure = tenant.run(&plan, 0).await.unwrap_err();
+        assert!(
+            matches!(failure, Failure::NotWritten { error, .. } if error.contains("gone is absent")),
+        );
+        assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
+    }
+
+    #[tokio::test]
     async fn an_entry_removal_uses_the_same_recheck_backup_send_readback_sequence() {
         let before = repo_with_empty_entry_for_gone();
         let plan = plan_remove_entry(&managed(), &before, "gone").unwrap();
@@ -1625,6 +1707,7 @@ mod tests {
                 "read managed",
                 "read repo.ds",
                 "backup",
+                "read managed",
                 "send",
                 "read repo.ds"
             ]
@@ -1637,7 +1720,7 @@ mod tests {
         let tenant = Tenant::new(managed(), vec![Ok(drifted)], Ok(()));
         assert!(matches!(
             tenant.run(&plan, 0).await,
-            Err(Failure::NotWritten(_))
+            Err(Failure::NotWritten { .. })
         ));
         assert_eq!(*tenant.log.borrow(), ["read managed", "read repo.ds"]);
     }

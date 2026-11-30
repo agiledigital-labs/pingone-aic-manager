@@ -253,9 +253,21 @@ not sufficient, since a later write in the same sequence was still lost.
 
 `aic` does this as of 2026-08-05: every `config/managed` write goes through
 `api::replace_managed_confirmed`, which states what it expects to observe
-(`ConfigConfirm`), re-reads, and retries six times over ~15s before failing with
-an error rather than reporting a success it did not verify. That eliminates the
-deterministic post-`object create` loss. It does **not** make long write
+(`ConfigConfirm`) and re-reads after writing. The schema reads that authorize
+the first PUT must match the planned document as decoded, including each
+number's integer or floating-point representation. If the change is still
+unconfirmed, the failed confirmation read must match that same base before a
+retry is considered. The writer checks the schema base again after backoff
+and after any applicable `repo.ds` or operation reads. For a resend, all
+numbers in the matching documents must have been decoded as exact signed or
+unsigned integers. Floating-point values can hide a change in the original JSON, even
+when their decoded values compare equal. A mismatch or ambiguous number
+blocks a resend even if a later read returns an older document (Q14). The
+writer then polls up to three more times for confirmation. If the write
+remains unconfirmed, the command reports the uncertainty. A new invocation
+reads and plans from the current schema.
+The bounded retry allows up to six attempts over about 15 seconds and
+addresses the deterministic post-`object create` loss. It does **not** make long write
 sequences safe — see Q14 for why the residue is platform-side and what to do
 about it.
 
@@ -338,10 +350,11 @@ Two further observations from that run:
 
 - **Whole floats are normalised to integers.** A config `PUT` sending
   `"enum": [1.0, 2.0]` reads back as `[1, 2]`, and a record holding integer `2`
-  validates against it. So the float form is not an enforcement hazard — but it
-  does mean a writer that emits `1.0` never sees its own bytes again, which
-  would show as permanent drift to any content-snapshot comparison (§5). Emit
-  integers for whole numbers.
+  validates against it. Managed config comparisons can treat these decoded
+  representations as equal for confirmation. An automatic resend requires an
+  exact match with the approved base and only numbers decoded as integers (§5).
+  Whole-document writes may reserialize untouched decimals through `f64`, and
+  [AIC's precision beyond that representation is unmeasured](99-quirks-and-open-questions.md#2026-11-30--does-aic-preserve-managed-schema-numbers-beyond-f64-precision).
 - **Schema changes are not immediately effective for record policy.** A widening
   `PUT` to `config/managed` followed straight away by a record write was
   rejected `403` against the _old_ enum. A second attempt moments later
@@ -909,10 +922,19 @@ records creatable; mapping the pair then behaved as in the table.
 types, `relationship set … --wait-activation --force --probe-prefix`, then
 `relationship delete --remove-mapping --force` and `object delete` of both:
 `config/managed` matched its pre-test backup, but `repo.ds` still held
-`genericMapping."managed/<obj>"` with `properties {}`. `relationship repair`
-refuses an object `config/managed` does not declare, so no `aic` verb removes
-it; it was removed by a whole-document `PUT ?waitForCompletion=true` from a
-fresh read, and `repo.ds` then matched its backup.
+`genericMapping."managed/<obj>"` with `properties {}`. It was removed by a
+whole-document `PUT ?waitForCompletion=true` from a fresh read, and `repo.ds`
+then matched its backup. The guarded CLI command for an already-deleted type
+is `aic managed relationship repair <obj> --empty-entry`. Use
+`aic managed object delete <obj> --remove-mapping` to plan both changes
+together. It confirms the schema delete before removing the generated empty
+entry through the same repair workflow. In a second sandbox run on
+2026-11-28, the activation probe was read back and deleted, and both
+throwaway record collections were confirmed empty. After relationship
+deletion left the empty entry, rename refused it and
+`object delete --remove-mapping` removed it. After deleting both types,
+fresh reads of both config documents matched their pre-test backups
+ignoring `_rev`.
 
 **Reported from a client tenant (2026-11-03), not reproduced here:** a record
 created *immediately* after a new per-type entry went in landed in the old
@@ -1451,10 +1473,11 @@ writes against those declarations were **not** exercised.
 
 ### Object-type rename orphans records (verified 2026-07-27)
 
-Renaming a custom object type by changing its `objects[].name` (X → Y) and
-`PUT`ing the whole `config/managed` doc returns 200, but **the record backend is
-keyed by the object name, and records are NOT migrated**. Observed on
-`test_from` (3 records), sandbox:
+The July sandbox probe used a custom type whose storage fell under
+`genericMapping."managed/*"` at both names. Changing `objects[].name` (X → Y)
+and issuing a whole-document `PUT` of `config/managed` returned 200. For
+`test_from` (three records), the original name still identified the stored
+records and the rename did not migrate them.
 
 1. Immediately after the PUT, `GET /openidm/managed/X` still returns the records
    (runtime activation lags a few seconds behind config read-back).
@@ -1464,19 +1487,24 @@ keyed by the object name, and records are NOT migrated**. Observed on
    inaccessible via the managed API under either name.
 3. The orphaning is **soft, not destructive**: renaming Y → X back (restore the
    original config) makes all original records reappear (same `_id`s) once the
-   runtime re-activates. Records are never deleted by a config rename; they
-   simply detach from the API surface while no configured type owns their
-   backend name.
+   runtime re-activates. In this wildcard layout the records survived the
+   rename and detached from the managed API while the old name was absent.
 
 `config/repo.ds` contained **no** references to custom object names when
 checked on 2026-07-27. That no longer holds in general: a custom object with a
 **mapped** relationship has a `genericMapping."managed/<obj>"` entry keyed on
 its name, and its partners' entries carry `resourcePath: "managed/<obj>"`
 ([Relationship storage](#relationship-storage-and-repods-mappings-verified-2026-10-26),
-2026-10-26). What a rename does to those entries is unmeasured; expect the
-mixed-pair failure above. For an object with no mapped relationships the
-2026-07-27 reading stands — the new name serves an empty collection and any
-searchable-property indexing would need the usual `repo.ds` work.
+2026-10-26). The July result applies to the measured wildcard layout, with
+neither name having a per-type entry and no relationship mapping naming the
+old type. The effect of a rename with a per-type entry is unmeasured,
+including an entry with empty properties.
+
+`aic` refuses a rename when `repo.ds` contains a per-type entry under the
+old name, including an empty entry. Records created with the generated entry
+use the per-type store (`ou=<old>`). A new name without its own entry would
+use the wildcard `managed/*` mapping, and the effect on those records is
+unmeasured.
 
 Practical consequence for tooling: an object rename must repoint every inbound
 relationship (`resourceCollection[].path == "managed/X"` → `"managed/Y"`, across
@@ -1510,8 +1538,8 @@ itself (remove the property, and prune its key from `schema.order` and
 `schema.required` — neither is auto-reconciled), because nothing server-side
 will refuse or clean up the dangling path. `aic`'s `D` (delete object) and
 `aic managed object delete` do this; `D` lists the properties before
-confirming, and the CLI verb, which has no confirmation step, prints them after
-the write. A property that also targets other objects is not removed — only the
+confirming, and the CLI verb prints them after the write. The CLI asks for
+consent when `--remove-mapping` has planned a separate storage removal. A property that also targets other objects is not removed — only the
 deleted object's `resourceCollection` entry goes — and a standard field the
 delete would remove outright is refused. That records' links to the other
 targets survive the narrowing is inferred from the schema edit; it has not been

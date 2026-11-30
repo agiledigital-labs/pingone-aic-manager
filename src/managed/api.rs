@@ -3,7 +3,7 @@
 //! transaction id through ApiCall; relink_call assembles the tested wire shape.
 //! All HTTP goes through `aic::api` → agent. See `docs/api/10-managed-objects.md`.
 
-use crate::undo::{DiskLog, EntryStatus, UndoId, UndoLog};
+use crate::undo::{DiskLog, UndoEntry, UndoId, UndoLog, UndoOp};
 use crate::{Error, Result};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ use serde_json::Value;
 /// to see and the write is retried until the tenant agrees.
 #[derive(Debug)]
 pub enum ConfigConfirm {
-    /// The object exists and its content equals this exactly.
+    /// The object exists and its content equals this after numeric normalization.
     ObjectContent { name: String, content: Value },
     /// The object exists; content unconstrained.
     ObjectPresent { name: String },
@@ -37,7 +37,7 @@ impl ConfigConfirm {
                     .iter()
                     .any(|object| object.get("name").and_then(Value::as_str) == Some(name))
             }),
-            Self::DocumentEquals(expected) => doc == expected,
+            Self::DocumentEquals(expected) => object_content_equal(doc, expected),
         }
     }
 
@@ -565,19 +565,17 @@ async fn replace_managed(tenant: &str, doc: Value, confirmed_prod: bool) -> Resu
 
 /// Replaces a managed config document until every requested condition is visible.
 ///
-/// A successful PUT can still be followed by a stale GET (Q14). Retry the exact
-/// same whole document rather than rebuilding it from that stale read: a
-/// relationship may span two objects, and a partial rebase could corrupt its
-/// other end. This endpoint has no `If-Match` and is already last-writer-wins,
-/// so resending the body is no more dangerous than the original PUT.
+/// A successful PUT can still be followed by a stale GET (Q14). Resends use
+/// the original proposal, after the live schema and mapping checks agree
+/// with the plan. This endpoint has no `If-Match`.
 ///
 /// Before the first write, the document is checked against `config/repo.ds`
 /// ([`verify::transition_refusal`](crate::managed::verify::transition_refusal)):
 /// this is the one function every `config/managed` write goes through, so the
 /// check here covers undo and every verb, not just those that ask first.
-/// `base` is the document the caller built `doc` from; it and this
-/// function's own read are both baselines, because under Q14 either can be
-/// stale and a stale baseline must not excuse the write.
+/// `base` is the document the caller built `doc` from. The current schema
+/// must match it before the PUT, including after any mapping or operation
+/// reads.
 pub async fn replace_managed_confirmed(
     tenant: &str,
     base: &Value,
@@ -585,98 +583,171 @@ pub async fn replace_managed_confirmed(
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
 ) -> Result<()> {
-    replace_managed_confirmed_mode(tenant, base, doc, expect, confirmed_prod, None::<fn() -> _>)
+    replace_managed_readback(tenant, base, doc, expect, confirmed_prod)
         .await
+        .map(drop)
 }
 
-/// A consented probe checks the observed base immediately before writing.
-/// Run the caller's undo persistence only after preflight succeeds and before
-/// the first PUT, returning its entry id so a definitive rejection can
-/// retire it. The revisionless endpoint cannot make this check atomic.
-pub(super) async fn replace_managed_confirmed_against_base(
+#[derive(Debug)]
+pub struct ConfirmedWrite {
+    pub(super) doc: Value,
+    // A whole-document inverse would otherwise overwrite edits observed
+    // on untouched objects while confirming the write.
+    whole_doc_undo: bool,
+}
+
+pub(super) const NO_PREFLIGHT: Option<fn() -> std::future::Ready<Result<bool>>> = None;
+
+pub(super) async fn replace_managed_readback(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: impl FnOnce() -> Result<UndoId>,
-) -> Result<()> {
+) -> Result<ConfirmedWrite> {
     replace_managed_confirmed_mode(
         tenant,
         base,
         doc,
         expect,
         confirmed_prod,
-        Some(before_first_put),
+        None::<fn() -> Result<UndoId>>,
+        NO_PREFLIGHT,
     )
     .await
 }
 
-async fn replace_managed_confirmed_mode(
+pub(super) async fn replace_managed_recorded<F: Future<Output = Result<bool>>>(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: Option<impl FnOnce() -> Result<UndoId>>,
+    (log, entry): (&mut DiskLog, UndoEntry),
+    preflight: Option<impl FnMut() -> F>,
 ) -> Result<()> {
-    replace_managed_confirmed_with(
-        (base, before_first_put),
+    let id = entry.id;
+    let object_proposal = match &entry.op {
+        Some(UndoOp::ManagedObjectReplace { object_name, .. }) => Some((
+            object_name.clone(),
+            object_named(&doc, object_name)?.clone(),
+        )),
+        _ => None,
+    };
+    // Probe before the final reads. Other features use this same lock for
+    // synchronous history updates, so release it before any tenant I/O.
+    drop(log.try_lock()?);
+    let readback = replace_managed_confirmed_mode(
+        tenant,
+        base,
+        doc,
+        expect,
+        confirmed_prod,
+        Some(|| log.try_lock()?.append_unconfirmed(entry)),
+        preflight,
+    )
+    .await?;
+    let snapshot = match object_proposal {
+        Some((name, proposed)) => object_named(&readback.doc, &name)
+            .and_then(|observed| object_undo_snapshot(&proposed, observed)),
+        None => readback.whole_doc_snapshot(),
+    };
+    match snapshot.and_then(|body| log.confirm(id, body)) {
+        Ok(()) => eprintln!("Undo available from the TUI history overlay"),
+        Err(error) => {
+            eprintln!("warning: managed schema write confirmed, but undo is unavailable: {error}")
+        }
+    }
+    Ok(())
+}
+
+impl ConfirmedWrite {
+    pub(super) fn with_undo_base(mut self, recorded: &Value, live: &Value) -> Self {
+        self.whole_doc_undo &= write_base_matches(recorded, live, WriteAttempt::First);
+        self
+    }
+
+    pub(super) fn whole_doc_snapshot(&self) -> Result<Value> {
+        if self.whole_doc_undo {
+            Ok(self.doc.clone())
+        } else {
+            Err(Error::Config(
+                "the managed schema also changed outside this operation".into(),
+            ))
+        }
+    }
+}
+
+async fn replace_managed_confirmed_mode<F: Future<Output = Result<bool>>>(
+    tenant: &str,
+    base: &Value,
+    doc: Value,
+    expect: &[ConfigConfirm],
+    confirmed_prod: bool,
+    persist_undo: Option<impl FnOnce() -> Result<UndoId>>,
+    preflight: Option<impl FnMut() -> F>,
+) -> Result<ConfirmedWrite> {
+    let proposed = doc.clone();
+    let observed = replace_managed_confirmed_with(
+        (base, preflight),
         doc,
         expect,
         || get_managed(tenant),
         || get_repo_ds(tenant),
         |doc| async move { replace_managed(tenant, doc, confirmed_prod).await.map(drop) },
-        tenant,
+        (tenant, persist_undo),
     )
-    .await
+    .await?;
+    Ok(ConfirmedWrite {
+        whole_doc_undo: undo_readback_matches(&proposed, &observed),
+        doc: observed,
+    })
 }
 
 /// [`replace_managed_confirmed`] with its I/O injected, so a test can pin
 /// that the repo.ds check runs, and refuses, before anything is sent. Plain
 /// closures returning futures rather than `AsyncFn`: the TUI spawns these
 /// writes, and an async closure's future cannot be proven `Send` there.
-async fn replace_managed_confirmed_with<G, R, P>(
-    (base, before_first_put): (&Value, Option<impl FnOnce() -> Result<UndoId>>),
+async fn replace_managed_confirmed_with<G, R, P, F>(
+    (base, mut preflight): (&Value, Option<impl FnMut() -> F>),
     doc: Value,
     expect: &[ConfigConfirm],
     mut get: impl FnMut() -> G,
-    get_repo_ds: impl FnOnce() -> R,
+    mut get_repo_ds: impl FnMut() -> R,
     mut put: impl FnMut(Value) -> P,
-    tenant: &str,
-) -> Result<()>
+    (tenant, persist_undo): (&str, Option<impl FnOnce() -> Result<UndoId>>),
+) -> Result<Value>
 where
     G: std::future::Future<Output = Result<Value>>,
     R: std::future::Future<Output = Result<Value>>,
     P: std::future::Future<Output = Result<()>>,
+    F: Future<Output = Result<bool>>,
 {
     if expect.is_empty() {
         return Err(Error::Config(
             "managed config write requires at least one confirmation condition".into(),
         ));
     }
-    let require_base = before_first_put.is_some();
     let check_base = |observed: &Value| {
-        if require_base && observed != base {
-            Err(Error::Config("config/managed changed since the relationship was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
+        if !write_base_matches(base, observed, WriteAttempt::First) {
+            Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
         } else {
             Ok(())
         }
     };
-    let current = get().await?;
-    check_base(&current)?;
-    let baselines = [base, &current];
-    if crate::managed::verify::needs_repo_ds(&baselines, &doc) {
-        let repo_ds = get_repo_ds().await?;
-        crate::managed::verify::transition_refusal(&baselines, &doc, &repo_ds)
-            .map_err(Error::Config)?;
-        if require_base {
-            check_base(&get().await?)?;
-        }
+    check_base(&get().await?)?;
+    let baselines = [base];
+    let checked_repo = check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+
+    if let Some(preflight) = &mut preflight {
+        preflight().await?;
     }
+    if checked_repo || preflight.is_some() {
+        check_base(&get().await?)?;
+    }
+    let undo_id = persist_undo.map(|persist| persist()).transpose()?;
 
-    let undo_id = before_first_put.map(|persist| persist()).transpose()?;
-
+    let confirmed = |live: &Value| managed_changes_confirmed(expect, &baselines, &doc, live);
     const ATTEMPTS: u32 = 6;
     let mut failed = None;
     for attempt in 0..ATTEMPTS {
@@ -689,17 +760,7 @@ where
                 Error::Api { status, .. } => (400..500).contains(status) && *status != 408,
                 _ => false,
             };
-            if attempt == 0
-                && refused
-                && let Some(id) = undo_id
-            {
-                if let Err(retire) = DiskLog::load_default()
-                    .and_then(|mut log| log.mark_applied(id, EntryStatus::Expired))
-                {
-                    eprintln!(
-                        "warning: could not retire undo entry {id} for the rejected managed write: {retire}"
-                    );
-                }
+            if attempt == 0 && refused && undo_id.is_some() {
                 return Err(error);
             }
             return settle_failed_put(error, expect, (&baselines, &doc), get().await, tenant);
@@ -707,18 +768,68 @@ where
         let fetched = get().await?;
         failed = expect.iter().find(|condition| !condition.holds(&fetched));
         if failed.is_none() {
-            return Ok(());
+            return Ok(fetched);
         }
-        if attempt + 1 < ATTEMPTS {
+        // A later GET may return an older document (Q14). Require proof
+        // that the base matches on every read before resending.
+        let mut base_unverified = false;
+        let mut recheck_base = |observed: &Value| {
+            if write_base_matches(base, observed, WriteAttempt::Resend) {
+                return Ok(());
+            }
+            base_unverified = true;
+            Err(Error::Config(
+                "config/managed changed since the write was planned or numeric equality is \
+                 ambiguous. Any decoded float anywhere in the schema blocks an automatic resend"
+                    .into(),
+            ))
+        };
+        let already_confirmed = async {
+            recheck_base(&fetched)?;
+            if attempt + 1 == ATTEMPTS {
+                return Ok(None);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
-            if require_base {
+            let fresh = get().await?;
+            if confirmed(&fresh) {
+                return Ok(Some(fresh));
+            }
+            recheck_base(&fresh)?;
+            let checked_repo = check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+            let checked_preflight = match &mut preflight {
+                Some(preflight) => preflight().await?,
+                None => false,
+            };
+            if checked_repo || checked_preflight {
                 let fresh = get().await?;
-                if expect.iter().all(|condition| condition.holds(&fresh)) {
-                    return Ok(());
+                if confirmed(&fresh) {
+                    return Ok(Some(fresh));
                 }
-                check_base(&fresh).map_err(|error| Error::Config(format!(
-                    "{error}. An earlier config/managed PUT was accepted but its result was not confirmed"
-                )))?;
+                recheck_base(&fresh)?;
+            }
+            Ok::<_, Error>(None)
+        }
+        .await;
+        match already_confirmed {
+            Ok(Some(fresh)) => return Ok(fresh),
+            Ok(None) => {}
+            Err(error) => {
+                if base_unverified {
+                    // The accepted PUT may still become visible alongside
+                    // the edit. Poll for it without sending another PUT.
+                    for delay in [500, 1000, 2000] {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        if let Ok(live) = get().await
+                            && confirmed(&live)
+                        {
+                            return Ok(live);
+                        }
+                    }
+                }
+                return Err(Error::Config(format!(
+                    "An earlier config/managed PUT was accepted but its result was not confirmed. \
+                     Refusing to resend it. {error}"
+                )));
             }
         }
     }
@@ -728,9 +839,64 @@ where
         ConfigConfirm::description,
     );
     Err(Error::Config(format!(
-        "managed config write for tenant '{tenant}' was accepted but not persisted: expected {failed}; \
+        "managed config write for tenant '{tenant}' was accepted but not confirmed: expected {failed}; \
          see scripts/experiment-managed-lost-updates.sh and docs/api/99-quirks-and-open-questions.md Q14"
     )))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WriteAttempt {
+    First,
+    Resend,
+}
+
+pub(super) fn write_base_matches(base: &Value, observed: &Value, attempt: WriteAttempt) -> bool {
+    content_matches(base, observed, |a, b| {
+        // Even identical decoded floats can hide different wire tokens.
+        (matches!(attempt, WriteAttempt::First) || (!a.is_f64() && !b.is_f64()))
+            && decoded_numbers_match(a, b)
+    })
+}
+
+fn decoded_numbers_match(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    if a.is_f64() && b.is_f64() {
+        a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+    } else {
+        a == b
+    }
+}
+
+fn undo_readback_matches(proposed: &Value, observed: &Value) -> bool {
+    content_matches(proposed, observed, |a, b| {
+        // Whole floats can read back as exact integers. A read-back float
+        // in place of an integer can instead hide a concurrent decimal edit.
+        decoded_numbers_match(a, b)
+            || (a.is_f64() && !b.is_f64() && whole_number(a) == whole_number(b))
+    })
+}
+
+pub(super) fn object_undo_snapshot(proposed: &Value, observed: &Value) -> Result<Value> {
+    if undo_readback_matches(proposed, observed) {
+        Ok(observed.clone())
+    } else {
+        Err(Error::Config(
+            "the managed object also changed outside this operation".into(),
+        ))
+    }
+}
+
+async fn check_repo_transition<R: Future<Output = Result<Value>>>(
+    baselines: &[&Value],
+    doc: &Value,
+    get_repo_ds: impl FnOnce() -> R,
+) -> Result<bool> {
+    if crate::managed::verify::needs_repo_ds(baselines, doc) {
+        let repo_ds = get_repo_ds().await?;
+        crate::managed::verify::transition_refusal(baselines, doc, &repo_ds)
+            .map_err(Error::Config)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// A `PUT` that errored has not necessarily failed. A server error or a lost
@@ -751,7 +917,7 @@ fn settle_failed_put(
     (baselines, proposed): (&[&Value], &Value),
     reread: Result<Value>,
     tenant: &str,
-) -> Result<()> {
+) -> Result<Value> {
     let ambiguous = match &error {
         Error::Api { status, .. } => *status >= 500,
         Error::Http(_) | Error::Transport(_) => true,
@@ -761,17 +927,12 @@ fn settle_failed_put(
         return Err(error);
     }
     Err(Error::Config(match reread {
-        Ok(fetched)
-            if expect.iter().all(|condition| condition.holds(&fetched))
-                && baselines
-                    .iter()
-                    .all(|before| intended_changes_visible(before, proposed, &fetched)) =>
-        {
+        Ok(fetched) if managed_changes_confirmed(expect, baselines, proposed, &fetched) => {
             eprintln!(
                 "note: the managed config write answered {error}, but a re-read shows every \
                  change it made"
             );
-            return Ok(());
+            return Ok(fetched);
         }
         Ok(_) => format!(
             "managed config write for tenant '{tenant}' failed ({error}). A re-read does not \
@@ -787,10 +948,22 @@ fn settle_failed_put(
     }))
 }
 
+fn managed_changes_confirmed(
+    expect: &[ConfigConfirm],
+    baselines: &[&Value],
+    proposed: &Value,
+    fetched: &Value,
+) -> bool {
+    expect.iter().all(|condition| condition.holds(fetched))
+        && baselines
+            .iter()
+            .all(|before| intended_changes_visible(before, proposed, fetched))
+}
+
 /// Whether `fetched` holds every change from `before` to `proposed`, object by
-/// object (keyed by `name`): each object `proposed` changed or added is in
-/// `fetched` exactly as sent, and each it removed is absent. Objects the write
-/// did not touch may differ, since another writer may own them.
+/// object (keyed by `name`): each object `proposed` changed or added has the
+/// requested content in `fetched`, and each it removed is absent. Objects the
+/// write did not touch may differ, since another writer may own them.
 fn intended_changes_visible(before: &Value, proposed: &Value, fetched: &Value) -> bool {
     fn by_name(doc: &Value) -> Option<std::collections::BTreeMap<&str, &Value>> {
         objects(doc)
@@ -806,8 +979,16 @@ fn intended_changes_visible(before: &Value, proposed: &Value, fetched: &Value) -
     };
     proposed
         .iter()
-        .filter(|(name, object)| before.get(*name) != Some(*object))
-        .all(|(name, object)| fetched.get(name) == Some(object))
+        .filter(|(name, object)| {
+            before
+                .get(*name)
+                .is_none_or(|prior| !object_content_equal(prior, object))
+        })
+        .all(|(name, object)| {
+            fetched
+                .get(name)
+                .is_some_and(|live| object_content_equal(live, object))
+        })
         && before
             .keys()
             .filter(|name| !proposed.contains_key(*name))
@@ -869,11 +1050,54 @@ pub fn replace_object(doc: &mut Value, name: &str, object: Value) -> Result<()> 
     Ok(())
 }
 
-/// Content comparison for managed object subtrees. `serde_json::Value`
-/// equality compares object maps independent of key insertion order, which is
-/// exactly what we need for snapshot-based drift checks.
+/// Decoded content comparison for managed config. Object key order is
+/// immaterial and AIC may return whole numbers as integers. Use
+/// `write_base_matches` for pre-write and resend checks.
 pub fn object_content_equal(a: &Value, b: &Value) -> bool {
-    a == b
+    content_matches(a, b, |a, b| {
+        a == b
+            || whole_number(a)
+                .zip(whole_number(b))
+                .is_some_and(|(a, b)| a == b)
+    })
+}
+
+fn content_matches(
+    a: &Value,
+    b: &Value,
+    numbers_equal: impl Fn(&serde_json::Number, &serde_json::Number) -> bool + Copy,
+) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => numbers_equal(a, b),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| content_matches(a, b, numbers_equal))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, a)| {
+                    b.get(key)
+                        .is_some_and(|b| content_matches(a, b, numbers_equal))
+                })
+        }
+        _ => a == b,
+    }
+}
+
+fn whole_number(number: &serde_json::Number) -> Option<i128> {
+    if let Some(value) = number.as_i64() {
+        return Some(value.into());
+    }
+    if let Some(value) = number.as_u64() {
+        return Some(value.into());
+    }
+    // Convert only in this direction so an adjacent large integer cannot
+    // round to the same float. The upper bound rounds to 2^64, hence exclusive.
+    let value = number.as_f64()?;
+    (value.fract() == 0.0 && value >= i64::MIN as f64 && value < u64::MAX as f64)
+        .then_some(value as i128)
 }
 
 /// An editable hook: an object-valued property with a string `source` and a
@@ -1109,6 +1333,55 @@ mod tests {
     }
 
     #[test]
+    fn whole_document_undo_accepts_only_float_to_integer_normalization() {
+        let integer = json!({"default": 1});
+        let decimal: Value = serde_json::from_str(r#"{"default": 1.0000000000000001}"#).unwrap();
+        assert!(object_content_equal(&integer, &decimal));
+        assert!(!undo_readback_matches(&integer, &decimal));
+        assert!(undo_readback_matches(&json!({"default": 1.0}), &integer));
+        assert!(!undo_readback_matches(&json!({"default": 1.5}), &integer));
+    }
+
+    #[test]
+    fn write_base_matches_requires_decoded_equality_and_exact_numbers_for_a_resend() {
+        let integers = json!({"enum": [1, 2, i64::MIN, u64::MAX]});
+        let floats = json!({"enum": [1.0, 2.0, i64::MIN, u64::MAX]});
+        assert!(object_content_equal(&integers, &floats));
+        let decoded = |wire| serde_json::from_str::<Value>(wire).unwrap();
+        for attempt in [WriteAttempt::First, WriteAttempt::Resend] {
+            assert!(write_base_matches(&integers, &integers, attempt));
+            assert!(!write_base_matches(&integers, &floats, attempt));
+            assert!(!write_base_matches(&floats, &integers, attempt));
+            assert!(!write_base_matches(
+                &decoded("9007199254740992"),
+                &decoded("9007199254740993.0"),
+                attempt,
+            ));
+            assert!(!write_base_matches(
+                &decoded("9007199254740992"),
+                &decoded("9007199254740993"),
+                attempt,
+            ));
+            assert!(!write_base_matches(
+                &decoded("-0.0"),
+                &decoded("0.0"),
+                attempt
+            ));
+        }
+        assert!(write_base_matches(&floats, &floats, WriteAttempt::First));
+        assert!(!write_base_matches(&floats, &floats, WriteAttempt::Resend));
+        let decimal = decoded("1.0");
+        let edited = decoded("1.0000000000000001");
+        assert_eq!(decimal, edited);
+        assert!(!write_base_matches(&decimal, &edited, WriteAttempt::Resend));
+        assert!(!write_base_matches(
+            &decoded("-9223372036854775809"),
+            &decoded("-9223372036854775810"),
+            WriteAttempt::Resend,
+        ));
+    }
+
+    #[test]
     fn config_confirm_object_content_is_order_independent_but_value_sensitive() {
         let doc = json!({"objects": [{"name": "alpha_user", "schema": {"properties": {"a": 1}}}]});
         assert!(
@@ -1163,9 +1436,8 @@ mod tests {
         assert!(!ConfigConfirm::DocumentEquals(json!({"objects": [{}]})).holds(&doc));
     }
 
-    /// The boundary check is wired, and runs before the first `PUT`: a write
-    /// contradicting repo.ds sends nothing, and the control — the same write
-    /// with no mapping — is sent.
+    /// The first PUT requires an eligible mapping transition and a schema
+    /// that still matches after the repo.ds check.
     #[tokio::test]
     async fn the_repo_ds_check_refuses_before_anything_is_sent() {
         let before = json!({"_id": "managed", "objects": [
@@ -1176,25 +1448,42 @@ mod tests {
         ]});
         let mapping = json!({"resourceMapping": {"genericMapping": {"managed/a": {"properties": {
             "owner": {"type": "reference", "resourcePath": "managed/b"}}}}}});
-        for (repo_ds, refused) in [(mapping, true), (json!({}), false)] {
+        for (repo_ds, edited_during_guard, refused) in [
+            (mapping, false, true),
+            (json!({}), false, false),
+            (json!({}), true, true),
+        ] {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<fn() -> _>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
-                || std::future::ready(Ok(repo_ds.clone())),
+                || {
+                    if edited_during_guard {
+                        stored.borrow_mut()["objects"][0]["description"] = json!("concurrent edit");
+                    }
+                    std::future::ready(Ok(repo_ds.clone()))
+                },
                 |doc| {
                     puts.set(puts.get() + 1);
                     *stored.borrow_mut() = doc;
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
             assert_eq!(puts.get(), usize::from(!refused));
+            if edited_during_guard {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("changed since the write was planned")
+                );
+            }
         }
     }
 
@@ -1215,7 +1504,7 @@ mod tests {
         for (base, refused) in [(&before, true), (&after, false)] {
             let puts = std::cell::Cell::new(0);
             let result = replace_managed_confirmed_with(
-                (base, None::<fn() -> _>),
+                (base, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(after.clone())),
@@ -1224,7 +1513,7 @@ mod tests {
                     puts.set(puts.get() + 1);
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
@@ -1264,7 +1553,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<fn() -> _>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1274,7 +1563,7 @@ mod tests {
                     *stored.borrow_mut() = doc;
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
@@ -1336,7 +1625,7 @@ mod tests {
             let stored = std::cell::RefCell::new(before.clone());
             let error = std::cell::RefCell::new(Some(error));
             let result = replace_managed_confirmed_with(
-                (&before, None::<fn() -> _>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::ObjectPresent {
                     name: "custom_widget".into(),
@@ -1347,11 +1636,11 @@ mod tests {
                     *stored.borrow_mut() = holds.clone();
                     std::future::ready(Err(error.borrow_mut().take().expect("one PUT")))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             match (want, result) {
-                (Ok(()), Ok(())) => {}
+                (Ok(()), Ok(_)) => {}
                 (Err(text), Err(error)) => {
                     let error = error.to_string();
                     assert!(error.contains(text), "{label}: {error}");
@@ -1361,23 +1650,19 @@ mod tests {
             }
         }
 
-        // Sol r2: the preflight read already shows the proposal (a concurrent
-        // writer, or a lagging read), the PUT fails, and the re-read shows a
-        // different `custom_widget`. The caller's own baseline still counts.
+        // If one of the baselines already shows the proposal, the failed
+        // PUT's re-read still has to confirm the change from the caller's
+        // baseline. The current first-write guard catches this earlier.
         let theirs = json!({"objects": [widget(json!({"y": {}})), other.clone()]});
-        let reads = std::cell::RefCell::new(vec![theirs, after.clone()]);
-        let result = replace_managed_confirmed_with(
-            (&before, None::<fn() -> _>),
-            after.clone(),
+        let result = settle_failed_put(
+            server(500),
             &[ConfigConfirm::ObjectPresent {
                 name: "custom_widget".into(),
             }],
-            || std::future::ready(Ok(reads.borrow_mut().pop().expect("two reads"))),
-            || std::future::ready(Ok(json!({}))),
-            |_| std::future::ready(Err(server(500))),
+            (&[&before, &after], &after),
+            Ok(theirs),
             "t",
-        )
-        .await;
+        );
         assert!(
             matches!(&result, Err(error) if error.to_string().contains("unknown")),
             "a matching preflight exempted the change: {result:?}"

@@ -20,10 +20,50 @@ use crate::managed::state::{
 };
 use crate::tui::widgets::draw_bool_row;
 
-pub fn draw_body(f: &mut Frame, app: &App, area: Rect) {
+pub fn draw_body(f: &mut Frame, app: &App, mut area: Rect) {
     let Some(tenant) = app.active_tenant().map(|tenant| tenant.name.clone()) else {
         return;
     };
+    let repair_commands = super::screen::repair_commands(app);
+    if app.input_mode == InputMode::Managed(Mode::RepairCommands) {
+        let [heading, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+        f.render_widget(
+            Paragraph::new("repo.ds repair commands for generated empty entries")
+                .style(Style::default().fg(Color::Yellow)),
+            heading,
+        );
+        let commands = repair_commands.join("\n\n");
+        let lines = wrap_repair_commands(&commands, body.width);
+        let height = usize::from(body.height);
+        let max_scroll = lines.len().saturating_sub(height);
+        let scroll = app.managed.repair_scroll.get().min(max_scroll);
+        // Clamp the saved offset too, so repeated scrolling and layout changes
+        // use the last visible position.
+        app.managed.repair_scroll.set(scroll);
+        let visible = lines
+            .into_iter()
+            .skip(scroll)
+            .take(height)
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(visible), body);
+        return;
+    }
+    if !repair_commands.is_empty()
+        && matches!(
+            app.input_mode,
+            InputMode::Normal | InputMode::Managed(Mode::Search)
+        )
+    {
+        let [notice, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        f.render_widget(
+            Paragraph::new("repo.ds repair commands from deletes · / then Ctrl+P")
+                .style(Style::default().fg(Color::Yellow)),
+            notice,
+        );
+        area = rest;
+    }
 
     let doc = match app.managed.data.get(&tenant) {
         None | Some(LoadState::Loading) => {
@@ -79,6 +119,27 @@ pub fn draw_body(f: &mut Frame, app: &App, area: Rect) {
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area);
     draw_list(f, app, summaries.len(), &matches, columns[0]);
     draw_detail(f, app, doc, &summaries, &matches, columns[1]);
+}
+
+fn wrap_repair_commands(commands: &str, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let mut lines = Vec::new();
+    for command in commands.lines() {
+        let span = Span::raw(command);
+        let mut line = String::new();
+        let mut cells = 0;
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let grapheme_width = Span::raw(grapheme.symbol).width();
+            if cells > 0 && cells + grapheme_width > width {
+                lines.push(Line::raw(std::mem::take(&mut line)));
+                cells = 0;
+            }
+            line.push_str(grapheme.symbol);
+            cells += grapheme_width;
+        }
+        lines.push(Line::raw(line));
+    }
+    lines
 }
 
 fn draw_list(f: &mut Frame, app: &App, total: usize, matches: &[ManagedMatch], area: Rect) {
