@@ -3,7 +3,7 @@
 //! transaction id through ApiCall; relink_call assembles the tested wire shape.
 //! All HTTP goes through `aic::api` → agent. See `docs/api/10-managed-objects.md`.
 
-use crate::undo::{DiskLog, EntryStatus, UndoId, UndoLog};
+use crate::undo::{DiskLog, UndoEntry, UndoId, UndoLog, UndoOp};
 use crate::{Error, Result};
 use serde_json::Value;
 
@@ -583,42 +583,93 @@ pub async fn replace_managed_confirmed(
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
 ) -> Result<()> {
-    replace_managed_confirmed_mode(
-        tenant,
-        base,
-        doc,
-        expect,
-        confirmed_prod,
-        None::<(fn() -> std::future::Ready<_>, fn() -> _)>,
-    )
-    .await
+    replace_managed_readback(tenant, base, doc, expect, confirmed_prod)
+        .await
+        .map(drop)
 }
 
-/// A consented operation checks the observed base immediately before writing.
-/// Run the caller's async preflight, then compare the live base one last time
-/// before persisting undo and sending the first PUT. The undo id lets a
-/// definitive rejection retire the entry. The revisionless endpoint cannot
-/// make this check atomic. A resend repeats preflight without persisting undo again.
-/// Preflight reports whether it read the tenant so a resend can recheck the base
-/// after those reads.
-pub(super) async fn replace_managed_confirmed_against_base<F: Future<Output = Result<bool>>>(
+#[derive(Debug)]
+pub struct ConfirmedWrite {
+    pub(super) doc: Value,
+    // A whole-document inverse would otherwise overwrite edits observed
+    // on untouched objects while confirming the write.
+    whole_doc_undo: bool,
+}
+
+pub(super) const NO_PREFLIGHT: Option<fn() -> std::future::Ready<Result<bool>>> = None;
+
+pub(super) async fn replace_managed_readback(
     tenant: &str,
     base: &Value,
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    preflight: impl FnMut() -> F,
-    persist_undo: impl FnOnce() -> Result<UndoId>,
-) -> Result<()> {
+) -> Result<ConfirmedWrite> {
     replace_managed_confirmed_mode(
         tenant,
         base,
         doc,
         expect,
         confirmed_prod,
-        Some((preflight, persist_undo)),
+        None::<fn() -> Result<UndoId>>,
+        NO_PREFLIGHT,
     )
     .await
+}
+
+pub(super) async fn replace_managed_recorded<F: Future<Output = Result<bool>>>(
+    tenant: &str,
+    base: &Value,
+    doc: Value,
+    expect: &[ConfigConfirm],
+    confirmed_prod: bool,
+    (log, entry): (&mut DiskLog, UndoEntry),
+    preflight: Option<impl FnMut() -> F>,
+) -> Result<()> {
+    let id = entry.id;
+    let object_name = match &entry.op {
+        Some(UndoOp::ManagedObjectReplace { object_name, .. }) => Some(object_name.clone()),
+        _ => None,
+    };
+    let mut lock = log.try_lock()?;
+    let readback = replace_managed_confirmed_mode(
+        tenant,
+        base,
+        doc,
+        expect,
+        confirmed_prod,
+        Some(move || lock.append_unconfirmed(entry)),
+        preflight,
+    )
+    .await?;
+    let snapshot = match object_name {
+        Some(name) => object_named(&readback.doc, &name).cloned(),
+        None => readback.whole_doc_snapshot(),
+    };
+    match snapshot.and_then(|body| log.confirm(id, body)) {
+        Ok(()) => eprintln!("Undo available from the TUI history overlay"),
+        Err(error) => {
+            eprintln!("warning: managed schema write confirmed, but undo is unavailable: {error}")
+        }
+    }
+    Ok(())
+}
+
+impl ConfirmedWrite {
+    pub(super) fn with_undo_base(mut self, recorded: &Value, live: &Value) -> Self {
+        self.whole_doc_undo &= write_base_matches(recorded, live, WriteAttempt::First);
+        self
+    }
+
+    pub(super) fn whole_doc_snapshot(&self) -> Result<Value> {
+        if self.whole_doc_undo {
+            Ok(self.doc.clone())
+        } else {
+            Err(Error::Config(
+                "the managed schema also changed outside this operation".into(),
+            ))
+        }
+    }
 }
 
 async fn replace_managed_confirmed_mode<F: Future<Output = Result<bool>>>(
@@ -627,18 +678,24 @@ async fn replace_managed_confirmed_mode<F: Future<Output = Result<bool>>>(
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    before_first_put: Option<(impl FnMut() -> F, impl FnOnce() -> Result<UndoId>)>,
-) -> Result<()> {
-    replace_managed_confirmed_with(
-        (base, before_first_put),
+    persist_undo: Option<impl FnOnce() -> Result<UndoId>>,
+    preflight: Option<impl FnMut() -> F>,
+) -> Result<ConfirmedWrite> {
+    let proposed = doc.clone();
+    let observed = replace_managed_confirmed_with(
+        (base, preflight),
         doc,
         expect,
         || get_managed(tenant),
         || get_repo_ds(tenant),
         |doc| async move { replace_managed(tenant, doc, confirmed_prod).await.map(drop) },
-        tenant,
+        (tenant, persist_undo),
     )
-    .await
+    .await?;
+    Ok(ConfirmedWrite {
+        whole_doc_undo: undo_readback_matches(&proposed, &observed),
+        doc: observed,
+    })
 }
 
 /// [`replace_managed_confirmed`] with its I/O injected, so a test can pin
@@ -646,17 +703,14 @@ async fn replace_managed_confirmed_mode<F: Future<Output = Result<bool>>>(
 /// closures returning futures rather than `AsyncFn`: the TUI spawns these
 /// writes, and an async closure's future cannot be proven `Send` there.
 async fn replace_managed_confirmed_with<G, R, P, F>(
-    (base, before_first_put): (
-        &Value,
-        Option<(impl FnMut() -> F, impl FnOnce() -> Result<UndoId>)>,
-    ),
+    (base, mut preflight): (&Value, Option<impl FnMut() -> F>),
     doc: Value,
     expect: &[ConfigConfirm],
     mut get: impl FnMut() -> G,
     mut get_repo_ds: impl FnMut() -> R,
     mut put: impl FnMut(Value) -> P,
-    tenant: &str,
-) -> Result<()>
+    (tenant, persist_undo): (&str, Option<impl FnOnce() -> Result<UndoId>>),
+) -> Result<Value>
 where
     G: std::future::Future<Output = Result<Value>>,
     R: std::future::Future<Output = Result<Value>>,
@@ -668,7 +722,6 @@ where
             "managed config write requires at least one confirmation condition".into(),
         ));
     }
-    let (mut preflight, persist_undo) = before_first_put.unzip();
     let check_base = |observed: &Value| {
         if !write_base_matches(base, observed, WriteAttempt::First) {
             Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
@@ -701,17 +754,7 @@ where
                 Error::Api { status, .. } => (400..500).contains(status) && *status != 408,
                 _ => false,
             };
-            if attempt == 0
-                && refused
-                && let Some(id) = undo_id
-            {
-                if let Err(retire) = DiskLog::load_default()
-                    .and_then(|mut log| log.mark_applied(id, EntryStatus::Expired))
-                {
-                    eprintln!(
-                        "warning: could not retire undo entry {id} for the rejected managed write: {retire}"
-                    );
-                }
+            if attempt == 0 && refused && undo_id.is_some() {
                 return Err(error);
             }
             return settle_failed_put(error, expect, (&baselines, &doc), get().await, tenant);
@@ -719,7 +762,7 @@ where
         let fetched = get().await?;
         failed = expect.iter().find(|condition| !condition.holds(&fetched));
         if failed.is_none() {
-            return Ok(());
+            return Ok(fetched);
         }
         // A later GET may return an older document (Q14). Require proof
         // that the base matches on every read before resending.
@@ -738,12 +781,12 @@ where
         let already_confirmed = async {
             recheck_base(&fetched)?;
             if attempt + 1 == ATTEMPTS {
-                return Ok(false);
+                return Ok(None);
             }
             tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
             let fresh = get().await?;
             if confirmed(&fresh) {
-                return Ok(true);
+                return Ok(Some(fresh));
             }
             recheck_base(&fresh)?;
             let checked_repo = check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
@@ -754,24 +797,26 @@ where
             if checked_repo || checked_preflight {
                 let fresh = get().await?;
                 if confirmed(&fresh) {
-                    return Ok(true);
+                    return Ok(Some(fresh));
                 }
                 recheck_base(&fresh)?;
             }
-            Ok::<_, Error>(false)
+            Ok::<_, Error>(None)
         }
         .await;
         match already_confirmed {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
+            Ok(Some(fresh)) => return Ok(fresh),
+            Ok(None) => {}
             Err(error) => {
                 if base_unverified {
                     // The accepted PUT may still become visible alongside
                     // the edit. Poll for it without sending another PUT.
                     for delay in [500, 1000, 2000] {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                        if get().await.is_ok_and(|live| confirmed(&live)) {
-                            return Ok(());
+                        if let Ok(live) = get().await
+                            && confirmed(&live)
+                        {
+                            return Ok(live);
                         }
                     }
                 }
@@ -801,14 +846,26 @@ pub(super) enum WriteAttempt {
 
 pub(super) fn write_base_matches(base: &Value, observed: &Value, attempt: WriteAttempt) -> bool {
     content_matches(base, observed, |a, b| {
-        if a.is_f64() || b.is_f64() {
-            // Even identical decoded floats can hide different wire tokens.
-            return matches!(attempt, WriteAttempt::First)
-                && a.is_f64()
-                && b.is_f64()
-                && a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits);
-        }
+        // Even identical decoded floats can hide different wire tokens.
+        (matches!(attempt, WriteAttempt::First) || (!a.is_f64() && !b.is_f64()))
+            && decoded_numbers_match(a, b)
+    })
+}
+
+fn decoded_numbers_match(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    if a.is_f64() && b.is_f64() {
+        a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+    } else {
         a == b
+    }
+}
+
+fn undo_readback_matches(proposed: &Value, observed: &Value) -> bool {
+    content_matches(proposed, observed, |a, b| {
+        // Whole floats can read back as exact integers. A read-back float
+        // in place of an integer can instead hide a concurrent decimal edit.
+        decoded_numbers_match(a, b)
+            || (a.is_f64() && !b.is_f64() && whole_number(a) == whole_number(b))
     })
 }
 
@@ -844,7 +901,7 @@ fn settle_failed_put(
     (baselines, proposed): (&[&Value], &Value),
     reread: Result<Value>,
     tenant: &str,
-) -> Result<()> {
+) -> Result<Value> {
     let ambiguous = match &error {
         Error::Api { status, .. } => *status >= 500,
         Error::Http(_) | Error::Transport(_) => true,
@@ -859,7 +916,7 @@ fn settle_failed_put(
                 "note: the managed config write answered {error}, but a re-read shows every \
                  change it made"
             );
-            return Ok(());
+            return Ok(fetched);
         }
         Ok(_) => format!(
             "managed config write for tenant '{tenant}' failed ({error}). A re-read does not \
@@ -1260,6 +1317,16 @@ mod tests {
     }
 
     #[test]
+    fn whole_document_undo_accepts_only_float_to_integer_normalization() {
+        let integer = json!({"default": 1});
+        let decimal: Value = serde_json::from_str(r#"{"default": 1.0000000000000001}"#).unwrap();
+        assert!(object_content_equal(&integer, &decimal));
+        assert!(!undo_readback_matches(&integer, &decimal));
+        assert!(undo_readback_matches(&json!({"default": 1.0}), &integer));
+        assert!(!undo_readback_matches(&json!({"default": 1.5}), &integer));
+    }
+
+    #[test]
     fn write_base_matches_requires_decoded_equality_and_exact_numbers_for_a_resend() {
         let integers = json!({"enum": [1, 2, i64::MIN, u64::MAX]});
         let floats = json!({"enum": [1.0, 2.0, i64::MIN, u64::MAX]});
@@ -1373,7 +1440,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1388,7 +1455,7 @@ mod tests {
                     *stored.borrow_mut() = doc;
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
@@ -1421,7 +1488,7 @@ mod tests {
         for (base, refused) in [(&before, true), (&after, false)] {
             let puts = std::cell::Cell::new(0);
             let result = replace_managed_confirmed_with(
-                (base, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
+                (base, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(after.clone())),
@@ -1430,7 +1497,7 @@ mod tests {
                     puts.set(puts.get() + 1);
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
@@ -1470,7 +1537,7 @@ mod tests {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
-                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
@@ -1480,7 +1547,7 @@ mod tests {
                     *stored.borrow_mut() = doc;
                     std::future::ready(Ok(()))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
@@ -1542,7 +1609,7 @@ mod tests {
             let stored = std::cell::RefCell::new(before.clone());
             let error = std::cell::RefCell::new(Some(error));
             let result = replace_managed_confirmed_with(
-                (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
+                (&before, NO_PREFLIGHT),
                 after.clone(),
                 &[ConfigConfirm::ObjectPresent {
                     name: "custom_widget".into(),
@@ -1553,11 +1620,11 @@ mod tests {
                     *stored.borrow_mut() = holds.clone();
                     std::future::ready(Err(error.borrow_mut().take().expect("one PUT")))
                 },
-                "t",
+                ("t", None::<fn() -> Result<UndoId>>),
             )
             .await;
             match (want, result) {
-                (Ok(()), Ok(())) => {}
+                (Ok(()), Ok(_)) => {}
                 (Err(text), Err(error)) => {
                     let error = error.to_string();
                     assert!(error.contains(text), "{label}: {error}");

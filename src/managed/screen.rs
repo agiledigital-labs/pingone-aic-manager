@@ -79,7 +79,7 @@ pub enum Event {
         old_name: String,
         new_name: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
     DeleteObjectResult {
         tenant: String,
@@ -92,14 +92,14 @@ pub enum Event {
         tenant: String,
         name: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
     RelationshipResult {
         tenant: String,
         source_object: String,
         key: String,
         undo_id: crate::undo::UndoId,
-        result: std::result::Result<Value, String>,
+        result: std::result::Result<super::api::ConfirmedWrite, String>,
     },
 }
 

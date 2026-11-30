@@ -732,10 +732,10 @@ async fn object(command: ObjectCommand) -> Result<()> {
             let description = description.unwrap_or_default();
             let updated = ops::create_object_in_doc(&doc, &name, &title, &description)
                 .map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_create_object_undo(&mut undo, &tenant, &name, &title, &description, &doc)?;
+            let entry =
+                ops::config_undo_entry(&tenant, &doc, format!("Remove managed object {name}"));
             let expect = [api::ConfigConfirm::ObjectPresent { name: name.clone() }];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
             confirmation(&format!("managed object {name} created"));
             output(json, api::object_named(&updated, &name)?)
         }
@@ -756,13 +756,16 @@ async fn object(command: ObjectCommand) -> Result<()> {
             ops::refuse_mapped_rename(&tenant, &old).await?;
             let (updated, _) =
                 ops::rename_object_in_doc(&doc, &old, &new).map_err(crate::Error::Config)?;
-            let mut undo = DiskLog::load_default()?;
-            ops::record_rename_object_undo(&mut undo, &tenant, &old, &new, &doc)?;
+            let entry = ops::config_undo_entry(
+                &tenant,
+                &doc,
+                format!("Revert managed object rename {new}"),
+            );
             let expect = [
                 api::ConfigConfirm::ObjectAbsent { name: old.clone() },
                 api::ConfigConfirm::ObjectPresent { name: new.clone() },
             ];
-            put_managed(&ok, &doc, updated.clone(), &expect).await?;
+            put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
             confirmation(&format!("managed object {old} renamed to {new}"));
             output(json, api::object_named(&updated, &new)?)
         }
@@ -793,26 +796,23 @@ async fn object(command: ObjectCommand) -> Result<()> {
             } else {
                 None
             };
-            let entry = config_undo_entry(
-                &tenant,
-                &doc,
-                &updated,
-                format!("Restore managed object {name}"),
-            );
-            let mut undo = DiskLog::load_default()?;
+            let entry =
+                ops::config_undo_entry(&tenant, &doc, format!("Restore managed object {name}"));
             let absent = api::ConfigConfirm::ObjectAbsent { name: name.clone() };
             let removal = std::cell::RefCell::new(None);
             if remove_mapping {
                 let mut expect = relationship_expectations(&doc, &updated)?;
                 expect.push(absent);
-                let mut preflight_complete = false;
-                api::replace_managed_confirmed_against_base(
+                let id = entry.id;
+                let mut undo = DiskLog::load_default()?;
+                api::replace_managed_recorded(
                     &tenant,
                     &doc,
                     updated.clone(),
                     &expect,
                     ok.confirmed_prod,
-                    || async {
+                    (&mut undo, entry),
+                    Some(|| async {
                         let repo = api::get_repo_ds(&tenant).await?;
                         let fresh_plan = object_mapping_removal_plan(&updated, &repo, &name)
                             .map_err(crate::Error::Config)?;
@@ -828,16 +828,11 @@ async fn object(command: ObjectCommand) -> Result<()> {
                         };
                         *removal.borrow_mut() = planned;
                         Ok(true)
-                    },
-                    || {
-                        let undo_id = undo.try_record(entry)?;
-                        preflight_complete = true;
-                        Ok(undo_id)
-                    },
+                    }),
                 )
                 .await
                 .map_err(|error| {
-                    if preflight_complete {
+                    if undo.load(id).is_ok() {
                         let list = ops::scoped_managed_command("list", &tenant);
                         let preview = ops::empty_entry_repair_command(&tenant, &name, true);
                         let apply = ops::empty_entry_repair_command(&tenant, &name, false);
@@ -852,8 +847,7 @@ async fn object(command: ObjectCommand) -> Result<()> {
                     }
                 })?;
             } else {
-                undo.try_record(entry)?;
-                put_managed(&ok, &doc, updated.clone(), &[absent]).await?;
+                put_managed(&ok, &doc, updated.clone(), &[absent], entry).await?;
             }
             confirmation(&format!("managed object {name} deleted"));
             for change in &inbound {
@@ -1353,31 +1347,28 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     if let Some((added, pending)) = prepared {
                         pending.recheck_before_write(&tenant, added).await?;
                     }
-                    let entry = config_undo_entry(
+                    let entry = ops::config_undo_entry(
                         &tenant,
                         &doc,
-                        &updated,
                         format!("Revert relationship {source_object}.{key}"),
                     );
-                    let mut undo = DiskLog::load_default()?;
                     if prepared
                         .as_ref()
                         .is_some_and(|(_, pending)| pending.will_probe())
                     {
-                        api::replace_managed_confirmed_against_base(
+                        let mut undo = DiskLog::load_default()?;
+                        api::replace_managed_recorded(
                             &tenant,
                             &doc,
                             updated.clone(),
                             &expect,
                             ok.confirmed_prod,
-                            || std::future::ready(Ok(false)),
-                            // A blocking append here would age the final schema read.
-                            || undo.try_record(entry),
+                            (&mut undo, entry),
+                            Some(|| std::future::ready(Ok(false))),
                         )
                         .await
                     } else {
-                        undo.record(entry)?;
-                        put_managed(&ok, &doc, updated.clone(), &expect).await
+                        put_managed(&ok, &doc, updated.clone(), &expect, entry).await
                     }
                 },
                 async |pending| {
@@ -1575,14 +1566,13 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     )
                 })?)
             };
-            record_config_undo(
+            let entry = ops::config_undo_entry(
                 &tenant,
                 &doc,
-                &updated,
                 format!("Restore relationship {source_object}.{key}"),
-            )?;
+            );
             let expect = relationship_expectations(&doc, &updated)?;
-            if let Err(error) = put_managed(&ok, &doc, updated.clone(), &expect).await {
+            if let Err(error) = put_managed(&ok, &doc, updated.clone(), &expect, entry).await {
                 if permit.is_none() {
                     return Err(error);
                 }
@@ -1760,14 +1750,13 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                 eprintln!("nothing to restore: the metadata already matches the snapshot");
             } else if !dry_run {
                 let ok = ensure_prod_confirmed(&tenant, yes)?;
-                record_config_undo(
+                let entry = ops::config_undo_entry(
                     &tenant,
                     &doc,
-                    &updated,
                     format!("Revert relationship restore from {}", file.display()),
-                )?;
+                );
                 let expect = relationship_expectations(&doc, &updated)?;
-                put_managed(&ok, &doc, updated.clone(), &expect).await?;
+                put_managed(&ok, &doc, updated.clone(), &expect, entry).await?;
                 confirmation("relationship metadata restored");
             }
             output(
@@ -4043,47 +4032,14 @@ async fn replace_object_write(
     previous: &Value,
     updated: Value,
 ) -> Result<()> {
-    let mut undo = DiskLog::load_default()?;
-    ops::record_replace_undo(&mut undo, ok.tenant, object, previous, &updated)?;
+    let entry = ops::object_undo_entry(ok.tenant, object, previous);
     let base = doc.clone();
     api::replace_object(doc, object, updated.clone())?;
     let expect = [api::ConfigConfirm::ObjectContent {
         name: object.to_string(),
         content: updated,
     }];
-    put_managed(ok, &base, doc.clone(), &expect).await
-}
-
-fn record_config_undo(
-    tenant: &str,
-    previous: &Value,
-    updated: &Value,
-    description: String,
-) -> Result<crate::undo::UndoId> {
-    DiskLog::load_default()?.record(config_undo_entry(tenant, previous, updated, description))
-}
-
-fn config_undo_entry(
-    tenant: &str,
-    previous: &Value,
-    updated: &Value,
-    description: String,
-) -> crate::undo::UndoEntry {
-    use crate::undo::{Capability, ConflictCheck, Sensitivity, UndoEntry, UndoOp};
-    UndoEntry::pending(
-        tenant.to_string(),
-        "managed",
-        description,
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant.to_string(),
-            body: previous.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter {
-            body: updated.clone(),
-        },
-    )
+    put_managed(ok, &base, doc.clone(), &expect, entry).await
 }
 
 pub(super) fn parse_object_key(value: &str) -> Result<(String, String)> {
@@ -4260,7 +4216,7 @@ fn untrack_hooks(tenant: &str, object: &str) {
 }
 
 fn confirmation(message: &str) {
-    eprintln!("{message}; undo it from the TUI history overlay");
+    eprintln!("{message}");
 }
 /// The only path from a mutated document to the tenant.
 async fn put_managed(
@@ -4268,8 +4224,19 @@ async fn put_managed(
     base: &Value,
     doc: Value,
     expect: &[api::ConfigConfirm],
+    entry: crate::undo::UndoEntry,
 ) -> Result<()> {
-    api::replace_managed_confirmed(ok.tenant, base, doc, expect, ok.confirmed_prod).await
+    let mut log = DiskLog::load_default()?;
+    api::replace_managed_recorded(
+        ok.tenant,
+        base,
+        doc,
+        expect,
+        ok.confirmed_prod,
+        (&mut log, entry),
+        api::NO_PREFLIGHT,
+    )
+    .await
 }
 
 fn relationship_expectations(previous: &Value, updated: &Value) -> Result<Vec<api::ConfigConfirm>> {

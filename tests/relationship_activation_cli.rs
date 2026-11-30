@@ -1,7 +1,7 @@
 //! Run managed schema commands against an in-process agent fixture.
 //! The socket belongs to a temporary project and never connects to a tenant.
 
-use pingone_aic_manager::undo::{DiskLog, EntryStatus, UndoLog};
+use pingone_aic_manager::undo::{ConflictCheck, DiskLog, EntryStatus, UndoExecutor, UndoLog};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -220,6 +220,220 @@ fn run_command(
         }
     }
     (child.wait_with_output().unwrap(), tenant)
+}
+
+// Each worker has its own project root and drives the TUI's production
+// history executor. The parent supplies the same socket fixture as the CLI.
+#[tokio::test]
+async fn managed_history_worker() {
+    use pingone_aic_manager::app::{App, event::AppEvent};
+    use pingone_aic_manager::managed::{ops, screen::Event};
+
+    let Some(root) = std::env::var_os("AIC_TEST_MANAGED_HISTORY").map(PathBuf::from) else {
+        return;
+    };
+    assert_eq!(root, std::env::current_dir().unwrap());
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("aic-rel-")
+    );
+    assert!(root.join(".aic/agent.sock").exists());
+    pingone_aic_manager::config::set_project_root(root).unwrap();
+    let mut app = App::new().unwrap();
+    let Some(entry) = app.undo.latest_pending("stub", UndoExecutor::Managed) else {
+        println!("HISTORY_EMPTY");
+        return;
+    };
+    ops::execute_undo(&mut app, entry.id, true);
+    let event = tokio::time::timeout(Duration::from_secs(5), app.events.rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match &event {
+        AppEvent::Managed(Event::UndoResult { result: Ok(_), .. }) => println!("HISTORY_APPLIED"),
+        AppEvent::Managed(Event::UndoResult {
+            result: Err(ops::UndoFailure::Conflict(error)),
+            ..
+        }) => {
+            println!("HISTORY_CONFLICT {error}");
+        }
+        other => panic!("unexpected history result: {other:?}"),
+    }
+    app.handle_event(event).await.unwrap();
+}
+
+fn run_history(project: &Project, mut tenant: Tenant) -> (Output, Tenant) {
+    std::fs::remove_file(project.0.join(".aic/agent.sock")).unwrap();
+    tenant.calls.clear();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "managed_history_worker", "--nocapture"])
+        .current_dir(&project.0)
+        .env("AIC_TEST_MANAGED_HISTORY", &project.0)
+        .env_remove("AIC_PROJECT")
+        .env("XDG_DATA_HOME", project.0.join("data"))
+        .env("XDG_STATE_HOME", project.0.join("state"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    run_command(project, command, tenant, |_, _, _| None)
+}
+
+#[test]
+fn refused_bare_delete_and_rename_leave_nothing_for_history_to_apply() {
+    for rename in [false, true] {
+        let project = Project::new();
+        let mut command = project.managed_command(true);
+        command.arg("object");
+        if rename {
+            command.args(["rename", "widget", "renamed", "--yes"]);
+        } else {
+            command.args(["delete", "widget", "--yes"]);
+        }
+        let mut schema_reads = 0;
+        let (output, tenant) = run_command(
+            &project,
+            command,
+            Tenant::new(false),
+            |tenant, request, _| {
+                if request["method"] == "GET" && request["path"] == MANAGED {
+                    schema_reads += 1;
+                    if schema_reads == 2 {
+                        if rename {
+                            tenant.managed["objects"][0]["name"] = json!("renamed");
+                        } else {
+                            tenant.managed["objects"].as_array_mut().unwrap().remove(0);
+                        }
+                    }
+                }
+                None
+            },
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("config/managed changed since the write was planned"),
+            "{stderr}"
+        );
+        assert_eq!(schema_reads, 2);
+        assert!(tenant.writes().is_empty());
+        assert!(!project.0.join(".aic/undo.log").exists());
+        let (history, tenant) = run_history(&project, tenant);
+        assert!(history.status.success(), "{history:?}");
+        assert!(String::from_utf8_lossy(&history.stdout).contains("HISTORY_EMPTY"));
+        assert!(tenant.writes().is_empty());
+    }
+}
+
+#[test]
+fn history_uses_the_confirmed_normalized_schema_and_refuses_later_edits() {
+    for (args, mapping, edit_during, edit_after) in [
+        (&["delete", "widget", "--yes"][..], false, false, false),
+        (
+            &["rename", "widget", "renamed", "--yes"][..],
+            false,
+            false,
+            false,
+        ),
+        (
+            &["delete", "widget", "--remove-mapping", "--force", "--yes"][..],
+            true,
+            false,
+            false,
+        ),
+        (
+            &["delete", "widget", "--remove-mapping", "--force", "--yes"][..],
+            true,
+            true,
+            false,
+        ),
+        (
+            &["delete", "widget", "--remove-mapping", "--force", "--yes"][..],
+            true,
+            false,
+            true,
+        ),
+    ] {
+        let project = Project::new();
+        let undo_path = project.0.join(".aic/undo.log");
+        let mut command = project.managed_command(true);
+        command.arg("object").args(args);
+        let mut fixture = Tenant::new(false);
+        if mapping {
+            fixture = fixture.with_empty_widget_entry();
+        }
+        fixture.managed["objects"][1]["schema"]["properties"]["n"] =
+            json!({"type": "number", "enum": [1.0, 2.0]});
+        let (output, mut tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["method"] != "PUT" || request["path"] != MANAGED {
+                return None;
+            }
+            let log = DiskLog::load(undo_path.clone()).unwrap();
+            let staged = log.load(log.list(1)[0].id).unwrap();
+            assert_eq!(staged.status, EntryStatus::Expired);
+            assert!(matches!(staged.conflict_check, ConflictCheck::None));
+            assert!(log.latest_pending("stub", UndoExecutor::Managed).is_none());
+            tenant.api(request);
+            let holder = tenant.managed["objects"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap();
+            holder["schema"]["properties"]["n"]["enum"] = json!([1, 2]);
+            if edit_during {
+                holder["description"] = json!("unrelated edit");
+            }
+            Some(json_reply(tenant.managed.clone()))
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        let mut writes = vec![("PUT", MANAGED)];
+        if mapping {
+            writes.push(("PUT", REPO_PUT));
+        }
+        assert_eq!(tenant.writes(), writes);
+        let log = DiskLog::load(undo_path.clone()).unwrap();
+        let saved = log.load(log.list(1)[0].id).unwrap();
+        if edit_during {
+            assert_eq!(saved.status, EntryStatus::Expired);
+            assert!(matches!(saved.conflict_check, ConflictCheck::None));
+        } else {
+            assert_eq!(saved.status, EntryStatus::Pending);
+            assert!(matches!(
+                saved.conflict_check,
+                ConflictCheck::ContentEqualsAfter { body } if body == tenant.managed
+            ));
+        }
+        if edit_after {
+            tenant.managed["objects"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["description"] = json!("unrelated edit");
+        }
+        let (history, tenant) = run_history(&project, tenant);
+        assert!(history.status.success(), "{history:?}");
+        let stdout = String::from_utf8_lossy(&history.stdout);
+        if edit_during || edit_after {
+            let expected = if edit_during {
+                "HISTORY_EMPTY"
+            } else {
+                "HISTORY_CONFLICT"
+            };
+            assert!(stdout.contains(expected), "{stdout}");
+            assert!(tenant.writes().is_empty());
+            assert_eq!(
+                tenant.managed["objects"][0]["description"],
+                "unrelated edit"
+            );
+        } else {
+            assert!(stdout.contains("HISTORY_APPLIED"), "{stdout}");
+            assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+            assert_eq!(tenant.managed["objects"][0]["name"], "widget");
+        }
+    }
 }
 
 fn set_args() -> [&'static str; 13] {
@@ -603,18 +817,13 @@ fn object_delete_uses_the_fresh_plan_when_an_unrelated_repo_entry_changes() {
 }
 
 #[test]
-fn busy_undo_log_refuses_object_delete_after_the_final_schema_read() {
+fn busy_undo_log_refuses_object_delete_before_the_final_schema_read() {
     let project = Project::new();
     let undo_path = project.0.join(".aic/undo.log");
     let lock =
         std::fs::File::create(pingone_aic_manager::statefile::lock_path(&undo_path)).unwrap();
     lock.lock().unwrap();
-    let mut lock = Some(lock);
-    let (release, wait) = std::sync::mpsc::channel();
-    let mut wait = Some(wait);
-    let mut holder = None;
-    let mut repo_reads = 0;
-    let mut edited = false;
+    let mut schema_reads = 0;
     let mut command = project.managed_command(true);
     command.args([
         "object",
@@ -630,36 +839,17 @@ fn busy_undo_log_refuses_object_delete_after_the_final_schema_read() {
         command,
         Tenant::new(false).with_empty_widget_entry(),
         |tenant, request, _| {
-            if request["method"] == "GET" && request["path"] == REPO {
-                repo_reads += 1;
+            if request["method"] == "GET" && request["path"] == MANAGED {
+                schema_reads += 1;
             }
-            if request["method"] == "GET"
-                && request["path"] == MANAGED
-                && repo_reads == 2
-                && !edited
-            {
-                // Return the checked base, then edit the tenant while the lock
-                // is still held. A blocking append would send the stale body.
-                let response = tenant.api(request);
+            if request["method"] == "GET" && request["path"] == REPO {
                 tenant.managed["objects"][1]["description"] = json!("concurrent edit");
-                edited = true;
-                let lock = lock.take().unwrap();
-                let wait = wait.take().unwrap();
-                holder = Some(std::thread::spawn(move || {
-                    let _ = wait.recv_timeout(Duration::from_secs(3));
-                    drop(lock);
-                }));
-                return Some(response);
             }
             None
         },
     );
-    let _ = release.send(());
-    if let Some(holder) = holder {
-        holder.join().unwrap();
-    }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(edited, "{stderr}");
+    assert_eq!(schema_reads, 1, "{stderr}");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("undo log is busy"), "{stderr}");
     assert!(tenant.writes().is_empty(), "{:?}", tenant.writes());
@@ -1583,72 +1773,40 @@ fn observed_managed_drift_refuses_without_writing_or_recording_undo() {
 }
 
 #[test]
-fn busy_undo_log_refuses_before_overwriting_a_concurrent_schema_edit() {
-    use std::sync::mpsc;
-
+fn busy_undo_log_refuses_relationship_set_before_the_final_schema_read() {
     let project = Project::new();
     let undo_path = project.0.join(".aic/undo.log");
-    let lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(pingone_aic_manager::statefile::lock_path(&undo_path))
-        .unwrap();
-    // This fixture process holds the lock while the separate CLI runs.
+    let lock =
+        std::fs::File::create(pingone_aic_manager::statefile::lock_path(&undo_path)).unwrap();
     lock.lock().unwrap();
-    let mut lock = Some(lock);
-    let (release, released) = mpsc::channel::<()>();
-    let mut released = Some(released);
-    let mut holder = None;
-
     let mut args = set_args().to_vec();
     args.push("--force");
     let mut surveys = 0;
-    let mut read_repo = false;
-    let mut changed = false;
+    let mut schema_reads_after_consent = 0;
     let (output, tenant) = run(&project, &args, Tenant::new(false), |tenant, request, _| {
         if request["method"] == "GET" {
             if request["path"] == SYNC {
                 surveys += 1;
+                if surveys == 2 {
+                    tenant.managed["objects"][0]["onCreate"]["source"] = json!("concurrent edit");
+                }
             }
-            if surveys == 2 && request["path"] == REPO {
-                read_repo = true;
-            }
-            if read_repo && request["path"] == MANAGED && !changed {
-                // Serve the final checked snapshot, but change the document
-                // at the tenant while undo recording is still locked out.
-                let response = tenant.api(request);
-                tenant.managed["objects"][0]["onCreate"]["source"] = json!("concurrent edit");
-                changed = true;
-                let lock = lock.take().unwrap();
-                let released = released.take().unwrap();
-                holder = Some(std::thread::spawn(move || {
-                    // Release even for the old blocking path, so the test
-                    // observes its stale PUT instead of just timing out.
-                    let _ = released.recv_timeout(Duration::from_secs(3));
-                    drop(lock);
-                }));
-                return Some(response);
+            if surveys == 2 && request["path"] == MANAGED {
+                schema_reads_after_consent += 1;
             }
         }
         None
     });
-    let _ = release.send(());
-    if let Some(holder) = holder {
-        holder.join().unwrap();
-    }
-
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        changed,
-        "fixture never observed the final schema read: {stderr}"
-    );
+    assert_eq!(surveys, 2, "{stderr}");
+    assert_eq!(schema_reads_after_consent, 0, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("undo log is busy"), "{stderr}");
     assert!(tenant.writes().is_empty(), "{:?} {stderr}", tenant.writes());
     assert_eq!(
         tenant.managed["objects"][0]["onCreate"]["source"],
         "concurrent edit"
     );
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("undo log is busy"), "{stderr}");
     assert!(!undo_path.exists(), "the refused write left undo history");
 }
 
@@ -1970,7 +2128,7 @@ fn production_guard_refusal_retires_undo() {
 }
 
 #[test]
-fn uncertain_managed_put_outcomes_keep_undo() {
+fn uncertain_managed_put_outcomes_keep_a_non_executable_trace() {
     for scenario in [
         "applied 500",
         "lost response",
@@ -2034,7 +2192,11 @@ fn uncertain_managed_put_outcomes_keep_undo() {
         assert_eq!(history.len(), 1, "{scenario}: {history:?}");
         assert_eq!(
             history[0].status,
-            EntryStatus::Pending,
+            if scenario == "applied 500" {
+                EntryStatus::Pending
+            } else {
+                EntryStatus::Expired
+            },
             "{scenario}: {history:?}"
         );
     }

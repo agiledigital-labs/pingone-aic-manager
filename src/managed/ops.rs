@@ -20,7 +20,7 @@ pub enum ProdAction {
     WriteRelationship(Box<RelationshipWriteRequest>),
     Undo(crate::undo::UndoId),
 }
-use crate::managed::api::{WriteAttempt, write_base_matches};
+use crate::managed::api::{ConfirmedWrite, WriteAttempt, write_base_matches};
 use crate::managed::screen::Event;
 use crate::managed::spec::{
     AddFieldSpec, DefaultChange, DeleteFieldSpec, EnumChange, EnumSpec, EnumValue, FieldEditSpec,
@@ -62,7 +62,7 @@ pub struct UndoOutcome {
 
 #[derive(Debug)]
 pub struct DeleteObjectOutcome {
-    doc: Value,
+    confirmed: ConfirmedWrite,
     mapping_commands: Result<Vec<String>, String>,
 }
 
@@ -1472,13 +1472,11 @@ pub fn start_object_record_count(app: &mut App, draft: DeleteObjectState) {
 }
 
 pub fn execute_rename_object(app: &mut App, request: RenameObjectRequest, confirmed_prod: bool) {
-    let undo_id = match record_rename_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.old_name,
-        &request.new_name,
         &request.previous_doc,
-    ) {
+        format!("Revert managed object rename {}", request.new_name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1512,12 +1510,11 @@ pub fn execute_rename_object(app: &mut App, request: RenameObjectRequest, confir
 /// Deletes a custom managed object through a guarded whole-document replace.
 pub fn execute_delete_object(app: &mut App, request: DeleteObjectRequest, confirmed_prod: bool) {
     let inbound_count = inbound_relationships(&request.previous_doc, &request.object_name).len();
-    let undo_id = match record_delete_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.object_name,
         &request.previous_doc,
-    ) {
+        format!("Restore managed object {}", request.object_name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1549,14 +1546,11 @@ pub fn execute_delete_object(app: &mut App, request: DeleteObjectRequest, confir
 }
 
 pub fn execute_create_object(app: &mut App, request: CreateObjectRequest, confirmed_prod: bool) {
-    let undo_id = match record_create_object_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
         &request.tenant_name,
-        &request.name,
-        &request.title,
-        &request.description,
         &request.previous_doc,
-    ) {
+        format!("Remove managed object {}", request.name),
+    )) {
         Ok(id) => id,
         Err(error) => {
             app.push_toast(
@@ -1695,27 +1689,13 @@ pub fn execute_relationship_write(
     request: RelationshipWriteRequest,
     confirmed_prod: bool,
 ) {
-    let undo_id = match app.undo.record(UndoEntry::pending(
-        request.tenant_name.clone(),
-        "managed",
+    let undo_id = match app.undo.record_unconfirmed(config_undo_entry(
+        &request.tenant_name,
+        &request.previous_doc,
         format!(
             "Revert relationship {}.{}",
             request.source_object, request.spec.key
         ),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: request.tenant_name.clone(),
-            body: request.previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter {
-            body: apply_relationship_spec(
-                &request.previous_doc,
-                &request.spec,
-                request.previous.as_ref(),
-            )
-            .unwrap_or(Value::Null),
-        },
     )) {
         Ok(id) => id,
         Err(error) => {
@@ -1902,7 +1882,7 @@ fn report_object_mapping_commands(
 async fn relationship_write_request(
     request: &RelationshipWriteRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     refuse_mapped_retarget(
         &request.tenant_name,
         &request.spec,
@@ -1925,16 +1905,15 @@ async fn relationship_write_request(
             })
         })
         .collect::<Vec<_>>();
-    let result = updated.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         updated,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 pub fn apply_relationship_result(
@@ -1943,13 +1922,14 @@ pub fn apply_relationship_result(
     source_object: String,
     key: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     match result {
-        Ok(doc) => {
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             app.managed
                 .data
-                .insert(tenant.clone(), LoadState::Loaded(doc));
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             app.managed
                 .in_flight_writes
                 .remove(&(tenant.clone(), source_object.clone()));
@@ -1966,7 +1946,7 @@ pub fn apply_relationship_result(
             }
             app.push_toast(
                 ToastKind::Success,
-                format!("Saved relationship {source_object}.{key}. Press ^Z to undo."),
+                format!("Saved relationship {source_object}.{key}.{hint}"),
             );
         }
         Err(error) => {
@@ -1985,7 +1965,7 @@ pub fn apply_relationship_result(
 async fn create_object_request(
     request: &CreateObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     if crate::managed::api::object_named(&live, &request.name).is_ok() {
         return Err(crate::Error::Config(format!(
@@ -1998,16 +1978,15 @@ async fn create_object_request(
     let expect = [crate::managed::api::ConfigConfirm::ObjectPresent {
         name: request.name.clone(),
     }];
-    let result = new_doc.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         new_doc,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 pub fn apply_create_result(
@@ -2015,13 +1994,14 @@ pub fn apply_create_result(
     tenant: String,
     name: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     match result {
-        Ok(doc) => {
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             app.managed
                 .data
-                .insert(tenant.clone(), LoadState::Loaded(doc));
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             if app
                 .active_tenant()
                 .is_some_and(|active| active.name == tenant)
@@ -2036,7 +2016,7 @@ pub fn apply_create_result(
             }
             app.push_toast(
                 ToastKind::Success,
-                format!("Created managed object {name}. Press ^Z to undo."),
+                format!("Created managed object {name}.{hint}"),
             );
         }
         Err(error) => {
@@ -2052,7 +2032,7 @@ pub fn apply_create_result(
 async fn rename_object_request(
     request: &RenameObjectRequest,
     confirmed_prod: bool,
-) -> crate::Result<Value> {
+) -> crate::Result<ConfirmedWrite> {
     refuse_mapped_rename(&request.tenant_name, &request.old_name).await?;
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     let live_old = crate::managed::api::object_named(&live, &request.old_name)?;
@@ -2072,16 +2052,15 @@ async fn rename_object_request(
             name: request.new_name.clone(),
         },
     ];
-    let result = new_doc.clone();
-    crate::managed::api::replace_managed_confirmed(
+    crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
         new_doc,
         &expect,
         confirmed_prod,
     )
-    .await?;
-    Ok(result)
+    .await
+    .map(|confirmed| confirmed.with_undo_base(&request.previous_doc, &live))
 }
 
 async fn delete_object_request(
@@ -2102,10 +2081,10 @@ async fn delete_object_request(
     let expect = [crate::managed::api::ConfigConfirm::ObjectAbsent {
         name: request.object_name.clone(),
     }];
-    crate::managed::api::replace_managed_confirmed(
+    let confirmed = crate::managed::api::replace_managed_readback(
         &request.tenant_name,
         &live,
-        new_doc.clone(),
+        new_doc,
         &expect,
         confirmed_prod,
     )
@@ -2113,7 +2092,7 @@ async fn delete_object_request(
     let mapping_commands =
         deleted_object_mapping_commands(&request.tenant_name, &[&request.object_name]).await;
     Ok(DeleteObjectOutcome {
-        doc: new_doc,
+        confirmed: confirmed.with_undo_base(&request.previous_doc, &live),
         mapping_commands,
     })
 }
@@ -2124,17 +2103,20 @@ pub fn apply_rename_result(
     old_name: String,
     new_name: String,
     undo_id: UndoId,
-    result: Result<Value, String>,
+    result: Result<ConfirmedWrite, String>,
 ) {
     app.managed
         .in_flight_writes
         .remove(&(tenant.clone(), old_name.clone()));
     match result {
-        Ok(doc) => {
-            app.managed.data.insert(tenant, LoadState::Loaded(doc));
+        Ok(confirmed) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
+            app.managed
+                .data
+                .insert(tenant, LoadState::Loaded(confirmed.doc));
             app.push_toast(
                 ToastKind::Success,
-                format!("Renamed managed object {old_name} to {new_name}. Press ^Z to undo."),
+                format!("Renamed managed object {old_name} to {new_name}.{hint}"),
             );
         }
         Err(error) => {
@@ -2160,9 +2142,10 @@ pub fn apply_delete_object_result(
         .remove(&(tenant.clone(), object_name.clone()));
     match result {
         Ok(DeleteObjectOutcome {
-            doc,
+            confirmed,
             mapping_commands,
         }) => {
+            let hint = confirm_undo(app, undo_id, confirmed.whole_doc_snapshot());
             // The object's hook slots went with it; tracking them would leave
             // each one in `script status` as missing.
             let untracked = match crate::scripts::sync::forget_object_hooks(&tenant, &object_name) {
@@ -2174,7 +2157,7 @@ pub fn apply_delete_object_result(
             };
             app.managed
                 .data
-                .insert(tenant.clone(), LoadState::Loaded(doc));
+                .insert(tenant.clone(), LoadState::Loaded(confirmed.doc));
             let suffix = if inbound_count == 0 {
                 untracked
             } else {
@@ -2182,7 +2165,7 @@ pub fn apply_delete_object_result(
             };
             app.push_toast(
                 ToastKind::Success,
-                format!("Deleted managed object {object_name}. Press ^Z to undo.{suffix}"),
+                format!("Deleted managed object {object_name}.{hint}{suffix}"),
             );
             report_object_mapping_commands(app, &tenant, mapping_commands);
         }
@@ -2447,13 +2430,11 @@ pub fn execute_update_plan(app: &mut App, plan: ObjectReplacePlan, confirmed_pro
         success_message,
     } = plan;
 
-    let undo_id = match record_replace_undo(
-        &mut *app.undo,
+    let undo_id = match app.undo.record_unconfirmed(object_undo_entry(
         &tenant_name,
         &object_name,
         &previous_object,
-        &new_object,
-    ) {
+    )) {
         Ok(undo_id) => undo_id,
         Err(error) => {
             app.push_toast(
@@ -2500,102 +2481,48 @@ pub fn execute_update_plan(app: &mut App, plan: ObjectReplacePlan, confirmed_pro
     });
 }
 
-pub(crate) fn record_replace_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    object_name: &str,
-    previous_object: &Value,
-    new_object: &Value,
-) -> crate::Result<UndoId> {
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
+pub(super) fn object_undo_entry(tenant: &str, object_name: &str, previous: &Value) -> UndoEntry {
+    UndoEntry::pending(
+        tenant.to_string(),
         "managed",
         format!("Revert managed object {object_name}"),
         Sensitivity::TenantConfig,
         Capability::Undoable,
         Some(UndoOp::ManagedObjectReplace {
-            tenant: tenant_name.to_string(),
+            tenant: tenant.to_string(),
             object_name: object_name.to_string(),
-            body: previous_object.clone(),
+            body: previous.clone(),
         }),
-        ConflictCheck::ContentEqualsAfter {
-            body: new_object.clone(),
-        },
-    ))
+        ConflictCheck::None,
+    )
 }
 
-/// Records the undo entry for a whole-document managed-object creation.
-pub fn record_create_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    name: &str,
-    title: &str,
-    description: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = create_object_in_doc(previous_doc, name, title, description)
-        .map_err(crate::Error::Config)?;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
+pub(super) fn config_undo_entry(tenant: &str, previous: &Value, description: String) -> UndoEntry {
+    UndoEntry::pending(
+        tenant.to_string(),
         "managed",
-        format!("Remove managed object {name}"),
+        description,
         Sensitivity::TenantConfig,
         Capability::Undoable,
         Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
+            tenant: tenant.to_string(),
+            body: previous.clone(),
         }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
+        ConflictCheck::None,
+    )
 }
 
-/// Records the undo entry for a whole-document managed-object rename.
-pub fn record_rename_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    old_name: &str,
-    new_name: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = rename_object_in_doc(previous_doc, old_name, new_name)
-        .map_err(crate::Error::Config)?
-        .0;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
-        "managed",
-        format!("Revert managed object rename {new_name}"),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
-}
-
-/// Records the undo entry for a whole-document managed-object deletion.
-pub fn record_delete_object_undo(
-    undo: &mut dyn crate::undo::UndoLog,
-    tenant_name: &str,
-    name: &str,
-    previous_doc: &Value,
-) -> crate::Result<UndoId> {
-    let expected = delete_object_in_doc(previous_doc, name)
-        .map_err(crate::Error::Config)?
-        .0;
-    undo.record(UndoEntry::pending(
-        tenant_name.to_string(),
-        "managed",
-        format!("Restore managed object {name}"),
-        Sensitivity::TenantConfig,
-        Capability::Undoable,
-        Some(UndoOp::ManagedConfigReplace {
-            tenant: tenant_name.to_string(),
-            body: previous_doc.clone(),
-        }),
-        ConflictCheck::ContentEqualsAfter { body: expected },
-    ))
+fn confirm_undo(app: &mut App, id: UndoId, snapshot: crate::Result<Value>) -> &'static str {
+    match snapshot.and_then(|body| app.undo.confirm(id, body)) {
+        Ok(()) => " Press ^Z to undo.",
+        Err(error) => {
+            app.push_toast(
+                ToastKind::Warning,
+                format!("Managed schema write confirmed, but undo is unavailable: {error}"),
+            );
+            ""
+        }
+    }
 }
 
 async fn replace_object_request(
@@ -2647,7 +2574,7 @@ async fn replace_object_with_snapshot(
         name: object_name.to_string(),
         content: replacement.clone(),
     }];
-    crate::managed::api::replace_managed_confirmed(
+    let confirmed = crate::managed::api::replace_managed_readback(
         tenant_name,
         &base,
         doc,
@@ -2655,7 +2582,7 @@ async fn replace_object_with_snapshot(
         confirmed_prod,
     )
     .await?;
-    Ok(replacement.clone())
+    crate::managed::api::object_named(&confirmed.doc, object_name).cloned()
 }
 
 pub fn apply_update_result(
@@ -2675,11 +2602,18 @@ pub fn apply_update_result(
             searchable_changed,
             success_message,
         }) => {
+            let undo_available = !confirm_undo(app, undo_id, Ok(object.clone())).is_empty();
             set_cached_object(app, &tenant, &object_name, object);
             app.managed
                 .failed_writes
                 .remove(&(tenant.clone(), object_name.clone()));
-            let mut message = success_message;
+            let mut message = if undo_available {
+                success_message
+            } else {
+                success_message
+                    .trim_end_matches(" Press ^Z to undo.")
+                    .to_string()
+            };
             if searchable_changed {
                 // This flag only changes the managed schema. Full directory
                 // indexing also requires repo.ds mapping/index work, which is
@@ -2817,28 +2751,28 @@ async fn apply_undo_entry(
                 .map_err(undo_failure)?;
             if !write_base_matches(&expected_current, &live, WriteAttempt::First) {
                 return Err(UndoFailure::Conflict(
-                    "managed config changed since the rename; refresh and retry".into(),
+                    "managed config changed since the write; refresh and retry".into(),
                 ));
             }
             let expect = [crate::managed::api::ConfigConfirm::DocumentEquals(
                 body.clone(),
             )];
-            crate::managed::api::replace_managed_confirmed(
+            let confirmed = crate::managed::api::replace_managed_readback(
                 &tenant,
                 &live,
-                body.clone(),
+                body,
                 &expect,
                 confirmed_prod,
             )
             .await
             .map_err(undo_failure)?;
             let before = super::verify::object_names(&live);
-            let after = super::verify::object_names(&body);
+            let after = super::verify::object_names(&confirmed.doc);
             let removed: Vec<_> = before.difference(&after).map(String::as_str).collect();
             UndoOutcome {
                 description: entry.description,
                 object: None,
-                doc: Some(body),
+                doc: Some(confirmed.doc),
                 mapping_commands: deleted_object_mapping_commands(&tenant, &removed).await,
             }
         }
@@ -4023,15 +3957,17 @@ mod tests {
             false,
             Some(Path::new(project)),
         );
-        let undo_id = record_create_object_undo(
-            app.undo.as_mut(),
-            "sandbox",
-            &name,
-            "",
-            "",
-            &json!({"objects": []}),
-        )
-        .unwrap();
+        let undo_id = app
+            .undo
+            .record_unconfirmed(config_undo_entry(
+                "sandbox",
+                &json!({"objects": []}),
+                format!("Remove managed object {name}"),
+            ))
+            .unwrap();
+        app.undo
+            .confirm(undo_id, json!({"objects": [{"name": name}]}))
+            .unwrap();
         app.handle_event(AppEvent::Key(KeyEvent::new(
             KeyCode::Char('y'),
             KeyModifiers::CONTROL,
