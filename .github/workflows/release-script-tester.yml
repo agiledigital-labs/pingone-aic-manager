@@ -107,6 +107,10 @@ jobs:
       # somewhere else (an earlier tag, or the hand-made bootstrap publish). A
       # version that is only staged is invisible to `npm view`, but staged and
       # published versions share one index, so `npm stage publish` refuses it.
+      #
+      # npm refuses a prerelease without --tag, so that `latest` never moves to
+      # one. A prerelease goes out under its identifier: 0.4.0-emulator.4 is
+      # tagged `emulator`, and `latest` stays on the last plain version.
       - name: npm stage publish
         working-directory: packages/rhino-local
         run: |
@@ -117,4 +121,9 @@ jobs:
             echo "npm already has ${name}@${version}; bump the version and tag again" >&2
             exit 1
           fi
-          npm stage publish --provenance --access public
+          dist_tag=latest
+          case "$version" in
+            *-*) pre="${version#*-}"; dist_tag="${pre%%.*}" ;;
+          esac
+          echo "staging ${name}@${version} under dist-tag ${dist_tag}"
+          npm stage publish --provenance --access public --tag "$dist_tag"
