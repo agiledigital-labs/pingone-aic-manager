@@ -3172,11 +3172,37 @@ It starts the logs server, then runs the driver on the shared clock until
 SIGINT. It runs journeys on Java 25 like the rest of the package; from a source
 checkout (not the packed tarball, which ships prebuilt classes) that has to be a
 JDK, since the runner classes are compiled on first use: point `JAVA_HOME` (or
-`AIC_SCRIPT_TESTER_JAVA_HOME`) at a JDK 25, or it fails with `spawn javac ENOENT`. It prints a status line every 30 s (journeys started, finished, errored, lag). On SIGINT or SIGTERM it prints the final report (journeys by outcome, errored by status) and exits `1` if any journey hit an engine `501` (an unmodelled behaviour) or `400`, else `0`.
+`AIC_SCRIPT_TESTER_JAVA_HOME`) at a JDK 25, or it fails with `spawn javac ENOENT`. It prints a status line every 30 s (journeys started, finished, errored, lag). On SIGINT or SIGTERM it prints the final report (journeys by outcome, errored by status, then the same by tree with the answers drawn and any positional-fill mismatches) and exits `1` if any journey hit an engine `501` (an unmodelled behaviour) or `400`, else `0`.
 
 **Journeys file.** One JSON object: the `JourneyConfig` input (`realm`, `trees`,
-`nodes`, `scripts`) plus an optional `idm` key (an IDM config) for nodes that
-read managed objects.
+`nodes`, `scripts`) plus two optional keys. `idm` is an IDM config, for nodes
+that read or write managed objects and for seeded users (below). `engine` holds
+the tenant settings every engine the driver makes is given, the same ones a
+`JourneyEmulator` takes as options:
+
+```json
+{
+  "realm": "alpha", "trees": {}, "nodes": {}, "scripts": {},
+  "idm": { "sync": { "mappings": [] }, "managed": { "objects": [] } },
+  "engine": {
+    "esv": { "esv.my.variable": "value", "esv.unset.one": null },
+    "declaredOutcomes": { "<node id>": "<outcome>" },
+    "passwordPolicy": { "minLength": 8, "characterSets": ["1:0123456789"], "minCharacterSets": 1 },
+    "cookieName": "session-cookie",
+    "termsAndConditions": { "version": "1", "terms": "...", "createDate": "2026-01-01T00:00:00.000Z" },
+    "attributePolicies": { "mail": { "policies": {}, "requirements": ["REQUIRED", "VALID_EMAIL_ADDRESS_FORMAT"] } }
+  }
+}
+```
+
+`esv` names are full (`esv.` first) and feed both `systemEnv.getProperty` in
+scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes`
+id must name a node in the journeys, and one for a node type the emulator
+implements stops the start (the engine refuses it). Unknown keys and wrong types
+are refused with their path in the file, all at once. The driver's own hooks
+(`http`, `logSink`, `now`, `origin`, `latencyMs`, `failAt`) are not settings and
+are refused here, as are `sessions` (a per-request fixture) and the engine
+limits `maxTransitions` and `timeoutMs`.
 
 **Mix file** (`version: 1`; every refusal names its path in the file):
 
@@ -3187,7 +3213,14 @@ read managed objects.
   "journeys": {
     "tree-a": {
       "rate": { "perHour": 600, "daily": [24 numbers], "weekly": [7 numbers] },
-      "users": { "count": 500, "domain": "example.com" },
+      "users": {
+        "count": 500, "domain": "example.com",
+        "object": "alpha_user",
+        "records": [
+          { "share": 3, "record": { "userName": "{username}", "mail": "{email}", "givenName": "Demo", "sn": "{username}" } },
+          { "share": 1, "record": { "userName": "{username}", "mail": "{email}", "givenName": "Staff", "sn": "{username}" } }
+        ]
+      },
       "networks": [{ "cidr": "198.51.100.0/24", "share": 1 }],
       "userAgents": ["..."],
       "latencyMs": { "medianMs": 30, "p95Ms": 90 },
@@ -3198,7 +3231,16 @@ read managed objects.
           { "label": "good", "outcome": "success", "share": 0.8, "fill": { "NameCallback": "{username}" } },
           { "label": "bad", "outcome": "failure", "share": 0.2, "fill": { "NameCallback": "intruder" } }
         ]
+      }, {
+        "answers": [
+          { "label": "accept", "outcome": "success", "share": 1, "fill": [null, true, 0] }
+        ]
       }],
+      "request": {
+        "headers": { "Accept-Language": "en" },
+        "query": { "locale": "en" },
+        "cookies": { "demo-pref": "{userId}" }
+      },
       "http": [{ "match": "...", "responses": [{ "share": 1, "status": 200, "body": {} }] }]
     }
   },
@@ -3215,10 +3257,49 @@ read managed objects.
 
 A rate is either `{perHour, daily[24], weekly[7]}` (the base rate times a daily
 and a weekly multiplier) or `{byHourOfWeek: [168 numbers]}`, hour 0 being Monday
-00:00 UTC. `fill` maps a callback type to the value put in its first input;
-`{username}`, `{email}` and `{userId}` are replaced by the journey's user.
-Shares need not sum to 1; they are weights. `outcome` is the author's intent and
-only labels the driver's tallies.
+00:00 UTC. Shares need not sum to 1; they are weights. `outcome` is the author's
+intent and only labels the driver's tallies.
+
+`fill` says what goes in each callback's first input, in one of two forms. An
+object maps a callback type to the value (every callback of that type gets it).
+An array answers by position: element `n` is for the `n`th callback of the
+round, and `null` leaves that callback's input as the engine sent it. Values may
+be strings, numbers or booleans, so a terms checkbox (`true`) or a choice or
+confirmation index (`0`) can be answered; only strings have `{username}`,
+`{email}` and `{userId}` replaced by the journey's user. A positional array
+whose length differs from the round's callback count is not an error, since a
+page can change shape: it is applied as far as it goes and tallied in the
+report as `fillMismatch`, by tree and round (round 0 is the first callback
+response, `steps[0]`).
+
+`request` adds headers, query parameters and cookies to every authenticate round
+of the journey, with the same placeholders as `fill`. Headers are sent in the
+engine's `string[]` form. The query cannot name `authIndexType` or
+`authIndexValue`: the driver selects the journey from its key in the mix.
+
+**Seeded users.** A journey's `users.records` gives each synthetic person a
+managed-object record, chosen by weight. The draw is keyed by the person alone
+(the domain and the index), never by the journey or the run seed, so every
+journey that names a person gives them the same record. Strings anywhere in a
+record take the `fill` placeholders. `users.object` names the managed object
+(default `<realm>_user`, the mix's realm). Before the first record is emitted
+the driver writes every such person to the IDM emulator with
+`PUT managed/<object>/<userId>`, once each, and a write IDM refuses stops the
+start with the person, the path and IDM's error. A person's `userId` depends
+only on the index (`userId` of person 1 is `…000000000001` whatever the domain
+or count), so journeys whose user ranges overlap in one object share people,
+and two journeys that would give the same person different records are refused
+when the mix is parsed. Different domains over the same object therefore
+conflict as soon as a record carries `{email}`. The IDM emulator runs without a
+policy evaluator here, so a schema with `required` or `enum` faults each write
+as unmodelled (501): keep those out of a demo's `idm` schema.
+
+Seeding is fast enough to do eagerly: on this machine (22 cores, host JVM, a
+six-property record, no `onCreate` hooks), 30 journeys x 500 users in one
+object (500 distinct people) seeded in 11-17 ms, and 30 journeys x 500 users in
+30 objects (15,000 distinct writes) in 825-853 ms, about 0.06 ms a write.
+Parsing that mix, conflict check included, took about 90 ms. Hooks that run
+scripts on create would add their own cost per write.
 
 **Breaks** are read from kikori-aic's break file as it is (the same file drives
 the generator and the emulator): `endpoint` (a share of requests under a path
@@ -3242,8 +3323,10 @@ run without it (tested for each kind, and for two breaks at once).
   `beginTime` is exclusive.
 - `--scale` multiplies base rates (not breaks). `--concurrency` bounds journeys
   in flight; waiting for a slot delays a journey but never changes what it does.
-- The report carries lag (virtual time behind the clock, which journeys), and
-  throughput. Lag is only meaningful against a real pacer; a flat-out run
+- The report carries lag (virtual time behind the clock, which journeys),
+  throughput, the seeding count and time, and `byTree`: per tree, journeys
+  started, succeeded, failed, abandoned, broken by an endpoint break and errored
+  (with status), the answer labels drawn and the positional-fill mismatches. Lag is only meaningful against a real pacer; a flat-out run
   (tests) has none.
 
 **Throughput** (this machine, 22 cores, host JVM, flat out, a two-node tree with
