@@ -229,17 +229,9 @@ async fn managed_history_worker() {
     use pingone_aic_manager::app::{App, event::AppEvent};
     use pingone_aic_manager::managed::{ops, screen::Event};
 
-    let Some(root) = std::env::var_os("AIC_TEST_MANAGED_HISTORY").map(PathBuf::from) else {
+    let Some(root) = worker_root("AIC_TEST_MANAGED_HISTORY") else {
         return;
     };
-    assert_eq!(root, std::env::current_dir().unwrap());
-    assert!(
-        root.file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("aic-rel-")
-    );
     assert!(root.join(".aic/agent.sock").exists());
     pingone_aic_manager::config::set_project_root(root).unwrap();
     let mut app = App::new().unwrap();
@@ -265,7 +257,28 @@ async fn managed_history_worker() {
     app.handle_event(event).await.unwrap();
 }
 
-fn run_history(project: &Project, mut tenant: Tenant) -> (Output, Tenant) {
+fn worker_root(env_key: &str) -> Option<PathBuf> {
+    let root = std::env::var_os(env_key).map(PathBuf::from)?;
+    assert_eq!(root, std::env::current_dir().unwrap());
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("aic-rel-")
+    );
+    Some(root)
+}
+
+fn run_history(project: &Project, tenant: Tenant) -> (Output, Tenant) {
+    run_history_with(project, tenant, |_, _, _| None)
+}
+
+fn run_history_with(
+    project: &Project,
+    mut tenant: Tenant,
+    respond: impl FnMut(&mut Tenant, &Value, u32) -> Option<Value>,
+) -> (Output, Tenant) {
     std::fs::remove_file(project.0.join(".aic/agent.sock")).unwrap();
     tenant.calls.clear();
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -278,7 +291,91 @@ fn run_history(project: &Project, mut tenant: Tenant) -> (Output, Tenant) {
         .env("XDG_STATE_HOME", project.0.join("state"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    run_command(project, command, tenant, |_, _, _| None)
+    run_command(project, command, tenant, respond)
+}
+
+#[test]
+fn field_add_history_checks_the_target_objects_numeric_readback() {
+    for ambiguous in [true, false] {
+        let project = Project::new();
+        let mut fixture = Tenant::new(false);
+        let initial = if ambiguous { json!(1) } else { json!(1.0) };
+        fixture.managed["objects"][0]["schema"]["properties"]["n"] =
+            json!({"type": "number", "default": initial});
+        let mut command = project.managed_command(true);
+        command.args(["field", "add", "widget.code", "--type", "string", "--yes"]);
+        let mut edited_wire = None;
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            match (request["method"].as_str(), request["path"].as_str()) {
+                (Some("PUT"), Some(MANAGED)) => {
+                    let reply = tenant.api(request);
+                    // Apply the field addition, then serve a change alongside it.
+                    let obj = &mut tenant.managed["objects"][0];
+                    if ambiguous {
+                        obj["schema"]["properties"]["n"]["default"] = json!(1.0);
+                        let wire = tenant
+                            .managed
+                            .to_string()
+                            .replace("\"default\":1.0", "\"default\":1.0000000000000001");
+                        assert!(wire.contains("1.0000000000000001"));
+                        edited_wire = Some(wire);
+                    } else {
+                        obj["schema"]["properties"]["n"]["default"] = json!(1);
+                        tenant.managed["objects"][1]["description"] = json!("unrelated edit");
+                    }
+                    Some(reply)
+                }
+                (Some("GET"), Some(MANAGED)) if edited_wire.is_some() => {
+                    tenant.calls.push(("GET".into(), MANAGED.into()));
+                    Some(raw_json_reply(edited_wire.as_deref().unwrap()))
+                }
+                _ => None,
+            }
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+        let log = DiskLog::load(project.0.join(".aic/undo.log")).unwrap();
+        let saved = log.load(log.list(1)[0].id).unwrap();
+        if ambiguous {
+            assert!(stderr.contains("undo is unavailable"), "{stderr}");
+            assert_eq!(saved.status, EntryStatus::Expired);
+            assert!(matches!(saved.conflict_check, ConflictCheck::None));
+        } else {
+            assert_eq!(saved.status, EntryStatus::Pending);
+            assert!(matches!(
+                saved.conflict_check,
+                ConflictCheck::ContentEqualsAfter { body } if body == tenant.managed["objects"][0]
+            ));
+        }
+        let (history, tenant) = run_history_with(&project, tenant, |tenant, request, _| {
+            if let Some(wire) = &edited_wire
+                && request["method"] == "GET"
+                && request["path"] == MANAGED
+                && tenant.writes().is_empty()
+            {
+                tenant.calls.push(("GET".into(), MANAGED.into()));
+                return Some(raw_json_reply(wire));
+            }
+            None
+        });
+        assert!(history.status.success(), "{history:?}");
+        let stdout = String::from_utf8_lossy(&history.stdout);
+        let properties = &tenant.managed["objects"][0]["schema"]["properties"];
+        if ambiguous {
+            assert!(stdout.contains("HISTORY_EMPTY"), "{stdout}");
+            assert!(tenant.writes().is_empty());
+            assert_eq!(properties["code"]["type"], "string");
+        } else {
+            assert!(stdout.contains("HISTORY_APPLIED"), "{stdout}");
+            assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+            assert!(properties.get("code").is_none());
+            assert_eq!(
+                tenant.managed["objects"][1]["description"],
+                "unrelated edit"
+            );
+        }
+    }
 }
 
 #[test]
@@ -860,6 +957,156 @@ fn busy_undo_log_refuses_object_delete_before_the_final_schema_read() {
     assert!(output.stdout.is_empty());
     assert!(!undo_path.exists());
     assert!(!project.0.join(".aic/backups").exists());
+}
+
+#[test]
+fn undo_append_refuses_if_the_lock_becomes_busy_during_the_final_read() {
+    let project = Project::new();
+    let undo_path = project.0.join(".aic/undo.log");
+    let mut command = project.managed_command(true);
+    command.args(["object", "delete", "widget", "--yes"]);
+    let mut schema_reads = 0;
+    let mut contender = None;
+    let (output, tenant) = run_command(&project, command, Tenant::new(false), |_, request, _| {
+        if request["method"] == "GET" && request["path"] == MANAGED {
+            schema_reads += 1;
+            if schema_reads == 2 {
+                let lock = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(pingone_aic_manager::statefile::lock_path(&undo_path))
+                    .unwrap();
+                lock.try_lock().unwrap();
+                contender = Some(lock);
+            }
+        }
+        None
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(contender.is_some(), "the fixture missed the final read");
+    assert_eq!(schema_reads, 2, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("undo log is busy"), "{stderr}");
+    assert!(tenant.writes().is_empty());
+    assert!(!undo_path.exists());
+}
+
+#[tokio::test]
+async fn esv_undo_result_worker() {
+    use pingone_aic_manager::app::{App, event::AppEvent};
+    use pingone_aic_manager::esv::{screen::Event, state::UndoFailure};
+
+    let Some(root) = worker_root("AIC_TEST_ESV_UNDO_RESULT") else {
+        return;
+    };
+    pingone_aic_manager::config::set_project_root(root.clone()).unwrap();
+    let mut app = App::new().unwrap();
+    let undo_id = app
+        .undo
+        .latest_pending("stub", UndoExecutor::Esv)
+        .unwrap()
+        .id;
+    println!("\nESV_READY");
+    assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 1);
+    assert!(root.join(".aic/agent.sock").exists());
+    let start = std::time::Instant::now();
+    app.handle_event(AppEvent::Esv(Event::UndoResult {
+        tenant: "stub".into(),
+        undo_id,
+        result: Err(UndoFailure::Failed("fixture undo failure".into())),
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        app.undo.load(undo_id).unwrap().status,
+        EntryStatus::AppliedFailure
+    );
+    println!("\nESV_DONE {:?}", start.elapsed());
+}
+
+#[test]
+fn esv_undo_result_completes_while_managed_final_schema_get_is_outstanding() {
+    use pingone_aic_manager::undo::{Capability, Sensitivity, UndoEntry, UndoOp};
+
+    let project = Project::new();
+    let undo_path = project.0.join(".aic/undo.log");
+    let esv_id = DiskLog::load(undo_path.clone())
+        .unwrap()
+        .record(UndoEntry::pending(
+            "stub".into(),
+            "esv",
+            "Restore fixture ESV",
+            Sensitivity::PublicMetadata,
+            Capability::Undoable,
+            Some(UndoOp::EsvVariableRestore {
+                tenant: "stub".into(),
+                body: json!({"_id": "esv-a"}),
+            }),
+            ConflictCheck::ResourceAbsent,
+        ))
+        .unwrap();
+    let mut worker = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "esv_undo_result_worker", "--nocapture"])
+        .current_dir(&project.0)
+        .env("AIC_TEST_ESV_UNDO_RESULT", &project.0)
+        .env_remove("AIC_PROJECT")
+        .env("XDG_DATA_HOME", project.0.join("data"))
+        .env("XDG_STATE_HOME", project.0.join("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut event_trigger = worker.stdin.take().unwrap();
+    let stdout = worker.stdout.take().unwrap();
+    let (send, events) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let line = line.unwrap();
+            if line.starts_with("ESV_") && send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "ESV_READY"
+    );
+
+    let mut command = project.managed_command(true);
+    command.args(["object", "delete", "widget", "--yes"]);
+    let mut schema_reads = 0;
+    let mut handled_while_get_pending = false;
+    let (output, tenant) = run_command(&project, command, Tenant::new(false), |_, request, _| {
+        if request["method"] == "GET" && request["path"] == MANAGED {
+            schema_reads += 1;
+            if schema_reads == 2 {
+                // Announce the ESV result while the CLI is waiting for this
+                // GET. Always release the response after the deadline.
+                writeln!(event_trigger).unwrap();
+                if let Ok(done) = events.recv_timeout(Duration::from_millis(700)) {
+                    assert!(done.starts_with("ESV_DONE "), "{done}");
+                    eprintln!("{done}");
+                    handled_while_get_pending = true;
+                }
+            }
+        }
+        None
+    });
+    drop(event_trigger);
+    assert!(worker.wait().unwrap().success());
+    reader.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        handled_while_get_pending,
+        "the ESV event waited for the managed GET"
+    );
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    let log = DiskLog::load(undo_path).unwrap();
+    assert_eq!(
+        log.load(esv_id).unwrap().status,
+        EntryStatus::AppliedFailure
+    );
+    assert!(log.latest_pending("stub", UndoExecutor::Managed).is_some());
 }
 
 #[test]

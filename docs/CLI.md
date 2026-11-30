@@ -851,12 +851,13 @@ from the current schema. If it is gone, run the printed
 inspect the leftover, then run the repair without `--dry-run` if eligible.
 The printed commands carry the resolved tenant and any explicit project.
 
-TUI undo restores the schema only. The
-`repo.ds` backup preserves the original mapping document. The CLI reserves
-the history log before the final schema check and records the attempt before
-sending the write. The history entry becomes actionable after the write is
-confirmed and uses that read for its conflict check. Attempts without a
-confirmed snapshot remain visible as expired entries.
+TUI undo restores the schema only. The `repo.ds` backup preserves the original
+mapping document. The CLI checks for a busy history log before the final
+schema reads. It releases the lock for tenant I/O and tries it again without
+waiting to append the attempt before the PUT. A history entry becomes
+actionable when the confirming read supplies its conflict snapshot. Changes
+within the scope of the inverse that appear during confirmation can leave the
+undo unavailable. Those attempts remain visible as expired entries.
 
 `relationship delete` removes the property and, when it declares one, the
 reverse property on the target, in one write. It refuses when the declared

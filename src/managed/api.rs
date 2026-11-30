@@ -627,23 +627,29 @@ pub(super) async fn replace_managed_recorded<F: Future<Output = Result<bool>>>(
     preflight: Option<impl FnMut() -> F>,
 ) -> Result<()> {
     let id = entry.id;
-    let object_name = match &entry.op {
-        Some(UndoOp::ManagedObjectReplace { object_name, .. }) => Some(object_name.clone()),
+    let object_proposal = match &entry.op {
+        Some(UndoOp::ManagedObjectReplace { object_name, .. }) => Some((
+            object_name.clone(),
+            object_named(&doc, object_name)?.clone(),
+        )),
         _ => None,
     };
-    let mut lock = log.try_lock()?;
+    // Probe before the final reads. Other features use this same lock for
+    // synchronous history updates, so release it before any tenant I/O.
+    drop(log.try_lock()?);
     let readback = replace_managed_confirmed_mode(
         tenant,
         base,
         doc,
         expect,
         confirmed_prod,
-        Some(move || lock.append_unconfirmed(entry)),
+        Some(|| log.try_lock()?.append_unconfirmed(entry)),
         preflight,
     )
     .await?;
-    let snapshot = match object_name {
-        Some(name) => object_named(&readback.doc, &name).cloned(),
+    let snapshot = match object_proposal {
+        Some((name, proposed)) => object_named(&readback.doc, &name)
+            .and_then(|observed| object_undo_snapshot(&proposed, observed)),
         None => readback.whole_doc_snapshot(),
     };
     match snapshot.and_then(|body| log.confirm(id, body)) {
@@ -867,6 +873,16 @@ fn undo_readback_matches(proposed: &Value, observed: &Value) -> bool {
         decoded_numbers_match(a, b)
             || (a.is_f64() && !b.is_f64() && whole_number(a) == whole_number(b))
     })
+}
+
+pub(super) fn object_undo_snapshot(proposed: &Value, observed: &Value) -> Result<Value> {
+    if undo_readback_matches(proposed, observed) {
+        Ok(observed.clone())
+    } else {
+        Err(Error::Config(
+            "the managed object also changed outside this operation".into(),
+        ))
+    }
 }
 
 async fn check_repo_transition<R: Future<Output = Result<Value>>>(

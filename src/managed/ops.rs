@@ -20,7 +20,7 @@ pub enum ProdAction {
     WriteRelationship(Box<RelationshipWriteRequest>),
     Undo(crate::undo::UndoId),
 }
-use crate::managed::api::{ConfirmedWrite, WriteAttempt, write_base_matches};
+use crate::managed::api::{ConfirmedWrite, WriteAttempt, object_undo_snapshot, write_base_matches};
 use crate::managed::screen::Event;
 use crate::managed::spec::{
     AddFieldSpec, DefaultChange, DeleteFieldSpec, EnumChange, EnumSpec, EnumValue, FieldEditSpec,
@@ -48,6 +48,7 @@ pub struct ObjectReplacePlan {
 #[derive(Debug)]
 pub struct UpdateOutcome {
     pub(crate) object: Value,
+    undo_snapshot: crate::Result<Value>,
     pub(crate) searchable_changed: bool,
     pub(crate) success_message: String,
 }
@@ -2546,8 +2547,10 @@ async fn replace_object_request(
         confirmed_prod,
     )
     .await?;
+    let undo_snapshot = object_undo_snapshot(&new_object, &confirmed);
     Ok(UpdateOutcome {
         object: confirmed,
+        undo_snapshot,
         searchable_changed,
         success_message,
     })
@@ -2599,10 +2602,11 @@ pub fn apply_update_result(
     match result {
         Ok(UpdateOutcome {
             object,
+            undo_snapshot,
             searchable_changed,
             success_message,
         }) => {
-            let undo_available = !confirm_undo(app, undo_id, Ok(object.clone())).is_empty();
+            let undo_available = !confirm_undo(app, undo_id, undo_snapshot).is_empty();
             set_cached_object(app, &tenant, &object_name, object);
             app.managed
                 .failed_writes
