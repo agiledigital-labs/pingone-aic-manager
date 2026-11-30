@@ -251,8 +251,12 @@ export type DriverOptions = {
   readonly makeEngine: (options: JourneyOptions) => JourneyEmulator;
   /** Tenant settings every engine is given (the journeys file's `engine`). */
   readonly engine?: EngineSettings;
-  /** Where seeded users are written: the IDM the engines read. Required when the mix seeds any. */
-  readonly idm?: { request(request: RestRequest): Promise<RestResult> };
+  /**
+   * Where seeded users are written: the IDM the engines read. Required when the mix seeds any.
+   * Seeding runs inside `withIds` with a source derived from the run seed, so whatever IDM draws
+   * while writing them (a seeded password's encoded body) is the same on every run.
+   */
+  readonly idm?: { request(request: RestRequest): Promise<RestResult>; withIds<T>(ids: () => string, fn: () => T): T };
   readonly sink: LogSink;
   readonly pacer: Pacer;
   readonly seed: string | number;
@@ -542,11 +546,21 @@ export class Driver {
   /** Writes every seeded person to IDM, once per driver. A failed write throws, naming the person. */
   async #seedUsers(): Promise<void> {
     if (this.#seeded !== undefined) return;
-    const idm = this.#o.idm;
+    if (this.#seeds.length === 0) {
+      this.#seeded = { users: 0, ms: 0 };
+      return;
+    }
+    const idm = this.#o.idm as NonNullable<DriverOptions["idm"]>;
     const real0 = performance.now();
+    const ids = Rng.derive(this.#seed, "idm-seed");
+    await idm.withIds(() => ids.uuid(), () => this.#writeSeeds(idm));
+    this.#seeded = { users: this.#seeds.length, ms: performance.now() - real0 };
+  }
+
+  async #writeSeeds(idm: NonNullable<DriverOptions["idm"]>): Promise<void> {
     for (const { object, person: p, record, tree } of this.#seeds) {
       const path = `managed/${object}/${p.userId}`;
-      const result = await (idm as NonNullable<DriverOptions["idm"]>).request({ method: "PUT", path, body: record });
+      const result = await idm.request({ method: "PUT", path, body: record });
       if (result.status < 200 || result.status > 299) {
         const message = (result.body as { message?: unknown } | null)?.message;
         throw new Error(
@@ -555,7 +569,6 @@ export class Driver {
         );
       }
     }
-    this.#seeded = { users: this.#seeds.length, ms: performance.now() - real0 };
   }
 
   #tree(tree: string): TreeReport {

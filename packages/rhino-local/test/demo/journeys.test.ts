@@ -85,7 +85,7 @@ const JOURNEYS = {
   idm: {
     sync: { mappings: [] },
     managed: {
-      objects: [{ name: "alpha_user", schema: { properties: { userName: { type: "string" }, mail: { type: "string" }, kind: { type: "string" } } } }],
+      objects: [{ name: "alpha_user", schema: { properties: { userName: { type: "string" }, mail: { type: "string" }, kind: { type: "string" }, password: { type: "string" } } } }],
     },
   },
 };
@@ -139,6 +139,7 @@ async function drive(
         if (o.seedWriteNs !== undefined) pacer.set(pacer.nowNs() + o.seedWriteNs);
         return idm.request(request);
       },
+      withIds: (ids, fn) => idm.withIds(ids, fn),
     },
     makeEngine: (options) => {
       const engine = new JourneyEmulator(cfg, runner, idm, options);
@@ -420,6 +421,31 @@ describe("determinism with journeys that create users", () => {
     expect(new Set(created(one.records)).size).toBe(created(one.records).length);
     expect(canon(eight.records)).toEqual(canon(one.records));
   }, 120_000);
+});
+
+describe("seeded passwords", () => {
+  const withPassword = () =>
+    mixOf({ "tree-a": journey([answer("good", { NameCallback: "{username}" })],
+      { users: { count: 5, domain: "example.com", records: [{ share: 1, record: { userName: "{username}", password: "Secret-1" } }] } }) });
+  /** Each seeded user's stored password, read as an IDM script reads it (HTTP omits it). */
+  const bodies = (run: Run) =>
+    Promise.all(Array.from({ length: 5 }, async (_, i) => {
+      const read = await run.idm.hostRequest({ type: "call", id: "probe", seq: 1, method: "read", args: [`managed/alpha_user/${person({ count: 5, domain: "example.com" }, i).userId}`] });
+      return (read.body as { password: string }).password;
+    }));
+
+  // Discriminating: written outside a seeded source, the bodies are keyed by IDM's random default
+  // and differ between two runs.
+  it("stores the same encoded body for a seeded user's password on every run with the same seed", async () => {
+    const [one, two, other] = [await drive(withPassword(), { minutes: 1n }), await drive(withPassword(), { minutes: 1n }),
+      await drive(withPassword(), { minutes: 1n, seed: "another" })];
+    const first = await bodies(one);
+    expect(first.every((b) => /^\{PBKDF2-HMAC-SHA256\}[0-9a-f]{70}$/.test(b))).toBe(true);
+    expect(new Set(first).size).toBe(5);
+    expect(first.every((b) => one.idm.verifyPassword(b, "Secret-1"))).toBe(true);
+    expect(await bodies(two)).toEqual(first);
+    expect(await bodies(other)).not.toEqual(first);
+  }, 60_000);
 });
 
 describe("determinism with seeded users and request extras", () => {

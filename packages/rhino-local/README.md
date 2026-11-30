@@ -2069,7 +2069,10 @@ keeps it. `idm.withIds(source, fn)` uses `source` for every create made inside
 `idmIds` option does the same for its journeys' creates. The same source keys the
 encoded body an `alpha_user` password is stored as, so a seeded source seeds
 those too: an IDM hook that reads a user's stored `password` sees the same value
-on every run.
+on every run. Each password write (a create, `PUT` or `PATCH` carrying a plain
+password, even one that names its `_id`) takes one draw from the source. The
+paged-results cookie is signed with a key that stays random per store; it
+reaches a log only if a script logs a `pagedResultsCookie`.
 
 Namespace roots (`managed`, `endpoint`, `config`, and `config/endpoint`) are
 unmeasured and fail as `missing`, regardless of completeness declarations.
@@ -3351,7 +3354,12 @@ run without it (tested for each kind, and for two breaks at once).
   a managed object a journey creates without naming one: each journey's engine
   draws those from its own stream (`idmIds`, through `IdmEmulator.withIds`),
   where IDM alone would give a random UUID, and the encoded body of a created
-  user's password, which an IDM hook can read and log. Randomness a journey's own script
+  user's password, which an IDM hook can read and log. Seeding writes its users
+  under a stream of its own (`idm-seed`), so a seeded record's `password` is
+  stored the same way on every run too. A password write takes one draw from the
+  journey's stream, so in a journey that writes a password, the ids of objects
+  it creates after that write differ from those of a build whose salt was not
+  seeded; a journey that writes no password draws the same ids as before. Randomness a journey's own script
   makes (`java.util.UUID.randomUUID()`, `Math.random()`) is the script's and is
   not seeded: records that carry it differ from run to run.
 - The driver emits nothing at or before the instant it starts, which is the
