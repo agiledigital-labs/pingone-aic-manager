@@ -86,6 +86,10 @@ fn json_reply(value: Value) -> Value {
     json!({"type":"json","value":value})
 }
 
+fn raw_json_reply(document: &str) -> Value {
+    json!({"fixture_raw": format!("{{\"type\":\"json\",\"value\":{document}}}\n")})
+}
+
 struct Tenant {
     managed: Value,
     repo: Value,
@@ -718,6 +722,61 @@ fn object_delete_refuses_schema_drift_during_the_repo_replan() {
 }
 
 #[test]
+fn object_delete_refuses_a_raw_numeric_edit_in_the_final_schema_read() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command.args([
+        "object",
+        "delete",
+        "widget",
+        "--remove-mapping",
+        "--force",
+        "--yes",
+        "--json",
+    ]);
+    let mut fixture = Tenant::new(false).with_empty_widget_entry();
+    let original_repo = fixture.repo.clone();
+    fixture.managed["objects"][1]["schema"]["properties"]["n"] =
+        json!({"type": "number", "default": "WIRE_NUMBER"});
+    let template = fixture.managed.to_string();
+    let mut stored_wire = template.replace("\"WIRE_NUMBER\"", "9007199254740992");
+    let edited_wire = template.replace("\"WIRE_NUMBER\"", "9007199254740993.0");
+    let mut repo_reads = 0;
+    let mut served_edit = false;
+    let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+        match (request["method"].as_str(), request["path"].as_str()) {
+            (Some("GET"), Some(REPO)) => {
+                repo_reads += 1;
+                if repo_reads == 2 {
+                    stored_wire.clone_from(&edited_wire);
+                }
+            }
+            (Some("GET"), Some(MANAGED)) => {
+                served_edit |= repo_reads == 2;
+                tenant.calls.push(("GET".into(), MANAGED.into()));
+                return Some(raw_json_reply(&stored_wire));
+            }
+            (Some("PUT"), Some(MANAGED)) => stored_wire = request["body"].to_string(),
+            _ => {}
+        }
+        None
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(served_edit, "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "config/managed changed since the write was planned; refusing to overwrite it"
+        ),
+        "{stderr}"
+    );
+    assert!(tenant.writes().is_empty());
+    assert_eq!(stored_wire, edited_wire);
+    assert_eq!(tenant.repo, original_repo);
+    assert!(!project.0.join(".aic/undo.log").exists());
+}
+
+#[test]
 fn object_delete_reports_the_completed_schema_delete_when_repo_ds_drifts() {
     let project = Project::new();
     let mut command = project.managed_command(true);
@@ -981,8 +1040,7 @@ fn accepted_delete_does_not_resend_over_raw_wire_numeric_edits() {
                 return None;
             }
             tenant.calls.push(("GET".into(), MANAGED.into()));
-            let wire = format!("{{\"type\":\"json\",\"value\":{stored_wire}}}\n");
-            Some(json!({"fixture_raw": wire}))
+            Some(raw_json_reply(&stored_wire))
         });
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{base} → {edit}: {stderr}");
@@ -994,6 +1052,85 @@ fn accepted_delete_does_not_resend_over_raw_wire_numeric_edits() {
         assert_eq!(stored_wire, edited_wire, "{base} → {edit}");
         assert_eq!(tenant.repo, original_repo, "{base} → {edit}");
     }
+}
+
+#[test]
+fn unconfirmed_object_delete_prints_scoped_recovery_for_a_late_delete() {
+    let project = Project::new();
+    let mut command = project.managed_command(true);
+    command
+        .current_dir(project.0.parent().unwrap())
+        .args([
+            "object",
+            "delete",
+            "widget",
+            "--remove-mapping",
+            "--force",
+            "--yes",
+            "--tenant=stub",
+            "--project",
+        ])
+        .arg(&project.0);
+    let mut fixture = Tenant::new(false).with_empty_widget_entry();
+    let original_repo = fixture.repo.clone();
+    fixture.managed["objects"][1]["schema"]["properties"]["n"] =
+        json!({"type": "number", "default": 1.5});
+    let mut pending_delete = None;
+    let (output, mut tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+        if request["method"] == "PUT" && request["path"] == MANAGED {
+            tenant.calls.push(("PUT".into(), MANAGED.into()));
+            pending_delete = Some(request["body"].clone());
+            return Some(json_reply(request["body"].clone()));
+        }
+        None
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let scope = format!("--tenant=stub --project={}", project.0.display());
+    for text in [
+        "Any decoded float anywhere in the schema blocks an automatic resend".into(),
+        format!("Check the schema with `aic managed list {scope}`."),
+        "If widget is still present, re-run the delete.".into(),
+        format!(
+            "If it is gone, run `aic managed relationship repair widget --empty-entry --dry-run {scope}` to inspect the leftover"
+        ),
+        format!(
+            "then run `aic managed relationship repair widget --empty-entry {scope}` to apply the repair"
+        ),
+    ] {
+        assert!(stderr.contains(&text), "missing {text:?}: {stderr}");
+    }
+    assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+    assert_eq!(tenant.repo, original_repo);
+
+    // The deletion becomes visible after the confirmation polls end.
+    tenant.managed = pending_delete.unwrap();
+    tenant.calls.clear();
+    std::fs::remove_file(project.0.join(".aic/agent.sock")).unwrap();
+    let (preview, tenant) = run(
+        &project,
+        &[
+            "repair",
+            "widget",
+            "--empty-entry",
+            "--dry-run",
+            "--json",
+            "--tenant=stub",
+            "--project",
+            project.0.to_str().unwrap(),
+        ],
+        tenant,
+        |_, _, _| None,
+    );
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let body: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(body["dry_run"], true);
+    assert!(tenant.writes().is_empty());
+    assert_eq!(tenant.repo, original_repo);
 }
 
 #[test]

@@ -838,10 +838,14 @@ async fn object(command: ObjectCommand) -> Result<()> {
                 .await
                 .map_err(|error| {
                     if preflight_complete {
+                        let list = ops::scoped_managed_command("list", &tenant);
+                        let preview = ops::empty_entry_repair_command(&tenant, &name, true);
+                        let apply = ops::empty_entry_repair_command(&tenant, &name, false);
                         crate::Error::Config(format!(
-                            "{error}. The delete of {name} was not confirmed and the \
-                             config/repo.ds entry was left alone. Check the schema with {}",
-                            ops::scoped_managed_command("list", &tenant)
+                            "{error}\nThe delete of {name} was not confirmed and the \
+                             config/repo.ds entry was left alone. Check the schema with {list}. \
+                             If {name} is still present, re-run the delete. If it is gone, \
+                             run {preview} to inspect the leftover, then run {apply} to apply the repair."
                         ))
                     } else {
                         error

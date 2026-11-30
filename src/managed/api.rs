@@ -565,19 +565,17 @@ async fn replace_managed(tenant: &str, doc: Value, confirmed_prod: bool) -> Resu
 
 /// Replaces a managed config document until every requested condition is visible.
 ///
-/// A successful PUT can still be followed by a stale GET (Q14). Retry the exact
-/// same whole document rather than rebuilding it from that stale read: a
-/// relationship may span two objects, and a partial rebase could corrupt its
-/// other end. This endpoint has no `If-Match` and is already last-writer-wins,
-/// so resending the body is no more dangerous than the original PUT.
+/// A successful PUT can still be followed by a stale GET (Q14). Resends use
+/// the original proposal, after the live schema and mapping checks agree
+/// with the plan. This endpoint has no `If-Match`.
 ///
 /// Before the first write, the document is checked against `config/repo.ds`
 /// ([`verify::transition_refusal`](crate::managed::verify::transition_refusal)):
 /// this is the one function every `config/managed` write goes through, so the
 /// check here covers undo and every verb, not just those that ask first.
-/// `base` is the document the caller built `doc` from; it and this
-/// function's own read are both baselines, because under Q14 either can be
-/// stale and a stale baseline must not excuse the write.
+/// `base` is the document the caller built `doc` from. The current schema
+/// must match it before the PUT, including after any mapping or operation
+/// reads.
 pub async fn replace_managed_confirmed(
     tenant: &str,
     base: &Value,
@@ -672,21 +670,20 @@ where
     }
     let (mut preflight, persist_undo) = before_first_put.unzip();
     let check_base = |observed: &Value| {
-        if !object_content_equal(observed, base) {
+        if !write_base_matches(base, observed, WriteAttempt::First) {
             Err(Error::Config("config/managed changed since the write was planned; refusing to overwrite it. Re-read the configuration and retry".into()))
         } else {
             Ok(())
         }
     };
-    let current = get().await?;
-    if preflight.is_some() {
-        check_base(&current)?;
-    }
-    let baselines = [base, &current];
-    check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
+    check_base(&get().await?)?;
+    let baselines = [base];
+    let checked_repo = check_repo_transition(&baselines, &doc, &mut get_repo_ds).await?;
 
     if let Some(preflight) = &mut preflight {
         preflight().await?;
+    }
+    if checked_repo || preflight.is_some() {
         check_base(&get().await?)?;
     }
     let undo_id = persist_undo.map(|persist| persist()).transpose()?;
@@ -728,13 +725,13 @@ where
         // that the base matches on every read before resending.
         let mut base_unverified = false;
         let mut recheck_base = |observed: &Value| {
-            if resend_base_matches(base, observed) {
+            if write_base_matches(base, observed, WriteAttempt::Resend) {
                 return Ok(());
             }
             base_unverified = true;
             Err(Error::Config(
-                "config/managed changed since the write was planned or its numeric values \
-                 could not be compared exactly. Re-read the configuration and retry"
+                "config/managed changed since the write was planned or numeric equality is \
+                 ambiguous. Any decoded float anywhere in the schema blocks an automatic resend"
                     .into(),
             ))
         };
@@ -796,21 +793,23 @@ where
     )))
 }
 
-fn resend_base_matches(base: &Value, observed: &Value) -> bool {
-    fn has_inexact_numbers(value: &Value) -> bool {
-        match value {
-            Value::Number(number) => number.is_f64(),
-            Value::Array(items) => items.iter().any(has_inexact_numbers),
-            Value::Object(fields) => fields.values().any(has_inexact_numbers),
-            _ => false,
-        }
-    }
+#[derive(Clone, Copy)]
+pub(super) enum WriteAttempt {
+    First,
+    Resend,
+}
 
-    // Even two identical decoded floats may have come from distinct wire
-    // tokens. Decimals, exponents and out-of-range integer tokens can all
-    // arrive as f64. Only an equal document with exact integers can authorize
-    // another PUT. Value equality already distinguishes integers and floats.
-    base == observed && !has_inexact_numbers(observed)
+pub(super) fn write_base_matches(base: &Value, observed: &Value, attempt: WriteAttempt) -> bool {
+    content_matches(base, observed, |a, b| {
+        if a.is_f64() || b.is_f64() {
+            // Even identical decoded floats can hide different wire tokens.
+            return matches!(attempt, WriteAttempt::First)
+                && a.is_f64()
+                && b.is_f64()
+                && a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits);
+        }
+        a == b
+    })
 }
 
 async fn check_repo_transition<R: Future<Output = Result<Value>>>(
@@ -980,22 +979,35 @@ pub fn replace_object(doc: &mut Value, name: &str, object: Value) -> Result<()> 
 
 /// Decoded content comparison for managed config. Object key order is
 /// immaterial and AIC may return whole numbers as integers. Use
-/// `resend_base_matches` to authorize an automatic resend after a PUT.
+/// `write_base_matches` for pre-write and resend checks.
 pub fn object_content_equal(a: &Value, b: &Value) -> bool {
+    content_matches(a, b, |a, b| {
+        a == b
+            || whole_number(a)
+                .zip(whole_number(b))
+                .is_some_and(|(a, b)| a == b)
+    })
+}
+
+fn content_matches(
+    a: &Value,
+    b: &Value,
+    numbers_equal: impl Fn(&serde_json::Number, &serde_json::Number) -> bool + Copy,
+) -> bool {
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => {
-            a == b
-                || whole_number(a)
-                    .zip(whole_number(b))
-                    .is_some_and(|(a, b)| a == b)
-        }
+        (Value::Number(a), Value::Number(b)) => numbers_equal(a, b),
         (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| object_content_equal(a, b))
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| content_matches(a, b, numbers_equal))
         }
         (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len()
-                && a.iter()
-                    .all(|(key, a)| b.get(key).is_some_and(|b| object_content_equal(a, b)))
+                && a.iter().all(|(key, a)| {
+                    b.get(key)
+                        .is_some_and(|b| content_matches(a, b, numbers_equal))
+                })
         }
         _ => a == b,
     }
@@ -1248,26 +1260,41 @@ mod tests {
     }
 
     #[test]
-    fn resend_base_matches_rejects_ambiguous_numbers_in_nested_content() {
+    fn write_base_matches_requires_decoded_equality_and_exact_numbers_for_a_resend() {
         let integers = json!({"enum": [1, 2, i64::MIN, u64::MAX]});
         let floats = json!({"enum": [1.0, 2.0, i64::MIN, u64::MAX]});
         assert!(object_content_equal(&integers, &floats));
-        assert!(resend_base_matches(&integers, &integers));
-        assert!(!resend_base_matches(&integers, &floats));
-        assert!(!resend_base_matches(&floats, &integers));
-
         let decoded = |wire| serde_json::from_str::<Value>(wire).unwrap();
+        for attempt in [WriteAttempt::First, WriteAttempt::Resend] {
+            assert!(write_base_matches(&integers, &integers, attempt));
+            assert!(!write_base_matches(&integers, &floats, attempt));
+            assert!(!write_base_matches(&floats, &integers, attempt));
+            assert!(!write_base_matches(
+                &decoded("9007199254740992"),
+                &decoded("9007199254740993.0"),
+                attempt,
+            ));
+            assert!(!write_base_matches(
+                &decoded("9007199254740992"),
+                &decoded("9007199254740993"),
+                attempt,
+            ));
+            assert!(!write_base_matches(
+                &decoded("-0.0"),
+                &decoded("0.0"),
+                attempt
+            ));
+        }
+        assert!(write_base_matches(&floats, &floats, WriteAttempt::First));
+        assert!(!write_base_matches(&floats, &floats, WriteAttempt::Resend));
         let decimal = decoded("1.0");
         let edited = decoded("1.0000000000000001");
         assert_eq!(decimal, edited);
-        assert!(!resend_base_matches(&decimal, &edited));
-        assert!(!resend_base_matches(
+        assert!(!write_base_matches(&decimal, &edited, WriteAttempt::Resend));
+        assert!(!write_base_matches(
             &decoded("-9223372036854775809"),
             &decoded("-9223372036854775810"),
-        ));
-        assert!(!resend_base_matches(
-            &decoded("9007199254740992"),
-            &decoded("9007199254740993"),
+            WriteAttempt::Resend,
         ));
     }
 
@@ -1326,9 +1353,8 @@ mod tests {
         assert!(!ConfigConfirm::DocumentEquals(json!({"objects": [{}]})).holds(&doc));
     }
 
-    /// The boundary check is wired, and runs before the first `PUT`: a write
-    /// contradicting repo.ds sends nothing, and the control — the same write
-    /// with no mapping — is sent.
+    /// The first PUT requires an eligible mapping transition and a schema
+    /// that still matches after the repo.ds check.
     #[tokio::test]
     async fn the_repo_ds_check_refuses_before_anything_is_sent() {
         let before = json!({"_id": "managed", "objects": [
@@ -1339,7 +1365,11 @@ mod tests {
         ]});
         let mapping = json!({"resourceMapping": {"genericMapping": {"managed/a": {"properties": {
             "owner": {"type": "reference", "resourcePath": "managed/b"}}}}}});
-        for (repo_ds, refused) in [(mapping, true), (json!({}), false)] {
+        for (repo_ds, edited_during_guard, refused) in [
+            (mapping, false, true),
+            (json!({}), false, false),
+            (json!({}), true, true),
+        ] {
             let puts = std::cell::Cell::new(0);
             let stored = std::cell::RefCell::new(before.clone());
             let result = replace_managed_confirmed_with(
@@ -1347,7 +1377,12 @@ mod tests {
                 after.clone(),
                 &[ConfigConfirm::DocumentEquals(after.clone())],
                 || std::future::ready(Ok(stored.borrow().clone())),
-                || std::future::ready(Ok(repo_ds.clone())),
+                || {
+                    if edited_during_guard {
+                        stored.borrow_mut()["objects"][0]["description"] = json!("concurrent edit");
+                    }
+                    std::future::ready(Ok(repo_ds.clone()))
+                },
                 |doc| {
                     puts.set(puts.get() + 1);
                     *stored.borrow_mut() = doc;
@@ -1358,6 +1393,14 @@ mod tests {
             .await;
             assert_eq!(result.is_err(), refused, "{result:?}");
             assert_eq!(puts.get(), usize::from(!refused));
+            if edited_during_guard {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("changed since the write was planned")
+                );
+            }
         }
     }
 
@@ -1524,23 +1567,19 @@ mod tests {
             }
         }
 
-        // Sol r2: the preflight read already shows the proposal (a concurrent
-        // writer, or a lagging read), the PUT fails, and the re-read shows a
-        // different `custom_widget`. The caller's own baseline still counts.
+        // If one of the baselines already shows the proposal, the failed
+        // PUT's re-read still has to confirm the change from the caller's
+        // baseline. The current first-write guard catches this earlier.
         let theirs = json!({"objects": [widget(json!({"y": {}})), other.clone()]});
-        let reads = std::cell::RefCell::new(vec![theirs, after.clone()]);
-        let result = replace_managed_confirmed_with(
-            (&before, None::<(fn() -> std::future::Ready<_>, fn() -> _)>),
-            after.clone(),
+        let result = settle_failed_put(
+            server(500),
             &[ConfigConfirm::ObjectPresent {
                 name: "custom_widget".into(),
             }],
-            || std::future::ready(Ok(reads.borrow_mut().pop().expect("two reads"))),
-            || std::future::ready(Ok(json!({}))),
-            |_| std::future::ready(Err(server(500))),
+            (&[&before, &after], &after),
+            Ok(theirs),
             "t",
-        )
-        .await;
+        );
         assert!(
             matches!(&result, Err(error) if error.to_string().contains("unknown")),
             "a matching preflight exempted the change: {result:?}"

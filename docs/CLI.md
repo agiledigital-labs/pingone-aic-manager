@@ -795,11 +795,10 @@ would use `managed/*`, and the effect on those records is unmeasured. A
 disagreement already present between the same ends
 in every earlier read of the document does not block an unrelated write;
 `relationship verify` reports it. The check reads `repo.ds` only when the write
-adds a property, changes one's relationship shape, or renames an object,
-compared with both the document the change was built from and a fresh read; if
-a stale read (Q14) makes those two disagree, even a hook push reads `repo.ds`
-and fails when it cannot. Two refusals come
-earlier, with their own wording: `relationship set` retargeting an end when
+adds a property, changes one's relationship shape, or renames an object.
+Before writing, the fresh schema must match the planned document, and the
+writer rechecks that match after any mapping reads. Two other refusals come
+with their own wording: `relationship set` retargeting an end when
 either old end is mapped (measured to break a mapped end with no reverse;
 refusing it for a mapped reverse is a precaution), and `object rename` of an
 object with a per-type entry or a relationship mapping that names it.
@@ -842,6 +841,16 @@ and a dry-run check scoped to the same tenant and explicit project. Before
 exiting, `--json` includes `schema_delete_confirmed: true` and
 `mapping_cleanup` with a `status` of `not_written`, `send_failed`, or
 `unconfirmed`, an `error`, and a `backup` path when one was created.
+
+If the schema PUT was accepted but the delete remains unconfirmed, the
+`repo.ds` entry is left alone. Any decoded float anywhere in the schema
+blocks an automatic resend. Run the printed `aic managed list` command to
+check whether the type still exists. If it does, re-run the delete to plan
+from the current schema. If it is gone, run the printed
+`aic managed relationship repair <object> --empty-entry --dry-run` command to
+inspect the leftover, then run the repair without `--dry-run` if eligible.
+The printed commands carry the resolved tenant and any explicit project.
+
 TUI undo restores the schema only. The
 `repo.ds` backup preserves the original mapping document.
 

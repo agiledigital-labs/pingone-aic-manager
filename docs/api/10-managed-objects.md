@@ -253,12 +253,14 @@ not sufficient, since a later write in the same sequence was still lost.
 
 `aic` does this as of 2026-08-05: every `config/managed` write goes through
 `api::replace_managed_confirmed`, which states what it expects to observe
-(`ConfigConfirm`) and re-reads after writing. If the change is still unconfirmed,
-the failed confirmation read must match the approved base before a retry is
-considered. The writer checks the schema base again after backoff and after any
-applicable `repo.ds` or operation reads. For a resend, all numbers in the
-matching documents must have been decoded as exact signed or unsigned
-integers. Floating-point values can hide a change in the original JSON, even
+(`ConfigConfirm`) and re-reads after writing. The schema reads that authorize
+the first PUT must match the planned document as decoded, including each
+number's integer or floating-point representation. If the change is still
+unconfirmed, the failed confirmation read must match that same base before a
+retry is considered. The writer checks the schema base again after backoff
+and after any applicable `repo.ds` or operation reads. For a resend, all
+numbers in the matching documents must have been decoded as exact signed or
+unsigned integers. Floating-point values can hide a change in the original JSON, even
 when their decoded values compare equal. A mismatch or ambiguous number
 blocks a resend even if a later read returns an older document (Q14). The
 writer then polls up to three more times for confirmation. If the write
@@ -351,6 +353,8 @@ Two further observations from that run:
   validates against it. Managed config comparisons can treat these decoded
   representations as equal for confirmation. An automatic resend requires an
   exact match with the approved base and only numbers decoded as integers (§5).
+  Whole-document writes may reserialize untouched decimals through `f64`, and
+  [AIC's precision beyond that representation is unmeasured](99-quirks-and-open-questions.md#2026-11-30--does-aic-preserve-managed-schema-numbers-beyond-f64-precision).
 - **Schema changes are not immediately effective for record policy.** A widening
   `PUT` to `config/managed` followed straight away by a record write was
   rejected `403` against the _old_ enum. A second attempt moments later

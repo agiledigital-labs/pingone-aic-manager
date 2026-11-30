@@ -20,6 +20,7 @@ pub enum ProdAction {
     WriteRelationship(Box<RelationshipWriteRequest>),
     Undo(crate::undo::UndoId),
 }
+use crate::managed::api::{WriteAttempt, write_base_matches};
 use crate::managed::screen::Event;
 use crate::managed::spec::{
     AddFieldSpec, DefaultChange, DeleteFieldSpec, EnumChange, EnumSpec, EnumValue, FieldEditSpec,
@@ -2056,7 +2057,7 @@ async fn rename_object_request(
     let live = crate::managed::api::get_managed(&request.tenant_name).await?;
     let live_old = crate::managed::api::object_named(&live, &request.old_name)?;
     let snapshot_old = crate::managed::api::object_named(&request.previous_doc, &request.old_name)?;
-    if !crate::managed::api::object_content_equal(live_old, snapshot_old) {
+    if !write_base_matches(snapshot_old, live_old, WriteAttempt::First) {
         return Err(crate::Error::Config(
             "managed object changed since you opened it; refresh and retry".into(),
         ));
@@ -2091,7 +2092,7 @@ async fn delete_object_request(
     let live_object = crate::managed::api::object_named(&live, &request.object_name)?;
     let snapshot_object =
         crate::managed::api::object_named(&request.previous_doc, &request.object_name)?;
-    if !crate::managed::api::object_content_equal(live_object, snapshot_object) {
+    if !write_base_matches(snapshot_object, live_object, WriteAttempt::First) {
         return Err(crate::Error::Config(
             "managed object changed since you opened it; refresh and retry".into(),
         ));
@@ -2634,7 +2635,7 @@ async fn replace_object_with_snapshot(
 ) -> crate::Result<Value> {
     let (mut doc, current_object) =
         crate::managed::api::get_managed_with_object(tenant_name, object_name).await?;
-    if !crate::managed::api::object_content_equal(&current_object, expected_current) {
+    if !write_base_matches(expected_current, &current_object, WriteAttempt::First) {
         return Err(crate::Error::Config(format!(
             "remote managed object '{object_name}' changed since you opened it; refresh and retry"
         )));
@@ -2814,7 +2815,7 @@ async fn apply_undo_entry(
             let live = crate::managed::api::get_managed(&tenant)
                 .await
                 .map_err(undo_failure)?;
-            if !crate::managed::api::object_content_equal(&live, &expected_current) {
+            if !write_base_matches(&expected_current, &live, WriteAttempt::First) {
                 return Err(UndoFailure::Conflict(
                     "managed config changed since the rename; refresh and retry".into(),
                 ));
