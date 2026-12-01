@@ -32,7 +32,7 @@ export type Where = {
   readonly userAgent: string;
 };
 
-function httpRequest(w: Where): Payload {
+export function httpRequest(w: Where): Payload {
   return {
     headers: {
       "user-agent": [w.userAgent],

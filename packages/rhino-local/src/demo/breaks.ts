@@ -71,10 +71,6 @@ export function parseBreaks(text: string): Break[] {
     if (typeof kind !== "string" || !Object.hasOwn(KINDS, kind)) {
       throw new BreakError(`${at}: kind must be one of ${Object.keys(KINDS).join(", ")}`);
     }
-    const allowed: readonly string[] = ["from", "to", "kind", ...KINDS[kind as keyof typeof KINDS]];
-    for (const key of Object.keys(rec)) {
-      if (!allowed.includes(key)) throw new BreakError(`${at}: unknown field ${JSON.stringify(key)} for kind ${kind}`);
-    }
     const time = (key: string): bigint => {
       const v = rec[key];
       if (typeof v !== "string") throw new BreakError(`${at}: ${key} must be an RFC 3339 string`);
@@ -84,39 +80,56 @@ export function parseBreaks(text: string): Break[] {
         throw new BreakError(`${at}: ${key}: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
+    const body = parseBreakKind(at, rec, kind, ["from", "to"]);
     const from = time("from");
     const to = time("to");
     if (to <= from) throw new BreakError(`${at}: its window is empty`);
-    const num = (key: string, lo: number, hi: number, fallback?: number): number => {
-      const v = rec[key] ?? fallback;
-      if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) {
-        throw new BreakError(`${at}: ${key} must be a number from ${lo} to ${hi}`);
-      }
-      return v;
-    };
-    const str = (key: string): string => {
-      const v = rec[key];
-      if (typeof v !== "string") throw new BreakError(`${at}: ${key} must be a string`);
-      return v;
-    };
-    const base = { index, from, to };
-    switch (kind) {
-      case "endpoint":
-        return { ...base, kind, path: str("path"), share: num("share", 0, 1), slower: num("slower", 0, 1e6, 1) };
-      case "node-fails":
-        return { ...base, kind, node: str("node"), share: num("share", 0, 1) };
-      case "template": {
-        const stream = str("stream");
-        if (!STREAMS.includes(stream)) throw new BreakError(`${at}: stream ${JSON.stringify(stream)} is not a log stream`);
-        return { ...base, kind, stream: stream as LogSource, text: str("text"), perHour: num("per_hour", 0, 1e9) };
-      }
-      default: {
-        const cidr = parseCidr(str("network"));
-        if (cidr === undefined) throw new BreakError(`${at}: network is not IPv4 CIDR`);
-        return { ...base, kind: "surge", network: cidr, perHour: num("per_hour", 0, 1e9) };
-      }
-    }
+    return { ...body, index, from, to };
   });
+}
+
+/** The kinds a break (or an issue) can have. */
+export const BREAK_KINDS: readonly string[] = Object.keys(KINDS);
+
+/**
+ * Validates the kind-specific fields of one break or issue object `rec`, whose `kind` is `kind`,
+ * and returns them. `extra` names the fields the caller reads itself (a break's `from` and `to`,
+ * an issue's `label` and `description`); any other field is refused. Throws `BreakError`.
+ */
+export function parseBreakKind(at: string, rec: Record<string, unknown>, kind: string, extra: readonly string[]): BreakKind {
+  if (!Object.hasOwn(KINDS, kind)) throw new BreakError(`${at}: kind must be one of ${Object.keys(KINDS).join(", ")}`);
+  const allowed: readonly string[] = ["kind", ...extra, ...KINDS[kind as keyof typeof KINDS]];
+  for (const key of Object.keys(rec)) {
+    if (!allowed.includes(key)) throw new BreakError(`${at}: unknown field ${JSON.stringify(key)} for kind ${kind}`);
+  }
+  const num = (key: string, lo: number, hi: number, fallback?: number): number => {
+    const v = rec[key] ?? fallback;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) {
+      throw new BreakError(`${at}: ${key} must be a number from ${lo} to ${hi}`);
+    }
+    return v;
+  };
+  const str = (key: string): string => {
+    const v = rec[key];
+    if (typeof v !== "string") throw new BreakError(`${at}: ${key} must be a string`);
+    return v;
+  };
+  switch (kind) {
+    case "endpoint":
+      return { kind, path: str("path"), share: num("share", 0, 1), slower: num("slower", 0, 1e6, 1) };
+    case "node-fails":
+      return { kind, node: str("node"), share: num("share", 0, 1) };
+    case "template": {
+      const stream = str("stream");
+      if (!STREAMS.includes(stream)) throw new BreakError(`${at}: stream ${JSON.stringify(stream)} is not a log stream`);
+      return { kind, stream: stream as LogSource, text: str("text"), perHour: num("per_hour", 0, 1e9) };
+    }
+    default: {
+      const cidr = parseCidr(str("network"));
+      if (cidr === undefined) throw new BreakError(`${at}: network is not IPv4 CIDR`);
+      return { kind: "surge", network: cidr, perHour: num("per_hour", 0, 1e9) };
+    }
+  }
 }
 
 export const inWindow = (b: Break, t: bigint): boolean => t >= b.from && t < b.to;
