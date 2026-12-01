@@ -1,23 +1,31 @@
 /**
  * The log records a deploy writes: what AIC's AM writes when a journey, node or script is changed
  * through its REST config API. This is the ONE place their shape lives; change it here when a
- * sandbox capture says otherwise.
+ * capture says otherwise.
  *
- * What is MEASURED (docs/api/04-scripts.md, docs/api/08-logs.md, 2026-08-10): a config write to an
- * AM script is logged in `am-access`, `component: "Script"`, as AM-ACCESS-ATTEMPT then
- * AM-ACCESS-OUTCOME, with `request: {operation, protocol: "CREST"}`, the absolute URL in
- * `http.request.path`, and `userId` the full DN `id=<uuid>,ou=user,ou=am-config` of the principal.
- * A PUT onto an existing script is logged as a phantom CREATE (FAILED, statusCode "412", reason
- * `Script with UUID <id> already exist in realm /<realm>`) and then the UPDATE (SUCCESSFUL), one
- * transactionId; a genuine create has a non-null `response.detail.revision`, an update's is null; a
- * successful write's `statusCode` is "". There is no `am-config` or `idm-config` record for it.
+ * MEASURED on the sandbox, 2026-12-01 (docs/api/04-scripts.md, 08-logs.md, 09-journeys.md), for a
+ * script, a node and a tree alike. A config write is, per object and per transactionId:
+ *  - `am-access`: AM-ACCESS-ATTEMPT then AM-ACCESS-OUTCOME, `request: {operation, protocol:
+ *    "CREST"}`, the absolute URL in `http.request.path`, `userId` the full DN
+ *    `id=<uuid>,ou=user,ou=am-config` of the principal. `component` is "Script" for a script and
+ *    "Config" for BOTH a node and a tree (not "Authentication Tree"/"Authentication Node"). A
+ *    successful write's `statusCode` is "". A create's `response.detail.revision` is non-null, an
+ *    update's null for a script (a node and a tree carry a revision on both).
+ *  - a PUT onto an existing object is logged as a phantom CREATE (FAILED, statusCode "412", a
+ *    `detail.reason` that differs per kind, see PHANTOM_REASON) and the UPDATE, one transactionId.
+ *  - `am-config`: one AM-CONFIG-CHANGE (`topic: "config"`, no `component`, `objectId` the object's
+ *    LDAP-style DN, `operation`, `runAs` the internal `id=dsameuser,...`, `userId` the principal,
+ *    the same transactionId; an UPDATE adds `changedFields`) for each successful write.
+ *  - deleting a tree also deletes its nodes: a second DELETE ATTEMPT (userId dsameuser) and a second
+ *    OUTCOME (dsameuser, the cascaded node's revision), both with the tree's path. That cascade's
+ *    own am-config record (one per node) is not modelled; a later DELETE of a node is a 404.
+ * A bundle import (`aic journey push`) is just these writes, nodes first and the tree last, one
+ * transactionId each.
  *
- * What is NOT measured: how a journey (tree) or node write is logged. Assumed to be the same
- * `am-access` pair with the CREST resource path of the config API
- * (`.../realm-config/authentication/authenticationtrees/trees/<name>` and `.../nodes/<type>/<id>`),
- * the `component` names in `COMPONENT` below, one UPDATE with no phantom CREATE, and, for a delete,
- * `request.operation: "DELETE"` with `http.request.method: "DELETE"`. The revision value of a
- * create, the elapsed times, and the principal and client are invented.
+ * NOT measured: the revision value of a create, the elapsed times, `changedFields` contents (they
+ * depend on what the write changed), and the principal and client. An ESV change is not modelled.
+ * A promotion between tenants is not modelled either: the ones seen carried no journeys, and wrote
+ * no `am-access` config record on the target (docs/api/08-logs.md).
  */
 import type { LogRecord } from "../logs/record.ts";
 import { envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
@@ -29,8 +37,36 @@ export type ChangeOp = "CREATE" | "UPDATE" | "DELETE";
 /** One config object a deploy changed. `nodeType` is set for a node. */
 export type Change = { readonly kind: ChangeKind; readonly id: string; readonly nodeType?: string; readonly op: ChangeOp };
 
-/** `payload.component`. "Script" is measured; the other two are guesses. Select deploys by path, not by these. */
-export const COMPONENT: Record<ChangeKind, string> = { script: "Script", tree: "Authentication Tree", node: "Authentication Node" };
+/** `payload.component`, measured: a node and a tree are both "Config". Select a deploy by path, not by this. */
+export const COMPONENT: Record<ChangeKind, string> = { script: "Script", tree: "Config", node: "Config" };
+
+/** `response.detail.reason` of the refused create that precedes an UPDATE, measured per kind. */
+function phantomReason(c: Change, realm: string): string {
+  switch (c.kind) {
+    case "script":
+      return `Script with UUID ${c.id} already exist in realm /${realm}`;
+    case "tree":
+      return "Precondition Failed";
+    default:
+      return "Unable to save config: Service already exists";
+  }
+}
+
+/** The `objectId` of the object's `am-config` record: its place in AM's config tree. */
+export function configDn(realm: string, c: Change): string {
+  const tail = `ou=services,o=${realm},ou=services,ou=am-config`;
+  switch (c.kind) {
+    case "script":
+      return `ou=${c.id},ou=scriptConfigurations,ou=default,ou=OrganizationConfig,ou=1.0,ou=ScriptingService,${tail}`;
+    case "tree":
+      return `ou=${c.id},ou=default,ou=OrganizationConfig,ou=1.0,ou=authenticationTreesService,${tail}`;
+    default:
+      return `ou=${c.id},ou=default,ou=OrganizationConfig,ou=1.0,ou=${c.nodeType ?? ""},${tail}`;
+  }
+}
+
+/** The internal principal AM's config store runs a write as. */
+const CONFIG_RUN_AS = "id=dsameuser,ou=user,ou=am-config";
 
 /** The principal a deploy is attributed to. Invented; the uuid is the docs' placeholder admin. */
 export const DEPLOY_PRINCIPAL = "id=a0000001-0000-4000-8000-000000000001,ou=user,ou=am-config";
@@ -69,7 +105,7 @@ export function deployRecords(
     const base = at.ns + 1_000_000n + BigInt(i) * STEP_NS;
     const uuid = rng.uuid();
     let n = 0;
-    const write = (ns: bigint, operation: ChangeOp, outcome: undefined | { status: "SUCCESSFUL" | "FAILED"; statusCode: string; elapsedMs: number; detail: Record<string, unknown> }): void => {
+    const write = (ns: bigint, operation: ChangeOp, outcome: undefined | { status: "SUCCESSFUL" | "FAILED"; statusCode: string; elapsedMs: number; detail: Record<string, unknown> }, userId: string = DEPLOY_PRINCIPAL): void => {
       const payload: Payload = {
         _id: `${uuid}-${n++}`,
         client: { ip: DEPLOY_CLIENT.ip },
@@ -104,30 +140,51 @@ export function deployRecords(
         topic: "access",
         trackingIds: [`${uuid}-${1_000_000 + i}`],
         transactionId: `${uuid}/0/1`,
-        userId: DEPLOY_PRINCIPAL,
+        userId,
       };
       out.push(envelope("am-access", ns, payload));
     };
     let t = base;
-    if (c.op === "UPDATE" && c.kind === "script") {
+    if (c.op === "UPDATE") {
       // Measured: the create is tried first and refused, 30 ms before the update.
       write(t, "CREATE", undefined);
       write(t + 3_000_000n, "CREATE", {
         status: "FAILED",
         statusCode: "412",
         elapsedMs: 3,
-        detail: { reason: `Script with UUID ${c.id} already exist in realm /${at.realm}` },
+        detail: { reason: phantomReason(c, at.realm) },
       });
       t += 30_000_000n;
     }
+    // Deleting a tree deletes its nodes too: a second attempt and a second outcome, run as AM itself.
+    const cascade = c.op === "DELETE" && c.kind === "tree";
     write(t, c.op, undefined);
+    if (cascade) write(t, c.op, undefined, CONFIG_RUN_AS);
     const ms = 20 + rng.below(40);
-    write(t + BigInt(ms) * 1_000_000n, c.op, {
-      status: "SUCCESSFUL",
-      statusCode: "",
-      elapsedMs: ms,
-      detail: { revision: c.op === "CREATE" ? rng.hex(16) : null },
-    });
+    const done = t + BigInt(ms) * 1_000_000n;
+    // The config record lands just before the outcome.
+    out.push(
+      envelope("am-config", done - 2_000_000n, {
+        _id: `${uuid}-${n++}`,
+        ...(c.op === "UPDATE" ? { changedFields: c.kind === "script" ? ["lastModifiedDate", "script"] : ["uiConfig"] } : {}),
+        eventName: "AM-CONFIG-CHANGE",
+        level: "INFO",
+        objectId: configDn(at.realm, c),
+        operation: c.op,
+        realm: `/${at.realm}`,
+        runAs: CONFIG_RUN_AS,
+        source: "audit",
+        timestamp: isoMillis(done - 2_000_000n),
+        topic: "config",
+        trackingIds: [`${uuid}-${1_000_000 + i}`],
+        transactionId: `${uuid}/0/1`,
+        userId: DEPLOY_PRINCIPAL,
+      }),
+    );
+    const revision = c.kind === "script" ? (c.op === "CREATE" ? rng.hex(16) : null) : rng.hex(16);
+    const ok = { status: "SUCCESSFUL", statusCode: "", elapsedMs: ms, detail: { revision } } as const;
+    if (cascade) write(done, c.op, ok, CONFIG_RUN_AS);
+    write(done, c.op, ok, cascade ? CONFIG_RUN_AS : undefined);
   }
   return out;
 }

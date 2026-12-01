@@ -135,36 +135,70 @@ describe("deploying", () => {
 describe("deploy records", () => {
   const at = { ns: T0, seed: "s", deployNo: 0, realm: "alpha", origin: "https://tenant.example.com" };
 
-  it("writes the measured pair for an updated script, a single create or delete for the rest, one record per object", () => {
+  const row = (r: ReturnType<typeof deployRecords>[number]): string => {
+    const p = payload(r);
+    if (r.source === "am-config") return `am-config ${p["eventName"]} ${p["operation"]} ${p["objectId"].split(",")[0]} ${p["runAs"].slice(0, 12)}`;
+    return `${r.source} ${p["eventName"]} ${p["component"]} ${p["request"].operation} ${p["http"].request.method} ${new URL(p["http"].request.path).pathname.replace("/am/json/realms/root/realms/alpha", "")} ${p["response"]?.status ?? "-"} ${p["response"]?.statusCode ?? "-"} ${p["userId"].slice(0, 12)}`;
+  };
+
+  it("writes what AM measured: an access pair and a config record per object, a refused create before an update", () => {
     const records = deployRecords(
       [
         { kind: "script", id: "pass", op: "UPDATE" },
         { kind: "node", nodeType: "ScriptedDecisionNode", id: "mfa", op: "CREATE" },
-        { kind: "tree", id: "tree-a", op: "DELETE" },
+        { kind: "tree", id: "tree-a", op: "UPDATE" },
       ],
       at,
     );
-    const rows = records.map((r) => {
-      const p = payload(r);
-      return `${r.source} ${p["eventName"]} ${p["request"].operation} ${p["http"].request.method} ${new URL(p["http"].request.path).pathname.replace("/am/json/realms/root/realms/alpha", "")} ${p["response"]?.status ?? "-"} ${p["response"]?.statusCode ?? "-"}`;
-    });
-    expect(rows).toEqual([
-      "am-access AM-ACCESS-ATTEMPT CREATE PUT /scripts/pass - -",
-      "am-access AM-ACCESS-OUTCOME CREATE PUT /scripts/pass FAILED 412",
-      "am-access AM-ACCESS-ATTEMPT UPDATE PUT /scripts/pass - -",
-      "am-access AM-ACCESS-OUTCOME UPDATE PUT /scripts/pass SUCCESSFUL ",
-      "am-access AM-ACCESS-ATTEMPT CREATE PUT /realm-config/authentication/authenticationtrees/nodes/ScriptedDecisionNode/mfa - -",
-      "am-access AM-ACCESS-OUTCOME CREATE PUT /realm-config/authentication/authenticationtrees/nodes/ScriptedDecisionNode/mfa SUCCESSFUL ",
-      "am-access AM-ACCESS-ATTEMPT DELETE DELETE /realm-config/authentication/authenticationtrees/trees/tree-a - -",
-      "am-access AM-ACCESS-OUTCOME DELETE DELETE /realm-config/authentication/authenticationtrees/trees/tree-a SUCCESSFUL ",
+    const nodes = "/realm-config/authentication/authenticationtrees/nodes/ScriptedDecisionNode/mfa";
+    const tree = "/realm-config/authentication/authenticationtrees/trees/tree-a";
+    expect(records.map(row)).toEqual([
+      "am-access AM-ACCESS-ATTEMPT Script CREATE PUT /scripts/pass - - id=a0000001-",
+      "am-access AM-ACCESS-OUTCOME Script CREATE PUT /scripts/pass FAILED 412 id=a0000001-",
+      "am-access AM-ACCESS-ATTEMPT Script UPDATE PUT /scripts/pass - - id=a0000001-",
+      "am-config AM-CONFIG-CHANGE UPDATE ou=pass id=dsameuser",
+      "am-access AM-ACCESS-OUTCOME Script UPDATE PUT /scripts/pass SUCCESSFUL  id=a0000001-",
+      `am-access AM-ACCESS-ATTEMPT Config CREATE PUT ${nodes} - - id=a0000001-`,
+      "am-config AM-CONFIG-CHANGE CREATE ou=mfa id=dsameuser",
+      `am-access AM-ACCESS-OUTCOME Config CREATE PUT ${nodes} SUCCESSFUL  id=a0000001-`,
+      `am-access AM-ACCESS-ATTEMPT Config CREATE PUT ${tree} - - id=a0000001-`,
+      `am-access AM-ACCESS-OUTCOME Config CREATE PUT ${tree} FAILED 412 id=a0000001-`,
+      `am-access AM-ACCESS-ATTEMPT Config UPDATE PUT ${tree} - - id=a0000001-`,
+      "am-config AM-CONFIG-CHANGE UPDATE ou=tree-a id=dsameuser",
+      `am-access AM-ACCESS-OUTCOME Config UPDATE PUT ${tree} SUCCESSFUL  id=a0000001-`,
     ]);
-    const outcome = payload(records[3]!);
-    expect(outcome["response"].detail.revision).toBeNull();
-    expect(payload(records[5]!)["response"].detail.revision).toMatch(/^[0-9a-f]{16}$/);
-    expect(payload(records[1]!)["response"].detail.reason).toBe("Script with UUID pass already exist in realm /alpha");
-    // Attempt and outcome of one write share a transactionId; two objects do not.
-    expect(payload(records[2]!)["transactionId"]).toBe(outcome["transactionId"]);
-    expect(payload(records[4]!)["transactionId"]).not.toBe(outcome["transactionId"]);
+    const outcome = (i: number) => payload(records[i]!)["response"];
+    expect(outcome(4).detail.revision).toBeNull(); // a script update
+    expect(outcome(7).detail.revision).toMatch(/^[0-9a-f]{16}$/);
+    expect(outcome(1).detail.reason).toBe("Script with UUID pass already exist in realm /alpha");
+    expect(outcome(9).detail.reason).toBe("Precondition Failed");
+    // One object's records share a transactionId; two objects do not.
+    expect(payload(records[2]!)["transactionId"]).toBe(payload(records[4]!)["transactionId"]);
+    expect(payload(records[3]!)["transactionId"]).toBe(payload(records[4]!)["transactionId"]);
+    expect(payload(records[5]!)["transactionId"]).not.toBe(payload(records[4]!)["transactionId"]);
+    const config = payload(records[11]!);
+    expect(config["topic"]).toBe("config");
+    expect(config["component"]).toBeUndefined();
+    expect(config["objectId"]).toBe("ou=tree-a,ou=default,ou=OrganizationConfig,ou=1.0,ou=authenticationTreesService,ou=services,o=alpha,ou=services,ou=am-config");
+    expect(config["changedFields"]).toBeDefined();
+  });
+
+  it("deleting a tree writes the cascade's second attempt and outcome, run as AM itself", () => {
+    const records = deployRecords([{ kind: "tree", id: "tree-a", op: "DELETE" }], at);
+    const tree = "/realm-config/authentication/authenticationtrees/trees/tree-a";
+    expect(records.map(row)).toEqual([
+      `am-access AM-ACCESS-ATTEMPT Config DELETE DELETE ${tree} - - id=a0000001-`,
+      `am-access AM-ACCESS-ATTEMPT Config DELETE DELETE ${tree} - - id=dsameuser`,
+      "am-config AM-CONFIG-CHANGE DELETE ou=tree-a id=dsameuser",
+      `am-access AM-ACCESS-OUTCOME Config DELETE DELETE ${tree} SUCCESSFUL  id=dsameuser`,
+      `am-access AM-ACCESS-OUTCOME Config DELETE DELETE ${tree} SUCCESSFUL  id=dsameuser`,
+    ]);
+    expect(new Set(records.map((r) => payload(r)["transactionId"])).size).toBe(1);
+  });
+
+  it("a delete of a script or node is a single pair plus its config record", () => {
+    const records = deployRecords([{ kind: "node", nodeType: "SetSuccessUrlNode", id: "n", op: "DELETE" }], at);
+    expect(records.map((r) => `${r.source} ${payload(r)["eventName"]}`)).toEqual(["am-access AM-ACCESS-ATTEMPT", "am-config AM-CONFIG-CHANGE", "am-access AM-ACCESS-OUTCOME"]);
   });
 
   it("is deterministic in the seed and the deploy number, and stamps every record after the deploy", () => {

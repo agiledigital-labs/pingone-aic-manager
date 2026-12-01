@@ -533,6 +533,9 @@ Event shape for a script write:
   `response/status eq "SUCCESSFUL"`, or a history view will report failures that
   never happened. A genuine create is `CREATE`/`SUCCESSFUL` (and carries a
   non-null `response.detail.revision`, where the update's is `null`).
+- Each successful write also has an `am-config` `AM-CONFIG-CHANGE` record under
+  the same `transactionId` (re-measured 2026-12-01, see "Config writes" in
+  `08-logs.md`); the emulator's README and source had said there is none, which was wrong.
 - The 30-day server-side retention in `08-logs.md` bounds how far back this can
   see; the field-based `lastModifiedBy` has no such limit.
 

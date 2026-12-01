@@ -3499,7 +3499,8 @@ differs, is new, or is gone), stamped at the virtual time of the deploy and
 after it. The shape lives in one place, `src/demo/deploy-records.ts`. To select
 deploys in a log consumer:
 
-- stream `am-access`; `payload.eventName == "AM-ACCESS-OUTCOME"` and
+- stream `am-access` (and `am-config`, one `AM-CONFIG-CHANGE` per successful
+  write); `payload.eventName == "AM-ACCESS-OUTCOME"` and
   `payload.response.status == "SUCCESSFUL"`;
 - `payload.request.operation` is `CREATE`, `UPDATE` or `DELETE` (with
   `payload.http.request.method` `PUT`, `PUT`, `DELETE`);
@@ -3510,27 +3511,35 @@ deploys in a log consumer:
 - the principal is `payload.userId`, `id=a0000001-0000-4000-8000-000000000001,ou=user,ou=am-config`
   (the docs' placeholder admin), from `192.0.2.10`, user agent `deploy-tool/1.0`.
 
-Select by path and operation, not by `payload.component`.
+Select by path and operation; `payload.component` is `Script` or `Config`.
 
-*Measured* (docs/api/04-scripts.md and 08-logs.md, 2026-08-10, scripts only): a
-script write is an `am-access` ATTEMPT then OUTCOME pair with
-`component: "Script"`, `request: {operation, protocol: "CREST"}`, the full-DN
-`userId`, and a successful write's `statusCode` empty; a `PUT` onto an existing
-script is logged as a phantom `CREATE` (FAILED, `statusCode` "412", reason
-`Script with UUID <id> already exist in realm /<realm>`) followed by the
-`UPDATE`, under one `transactionId`, and the emulator writes those four records
-for an updated script. A genuine create has a non-null `response.detail.revision`
-and an update's is null. There is no `am-config` or `idm-config` record for it
-(docs/api/08-logs.md).
+*Measured* (docs/api/08-logs.md, "Config writes", sandbox, 2026-12-01; scripts, nodes
+and trees alike): each write is an `am-access` ATTEMPT then OUTCOME pair with
+`request: {operation, protocol: "CREST"}`, the full-DN `userId` and a successful
+write's `statusCode` empty, plus one `am-config` `AM-CONFIG-CHANGE` record
+(`topic: "config"`, `objectId` the object's config DN, `runAs`
+`id=dsameuser,...`, the same `transactionId`; `changedFields` on an update).
+`component` is `Script` for a script and `Config` for both a node and a tree. A
+`PUT` onto an existing object is logged as a phantom `CREATE` (FAILED,
+`statusCode` "412") followed by the `UPDATE`, under one `transactionId`; the
+refusal's `detail.reason` is `Script with UUID <id> already exist in realm
+/<realm>` for a script, `Unable to save config: Service already exists` for a
+node and `Precondition Failed` for a tree. A create's `response.detail.revision`
+is non-null; an update's is null for a script and non-null for a node and a
+tree. Deleting a tree also writes a second DELETE attempt and outcome run as
+`id=dsameuser,...` (the nodes it takes with it). A bundle import is the same
+writes, nodes first, the tree last, one `transactionId` each. Select deploys
+on the `am-access` outcomes by path and operation, or on `am-config` by
+`objectId`.
 
-*Unmeasured* (what a sandbox capture would have to settle): that a tree or node
-write is logged the same way (assumed: the same `am-access` pair, one `UPDATE`
-with no phantom create, a `DELETE` with method `DELETE`); the `component` of
-those writes (guessed `Authentication Tree` and `Authentication Node`); the
-CREST path forms above for trees and nodes (they are the config API's, not
-observed in a log); the revision value, elapsed times, principal and client
-address. An ESV change writes nothing (where the platform logs it is not
-known). A change to the mix alone (a state with no journey changes) writes
+*Not measured*: the revision value, elapsed times, `changedFields` contents
+(the emulator's are placeholders), the principal and client address; the cascade's
+own per-node `am-config` records and the order a real tool deletes a tree and its
+nodes in (the emulator deletes in diff order). A promotion between tenants is
+not modelled: the ones measured carried only ESV mappings and managed objects
+and wrote no `am-access` config record on the target; a journey promotion has not
+been measured. An ESV change writes nothing here (where the platform logs it is
+not known). A change to the mix alone (a state with no journey changes) writes
 nothing.
 
 **Issues file** (`--issues`): an object keyed by issue name, each

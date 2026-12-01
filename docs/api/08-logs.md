@@ -493,6 +493,90 @@ script throws. It is not pre-bound (`typeof` is `"undefined"` until assigned).
 The probes, the rejected array and the other forms are in `25-journey-runtime.md`,
 "What a script can put in the audit log".
 
+## Config writes: scripts, nodes and trees (verified 2026-12-01)
+
+Measured on the sandbox (`tenant.example.com`, realm `alpha`) with throwaway
+objects named `kikori-probe-<date>-*`: a script, a `SetSuccessUrlNode` and a tree
+using it, each created, updated and deleted by a plain REST `PUT`/`DELETE` with
+the service-account bearer, one call every 8 s, then logs pulled with
+`aic logs range` over `am-access`, `am-config`, `am-core`, `am-activity`,
+`am-authentication` and `idm-everything` until the counts stopped growing. The
+script update is the positive control: it came out exactly as
+[04-scripts](04-scripts.md) documents. Everything below was deleted afterwards
+and re-listed.
+
+**`am-access`**, per write: an `AM-ACCESS-ATTEMPT` and an `AM-ACCESS-OUTCOME`,
+one `transactionId` (`<uuid>/0/1`), `request: {operation, protocol: "CREST"}`,
+`http.request.method` `PUT` (`DELETE` for a delete), `http.request.path` the
+absolute URL as the client sent it, `userId` the principal's full DN
+(`id=<uuid>,ou=user,ou=am-config`), and a successful write's
+`response.statusCode` empty.
+
+| Object | `component` | Path (after `/am/json/realms/root/realms/<realm>`) |
+| ------ | ----------- | --------------------------------------------------- |
+| script | `Script` | `/scripts/<uuid>` |
+| node | **`Config`** | `/realm-config/authentication/authenticationtrees/nodes/<NodeType>/<uuid>` |
+| tree | **`Config`** | `/realm-config/authentication/authenticationtrees/trees/<name>` |
+
+A node and a tree are both `Config`; `Authentication Tree` and `Authentication
+Node` (guessed before this) do not occur. Select a journey deploy by path.
+
+- **A `PUT` onto an existing object logs a phantom `CREATE`/`FAILED`/`412`
+  before the `UPDATE`/`SUCCESSFUL`**, same `transactionId`, for nodes and trees
+  as for scripts. `response.detail.reason` of the refusal differs: a script
+  `Script with UUID <id> already exist in realm /alpha`; a node `Unable to save
+  config: Service already exists`; a tree `Precondition Failed`.
+- A genuine create is `CREATE`/`SUCCESSFUL` with a non-null
+  `response.detail.revision`. An update's revision is `null` for a script but
+  **non-null for a node and a tree**.
+- **Deleting a tree** writes two `DELETE` attempts (the second with `userId`
+  `id=dsameuser,ou=user,ou=am-config`, AM acting for itself) and two
+  `DELETE`/`SUCCESSFUL` outcomes, both `dsameuser`, both with the tree's path in
+  one `transactionId`; the revisions differ (one is the cascaded node's). A later
+  `DELETE` of the node is `DELETE`/`FAILED`/`404` (`Not Found`), as
+  [09-journeys](09-journeys.md) says.
+
+**`am-config` does get a record, contrary to what these docs said before.** Each
+successful write produces one `AM-CONFIG-CHANGE`, with the same `transactionId`
+as the `am-access` pair, landing a few ms before its OUTCOME: `topic: "config"`,
+no `component`, `operation` `CREATE`/`UPDATE`/`DELETE`, `userId` the principal's
+DN, `runAs` `id=dsameuser,ou=user,ou=am-config`, and `objectId` the object's
+place in AM's config tree:
+
+| Object | `objectId` |
+| ------ | ---------- |
+| script | `ou=<uuid>,ou=scriptConfigurations,ou=default,ou=OrganizationConfig,ou=1.0,ou=ScriptingService,ou=services,o=<realm>,ou=services,ou=am-config` |
+| node | `ou=<uuid>,ou=default,ou=OrganizationConfig,ou=1.0,ou=<NodeType>,ou=services,o=<realm>,ou=services,ou=am-config` |
+| tree | `ou=<name>,ou=default,ou=OrganizationConfig,ou=1.0,ou=authenticationTreesService,ou=services,o=<realm>,ou=services,ou=am-config` |
+
+An `UPDATE` adds `changedFields` (the attributes that changed, e.g.
+`["description","uiConfig"]` for a tree, `["successUrl"]` for a node; an
+unchanged node write gave `[]`). A tree delete gives a `DELETE` record for the
+tree and another, `userId` `dsameuser`, for each node it removed. `am-activity`,
+`am-authentication` and `idm-everything` held nothing for any of these writes;
+`am-core` held only debug lines under the same transaction ids.
+
+**An import** (`aic journey push` of a bundle of two nodes and a tree) is the
+same writes, one per object, no bulk record: a `PUT` per node (each its own
+`transactionId`), then the `PUT` of the tree last. Re-pushing an unchanged
+export writes every object again (each as phantom `CREATE`/412 plus `UPDATE`,
+`changedFields` possibly empty). The `GET`s `aic` makes around the writes
+(`404`s before a create) are `am-access` reads with `operation: READ` and their
+own transactions; filter them out by method.
+
+**A promotion is not a REST write on the target.** On a lower-to-upper
+promotion (read-only look at an upper tenant's last 30 days of `am-access`,
+`am-config`, `idm-access`), the ones inside retention carried only an ESV
+secret-store mapping and managed-object schema changes. They left no
+`am-access`/`idm-access` write on the target at all. The mapping promotion left a
+few `am-config` records `AM-BOOT-JSON-UPDATED` (`component: "Boot Json"`,
+`objectId: "boot.json"`, empty `runAs`, no `userId`, `transactionId` ending
+`-0`) and the others nothing. No journey, node or script promotion fell inside
+retention, so what one writes is **unmeasured**: do not assume it matches the
+REST shape above. The same 30-day sweep of that tenant found no
+`PUT`/`DELETE` on journeys or scripts at all, only hand edits through the admin
+console (`POST` actions, `component: "Config"`, a browser user agent).
+
 ## Source IDs (verified)
 
 Live `GET /monitoring/logs/sources` on the sandbox returned:
