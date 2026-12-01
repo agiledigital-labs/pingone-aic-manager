@@ -319,7 +319,7 @@ findings). Each should name the guard that will eventually retire it.
 - **A constraint only a third party can violate will not be found by a run that
   chooses its own inputs.** When a verification pass probes an API by hand, the
   prober picks every value, and picks them sensibly — so a rule about the
-  *shape* of an input is silently never under test. `docs/api/06-saml.md` said
+  _shape_ of an input is silently never under test. `docs/api/06-saml.md` said
   `secretIdIdentifier` was "any string" and survived three verification passes
   saying so; all three chose alphanumeric identifiers (`aicrot1`, `aicrot2`,
   `probe3key`) because that is what a person types. AM in fact rejects `-` and
@@ -333,10 +333,10 @@ findings). Each should name the guard that will eventually retire it.
   of the evidence table._
 
 - **A count is not an identity.** When a check measures how many of something
-  exist before and after an operation, ask which *distinct* outcomes produce the
+  exist before and after an operation, ask which _distinct_ outcomes produce the
   same count. Add/remove pairs, rotations and swaps are the usual offenders: the
   cardinality returns to where it started whether the right element or the wrong
-  one was removed. Assert *which* element survived, not how many. Doubly so when
+  one was removed. Assert _which_ element survived, not how many. Doubly so when
   the discriminating fact is already recorded in a doc or a done-note — prose
   that states the invariant is evidence the author knew it, and evidence the
   guard does not encode it. _Guard: none automatable; this is a review
@@ -376,7 +376,7 @@ findings). Each should name the guard that will eventually retire it.
 - **What:** `scripts/saml-harness/harness.sh`'s `verify-rotate` asserted only
   that signing `KeyDescriptor`s went `1 -> 2 -> 1`. `rotate-add` inserts at the
   highest priority and `rotate-rm` deletes the lowest, so a bug that deleted the
-  *new* provider instead of the *old* one yields the identical count sequence
+  _new_ provider instead of the _old_ one yields the identical count sequence
   and passes. The harness would report a completed certificate rotation having
   performed a no-op rollback — and producing a genuinely rotated cert is the
   whole reason it exists.
@@ -389,7 +389,6 @@ findings). Each should name the guard that will eventually retire it.
 - **Guard:** have `cmd_rotate_add` capture the added provider's kid and have
   `cmd_verify_rotate` assert the surviving `<ds:KeyName>` equals it and differs
   from the pre-rotation kid. Not applied — reported to the author.
-
 
 ### 2026-09-11 — the deferred modal that never arrived
 
@@ -1058,7 +1057,7 @@ findings). Each should name the guard that will eventually retire it.
 ### 2026-09-16 — inspect CLI test re-reads the input, not the command output
 
 - **What:** `inspect_command_reads_the_same_file_the_library_does` called
-  `run(Inspect)` then `metadata::inspect` on the *input file*. Deleting
+  `run(Inspect)` then `metadata::inspect` on the _input file_. Deleting
   `print_json` (or returning `Ok(())` without inspecting) would leave it green.
   The sanitise sibling is the right shape: it asserts bytes `run` wrote.
 - **Why missed:** the test name claims the CLI and the library agree, which is

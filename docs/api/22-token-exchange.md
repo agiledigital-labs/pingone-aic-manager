@@ -36,12 +36,12 @@ clients, scripts, override config — needs only a service-account bearer with
 
 ## Endpoints
 
-| Op | Method | Path | Notes |
-| -- | ------ | ---- | ----- |
-| Exchange | `POST` | `/am/oauth2{realm-path}/access_token` | The ordinary realm token endpoint. |
-| Discovery | `GET` | `/am/oauth2{realm-path}/.well-known/openid-configuration` | **Does not advertise the grant.** See Quirks. |
-| Client grant-type enum | `POST` | `…/realm-config/agents/OAuth2Client?_action=schema` | Lists `urn:ietf:params:oauth:grant-type:token-exchange`. Also where `advancedOAuth2ClientConfig.allowedResourceServerAudienceValues` and the client's own `acceptAudienceParametersInTokenExchangeRequests` live. |
-| Provider exchange config | `GET` | `…/realm-config/services/oauth-oidc` | `coreOAuth2Config.accessTokenMayActScript`, `advancedOAuth2Config.acceptAudienceParametersInTokenExchangeRequests`, `tokenExchangeClasses`. |
+| Op                       | Method | Path                                                      | Notes                                                                                                                                                                                                             |
+| ------------------------ | ------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exchange                 | `POST` | `/am/oauth2{realm-path}/access_token`                     | The ordinary realm token endpoint.                                                                                                                                                                                |
+| Discovery                | `GET`  | `/am/oauth2{realm-path}/.well-known/openid-configuration` | **Does not advertise the grant.** See Quirks.                                                                                                                                                                     |
+| Client grant-type enum   | `POST` | `…/realm-config/agents/OAuth2Client?_action=schema`       | Lists `urn:ietf:params:oauth:grant-type:token-exchange`. Also where `advancedOAuth2ClientConfig.allowedResourceServerAudienceValues` and the client's own `acceptAudienceParametersInTokenExchangeRequests` live. |
+| Provider exchange config | `GET`  | `…/realm-config/services/oauth-oidc`                      | `coreOAuth2Config.accessTokenMayActScript`, `advancedOAuth2Config.acceptAudienceParametersInTokenExchangeRequests`, `tokenExchangeClasses`.                                                                       |
 
 Request:
 
@@ -116,10 +116,10 @@ exchanged for `payments.refund`, for a user with no claim to it. AM checks the
 requested scope against the **client's** allowed scopes, not against the subject
 token's. Verified 2026-08-25:
 
-| subject token scope | requested | issued |
-| ------------------- | --------- | ------ |
-| `openid orders.read` | `payments.refund` | `payments.refund` |
-| `openid orders.read` | `orders.approve payments.refund` | both |
+| subject token scope  | requested                        | issued            |
+| -------------------- | -------------------------------- | ----------------- |
+| `openid orders.read` | `payments.refund`                | `payments.refund` |
+| `openid orders.read` | `orders.approve payments.refund` | both              |
 
 So "capability token" is theatre until something decides what this user may
 hold. Two candidate gates; only the second works on this path.
@@ -192,11 +192,14 @@ function resourceOwnerId(params) {
   var grant = params.grant_type[0];
   if (grant === "urn:ietf:params:oauth:grant-type:token-exchange") {
     var parts = String(params.subject_token[0]).split(".");
-    return JSON.parse(utils.base64url.decode(parts[1])).sub;   // an IDM uuid
+    return JSON.parse(utils.base64url.decode(parts[1])).sub; // an IDM uuid
   }
   if (grant === "password") {
-    var found = openidm.query("managed/bravo_user",
-      { "_queryFilter": 'userName eq "' + params.username[0] + '"' }, ["_id"]);
+    var found = openidm.query(
+      "managed/bravo_user",
+      { _queryFilter: 'userName eq "' + params.username[0] + '"' },
+      ["_id"],
+    );
     return found.result.length ? String(found.result[0]._id) : null;
   }
   return null;
@@ -236,10 +239,10 @@ so the natural deployment is one OAuth2 client per hop rather than one client
 doing everything. Verified 2026-08-25 with a login client and a separate caller
 client:
 
-| Client | Grants | Scopes | Lifetime | Role |
-| ------ | ------ | ------ | -------- | ---- |
-| `CapTokenDemo_web` | `authorization_code`, `password`, `refresh_token` | `openid` | 900s | Logs the user in. Its may-act script stamps `may_act: {client_id: "CapTokenDemo_caller"}`. |
-| `CapTokenDemo_caller` | token-exchange only | the capabilities | **60s** | The BFF's outbound identity. Mints capability tokens; carries the scope gate. |
+| Client                | Grants                                            | Scopes           | Lifetime | Role                                                                                       |
+| --------------------- | ------------------------------------------------- | ---------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `CapTokenDemo_web`    | `authorization_code`, `password`, `refresh_token` | `openid`         | 900s     | Logs the user in. Its may-act script stamps `may_act: {client_id: "CapTokenDemo_caller"}`. |
+| `CapTokenDemo_caller` | token-exchange only                               | the capabilities | **60s**  | The BFF's outbound identity. Mints capability tokens; carries the scope gate.              |
 
 A cross-client exchange succeeds exactly when the subject token's `may_act`
 names the acting client. The issued token then has the **caller's** `client_id`,
@@ -251,7 +254,7 @@ client is the only way to get a short-lived capability token.**
 
 With the validate-scope script attached to **both** clients, alice's request for
 `payments.refund` (a capability she has no claim to) was correctly refused.
-Remove it from the *caller* and leave it on the *login* client — the intuitive
+Remove it from the _caller_ and leave it on the _login_ client — the intuitive
 place, since that is "the BFF's client" — and the same request **succeeds**:
 
 ```
@@ -280,7 +283,7 @@ to a third layer is therefore opt-in, per client, and the `token.setAct()` /
 That last clause is now observed rather than inferred: a 2026-08-27 probe with
 the may-act script attached to the **acting** client got an exchanged token
 carrying `may_act` itself. So `act: null` is AM's behaviour, but `may_act: null`
-is a property of *where the script hangs* — put it on a mint-capable client and
+is a property of _where the script hangs_ — put it on a mint-capable client and
 every token it issues is onward-exchangeable.
 
 ## Getting attributes into the token: the modification script
@@ -291,8 +294,8 @@ every token it issues is onward-exchangeable.
 is not:
 
 ```javascript
-var sub = String(accessToken.getResourceOwnerId());   // IDM uuid
-accessToken.setField("demoRoles", roles);             // array claim
+var sub = String(accessToken.getResourceOwnerId()); // IDM uuid
+accessToken.setField("demoRoles", roles); // array claim
 ```
 
 `accessToken.getSubject()` **does not exist** — calling it fails the whole token
@@ -312,28 +315,28 @@ An array claim set this way survives the exchange: the capability token carried
 change it** — no request parameter, no configuration field. Verified
 2026-08-27 with a `client_credentials` client carrying a populated whitelist:
 `audience=`, `resource=` and even `aud=` were all accepted and had no effect,
-with `acceptAudienceParametersInTokenExchangeRequests` both off *and* on.
+with `acceptAudienceParametersInTokenExchangeRequests` both off _and_ on.
 
 Token exchange is the one place AM will put a caller-chosen value in `aud`, and
 it does it from a **per-client whitelist**, not from a script:
 
-| Where | Field | Effect |
-| ----- | ----- | ------ |
-| Client, `advancedOAuth2ClientConfig` | `allowedResourceServerAudienceValues` | The whitelist. Exact strings; template default is `[""]`, stored as `[]`. |
-| Client, `overrideOAuth2ClientConfig` — or provider `advancedOAuth2Config` | `acceptAudienceParametersInTokenExchangeRequests` | The switch. Default **false**. |
+| Where                                                                     | Field                                             | Effect                                                                    |
+| ------------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| Client, `advancedOAuth2ClientConfig`                                      | `allowedResourceServerAudienceValues`             | The whitelist. Exact strings; template default is `[""]`, stored as `[]`. |
+| Client, `overrideOAuth2ClientConfig` — or provider `advancedOAuth2Config` | `acceptAudienceParametersInTokenExchangeRequests` | The switch. Default **false**.                                            |
 
 With the switch on, `audience=<value>` on the exchange request is validated
 against the list and **appended** to `aud`:
 
-| Request | Result |
-| ------- | ------ |
-| `audience=https://api.example.com` | `aud: ["<client_id>", "https://api.example.com"]` |
-| the parameter twice, both allowed | both appended, in request order |
+| Request                                    | Result                                                  |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `audience=https://api.example.com`         | `aud: ["<client_id>", "https://api.example.com"]`       |
+| the parameter twice, both allowed          | both appended, in request order                         |
 | `audience=https://not-allowed.example.com` | `400 invalid_request` — `"Invalid audience requested."` |
-| `audience=https://api.example.com/orders` | `400` — matching is exact, no prefix or wildcard |
-| `audience=` (empty) | `400` — omit the parameter instead of sending it empty |
-| no `audience` parameter | `aud: "<client_id>"` — a **string** |
-| `resource=https://api.example.com` | ignored, switch on or off |
+| `audience=https://api.example.com/orders`  | `400` — matching is exact, no prefix or wildcard        |
+| `audience=` (empty)                        | `400` — omit the parameter instead of sending it empty  |
+| no `audience` parameter                    | `aud: "<client_id>"` — a **string**                     |
+| `resource=https://api.example.com`         | ignored, switch on or off                               |
 
 Two shapes to settle with the resource server before it validates this:
 
@@ -353,11 +356,11 @@ Same trap as [the scope gate](#the-scope-gate-lives-on-the-acting-client--this-o
 and worth proving the same way — with two clients whose configuration
 deliberately disagrees:
 
-| Acting client | Subject's client | `audience=` requested | Result |
-| ------------- | ---------------- | --------------------- | ------ |
-| list `[api, second]`, switch on | list `[api]` | `second` | **appended** — the subject's list does not narrow |
-| list `[api, second]`, switch on | list `[third]` | `third` | **`400` Invalid audience requested** — the subject's list does not widen |
-| list `[api, second]`, switch **off** | list `[api]`, switch **on** | `api` | **ignored**, `aud` a plain string — the subject's switch does not enable |
+| Acting client                        | Subject's client            | `audience=` requested | Result                                                                   |
+| ------------------------------------ | --------------------------- | --------------------- | ------------------------------------------------------------------------ |
+| list `[api, second]`, switch on      | list `[api]`                | `second`              | **appended** — the subject's list does not narrow                        |
+| list `[api, second]`, switch on      | list `[third]`              | `third`               | **`400` Invalid audience requested** — the subject's list does not widen |
+| list `[api, second]`, switch **off** | list `[api]`, switch **on** | `api`                 | **ignored**, `aud` a plain string — the subject's switch does not enable |
 
 So the whitelist belongs on every client that can mint, exactly like the scope
 gate, and a mint-capable client with an empty list simply cannot be asked for
@@ -398,13 +401,13 @@ AM actually issues — and the failure is the same opaque
 Bisected 2026-08-28 against a throwaway exchange pair in `bravo`, one parameter
 at a time, with a working vanilla exchange as the control:
 
-| Added to a working exchange | Result |
-| --- | --- |
-| *(control — nothing extra)* | 200 |
-| `requested_token_type=…:token-type:access_token` | 200 |
-| `requested_token_type=…:token-type:txn_token` | **`invalid_request`** |
-| `audience=acme-internal` | 200 (and ignored — see above) |
-| `request_details={…}` and `request_context={…}` | 200 |
+| Added to a working exchange                      | Result                        |
+| ------------------------------------------------ | ----------------------------- |
+| _(control — nothing extra)_                      | 200                           |
+| `requested_token_type=…:token-type:access_token` | 200                           |
+| `requested_token_type=…:token-type:txn_token`    | **`invalid_request`**         |
+| `audience=acme-internal`                         | 200 (and ignored — see above) |
+| `request_details={…}` and `request_context={…}`  | 200                           |
 
 So a transaction-token-shaped exchange can carry the draft's own parameters, but
 must ask for an access token. The response then says
@@ -538,7 +541,7 @@ None. First-hand observation only.
    capability is a 7-day one. The per-layer caller client returns **no refresh
    token**, because `refresh_token` is not in its `grantTypes`. So omitting the
    grant is the fix, and it falls out of the one-client-per-layer shape for
-   free. Whether a refresh token issued *with* the grant can outlive the subject
+   free. Whether a refresh token issued _with_ the grant can outlive the subject
    token is still untested.
 4. **`tokenExchangeAuthLevel`** on `advancedOAuth2ClientConfig` — untouched;
    presumably raises the bar on the subject token's `auth_level`. Still

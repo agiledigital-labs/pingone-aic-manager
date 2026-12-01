@@ -342,11 +342,11 @@ Steps 2 and 3 are skipped when the caller injects an `io`. An injected `io` is
 the test seam for both `aic` and HTTP, and a configured service account would
 otherwise mint its token over the real network behind it.
 
-| Provider                 | Configured by                                                  | Logs for `show-log`                  |
-| ------------------------ | -------------------------------------------------------------- | ------------------------------------ |
-| `serviceAccountProvider` | `baseUrl`, `serviceAccountId`, `jwk` (the RSA private JWK)     | optional `logKeys: { id, secret }`   |
-| `tokenCallbackProvider`  | `baseUrl`, `getToken(request)`                                 | optional `logKeys: { id, secret }`   |
-| `aicCliProvider`         | the `aic` project and context                                  | `aic logs tx --wait`                 |
+| Provider                 | Configured by                                              | Logs for `show-log`                |
+| ------------------------ | ---------------------------------------------------------- | ---------------------------------- |
+| `serviceAccountProvider` | `baseUrl`, `serviceAccountId`, `jwk` (the RSA private JWK) | optional `logKeys: { id, secret }` |
+| `tokenCallbackProvider`  | `baseUrl`, `getToken(request)`                             | optional `logKeys: { id, secret }` |
+| `aicCliProvider`         | the `aic` project and context                              | `aic logs tx --wait`               |
 
 The service account uses the JWT-bearer grant that `aic` itself uses
 (`docs/api/00-auth.md`): an RS256 assertion with `iss` = `sub` = the account
@@ -692,9 +692,9 @@ scripts, four nodes, one tree), invokes `/json/realms/root/realms/alpha/authenti
 records the effects, and deletes everything in a `finally`. It refuses to start
 if a resource of the same name already exists.
 
-| | Local lane | AIC lane |
-| --- | --- | --- |
-| `decide-from-state` | 6.4 ms | 10.9 s |
+|                     | Local lane | AIC lane |
+| ------------------- | ---------- | -------- |
+| `decide-from-state` | 6.4 ms     | 10.9 s   |
 
 Roughly **1700x**. Both lanes are judged by the same `judge()`; that is what
 makes the comparison meaningful.
@@ -714,7 +714,7 @@ with `nodeState.putTransient` is reported in `sharedState.final` with
 `transientState.final` empty — but read that carefully, because the obvious
 reading is wrong. The wrapper's result node reads `nodeState.get`, which is
 **unified** (transient -> secure -> shared). So what was measured is that the
-key is *reachable*; the shared attribution was supplied by
+key is _reachable_; the shared attribution was supplied by
 `src/aic/record.ts::classifyFinal`, not observed on the tenant. Next-gen AM
 exposes no bucket-inspection API, so bucket membership is genuinely
 unrecoverable from a unified read, and any lane that reports one is inventing
@@ -754,12 +754,12 @@ none", never "did not observe".
 The evidence model (`RecordingEvidence`, `Verdict.conclusive`) was verified
 against the sandbox tenant after it was implemented. Three runs:
 
-| Live case | Result |
-| --- | --- |
-| `decide-from-state`, correct expectations | `pass: true` |
-| `write-state`, correct values | `pass: true`, `conclusive: false` |
-| `write-state` with a deliberately wrong unbucketed value | `pass: false` |
-| `decide-from-state` with a wrong outcome | `pass: false` |
+| Live case                                                | Result                            |
+| -------------------------------------------------------- | --------------------------------- |
+| `decide-from-state`, correct expectations                | `pass: true`                      |
+| `write-state`, correct values                            | `pass: true`, `conclusive: false` |
+| `write-state` with a deliberately wrong unbucketed value | `pass: false`                     |
+| `decide-from-state` with a wrong outcome                 | `pass: false`                     |
 
 The third row is the one that matters: bucket uncertainty does not excuse a
 wrong value. `diffRecordedEffects` compares values **before** it reasons about
@@ -1062,10 +1062,10 @@ measured at `N = 3`, not merely derived; the per-case marginal cost of **3**
 is the number that matters, against **30** before the lease.
 
 | Cases in a file | Before | With the lease (2026-09-14) |
-| ---------------: | -----: | --------------------------: |
-|                3 |     90 |                      **47** |
-|               10 |    300 |                      **68** |
-|               20 |    600 |                      **98** |
+| --------------: | -----: | --------------------------: |
+|               3 |     90 |                      **47** |
+|              10 |    300 |                      **68** |
+|              20 |    600 |                      **98** |
 
 The table is the 2026-09-14 lease; the cookie-name discovery adds one call to
 each row today (48, 69, 99), an estimate that has not been re-measured.

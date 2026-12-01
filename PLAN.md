@@ -34,7 +34,7 @@ need the archaeology.)
 - **Managed objects** (2026-06-13) — `aic managed list/get` inspects the
   per-tenant IDM schema (`src/managed/`); event hooks sync as first-class
   workspace scripts (`Kind::IdmManagedHook`, `aic script pull
-  managed/<obj>.<hook>`) with their own typed/linted template family. Push
+managed/<obj>.<hook>`) with their own typed/linted template family. Push
   is a read-modify-write of the shared `managed` document with apply-lag
   confirmation. See `docs/api/10-managed-objects.md`.
 - **OAuth2 clients** — `aic oauth list/pull/push/delete` + OAuth TUI view
@@ -51,7 +51,7 @@ need the archaeology.)
   existing ESV secrets; surfaced as the ESVs tab's Mappings sub-view
   (`src/secretmap/`). See `docs/api/15-secret-mappings.md`.
 - **IDM record store + query** (2026-06-21) — `aic idm sync/query/objects/
-  tables/status` syncs managed-object *records* into a per-tenant local SQLite
+tables/status` syncs managed-object _records_ into a per-tenant local SQLite
   store and queries them with SQL, incl. joins into shredded nested arrays
   (`src/idmstore/`). Parallel cursor-paged sync across objects, user-object
   incremental via the `_meta` change timestamp, non-user full re-pull.
@@ -62,7 +62,7 @@ need the archaeology.)
 ## Next
 
 - **Schema-driven script types** (Phases 1 + 2 done 2026-06-13; Phase 3
-  remains). Make the editor know the *real* per-object field set. **Landed:**
+  remains). Make the editor know the _real_ per-object field set. **Landed:**
   managed-hook `object`/`oldObject`/`newObject` are generated per-object
   interfaces, and `openidm.read`/`query`/`create`/`update`/`patch`/`delete` now
   return the typed object (`AlphaUser` etc.) for both engines — generated into
@@ -80,7 +80,7 @@ need the archaeology.)
   …) from the live `managed` schema — the same `GET /openidm/config/managed`
   the managed tool already fetches; each property carries a `type` and the
   `required` array. **Key design point:** managed schema is per-tenant
-  editable, so these types are *generated into the tenant's workspace* at
+  editable, so these types are _generated into the tenant's workspace_ at
   `aic script workspace init/update` (re-fetched each update), NOT baked into
   the `include_str!` binary templates like the static `.d.ts` files. New
   generated files live under `idm/types/managed/` + `am/types/managed/`,

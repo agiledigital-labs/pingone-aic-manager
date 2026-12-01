@@ -3,6 +3,7 @@
 Implemented in: `src/esv/`
 
 ## Purpose
+
 ESVs are the AIC-native way to inject environment-specific config (URLs,
 credentials, feature flags) into your tenant. Variables are mutable scalars;
 secrets are versioned, encrypted-at-rest values. After changing any ESV that
@@ -11,6 +12,7 @@ value to take effect. Feature 1 of pingone-aic-manager ("edit and apply ESVs") i
 entirely on this API.
 
 ## Authentication
+
 Service-account bearer. Scopes: `fr:idc:esv:*` (or finer-grained
 `fr:idc:esv:read` / `fr:idc:esv:update` / `fr:idc:esv:restart`).
 
@@ -18,15 +20,15 @@ Service-account bearer. Scopes: `fr:idc:esv:*` (or finer-grained
 
 ### Variables (tenant-global, **no realm in path**)
 
-| Op | Method | Path | Notes |
-|----|--------|------|-------|
-| List | `GET` | `/environment/variables` | Paged; returns `result`, `pagedResultsCookie`. |
-| List pending | `GET` | `/environment/variables?_onlyPending=true` | Variables Ping says need restart/apply. |
-| Read | `GET` | `/environment/variables/{id}` | `id` is the `esv-…` ID, not the human name. |
-| Upsert | `PUT` | `/environment/variables/{id}` | Body: `{ "valueBase64": "…", "expressionType": "string", "description": "…" }` |
-| Set description | `POST` | `/environment/variables/{id}?_action=setDescription` | Body: `{ "description": "…" }` |
-| Delete | `DELETE` | `/environment/variables/{id}` | Permanent. |
-| Count pending | `GET` | `/environment/count?_onlyPending=true` | Returns counts by resource type, e.g. `{ "variables": 1, "secrets": 0 }`. |
+| Op              | Method   | Path                                                 | Notes                                                                          |
+| --------------- | -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
+| List            | `GET`    | `/environment/variables`                             | Paged; returns `result`, `pagedResultsCookie`.                                 |
+| List pending    | `GET`    | `/environment/variables?_onlyPending=true`           | Variables Ping says need restart/apply.                                        |
+| Read            | `GET`    | `/environment/variables/{id}`                        | `id` is the `esv-…` ID, not the human name.                                    |
+| Upsert          | `PUT`    | `/environment/variables/{id}`                        | Body: `{ "valueBase64": "…", "expressionType": "string", "description": "…" }` |
+| Set description | `POST`   | `/environment/variables/{id}?_action=setDescription` | Body: `{ "description": "…" }`                                                 |
+| Delete          | `DELETE` | `/environment/variables/{id}`                        | Permanent.                                                                     |
+| Count pending   | `GET`    | `/environment/count?_onlyPending=true`               | Returns counts by resource type, e.g. `{ "variables": 1, "secrets": 0 }`.      |
 
 ### Secrets
 
@@ -34,18 +36,18 @@ Verified live 2026-05-30 (full create/version/status/delete lifecycle on
 throwaway `esv-aicedit-sec*` secrets). Several earlier (library-transcribed)
 claims in this table were **wrong** — corrected below.
 
-| Op | Method | Path | Notes |
-|----|--------|------|-------|
-| List | `GET` | `/environment/secrets` | `{ "result": [...] }` wrapper. Includes `activeVersion`, `loadedVersion`. |
-| List pending | `GET` | `/environment/secrets?_onlyPending=true` | Secrets whose `activeVersion != loadedVersion` AND `useInPlaceholders=true`. |
-| Read | `GET` | `/environment/secrets/{id}` | Metadata only — values never returned. |
-| **Create** | `PUT` | `/environment/secrets/{id}` | **Create-only, NOT upsert.** PUT on an existing id → `400 "Failed to create secret, the secret already exists"`. Body **requires** `encoding`, `useInPlaceholders`, `valueBase64` (and optional `description`). |
-| Set description | `POST` | `/environment/secrets/{id}?_action=setDescription` | Body `{ "description": "…" }` → **`200` with an EMPTY body** (does NOT echo the object — earlier claim was wrong, corrected 2026-05-31). **Only action allowed** on a secret. |
-| Delete (all versions) | `DELETE` | `/environment/secrets/{id}` | Permanent; removes the whole secret. |
-| List versions | `GET` | `/environment/secrets/{id}/versions` | Returns a **bare JSON array** (no `result` wrapper), newest-first. |
-| Create new version | `POST` | `/environment/secrets/{id}/versions?_action=create` | Body `{ "valueBase64": "…" }`. Returns the new version object. New version is auto-`ENABLED` and becomes `activeVersion`. |
-| Set version status | `POST` | `/environment/secrets/{id}/versions/{v}?_action=changestatus` | Body `{ "status": "ENABLED"\|"DISABLED" }` only — **`DESTROYED` is rejected here**. Cannot disable the latest (highest) version → `400 "Cannot disable latest secret version"`. |
-| Destroy version | `DELETE` | `/environment/secrets/{id}/versions/{v}` | Sets the version's `status` to `DESTROYED` (irreversible). The version **stays in the list** as `DESTROYED`; it is not removed. |
+| Op                    | Method   | Path                                                          | Notes                                                                                                                                                                                                           |
+| --------------------- | -------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| List                  | `GET`    | `/environment/secrets`                                        | `{ "result": [...] }` wrapper. Includes `activeVersion`, `loadedVersion`.                                                                                                                                       |
+| List pending          | `GET`    | `/environment/secrets?_onlyPending=true`                      | Secrets whose `activeVersion != loadedVersion` AND `useInPlaceholders=true`.                                                                                                                                    |
+| Read                  | `GET`    | `/environment/secrets/{id}`                                   | Metadata only — values never returned.                                                                                                                                                                          |
+| **Create**            | `PUT`    | `/environment/secrets/{id}`                                   | **Create-only, NOT upsert.** PUT on an existing id → `400 "Failed to create secret, the secret already exists"`. Body **requires** `encoding`, `useInPlaceholders`, `valueBase64` (and optional `description`). |
+| Set description       | `POST`   | `/environment/secrets/{id}?_action=setDescription`            | Body `{ "description": "…" }` → **`200` with an EMPTY body** (does NOT echo the object — earlier claim was wrong, corrected 2026-05-31). **Only action allowed** on a secret.                                   |
+| Delete (all versions) | `DELETE` | `/environment/secrets/{id}`                                   | Permanent; removes the whole secret.                                                                                                                                                                            |
+| List versions         | `GET`    | `/environment/secrets/{id}/versions`                          | Returns a **bare JSON array** (no `result` wrapper), newest-first.                                                                                                                                              |
+| Create new version    | `POST`   | `/environment/secrets/{id}/versions?_action=create`           | Body `{ "valueBase64": "…" }`. Returns the new version object. New version is auto-`ENABLED` and becomes `activeVersion`.                                                                                       |
+| Set version status    | `POST`   | `/environment/secrets/{id}/versions/{v}?_action=changestatus` | Body `{ "status": "ENABLED"\|"DISABLED" }` only — **`DESTROYED` is rejected here**. Cannot disable the latest (highest) version → `400 "Cannot disable latest secret version"`.                                 |
+| Destroy version       | `DELETE` | `/environment/secrets/{id}/versions/{v}`                      | Sets the version's `status` to `DESTROYED` (irreversible). The version **stays in the list** as `DESTROYED`; it is not removed.                                                                                 |
 
 **There is no API to change `encoding` or `useInPlaceholders` after creation**
 — PUT is create-only and `setDescription` is the only action. Both are
@@ -53,10 +55,10 @@ effectively immutable post-create; to change them, delete and recreate.
 
 ### Startup / restart
 
-| Op | Method | Path | Notes |
-|----|--------|------|-------|
-| Check status | `GET` | `/environment/startup` | Returns `{"restartStatus":"ready"\|"restarting"}`. |
-| Trigger restart | `POST` | `/environment/startup?_action=restart` | Returns `{"restartStatus":"restarting"}`. |
+| Op              | Method | Path                                   | Notes                                              |
+| --------------- | ------ | -------------------------------------- | -------------------------------------------------- |
+| Check status    | `GET`  | `/environment/startup`                 | Returns `{"restartStatus":"ready"\|"restarting"}`. |
+| Trigger restart | `POST` | `/environment/startup?_action=restart` | Returns `{"restartStatus":"restarting"}`.          |
 
 **Always** `GET /environment/startup` first and abort if status is not `ready`.
 
@@ -156,13 +158,13 @@ doc claim was wrong). Fields:
   "version": "3",
   "createDate": "2026-05-30T05:48:30.490094Z",
   "loaded": false,
-  "status": "ENABLED"   // ENABLED | DISABLED | DESTROYED
+  "status": "ENABLED" // ENABLED | DISABLED | DESTROYED
 }
 ```
 
 - Multiple versions can be `ENABLED` at once (observed v1 and v2 both ENABLED on
   a real secret). Scripts resolve `&{esv.id}` to the latest active version; an
-  OAuth2 client secret matches against *any* ENABLED version.
+  OAuth2 client secret matches against _any_ ENABLED version.
 - Status transitions: `ENABLED`↔`DISABLED` via `changestatus`; `DESTROYED` only
   via `DELETE` on the version (one-way). The latest version can't be disabled.
 
@@ -177,7 +179,7 @@ ID — pick something descriptive like `esv-custom-myvarname`.
 returned `400` with
 `parameter "variableId" in path has an error: string doesn't match the regular expression "^esv-[a-z0-9_-]{1,124}$"`.
 `PUT …/esv-terraform-oauthloop-probe` with the same body returned 200
-(`loaded: false`). Prefixes must be inserted *after* `esv-` and lowercased.
+(`loaded: false`). Prefixes must be inserted _after_ `esv-` and lowercased.
 
 ## List paging
 
@@ -244,7 +246,7 @@ $SCRIPTS/verify-endpoint.sh "/environment/startup?_action=restart" -X POST
 - **Decision: pingone-aic-manager treats deletes as immediate (no apply gate).** Ping's
   pending/count endpoints structurally cannot report a delete (the row is gone),
   and Ping's own tooling never prompts a restart after a delete, so we match it:
-  delete tombstones are *not* counted toward `pending_count` / the `^S` restart
+  delete tombstones are _not_ counted toward `pending_count` / the `^S` restart
   gate. They remain visible as red `!` ghost rows only as a local undo
   affordance (TTL `DELETE_TOMBSTONE_TTL`, 300s), independent of apply state. The
   management API gives no way to observe whether the running tenant still serves
@@ -254,7 +256,7 @@ $SCRIPTS/verify-endpoint.sh "/environment/startup?_action=restart" -X POST
   a new one and delete the old.
 - **`expressionType` is "immutable" via `PUT` only.** An in-place `PUT` that
   changes `expressionType` is rejected with `400 {"message":"Changing the type
-  of an existing variable is not permitted"}`. **However**, a `DELETE` followed
+of an existing variable is not permitted"}`. **However**, a `DELETE` followed
   by an immediate `PUT` with the new type works, with no restart required
   between the two — verified on the sandbox 2026-05-26 (string → int round-trip
   via `esv-aicedit-typetest`, response 200 both times). pingone-aic-manager takes this
@@ -294,7 +296,7 @@ $SCRIPTS/verify-endpoint.sh "/environment/startup?_action=restart" -X POST
   - Encodings: `generic`/`base64aes` (valid 16-byte key) → 200; `pem` (valid
     cert) → 200; `pem`/`base64hmac` with invalid content → 500.
 - `setDescription` (2026-05-31, on throwaway `esv-secret-test1`): `POST
-  …?_action=setDescription` with `{"description":"…"}` → **`200` with a
+…?_action=setDescription` with `{"description":"…"}` → **`200` with a
   zero-byte body**. The earlier "echoes object" claim was wrong. A strict
   JSON-decode of the success body therefore fails ("error decoding response
   body"); `AicClient::check_response` now maps an empty `200` to JSON null.

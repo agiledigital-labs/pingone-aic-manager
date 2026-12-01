@@ -32,7 +32,7 @@ in.
 | Read                      | `GET`    | `/openidm/internal/role/{id}`              | A bare read returns everything. `_fields` **projects** — see the trap below. |
 | **Create with chosen id** | `PUT`    | `/openidm/internal/role/{id}`              | **201**, `_id` equals the path segment. Neither header required.             |
 | Replace                   | `PUT`    | `/openidm/internal/role/{id}`              | 200. **Destructive full replace** — see below.                               |
-| Edit name/description     | `PATCH`  | `/openidm/internal/role/{id}`              | Re-read and confirm; preserves privileges.                                  |
+| Edit name/description     | `PATCH`  | `/openidm/internal/role/{id}`              | Re-read and confirm; preserves privileges.                                   |
 | Create with generated id  | `POST`   | `/openidm/internal/role?_action=create`    | 201 with a **random UUID** `_id`. This is what the admin console does.       |
 | Delete                    | `DELETE` | `/openidm/internal/role/{id}`              | 200; a follow-up `GET` 404s.                                                 |
 | Field schema              | `GET`    | `/openidm/schema/internal/role`            | Titles and types. **One key is wrong** — see the `accessFlags` quirk.        |
@@ -184,29 +184,27 @@ the _reference_ conventions above — the `_id`-not-`name` rule, the two differi
 `roles` shapes, synthetic roles — because they are properties of a role
 reference rather than of the policy that consumes it.
 
-
 ### Name and description — PATCH, then a re-read (verified 2026-11-14)
 
 A name or description change is an IDM patch, not a `PUT`. The document is a
 JSON array of `{operation, field, value}` objects. The JSON Patch spelling
 (`op` / `path`) is **400** `not a valid JSON patch`.
 
-| Call | Result | Re-read |
-| --- | --- | --- |
-| `PATCH` replace `/description`, no `If-Match` | 200 | New description. `name` unchanged. |
-| `PATCH` replace `/name` with `If-Match` of the current `_rev` | 200 | New name. Description unchanged. |
-| `PATCH` replace `/name` and `/description` in one document, current `If-Match`, privilege already present | 200 | Both new values. Privilege count and its `userName` flag unchanged. `condition` and `temporalConstraints` still present. |
-| `PATCH` replace `/description`, no `If-Match`, privilege present | 200 | New description. Privilege still present. |
-| `PATCH` with `If-Match` of a revision that is not current | **412** | Description unchanged. |
-| `PUT` with current `If-Match` and the privilege omitted | 200 | `privileges: []`. Same destructive replace as 2026-08-10. |
-| `PUT` with a revision that is not current | **412** | Description unchanged. |
-| `PUT` with current `If-Match`, `name`, `description`, and `privileges` | 200 | Name and description match the body. |
+| Call                                                                                                      | Result  | Re-read                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `PATCH` replace `/description`, no `If-Match`                                                             | 200     | New description. `name` unchanged.                                                                                       |
+| `PATCH` replace `/name` with `If-Match` of the current `_rev`                                             | 200     | New name. Description unchanged.                                                                                         |
+| `PATCH` replace `/name` and `/description` in one document, current `If-Match`, privilege already present | 200     | Both new values. Privilege count and its `userName` flag unchanged. `condition` and `temporalConstraints` still present. |
+| `PATCH` replace `/description`, no `If-Match`, privilege present                                          | 200     | New description. Privilege still present.                                                                                |
+| `PATCH` with `If-Match` of a revision that is not current                                                 | **412** | Description unchanged.                                                                                                   |
+| `PUT` with current `If-Match` and the privilege omitted                                                   | 200     | `privileges: []`. Same destructive replace as 2026-08-10.                                                                |
+| `PUT` with a revision that is not current                                                                 | **412** | Description unchanged.                                                                                                   |
+| `PUT` with current `If-Match`, `name`, `description`, and `privileges`                                    | 200     | Name and description match the body.                                                                                     |
 
 `aic role edit` sends the patch, with `If-Match` of the revision it read, and
 reports `name` and `description` from a following `GET`. The patch response
 itself is not the confirmation. The probe role was deleted afterwards; a
 following `GET` was **404**.
-
 
 ### System fields on a privilege (verified 2026-11-14)
 

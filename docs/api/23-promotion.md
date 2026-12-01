@@ -27,21 +27,21 @@ the tenant's service account (console) **and** requested by aic — see
 
 ## Endpoints
 
-| Method | Path                                         | Observed                                                                                       |
-| ------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| GET    | `/environment/promotion/lock/state`          | 200. Upper env: `{description, lowerEnv{proxyState,state}, result, upperEnv{…}}`. Lower env: `{description, result}` only |
-| GET    | `/environment/promotion/promote`             | 200 `{blockingError, globalLock, message, status, timeStamp, type?}`                           |
-| GET    | `/environment/promotion/status`              | **501** — the status lives on `GET …/promote`                                                  |
-| GET    | `/environment/promotion/lock`                | **405** — `POST` only                                                                          |
-| POST   | `/environment/promotion/lock`                | 202 `{description: "Environment lock in progress", promotionId, result: "locking"}` (no body sent) |
-| POST   | `/environment/promotion/promote`             | 202 `{result: "Promotion process initiated successfully"}` with body `{"dryRun":true}`        |
-| DELETE | `/environment/promotion/lock/{promotionId}`  | 202 `{description: "Environment unlock in progress", promotionId, result: "unlocking"}`       |
-| GET    | `/environment/promotion/reports`             | 200, array of `{createdDate, dryRun, promoter, promotionId, reportId, type}`; `[]` on the lower env |
-| GET    | `/environment/promotion/report`              | 200 latest report on the upper env; lower env **404** `{"message":"No latest report data found"}` |
-| GET    | `/environment/promotion/report/{reportId}`   | 200, one report                                                                                |
-| GET    | `/environment/promotion/report/provisional`  | 200 on the upper env, generated on request **with no lock held**                               |
-| GET    | `/environment/promotion/provisional-report`  | 404 — not a path                                                                               |
-| GET    | each GET above, on a sandbox                 | **503** HTML "No server is available to handle this request" — sandboxes have no promotion service |
+| Method | Path                                        | Observed                                                                                                                  |
+| ------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/environment/promotion/lock/state`         | 200. Upper env: `{description, lowerEnv{proxyState,state}, result, upperEnv{…}}`. Lower env: `{description, result}` only |
+| GET    | `/environment/promotion/promote`            | 200 `{blockingError, globalLock, message, status, timeStamp, type?}`                                                      |
+| GET    | `/environment/promotion/status`             | **501** — the status lives on `GET …/promote`                                                                             |
+| GET    | `/environment/promotion/lock`               | **405** — `POST` only                                                                                                     |
+| POST   | `/environment/promotion/lock`               | 202 `{description: "Environment lock in progress", promotionId, result: "locking"}` (no body sent)                        |
+| POST   | `/environment/promotion/promote`            | 202 `{result: "Promotion process initiated successfully"}` with body `{"dryRun":true}`                                    |
+| DELETE | `/environment/promotion/lock/{promotionId}` | 202 `{description: "Environment unlock in progress", promotionId, result: "unlocking"}`                                   |
+| GET    | `/environment/promotion/reports`            | 200, array of `{createdDate, dryRun, promoter, promotionId, reportId, type}`; `[]` on the lower env                       |
+| GET    | `/environment/promotion/report`             | 200 latest report on the upper env; lower env **404** `{"message":"No latest report data found"}`                         |
+| GET    | `/environment/promotion/report/{reportId}`  | 200, one report                                                                                                           |
+| GET    | `/environment/promotion/report/provisional` | 200 on the upper env, generated on request **with no lock held**                                                          |
+| GET    | `/environment/promotion/provisional-report` | 404 — not a path                                                                                                          |
+| GET    | each GET above, on a sandbox                | **503** HTML "No server is available to handle this request" — sandboxes have no promotion service                        |
 
 Measured reads answer on the **upper** environment: only it reported both
 sides' lock, held the reports, and answered the provisional report. The
@@ -61,12 +61,23 @@ it from the lower one has not been tried.
   "type": "promotion",
   "report": {
     "AMConfig": [
-      { "configItem": "Journeys",
-        "configChange": { "added": [{ "name": "<tree>", "realm": "/alpha" }],
-                          "modified": [{ "name": "<tree>", "realm": "/alpha", "uid": "<optional>" }] } }
+      {
+        "configItem": "Journeys",
+        "configChange": {
+          "added": [{ "name": "<tree>", "realm": "/alpha" }],
+          "modified": [
+            { "name": "<tree>", "realm": "/alpha", "uid": "<optional>" }
+          ]
+        }
+      }
     ],
     "IDMConfig": [
-      { "configItem": "IDM Themes By Realm", "configChange": { "modified": [{ "name": "<theme>", "realm": "alpha" }] } }
+      {
+        "configItem": "IDM Themes By Realm",
+        "configChange": {
+          "modified": [{ "name": "<theme>", "realm": "alpha" }]
+        }
+      }
     ]
   }
 }
@@ -100,12 +111,12 @@ Measured 2026-10-27 on the dev → UAT pair, twice for lock/unlock and once for
 the dry run, every call sent to the **upper** environment. Starting a lock from
 the lower environment was not tried.
 
-| Step | Request | Settles as | Took |
-| ---- | ------- | ---------- | ---- |
-| Lock | `POST …/lock` | `lock/state` `result: locked`, both sides `locked` (the upper side first, ~15 s earlier); `GET …/promote` then `status: READY`, `message: "Environment ready for promotion"`, `globalLock: LOCKED`, and carries the `promotionId` | ~3¼ min |
-| Dry run | `POST …/promote`, `Content-Type: application/json`, `{"dryRun":true}` | `GET …/promote` `status: RUNNING` through the messages `Start promotion`, `Clone repos`, `Checking promotion can proceed`, `Create report`, `Resetting promotion-gate attributes`; then `status: READY`, `message: "Promotion completed (no change)"`, still `globalLock: LOCKED` | ~8½ min |
+| Step    | Request                                                                | Settles as                                                                                                                                                                                                                                                                                 | Took                          |
+| ------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| Lock    | `POST …/lock`                                                          | `lock/state` `result: locked`, both sides `locked` (the upper side first, ~15 s earlier); `GET …/promote` then `status: READY`, `message: "Environment ready for promotion"`, `globalLock: LOCKED`, and carries the `promotionId`                                                          | ~3¼ min                       |
+| Dry run | `POST …/promote`, `Content-Type: application/json`, `{"dryRun":true}`  | `GET …/promote` `status: RUNNING` through the messages `Start promotion`, `Clone repos`, `Checking promotion can proceed`, `Create report`, `Resetting promotion-gate attributes`; then `status: READY`, `message: "Promotion completed (no change)"`, still `globalLock: LOCKED`          | ~8½ min                       |
 | Promote | `POST …/promote`, `Content-Type: application/json`, `{"dryRun":false}` | `RUNNING` through `Clone repos`, `Checking promotion can proceed`, `Update configuration`, `Tag lower env`, `Restart workloads`, `Resetting promotion-gate attributes`; then `status: READY`, `message: "Promotion completed"`, still `globalLock: LOCKED` (measured twice, through `aic`) | not timed; well inside 45 min |
-| Unlock | `DELETE …/lock/{promotionId}` (the id the lock returned) | `lock/state` `unlocking` on both sides together, then `unlocked`; `GET …/promote` `status: UNLOCKED` | ~3¼ min |
+| Unlock  | `DELETE …/lock/{promotionId}` (the id the lock returned)               | `lock/state` `unlocking` on both sides together, then `unlocked`; `GET …/promote` `status: UNLOCKED`                                                                                                                                                                                       | ~3¼ min                       |
 
 What the dry run left behind: one new `reports` entry with `dryRun: true` and
 **no `promoter` key** (every real promotion's entry carries one), whose
@@ -186,9 +197,9 @@ endpoint was deleted on dev with `aic script delete` and the same cycle run
 again. The plan was to stop before promoting if either dry run's report listed
 anything beyond the probe; neither did.
 
-| Run | Report | Item | `verify` |
-| --- | ------ | ---- | -------- |
-| Dry run, then promote (one lock) | `IDMConfig` / `IDM Custom Endpoints` | `endpoint-aic-promotion-probe`, `added` | `same` |
+| Run                              | Report                               | Item                                      | `verify`                                  |
+| -------------------------------- | ------------------------------------ | ----------------------------------------- | ----------------------------------------- |
+| Dry run, then promote (one lock) | `IDMConfig` / `IDM Custom Endpoints` | `endpoint-aic-promotion-probe`, `added`   | `same`                                    |
 | Dry run, then promote (one lock) | `IDMConfig` / `IDM Custom Endpoints` | `endpoint-aic-promotion-probe`, `deleted` | `absent-both` (in sync: reported deleted) |
 
 Afterwards `GET /openidm/config/endpoint/aic-promotion-probe` answered 200 on
@@ -224,13 +235,13 @@ items. Each sampled item was fetched from both tenants with
 reached two different hosts (dev answered `lock/state` with the lower-env
 shape, UAT with the upper):
 
-| Reported as                         | Sampled                                   | Live result                                             |
-| ----------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
-| Journeys / added (7)                | one bravo journey                         | present on UAT, byte-identical, same `_rev`             |
-| Journeys / modified (63)            | one alpha journey                         | byte-identical, same `_rev`                             |
-| Scripts / added (3)                 | one bravo script                          | present on UAT, byte-identical                          |
-| Scripts / modified (15)             | one alpha script                          | byte-identical; `lastModifiedDate` seven months earlier, before the last promotion |
-| ESV Secrets Store Mappings / added (48) | the 42 alpha entries                  | all 42 already mapped on UAT; the alpha mapping list is byte-identical |
+| Reported as                             | Sampled              | Live result                                                                        |
+| --------------------------------------- | -------------------- | ---------------------------------------------------------------------------------- |
+| Journeys / added (7)                    | one bravo journey    | present on UAT, byte-identical, same `_rev`                                        |
+| Journeys / modified (63)                | one alpha journey    | byte-identical, same `_rev`                                                        |
+| Scripts / added (3)                     | one bravo script     | present on UAT, byte-identical                                                     |
+| Scripts / modified (15)                 | one alpha script     | byte-identical; `lastModifiedDate` seven months earlier, before the last promotion |
+| ESV Secrets Store Mappings / added (48) | the 42 alpha entries | all 42 already mapped on UAT; the alpha mapping list is byte-identical             |
 
 AM services, CORS, the global script and the IDM theme were not sampled.
 
@@ -262,18 +273,18 @@ trusted: an item is judged on what each tenant returns.
 Each report item maps to one live read, all measured 2026-10-26 on the dev →
 UAT pair (200 on both unless stated):
 
-| Report item                           | Read                                                                                                   |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `Journeys`                            | `…/realms/{realm}/realm-config/authentication/authenticationtrees/trees/{name}` and every node the tree lists, page-node children included; an inner-tree node's target journey is not followed (it is its own item) |
-| `Scripts` with a `uid`                | `…/realms/{realm}/scripts/{id}` (`resource=1.1`); the id is the first `ou=` of `uid`                    |
-| `Scripts` without a `uid`             | `…/realms/{realm}/scripts?_queryFilter=name eq "<name>"` — the report gave one entry no `uid`           |
-| `ESV Secrets Store Mappings`          | the secret mapping for the entry's name, which is the AM secret label (404 = unmapped)                 |
-| `AM Services > <name>`                | `…/realms/{realm}/realm-config/services?_queryFilter=true`, then `…/services/{_id}`                    |
-| `AM Authentication > Settings`        | `…/realms/{realm}/realm-config/authentication`                                                         |
-| `CORS`                                | `/am/json/global-config/services/CorsService/configuration?_queryFilter=true`, matched by `_id`        |
-| `IDM Themes By Realm`                 | `/openidm/config/ui/themerealm`, the realm's **whole** list                                            |
-| `IDM Custom Endpoints`                | `/openidm/config` (the config list), then `/openidm/config/{_id}` for the one `factoryPid: "endpoint"` entry the name stands for; 404 = absent. Measured 2026-10-27: `{_id, source, type}`, no `_rev`, compared whole; the returned `_id` must be exactly the id read, and only that inline shape is compared (a `file`-backed endpoint is unchecked) |
-| `Global Scripts`                      | no reader: `/am/json/realms/root/scripts` is 403 and `global-config/services/scripting/globalScripts` 404 |
+| Report item                    | Read                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Journeys`                     | `…/realms/{realm}/realm-config/authentication/authenticationtrees/trees/{name}` and every node the tree lists, page-node children included; an inner-tree node's target journey is not followed (it is its own item)                                                                                                                                  |
+| `Scripts` with a `uid`         | `…/realms/{realm}/scripts/{id}` (`resource=1.1`); the id is the first `ou=` of `uid`                                                                                                                                                                                                                                                                  |
+| `Scripts` without a `uid`      | `…/realms/{realm}/scripts?_queryFilter=name eq "<name>"` — the report gave one entry no `uid`                                                                                                                                                                                                                                                         |
+| `ESV Secrets Store Mappings`   | the secret mapping for the entry's name, which is the AM secret label (404 = unmapped)                                                                                                                                                                                                                                                                |
+| `AM Services > <name>`         | `…/realms/{realm}/realm-config/services?_queryFilter=true`, then `…/services/{_id}`                                                                                                                                                                                                                                                                   |
+| `AM Authentication > Settings` | `…/realms/{realm}/realm-config/authentication`                                                                                                                                                                                                                                                                                                        |
+| `CORS`                         | `/am/json/global-config/services/CorsService/configuration?_queryFilter=true`, matched by `_id`                                                                                                                                                                                                                                                       |
+| `IDM Themes By Realm`          | `/openidm/config/ui/themerealm`, the realm's **whole** list                                                                                                                                                                                                                                                                                           |
+| `IDM Custom Endpoints`         | `/openidm/config` (the config list), then `/openidm/config/{_id}` for the one `factoryPid: "endpoint"` entry the name stands for; 404 = absent. Measured 2026-10-27: `{_id, source, type}`, no `_rev`, compared whole; the returned `_id` must be exactly the id read, and only that inline shape is compared (a `file`-backed endpoint is unchecked) |
+| `Global Scripts`               | no reader: `/am/json/realms/root/scripts` is 403 and `global-config/services/scripting/globalScripts` 404                                                                                                                                                                                                                                             |
 
 AM config reads use `Accept-API-Version: protocol=1.0,resource=1.0`.
 
@@ -291,7 +302,7 @@ Four naming mismatches, each measured, decide the lookups:
   guessing which theme is meant.
 - **An endpoint's `/` becomes `-`** (`endpoint-aic-promotion-probe`). The
   config read API takes two-part ids only: `GET
-  /openidm/config/endpoint/<a>/<b>` is a 400 "The passed resourcePath has more
+/openidm/config/endpoint/<a>/<b>` is a 400 "The passed resourcePath has more
   than two parts" on both tenants, even under an endpoint that exists, and a
   404 for an absent two-part id. So `verify` supports `endpoint/<name>` ids
   only — `endpoint-a-b` is read as `endpoint/a-b` — and rejects a deeper id in
@@ -346,4 +357,3 @@ Measured on the pair the console called in sync: **149 of 150 same, 0 differ,
 lower side swapped for a third environment: 73 same, 76 differ (18 `DIFFERS`,
 58 present only on the upper side), 1 unchecked — the comparison does find
 differences when they exist.
-

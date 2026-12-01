@@ -92,13 +92,13 @@ the Java list AIC hands over (measured 2026-11-08), not a JavaScript array.
 Earlier builds returned an array, so a script calling an array method passed
 here and failed on the tenant.
 
-| Works, as on AIC                                  | Fails, as on AIC                                     |
-| ------------------------------------------------- | ---------------------------------------------------- |
-| `v.length`, `v[0]`, `v.size()`, `v.get(0)`        | `v.map(…)`, `v.join(…)`, any `Array.prototype` method |
-| `String(v)` gives Java's `"[a, b]"`               | `Array.isArray(v)` is `false`                        |
-| `requestParameters.forEach(function (k, v) {…})`  | `v.getClass()` (the class shutter refuses it)        |
-| `[].concat(v)` copies it into a JS array          |                                                      |
-| `JSON.stringify(v)` writes a JSON array           |                                                      |
+| Works, as on AIC                                 | Fails, as on AIC                                      |
+| ------------------------------------------------ | ----------------------------------------------------- |
+| `v.length`, `v[0]`, `v.size()`, `v.get(0)`       | `v.map(…)`, `v.join(…)`, any `Array.prototype` method |
+| `String(v)` gives Java's `"[a, b]"`              | `Array.isArray(v)` is `false`                         |
+| `requestParameters.forEach(function (k, v) {…})` | `v.getClass()` (the class shutter refuses it)         |
+| `[].concat(v)` copies it into a JS array         |                                                       |
+| `JSON.stringify(v)` writes a JSON array          |                                                       |
 
 `[].concat(v)` (alone, among several lists or among plain values),
 `Array.prototype.concat.call(v, …)` and `JSON.stringify` by every route were
@@ -141,8 +141,11 @@ reaches the list (nested, through a `toJSON`, a getter or a replacer). Copy into
 a JS array with `[].concat(v)`, which is the measured way:
 
 ```js
-var ids = [].concat(openidm.query("managed/alpha_user", params, ["_id"]).result)
-  .map(function (r) { return r._id; });
+var ids = []
+  .concat(openidm.query("managed/alpha_user", params, ["_id"]).result)
+  .map(function (r) {
+    return r._id;
+  });
 ```
 
 It is a real `java.util.List`, so `forEach`, `isEmpty`, `contains`, `indexOf`
@@ -205,7 +208,8 @@ import { defineSuite, useLease } from "@agiledigital/pingone-aic-script-tester";
 
 const suite = defineSuite({
   name: "greet",
-  script: 'if (nodeState.get("userId") === "alice") { action.goTo("known"); } else { action.goTo("unknown"); }',
+  script:
+    'if (nodeState.get("userId") === "alice") { action.goTo("known"); } else { action.goTo("unknown"); }',
   outcomes: ["known", "unknown"],
   inputs: z.object({ userId: z.string() }),
 });
@@ -213,7 +217,9 @@ const suite = defineSuite({
 describe("greet", () => {
   const lease = useLease(suite);
   it("knows alice", async () => {
-    const run = await lease.run({ userId: "alice" }).expect({ outcome: "known" });
+    const run = await lease
+      .run({ userId: "alice" })
+      .expect({ outcome: "known" });
     expect(run.verdict.summary).toBe("");
   });
 });
@@ -236,7 +242,10 @@ A partial environment configuration is an error rather than a fallthrough.
 
 ```ts
 // test/tenant.setup.ts — list it in vitest.config's test.setupFiles
-import { setTenantProvider, tokenCallbackProvider } from "@agiledigital/pingone-aic-script-tester/aic";
+import {
+  setTenantProvider,
+  tokenCallbackProvider,
+} from "@agiledigital/pingone-aic-script-tester/aic";
 
 setTenantProvider(
   tokenCallbackProvider({
@@ -244,8 +253,11 @@ setTenantProvider(
     // Called again with reason "rejected" after a 401; don't return the same token.
     getToken: async ({ reason }) => fetchBearerSomehow(reason),
     // Optional, and needed only for aic-script-tester-show-log.
-    logKeys: { id: process.env.LOG_KEY_ID!, secret: process.env.LOG_KEY_SECRET! },
-  })
+    logKeys: {
+      id: process.env.LOG_KEY_ID!,
+      secret: process.env.LOG_KEY_SECRET!,
+    },
+  }),
 );
 ```
 
@@ -340,10 +352,20 @@ yet is listed separately, under its cause text. In watch mode with
 cases from earlier runs; read the tally from a plain `vitest run`.
 
 ```json
-{ "version": 1, "harness": "0.4.0-emulator.4 (commit unknown)",
-  "faults": [{ "id": "script-defect/send-body-js-date", "cases": 2, "failed": 2,
-               "files": ["test/a.test.ts", "test/b.test.ts"], "message": "…" }],
-  "unidentified": [] }
+{
+  "version": 1,
+  "harness": "0.4.0-emulator.4 (commit unknown)",
+  "faults": [
+    {
+      "id": "script-defect/send-body-js-date",
+      "cases": 2,
+      "failed": 2,
+      "files": ["test/a.test.ts", "test/b.test.ts"],
+      "message": "…"
+    }
+  ],
+  "unidentified": []
+}
 ```
 
 `harness` is the version of this package and the commit of the packed tree:
@@ -360,7 +382,9 @@ refusal itself asserts it:
 ```ts
 import { expectHarnessFault } from "@agiledigital/pingone-aic-script-tester";
 expectHarnessFault("script-defect/send-body-js-date");
-await expect(lease.run().expect({ outcome: "done" })).rejects.toThrow(/harness fault script-defect\/send-body-js-date/);
+await expect(lease.run().expect({ outcome: "done" })).rejects.toThrow(
+  /harness fault script-defect\/send-body-js-date/,
+);
 ```
 
 ### Libraries used by `require()`
@@ -375,10 +399,14 @@ import { defineSuite } from "@agiledigital/pingone-aic-script-tester";
 
 const suite = defineSuite({
   name: "library example",
-  script: 'nodeState.putShared("code", require("codeLookup").code()); action.goTo("done");',
+  script:
+    'nodeState.putShared("code", require("codeLookup").code()); action.goTo("done");',
   outcomes: ["done"],
   libraries: {
-    codeLookup: readFileSync(new URL("./lib/codeLookup.js", import.meta.url), "utf8"),
+    codeLookup: readFileSync(
+      new URL("./lib/codeLookup.js", import.meta.url),
+      "utf8",
+    ),
   },
 });
 ```
@@ -473,15 +501,15 @@ in the access-token context below.
 `store()` lays each attribute out in IDM as measured on AIC
 (`docs/api/14-am-identity-attributes.md`, "What `store()` writes"):
 
-| AM attribute | IDM property | 1 value | 2+ values | `[]` |
-| --- | --- | --- | --- | --- |
-| `fr-attr-str1`..`5`, `fr-attr-istr1`..`20` | `frUnindexedStringN`, `frIndexedStringN` | string | throws | removed |
-| `fr-attr-multi1`..`5`, `fr-attr-imulti1`..`5` | `frUnindexedMultivaluedN`, `frIndexedMultivaluedN` | array | array | `[]` |
-| `fr-attr-int1`..`5`, `fr-attr-iint1`..`5` | `frUnindexedIntegerN`, `frIndexedIntegerN` | number | throws | removed |
-| `fr-attr-date1`..`5`, `fr-attr-idate1`..`5` | `frUnindexedDateN`, `frIndexedDateN` | ISO string | throws | removed |
-| `givenName`, `telephoneNumber`, `mail` | same name | string | array | removed |
-| `sn` | `sn` | string | array | throws |
-| `fr-idm-custom-attrs` | persisted bag keys (initial seed: `custom_*`) | whole-bag replace from JSON | throws 65 for valid JSON, otherwise 21 | removed; bag size 0 |
+| AM attribute                                  | IDM property                                       | 1 value                     | 2+ values                              | `[]`                |
+| --------------------------------------------- | -------------------------------------------------- | --------------------------- | -------------------------------------- | ------------------- |
+| `fr-attr-str1`..`5`, `fr-attr-istr1`..`20`    | `frUnindexedStringN`, `frIndexedStringN`           | string                      | throws                                 | removed             |
+| `fr-attr-multi1`..`5`, `fr-attr-imulti1`..`5` | `frUnindexedMultivaluedN`, `frIndexedMultivaluedN` | array                       | array                                  | `[]`                |
+| `fr-attr-int1`..`5`, `fr-attr-iint1`..`5`     | `frUnindexedIntegerN`, `frIndexedIntegerN`         | number                      | throws                                 | removed             |
+| `fr-attr-date1`..`5`, `fr-attr-idate1`..`5`   | `frUnindexedDateN`, `frIndexedDateN`               | ISO string                  | throws                                 | removed             |
+| `givenName`, `telephoneNumber`, `mail`        | same name                                          | string                      | array                                  | removed             |
+| `sn`                                          | `sn`                                               | string                      | array                                  | throws              |
+| `fr-idm-custom-attrs`                         | persisted bag keys (initial seed: `custom_*`)      | whole-bag replace from JSON | throws 65 for valid JSON, otherwise 21 | removed; bag size 0 |
 
 One member of each family was measured; the rest are assumed to match it.
 Pass integers as decimal strings (`"42"`) and dates as GeneralizedTime
@@ -550,11 +578,13 @@ the store, keeping housekeeping out of recorded effects.
 Declare one effect for the bag using the original string array, not one per IDM key:
 
 ```ts
-identityWrites: [{
-  identity: "example-id",
-  attribute: "fr-idm-custom-attrs",
-  values: ['{"custom_example":"written"}'],
-}]
+identityWrites: [
+  {
+    identity: "example-id",
+    attribute: "fr-idm-custom-attrs",
+    values: ['{"custom_example":"written"}'],
+  },
+];
 ```
 
 A 0.2.0 explicit `"fr-idm-custom-attrs"` record seed is accepted only when its
@@ -577,7 +607,10 @@ const suite = defineSuite({
   // ...
   always: {
     identityAttributes: {
-      "custom-consent-date": { field: "custConsentDate", cardinality: "single" },
+      "custom-consent-date": {
+        field: "custConsentDate",
+        cardinality: "single",
+      },
       "custom-history": { field: "custHistory", cardinality: "multi" },
     },
   },
@@ -701,7 +734,7 @@ Every function that takes effects also takes the 0.1.2 shape and normalises
 it: `judgeBoth()`, `chainFromRunResult()` (whose parameter is
 `RunResultInput`, so a 0.1.2 `RunResult` is accepted), and the `LeaseLaneCheck`
 hooks a `LeaseLane` calls, which hand your `check()` the complete form with
-the missing channels marked unobserved. What the harness hands *to* your code
+the missing channels marked unobserved. What the harness hands _to_ your code
 (`RunResult`, `StepResult`, `CheckContext`, `StepContext`, `BeforeRunContext`)
 stays complete, so a test that builds one of those by hand needs the new
 fields. The one deliberate widening is `EvidenceChannel`, which gained
@@ -758,7 +791,8 @@ overrides, opt in to both behaviors:
 ```ts
 const suite = defineSuite({
   name: "feature check",
-  script: 'action.goTo(systemEnv.getProperty("esv.feature") === "on" ? "on" : "off");',
+  script:
+    'action.goTo(systemEnv.getProperty("esv.feature") === "on" ? "on" : "off");',
   outcomes: ["on", "off"],
   always: { esv: { feature: "on" }, esvInState: true },
 });
@@ -841,10 +875,12 @@ Declare local action replies in `always.openidmActions`, `.run().openidmActions(
 or `request.openidmActions` in `beforeRun`:
 
 ```ts
-openidmActions: [{
-  match: { resource: "endpoint/example", action: "evaluate" },
-  reply: { body: { accepted: true } },
-}]
+openidmActions: [
+  {
+    match: { resource: "endpoint/example", action: "evaluate" },
+    reply: { body: { accepted: true } },
+  },
+];
 ```
 
 Like HTTP stubs, the first matching reply wins, per-test replies precede suite
@@ -1013,7 +1049,6 @@ undeclared shared-state mutations, rather than checking one random key's shape.
 Matchers are expectation-only; `given` seeds and HTTP stub replies remain
 plain JSON.
 
-
 **State.** Failure records, the log view and environment profiles can all
 contain tenant data. They go to `<project>/.aic-script-tester/`, which writes its own
 `*` `.gitignore`; the files are `0600`. `<project>` is the nearest ancestor with
@@ -1085,6 +1120,7 @@ own `name`: one whose `objects` key and `name` disagree is refused when read
 and when a case is given it. Expect this to fail
 client tests that write without stubs; the fault tally counts them, by type
 and hook (E19).
+
 - `aic-script-tester-show-log [--stdout]` fetches the logs of recorded failures. It
   writes them to `.aic-script-tester/failures/latest-logs.json`, and opens that in
   `$LOGS_EDITOR` or `$EDITOR` if one is set. `--stdout` prints them instead;
@@ -1092,15 +1128,15 @@ and hook (E19).
 
 **Entry points:**
 
-| Import | What it provides |
-| --- | --- |
-| `.` | the harness |
-| `./case` | case definition and judging |
-| `./aic` | providers and `setTenantProvider` |
-| `./profile` | `pullProfile` and the profile store |
+| Import          | What it provides                                       |
+| --------------- | ------------------------------------------------------ |
+| `.`             | the harness                                            |
+| `./case`        | case definition and judging                            |
+| `./aic`         | providers and `setTenantProvider`                      |
+| `./profile`     | `pullProfile` and the profile store                    |
 | `./diagnostics` | failure records, `runShowLog` and `loadProviderModule` |
-| `./bindings` | the bindings runtime |
-| `./runner` | `RhinoRunner` |
+| `./bindings`    | the bindings runtime                                   |
+| `./runner`      | `RhinoRunner`                                          |
 
 More detail lives in this repository's `docs/rhino-local-harness.md`, which is
 not shipped with the package.
@@ -1122,9 +1158,18 @@ defineCase({
   given: {
     engine: "next-gen",
     accessToken: { clientId: "widget-client", scope: ["read"] },
-    identity: { attributes: { "com.forgerock.openam.oauth2provider.clientType": ["Confidential"] } },
-    client: { allowedScopes: ["read", "write"], customProperties: { owner: "a" } },
-    request: { headers: { "Content-Type": ["application/x-www-form-urlencoded"] } },
+    identity: {
+      attributes: {
+        "com.forgerock.openam.oauth2provider.clientType": ["Confidential"],
+      },
+    },
+    client: {
+      allowedScopes: ["read", "write"],
+      customProperties: { owner: "a" },
+    },
+    request: {
+      headers: { "Content-Type": ["application/x-www-form-urlencoded"] },
+    },
   },
   expect: { accessToken: { fields: { added: { owner: "a" } } } },
 });
@@ -1283,7 +1328,10 @@ defineCase({
   script, // ...; ({ id: rawProfile.sub, mail: rawProfile.get("email") });
   given: {
     engine: "next-gen",
-    socialIdp: { selectedIdp: "my-idp", rawProfile: { sub: "abc", email: "user@example.com" } },
+    socialIdp: {
+      selectedIdp: "my-idp",
+      rawProfile: { sub: "abc", email: "user@example.com" },
+    },
   },
   expect: { socialIdp: { profile: { id: "abc", mail: "user@example.com" } } },
 });
@@ -1408,7 +1456,10 @@ defineCase({
   name: "drops the admin scope",
   context: "OAUTH2_VALIDATE_SCOPE",
   script, // function validateAccessTokenScope() { return Array.prototype.slice.call(requestedScopes).filter(function (s) { return s !== "admin"; }); }
-  given: { engine: "next-gen", validateScope: { requested: ["read", "admin"], allowed: ["read", "admin"] } },
+  given: {
+    engine: "next-gen",
+    validateScope: { requested: ["read", "admin"], allowed: ["read", "admin"] },
+  },
   expect: { validateScope: { granted: ["read"] } },
 });
 ```
@@ -1525,7 +1576,6 @@ throw inside the script; AM then fails the write with its Jackson message, which
   same maps as access-token modification. The decision-node host bindings
   (`httpClient`, `openidm`, `require`, …) stay bound. `session` is not bound.
   `cookieName` is a string; the capture records the type, not the value.
-
 
 An unmeasured member raises `oauth2-may-act-unmeasured/<binding>.<member>`.
 
@@ -1749,7 +1799,10 @@ export default defineConfig({
     maxWorkers: 3, // see below
     setupFiles: ["@agiledigital/pingone-aic-script-tester/vitest-setup"],
     runner: "@agiledigital/pingone-aic-script-tester/vitest-runner",
-    reporters: ["default", "@agiledigital/pingone-aic-script-tester/vitest-reporter"],
+    reporters: [
+      "default",
+      "@agiledigital/pingone-aic-script-tester/vitest-reporter",
+    ],
   },
 });
 ```
@@ -1899,27 +1952,33 @@ initialization measured about 0.063 ms after warmup, so globals and standard
 prototypes remain isolated per job.
 
 ```ts
-import { HostCallError, RhinoRunner } from "@agiledigital/pingone-aic-script-tester/runner";
+import {
+  HostCallError,
+  RhinoRunner,
+} from "@agiledigital/pingone-aic-script-tester/runner";
 
 const runner = await RhinoRunner.spawn();
 try {
-  const response = await runner.eval({
-    engine: "idm",
-    source: "object.label = openidm.read('managed/example/1').label; object",
-    bindings: { object: {}, resourceName: "managed/example/1" },
-    resourceNameBindings: ["resourceName"],
-  }, {
-    onCall: async (call) => {
-      // This may await runner.eval(...) to run a hook that itself calls out.
-      if (call.method === "read") return { label: "example" };
-      throw new HostCallError({
-        class: "org.forgerock.json.resource.NotSupportedException",
-        message: "example handler only supports read",
-        code: 405,
-        detail: {},
-      });
+  const response = await runner.eval(
+    {
+      engine: "idm",
+      source: "object.label = openidm.read('managed/example/1').label; object",
+      bindings: { object: {}, resourceName: "managed/example/1" },
+      resourceNameBindings: ["resourceName"],
     },
-  });
+    {
+      onCall: async (call) => {
+        // This may await runner.eval(...) to run a hook that itself calls out.
+        if (call.method === "read") return { label: "example" };
+        throw new HostCallError({
+          class: "org.forgerock.json.resource.NotSupportedException",
+          message: "example handler only supports read",
+          code: 405,
+          detail: {},
+        });
+      },
+    },
+  );
   // response.value is JSON; response.bindings includes mutations to seeded maps/lists.
 } finally {
   await runner.close();
@@ -2021,7 +2080,19 @@ Existing job/response records remain untagged. The new records are:
 A failed call uses an error reply instead of `result`:
 
 ```jsonl
-{"type":"reply","id":"outer","seq":1,"error":{"class":"org.forgerock.json.resource.ForbiddenException","message":"denied","code":403,"detail":{"policy":"example"}}}
+{
+  "type": "reply",
+  "id": "outer",
+  "seq": 1,
+  "error": {
+    "class": "org.forgerock.json.resource.ForbiddenException",
+    "message": "denied",
+    "code": 403,
+    "detail": {
+      "policy": "example"
+    }
+  }
+}
 ```
 
 ## Experimental IDM emulator core
@@ -2036,16 +2107,26 @@ import { IdmConfig, IdmEmulator } from "./src/idm/index.ts";
 
 const config = new IdmConfig({
   sync: { mappings: [] }, // required: the tenant's config/sync, or [] for none
-  managed: { _id: "managed", objects: [{
-    name: "widget",
-    schema: { properties: { label: { type: "string" } } },
-    onCreate: { type: "text/javascript", source: "object.label += '-created';" },
-  }] },
+  managed: {
+    _id: "managed",
+    objects: [
+      {
+        name: "widget",
+        schema: { properties: { label: { type: "string" } } },
+        onCreate: {
+          type: "text/javascript",
+          source: "object.label += '-created';",
+        },
+      },
+    ],
+  },
   endpoints: { example: { type: "text/javascript", source: "({ok:true});" } },
 });
 const idm = new IdmEmulator(config, runner);
 const result = await idm.request({
-  method: "POST", path: "managed/widget", query: { _action: "create" },
+  method: "POST",
+  path: "managed/widget",
+  query: { _action: "create" },
   body: { label: "sample" },
 });
 // result: {status:201, body:{_id, _rev, label:"sample-created"}, provenance:[...]}
@@ -2213,7 +2294,10 @@ export default defineConfig({
   test: {
     setupFiles: ["@agiledigital/pingone-aic-script-tester/vitest-setup"],
     runner: "@agiledigital/pingone-aic-script-tester/vitest-runner",
-    reporters: ["default", "@agiledigital/pingone-aic-script-tester/vitest-reporter"],
+    reporters: [
+      "default",
+      "@agiledigital/pingone-aic-script-tester/vitest-reporter",
+    ],
   },
 });
 ```
@@ -2328,8 +2412,11 @@ Tests deliberately exercising an unsupported feature declare its named cause:
 ```ts
 import { expectEmulationFailure } from "@agiledigital/pingone-aic-script-tester";
 expectEmulationFailure("named _queryId: intentionally-unsupported");
-await idm.request({ method: "GET", path: "managed/widget",
-  query: { _queryId: "intentionally-unsupported" } });
+await idm.request({
+  method: "GET",
+  path: "managed/widget",
+  query: { _queryId: "intentionally-unsupported" },
+});
 ```
 
 Each declaration covers exactly one cause: an exact missing behavior name, or
@@ -2553,11 +2640,20 @@ Three parts: a shared clock (`clock.ts`), an in-memory `LogStore` that is a
 Import them from `@agiledigital/pingone-aic-script-tester/logs`:
 
 ```ts
-import { clockFromEnv, LogStore, startLogsServer } from "@agiledigital/pingone-aic-script-tester/logs";
+import {
+  clockFromEnv,
+  LogStore,
+  startLogsServer,
+} from "@agiledigital/pingone-aic-script-tester/logs";
 
 const clock = clockFromEnv(); // KIKORI_CLOCK file, or real time
 const store = new LogStore({ clock });
-const server = await startLogsServer({ store, clock, keys: { id, secret }, port: 0 });
+const server = await startLogsServer({
+  store,
+  clock,
+  keys: { id, secret },
+  port: 0,
+});
 // store.emit({ source: "am-access", timestamp, type: "application/json", payload })
 ```
 
@@ -2796,7 +2892,8 @@ const journey = new JourneyEmulator(config, runner, idm, {
   http: async (url, options, wire) => mockResponse(url, options, wire.bodyText),
 });
 const result = await journey.request({
-  method: "POST", path: "authenticate",
+  method: "POST",
+  path: "authenticate",
   query: { authIndexType: "service", authIndexValue: "Example" },
   body: {},
 });
@@ -2984,7 +3081,7 @@ carrying the tenant's `400` text.
   account that is inactive or has no password is `missing`.
 - `SetSessionPropertiesNode`, `SetPersistentCookieNode`: the result of a
   successful `request` carries `session: {properties, maxIdleTime?,
-  maxSessionTime?}` (minutes) and `cookies` (the persistent cookie, `Secure`
+maxSessionTime?}` (minutes) and `cookies` (the persistent cookie, `Secure`
   always set, `Expires` = now + `maxLife` hours, `SameSite` lower-cased);
   `journeyHttp` emits them as `Set-Cookie`. The persistent cookie's value has the
   tenant's shape: an HS256 JWS (`cty` JWT) over a five-part JWE. The outer part
@@ -3009,7 +3106,7 @@ carrying the tenant's `400` text.
   IDM-visible change was measured).
 - `AcceptTermsAndConditionsNode` sends `TermsAndConditionsCallback`; the terms
   come from `JourneyOptions.termsAndConditions` (`{version, terms,
-  createDate}`), the tenant takes them from a realm service. The accept
+createDate}`), the tenant takes them from a realm service. The accept
   timestamp carries milliseconds then zeros; the tenant's nanoseconds are not
   reproducible.
 - `product-CaptchaNode` is a **stub**: the `ReCaptchaCallback` shape is
@@ -3158,7 +3255,9 @@ const emu = new JourneyEmulator(config, runner, idm, {
 });
 await emu.request({ method: "POST", path: "authenticate", query, body: {} });
 const lines = records
-  .filter((r) => String((r.payload as { logger?: string }).logger).startsWith("scripts."))
+  .filter((r) =>
+    String((r.payload as { logger?: string }).logger).startsWith("scripts."),
+  )
   .map((r) => r.payload);
 ```
 
@@ -3212,15 +3311,31 @@ the tenant settings every engine the driver makes is given, the same ones a
 
 ```json
 {
-  "realm": "alpha", "trees": {}, "nodes": {}, "scripts": {},
+  "realm": "alpha",
+  "trees": {},
+  "nodes": {},
+  "scripts": {},
   "idm": { "sync": { "mappings": [] }, "managed": { "objects": [] } },
   "engine": {
     "esv": { "esv.my.variable": "value", "esv.unset.one": null },
     "declaredOutcomes": { "<node id>": "<outcome>" },
-    "passwordPolicy": { "minLength": 8, "characterSets": ["1:0123456789"], "minCharacterSets": 1 },
+    "passwordPolicy": {
+      "minLength": 8,
+      "characterSets": ["1:0123456789"],
+      "minCharacterSets": 1
+    },
     "cookieName": "session-cookie",
-    "termsAndConditions": { "version": "1", "terms": "...", "createDate": "2026-01-01T00:00:00.000Z" },
-    "attributePolicies": { "mail": { "policies": {}, "requirements": ["REQUIRED", "VALID_EMAIL_ADDRESS_FORMAT"] } }
+    "termsAndConditions": {
+      "version": "1",
+      "terms": "...",
+      "createDate": "2026-01-01T00:00:00.000Z"
+    },
+    "attributePolicies": {
+      "mail": {
+        "policies": {},
+        "requirements": ["REQUIRED", "VALID_EMAIL_ADDRESS_FORMAT"]
+      }
+    }
   }
 }
 ```
@@ -3376,12 +3491,12 @@ A refused request is `{"error": "..."}` with 400 (bad body), 404 (no such
 project, state or issue), 405, 409 (no clock file in use) or 422 (a deploy that
 does not validate).
 
-| Route | Body | Effect |
-| --- | --- | --- |
-| `GET /control/state` | | everything below |
-| `PUT /control/clock` | `{"rate": 60}` or `{"paused": true}` | rewrites the `KIKORI_CLOCK` file (atomically, time continuous), so every process sharing it, Kikori included, follows; `rate` 0 pauses; `{"paused": false}` resumes at the last nonzero rate this process saw (1 if it saw none); 409 when `KIKORI_CLOCK` is not set |
-| `PUT /control/projects/<name>` | `{"state": 2}` or `{"state": "mfa-fixed"}` | deploys that state, forwards or back, any index |
-| `PUT /control/issues/<name>` | `{"on": true, "forMinutes": 10}` | turns the issue on; with `forMinutes` (virtual minutes) it ends itself; `{"on": false}` ends it now |
+| Route                          | Body                                       | Effect                                                                                                                                                                                                                                                               |
+| ------------------------------ | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /control/state`           |                                            | everything below                                                                                                                                                                                                                                                     |
+| `PUT /control/clock`           | `{"rate": 60}` or `{"paused": true}`       | rewrites the `KIKORI_CLOCK` file (atomically, time continuous), so every process sharing it, Kikori included, follows; `rate` 0 pauses; `{"paused": false}` resumes at the last nonzero rate this process saw (1 if it saw none); 409 when `KIKORI_CLOCK` is not set |
+| `PUT /control/projects/<name>` | `{"state": 2}` or `{"state": "mfa-fixed"}` | deploys that state, forwards or back, any index                                                                                                                                                                                                                      |
+| `PUT /control/issues/<name>`   | `{"on": true, "forMinutes": 10}`           | turns the issue on; with `forMinutes` (virtual minutes) it ends itself; `{"on": false}` ends it now                                                                                                                                                                  |
 
 ```sh
 curl -s localhost:9090/control/state
@@ -3393,22 +3508,45 @@ curl -s -X PUT localhost:9090/control/issues/sms-provider -d '{"on": true, "forM
 
 ```json
 {
-  "clock": { "virtualNow": "2026-11-18T09:14:03.5Z", "rate": 120, "paused": false, "file": "/run/demo/clock.json" },
+  "clock": {
+    "virtualNow": "2026-11-18T09:14:03.5Z",
+    "rate": 120,
+    "paused": false,
+    "file": "/run/demo/clock.json"
+  },
   "projects": {
     "login": {
-      "label": "Login", "description": "...",
-      "states": [{ "id": "baseline", "label": "Baseline" }, { "id": "mfa", "label": "Adds MFA", "description": "..." }],
-      "current": 1, "changedAt": "2026-11-18T09:10:00.25Z"
+      "label": "Login",
+      "description": "...",
+      "states": [
+        { "id": "baseline", "label": "Baseline" },
+        { "id": "mfa", "label": "Adds MFA", "description": "..." }
+      ],
+      "current": 1,
+      "changedAt": "2026-11-18T09:10:00.25Z"
     }
   },
   "issues": {
-    "sms-provider": { "label": "SMS provider failing", "kind": "http", "on": true,
-                      "since": "2026-11-18T09:12:00Z", "until": "2026-11-18T09:27:00Z" }
+    "sms-provider": {
+      "label": "SMS provider failing",
+      "kind": "http",
+      "on": true,
+      "since": "2026-11-18T09:12:00Z",
+      "until": "2026-11-18T09:27:00Z"
+    }
   },
   "driver": {
-    "started": 412, "finished": { "succeeded": 380, "failed": 21, "abandoned": 9, "brokenByEndpoint": 0 },
-    "errored": 0, "lag": { "currentSeconds": 0.2, "maxSeconds": 1.5 },
-    "records": 5120, "recordsPerMinute": 88.4
+    "started": 412,
+    "finished": {
+      "succeeded": 380,
+      "failed": 21,
+      "abandoned": 9,
+      "brokenByEndpoint": 0
+    },
+    "errored": 0,
+    "lag": { "currentSeconds": 0.2, "maxSeconds": 1.5 },
+    "records": 5120,
+    "recordsPerMinute": 88.4
   }
 }
 ```
@@ -3447,13 +3585,53 @@ fragment of the journeys and mix files:
     "description": "Password login, then MFA",
     "states": [
       { "id": "baseline", "label": "Baseline" },
-      { "id": "mfa", "label": "Adds MFA", "description": "An SMS step after the password",
+      {
+        "id": "mfa",
+        "label": "Adds MFA",
+        "description": "An SMS step after the password",
         "trees": { "Login": { "entryNodeId": "...", "nodes": {} } },
-        "nodes": { "ScriptedDecisionNode": { "sms-code": { "script": "send-code", "outcomes": ["true", "false"] } } },
-        "scripts": { "send-code": { "name": "send-code", "script": "<base64>", "language": "JAVASCRIPT", "evaluatorVersion": "2.0" } },
-        "engine": { "esv": { "esv.sms.url": "https://sms-provider.example.com" } },
-        "mix": { "journeys": { "Login": { "steps": [], "http": [{ "match": "^https://sms-provider\\.example\\.com/", "responses": [{ "share": 1, "status": 200 }] }] } } } },
-      { "id": "mfa-broken", "label": "MFA script broken", "scripts": { "send-code": { "name": "send-code", "script": "<base64 of a broken version>", "language": "JAVASCRIPT", "evaluatorVersion": "2.0" } } }
+        "nodes": {
+          "ScriptedDecisionNode": {
+            "sms-code": { "script": "send-code", "outcomes": ["true", "false"] }
+          }
+        },
+        "scripts": {
+          "send-code": {
+            "name": "send-code",
+            "script": "<base64>",
+            "language": "JAVASCRIPT",
+            "evaluatorVersion": "2.0"
+          }
+        },
+        "engine": {
+          "esv": { "esv.sms.url": "https://sms-provider.example.com" }
+        },
+        "mix": {
+          "journeys": {
+            "Login": {
+              "steps": [],
+              "http": [
+                {
+                  "match": "^https://sms-provider\\.example\\.com/",
+                  "responses": [{ "share": 1, "status": 200 }]
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "mfa-broken",
+        "label": "MFA script broken",
+        "scripts": {
+          "send-code": {
+            "name": "send-code",
+            "script": "<base64 of a broken version>",
+            "language": "JAVASCRIPT",
+            "evaluatorVersion": "2.0"
+          }
+        }
+      }
     ]
   }
 }
@@ -3513,7 +3691,7 @@ deploys in a log consumer:
 
 Select by path and operation; `payload.component` is `Script` or `Config`.
 
-*Measured* (docs/api/08-logs.md, "Config writes", sandbox, 2026-12-01; scripts, nodes
+_Measured_ (docs/api/08-logs.md, "Config writes", sandbox, 2026-12-01; scripts, nodes
 and trees alike): each write is an `am-access` ATTEMPT then OUTCOME pair with
 `request: {operation, protocol: "CREST"}`, the full-DN `userId` and a successful
 write's `statusCode` empty, plus one `am-config` `AM-CONFIG-CHANGE` record
@@ -3532,7 +3710,7 @@ writes, nodes first, the tree last, one `transactionId` each. Select deploys
 on the `am-access` outcomes by path and operation, or on `am-config` by
 `objectId`.
 
-*Not measured*: the revision value, elapsed times, `changedFields` contents
+_Not measured_: the revision value, elapsed times, `changedFields` contents
 (the emulator's are placeholders), the principal and client address; the cascade's
 own per-node `am-config` records and the order a real tool deletes a tree and its
 nodes in (the emulator deletes in diff order). A promotion between tenants is
@@ -3548,17 +3726,47 @@ nothing.
 
 ```json
 {
-  "sms-provider": { "label": "SMS provider failing", "kind": "http",
-                    "match": "^https://sms-provider\\.example\\.com/",
-                    "responses": [{ "share": 1, "status": 503 }], "addLatencyMs": 800 },
-  "partner-api": { "label": "Partner credentials rotated", "kind": "http",
-                   "match": "partner-api\\.example\\.com",
-                   "responses": [{ "share": 1, "status": 401, "body": { "error": "invalid_client" } }] },
-  "password-check": { "label": "Password check failing", "kind": "node-fails", "node": "check-password", "share": 1 },
-  "login-slow": { "label": "Login endpoint slow", "kind": "endpoint",
-                  "path": "https://tenant.example.com/am/json/realms/root/realms/alpha/authenticate", "share": 0.5, "slower": 4 },
-  "new-network": { "label": "Traffic surge from a new network", "kind": "surge", "network": "203.0.113.0/24", "per_hour": 600 },
-  "deploy-error": { "label": "Deploy error", "kind": "template", "stream": "am-core", "text": "deploy failed for <*>", "per_hour": 200 }
+  "sms-provider": {
+    "label": "SMS provider failing",
+    "kind": "http",
+    "match": "^https://sms-provider\\.example\\.com/",
+    "responses": [{ "share": 1, "status": 503 }],
+    "addLatencyMs": 800
+  },
+  "partner-api": {
+    "label": "Partner credentials rotated",
+    "kind": "http",
+    "match": "partner-api\\.example\\.com",
+    "responses": [
+      { "share": 1, "status": 401, "body": { "error": "invalid_client" } }
+    ]
+  },
+  "password-check": {
+    "label": "Password check failing",
+    "kind": "node-fails",
+    "node": "check-password",
+    "share": 1
+  },
+  "login-slow": {
+    "label": "Login endpoint slow",
+    "kind": "endpoint",
+    "path": "https://tenant.example.com/am/json/realms/root/realms/alpha/authenticate",
+    "share": 0.5,
+    "slower": 4
+  },
+  "new-network": {
+    "label": "Traffic surge from a new network",
+    "kind": "surge",
+    "network": "203.0.113.0/24",
+    "per_hour": 600
+  },
+  "deploy-error": {
+    "label": "Deploy error",
+    "kind": "template",
+    "stream": "am-core",
+    "text": "deploy failed for <*>",
+    "per_hour": 200
+  }
 }
 ```
 

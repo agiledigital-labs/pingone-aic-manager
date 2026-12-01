@@ -18,15 +18,15 @@ Service-account bearer. Scope: `fr:am:*`.
 Replace `{realm-path}` with `/realms/root/realms/alpha` (or `bravo`). Always
 send `Accept-API-Version: protocol=2.0,resource=1.0`.
 
-| Op     | Method   | Path                                                    | Notes                                                                                                                                                                                                                        |
-| ------ | -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| List   | `GET`    | `/am/json{realm-path}/scripts?_queryFilter=true`        | Returns **all** results when `_pageSize` is omitted. If you set `_pageSize`, page by **`_pagedResultsOffset`** + `remainingPagedResults` — the `pagedResultsCookie` comes back `null` and is unusable (verified 2026-06-01). |
-| Filter | `GET`    | `/am/json{realm-path}/scripts?_queryFilter=name+eq+"…"` | CREST filter.                                                                                                                                                                                                                |
-| Read   | `GET`    | `/am/json{realm-path}/scripts/{id}`                     | `id` is a UUID.                                                                                                                                                                                                              |
-| Upsert | `PUT`    | `/am/json{realm-path}/scripts/{id}`                     | Full body. `script` MUST be base64. **201** when `{id}` is new, **200** on replace. See "Creating scripts" below.                                                                                                            |
-| Create | `POST`   | `/am/json{realm-path}/scripts/?_action=create`          | **201**; server assigns the UUID. Same body as `PUT`, minus `_id`. Note the trailing slash before `?`.                                                                                                                       |
-| Delete | `DELETE` | `/am/json{realm-path}/scripts/{id}`                     | **200** + echoes nothing useful; permanent. **404** if already gone. Default scripts **403** (see Quirks).                                                                                                                   |
-| Validate | `POST` | `/am/json{realm-path}/scripts/?_action=validate`      | Syntax-checks a script **without storing it**. Always **200**; the body says pass or fail. Note the trailing slash before `?`. See "Syntax validation" below.                                                                |
+| Op       | Method   | Path                                                    | Notes                                                                                                                                                                                                                        |
+| -------- | -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| List     | `GET`    | `/am/json{realm-path}/scripts?_queryFilter=true`        | Returns **all** results when `_pageSize` is omitted. If you set `_pageSize`, page by **`_pagedResultsOffset`** + `remainingPagedResults` — the `pagedResultsCookie` comes back `null` and is unusable (verified 2026-06-01). |
+| Filter   | `GET`    | `/am/json{realm-path}/scripts?_queryFilter=name+eq+"…"` | CREST filter.                                                                                                                                                                                                                |
+| Read     | `GET`    | `/am/json{realm-path}/scripts/{id}`                     | `id` is a UUID.                                                                                                                                                                                                              |
+| Upsert   | `PUT`    | `/am/json{realm-path}/scripts/{id}`                     | Full body. `script` MUST be base64. **201** when `{id}` is new, **200** on replace. See "Creating scripts" below.                                                                                                            |
+| Create   | `POST`   | `/am/json{realm-path}/scripts/?_action=create`          | **201**; server assigns the UUID. Same body as `PUT`, minus `_id`. Note the trailing slash before `?`.                                                                                                                       |
+| Delete   | `DELETE` | `/am/json{realm-path}/scripts/{id}`                     | **200** + echoes nothing useful; permanent. **404** if already gone. Default scripts **403** (see Quirks).                                                                                                                   |
+| Validate | `POST`   | `/am/json{realm-path}/scripts/?_action=validate`        | Syntax-checks a script **without storing it**. Always **200**; the body says pass or fail. Note the trailing slash before `?`. See "Syntax validation" below.                                                                |
 
 ## Creating scripts
 
@@ -153,15 +153,15 @@ The AM and IDM script engines are **not the same ES level**, so borrowing AM's
 line-numbered errors for an IDM endpoint reports failures that IDM accepts.
 Measured 2026-09-09, same source to both:
 
-| Source                        | AM `?_action=validate`             | IDM `script?_action=compile` |
-| ----------------------------- | ---------------------------------- | ---------------------------- |
-| `let q = 1;`                  | ❌ `missing ; before statement`    | ✅ compiles                  |
-| `var {a, b} = {a:1, b:2};`    | ❌ `missing : after property id`   | ✅ compiles                  |
-| `class Foo { }`               | ❌ `missing ; before statement`    | ❌ `reserved word: class`    |
-| arrow fn + template literal   | ✅ compiles                        | ✅ compiles                  |
-| `function f(a, b = 2) {}`     | ❌ `missing ) after formal params` | ❌ same message              |
-| `for (const v of [1,2]) {}`   | ❌ `syntax error`                  | ❌ `syntax error`            |
-| `var b = [...a];`             | ❌ `syntax error`                  | ❌ `syntax error`            |
+| Source                      | AM `?_action=validate`             | IDM `script?_action=compile` |
+| --------------------------- | ---------------------------------- | ---------------------------- |
+| `let q = 1;`                | ❌ `missing ; before statement`    | ✅ compiles                  |
+| `var {a, b} = {a:1, b:2};`  | ❌ `missing : after property id`   | ✅ compiles                  |
+| `class Foo { }`             | ❌ `missing ; before statement`    | ❌ `reserved word: class`    |
+| arrow fn + template literal | ✅ compiles                        | ✅ compiles                  |
+| `function f(a, b = 2) {}`   | ❌ `missing ) after formal params` | ❌ same message              |
+| `for (const v of [1,2]) {}` | ❌ `syntax error`                  | ❌ `syntax error`            |
+| `var b = [...a];`           | ❌ `syntax error`                  | ❌ `syntax error`            |
 
 The two acceptance sets are **not the same** — which is the whole point, and
 all these seven probes establish. AM rejected two things IDM compiled (`let`,
@@ -687,7 +687,7 @@ write/read-back comparison — which is what `packages/rhino-local/` needs it fo
 - Date: 2026-09-09 (`?_action=validate` — a valid script returned
   `{"success": true}`; a three-line source with an unbalanced paren returned
   `{"success": false, "errors": [{"line": 3, "column": 15, "message": "missing
-  ) in parenthetical"}]}`, and a Groovy source with an error on line 2 returned
+) in parenthetical"}]}`, and a Groovy source with an error on line 2 returned
   line 2 column 8, so coordinates are reported for both languages. Both
   outcomes were HTTP 200, which is what makes reading the status code as the
   verdict wrong. The same failing source was then `PUT` to a throwaway

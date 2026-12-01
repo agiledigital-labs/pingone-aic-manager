@@ -145,7 +145,7 @@ The declared surface is **narrow on purpose** — not a JDK binding:
 
 - `javax.crypto.Mac` / `javax.crypto.spec.SecretKeySpec` — there is no JS
   crypto library on the engine, and `openidm.hash` is the wrong tool wherever
-  a *stable* digest is required. Observed on the sandbox 2026-08-18: two
+  a _stable_ digest is required. Observed on the sandbox 2026-08-18: two
   calls in one request with the same input produced different `data`; it
   salts per call.
 - `java.text.Normalizer` and its `Form` constants — `String.prototype.normalize`
@@ -169,7 +169,7 @@ only in comments:
   compile error. `bytesToHex` is the helper that masks.
 - `Normalizer.normalize` returns a `java.lang.String`, not a JS `string`.
   On the engine that object prints the same and even has JS string methods
-  (`slice` is a function); what it is *not* is `===` the JS string. The
+  (`slice` is a function); what it is _not_ is `===` the JS string. The
   branded type omits those methods so the only typed ways out are
   `String(...)` or `getBytes("UTF-8")`. `nfc()` / `normalize()` wrap
   `String(...)` and return a real `string`.

@@ -56,7 +56,7 @@ a JWK at account creation).
 ```
 
 - TTL is nominally **898 seconds** (~15 min). On 2026-11-14, `aic whoami
-  --json` showed `expires_in` 898 seconds remaining. An earlier reported
+--json` showed `expires_in` 898 seconds remaining. An earlier reported
   fresh-mint reading that day was 899 seconds; the historical record does not
   specify how it was captured, so it does not establish the token endpoint's
   raw lifetime. Refresh proactively at ~60s before expiry. `whoami --json` reports
@@ -129,13 +129,13 @@ yet verified.
 Verified against two production-pipeline tenants and the sandbox,
 2026-10-26:
 
-| Call                                                         | Result                                                            |
-| ------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `GET /openidm/managed/svcacct/{own sa_id}?_fields=scopes`     | 200 — the SA can read its own granted scopes                      |
-| `PATCH /openidm/managed/svcacct/{own sa_id}` (add `/scopes/-`) | **403 `Access denied`** — it cannot grant itself one; nothing written |
-| `/environment/promotion/*` with the scope neither granted nor requested | 403 `The access token does not have sufficient scope`    |
-| the same on the sandbox, scope granted **and** requested      | 503 `No server is available` — the sandbox has no promotion service |
-| token request naming a scope the SA is not granted           | **400 `invalid_scope`** `Unsupported scope for service account` — no token at all, for any call |
+| Call                                                                    | Result                                                                                          |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /openidm/managed/svcacct/{own sa_id}?_fields=scopes`               | 200 — the SA can read its own granted scopes                                                    |
+| `PATCH /openidm/managed/svcacct/{own sa_id}` (add `/scopes/-`)          | **403 `Access denied`** — it cannot grant itself one; nothing written                           |
+| `/environment/promotion/*` with the scope neither granted nor requested | 403 `The access token does not have sufficient scope`                                           |
+| the same on the sandbox, scope granted **and** requested                | 503 `No server is available` — the sandbox has no promotion service                             |
+| token request naming a scope the SA is not granted                      | **400 `invalid_scope`** `Unsupported scope for service account` — no token at all, for any call |
 
 A scope works only when it is on **both** lists: the tenant's SA record (what
 tokens may carry, an admin's to change — console or re-onboarding) and
@@ -153,12 +153,12 @@ asks for. Measured with the service-account JWT-bearer grant. The token
 response's `scope` string and `GET /am/oauth2/realms/root/tokeninfo` `scope`
 were the same list:
 
-| Requested `scope` | Result |
-| --- | --- |
-| `fr:am:*` | 200. Both surfaces were exactly `fr:am:*` |
-| `fr:idc:esv:* fr:am:*` | 200. Both surfaces were exactly those two, in that order |
+| Requested `scope`        | Result                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------ |
+| `fr:am:*`                | 200. Both surfaces were exactly `fr:am:*`                                                  |
+| `fr:idc:esv:* fr:am:*`   | 200. Both surfaces were exactly those two, in that order                                   |
 | `fr:am:* fr:zzemu:r3n:*` | **400** `invalid_scope`, `Unsupported scope for service account: fr:zzemu:r3n:*`. No token |
-| `fr:zzemu:r3n:*` | the same 400. The unknown scope is not dropped |
+| `fr:zzemu:r3n:*`         | the same 400. The unknown scope is not dropped                                             |
 
 `aic whoami --scope` mints that narrowed token for the one call and does not
 cache it in place of the normal token. `--json` `scopes` is the token

@@ -215,7 +215,7 @@ reference; check it before assuming this table is still complete):
 | `aic saml create-hosted <ENTITY-ID> --role … --meta-alias …` | yes                              |
 | `aic saml import <FILE> [--dry-run]`                         | yes                              |
 | `aic saml delete <ENTITY-ID> [--force]`                      | yes                              |
-| `aic saml rotate status \| init \| stage \| complete`         | yes                              |
+| `aic saml rotate status \| init \| stage \| complete`        | yes                              |
 
 The only thing still missing is a circle-of-trust **write** verb: `cot list`
 and `cot show` read the CoT document, but nothing here creates a circle or
@@ -1113,7 +1113,7 @@ signing path AM signed with the **newest ENABLED ESV secret version** by the
 first observation, no later than 12 s after it was added, so `stage` is treated
 as an immediate signing cutover (`docs/api/06-saml.md`). That run did **not**
 measure IdP assertion signing, and the experiment below is direction B — AIC as
-the IdP — so it is now the way to close that gap as well as an *independent*
+the IdP — so it is now the way to close that gap as well as an _independent_
 check on a different rig. Until it is run, `aic saml rotate` treats the IdP
 cutover as a safety assumption and says so.
 

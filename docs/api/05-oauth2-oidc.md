@@ -57,9 +57,7 @@ The 2026-08-06 template has 115 fields across six groups:
 {
   "_id": "myapp-client",
   "_rev": "1364633644",
-  "overrideOAuth2ClientConfig": {
-    /* per-client OAuth2 overrides */
-  },
+  "overrideOAuth2ClientConfig": {/* per-client OAuth2 overrides */},
   "advancedOAuth2ClientConfig": {
     "subjectType": "Public",
     "responseTypes": ["token"],
@@ -71,21 +69,13 @@ The 2026-08-06 template has 115 fields across six groups:
   "coreOAuth2ClientConfig": {
     "clientName": [],
     "clientType": "Confidential",
-    "scopes": [
-      /* ... */
-    ],
+    "scopes": [/* ... */],
     "userpassword": null,
     "userpassword-encrypted": "AQIC..."
   },
-  "signEncOAuth2ClientConfig": {
-    /* signing & encryption keys */
-  },
-  "coreOpenIDClientConfig": {
-    /* OIDC-specific */
-  },
-  "coreUmaClientConfig": {
-    /* UMA */
-  },
+  "signEncOAuth2ClientConfig": {/* signing & encryption keys */},
+  "coreOpenIDClientConfig": {/* OIDC-specific */},
+  "coreUmaClientConfig": {/* UMA */},
   "_type": {
     "_id": "OAuth2Client",
     "name": "OAuth2 Clients",
@@ -118,36 +108,18 @@ other create flags.
 {
   "_id": "",
   "_rev": "-129686093",
-  "advancedOIDCConfig": {
-    /* JWE algorithms, supported claims, etc. */
-  },
-  "coreOIDCConfig": {
-    /* base OIDC */
-  },
+  "advancedOIDCConfig": {/* JWE algorithms, supported claims, etc. */},
+  "coreOIDCConfig": {/* base OIDC */},
   "advancedOAuth2Config": {
     /* token signing, refresh policy, grant types allowed */
   },
-  "coreOAuth2Config": {
-    /* access token lifetime */
-  },
-  "clientDynamicRegistrationConfig": {
-    /* DCR */
-  },
-  "consent": {
-    /* consent screen */
-  },
-  "cibaConfig": {
-    /* CIBA */
-  },
-  "deviceCodeConfig": {
-    /* device code grant */
-  },
-  "pluginsConfig": {
-    /* scope plugins, etc. */
-  },
-  "aiAgentsConfig": {
-    /* aiAgentsEnabled, aiAgentsIdentityObjectMapping */
-  }
+  "coreOAuth2Config": {/* access token lifetime */},
+  "clientDynamicRegistrationConfig": {/* DCR */},
+  "consent": {/* consent screen */},
+  "cibaConfig": {/* CIBA */},
+  "deviceCodeConfig": {/* device code grant */},
+  "pluginsConfig": {/* scope plugins, etc. */},
+  "aiAgentsConfig": {/* aiAgentsEnabled, aiAgentsIdentityObjectMapping */}
 }
 ```
 

@@ -33,13 +33,13 @@ sandbox. For live testing, its exact-path access role is currently
 plus `internal/role/openidm-admin`. Those broad sandbox defaults should be
 replaced with the dedicated `api-poc-read` role shown below before real use.
 
-| Request | Observed outcome |
-| --- | --- |
-| Valid tenant service-account token | `200`; populated `context.security` |
-| Missing token | `403 Access denied` from IDM authorization |
-| Malformed bearer token | `401` before the endpoint script |
-| Valid token, script allowlist deliberately unsatisfied | `403 Missing required API role` |
-| Valid token, sanitized binding probe | `200`; scopes found at `context.oauth2.scopes` and `context.oauth2.rawInfo.scope` |
+| Request                                                | Observed outcome                                                                  |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Valid tenant service-account token                     | `200`; populated `context.security`                                               |
+| Missing token                                          | `403 Access denied` from IDM authorization                                        |
+| Malformed bearer token                                 | `401` before the endpoint script                                                  |
+| Valid token, script allowlist deliberately unsatisfied | `403 Missing required API role`                                                   |
+| Valid token, sanitized binding probe                   | `200`; scopes found at `context.oauth2.scopes` and `context.oauth2.rawInfo.scope` |
 
 The intended allowlist was restored and the valid-token `200` path was checked
 again. This proves tenant token validation and role enforcement, but not the
@@ -76,10 +76,7 @@ the source. The endpoint configuration also needs this global object:
 ```json
 {
   "endpointConfig": {
-    "allowedRoles": [
-      "api-poc-read",
-      "internal/role/openidm-admin"
-    ]
+    "allowedRoles": ["api-poc-read", "internal/role/openidm-admin"]
   }
 }
 ```
@@ -121,11 +118,11 @@ curl --fail-with-body \
 
 Expected outcomes:
 
-| Request | Expected outcome |
-| --- | --- |
-| Valid token, correct role | `200` and the caller's subject |
-| Valid token, no API role | `403` |
-| Missing token | `403`, before the script executes |
+| Request                                  | Expected outcome                  |
+| ---------------------------------------- | --------------------------------- |
+| Valid token, correct role                | `200` and the caller's subject    |
+| Valid token, no API role                 | `403`                             |
+| Missing token                            | `403`, before the script executes |
 | Expired, forged, or another-tenant token | `401`, before the script executes |
 
 ## Endpoint-local scope checks

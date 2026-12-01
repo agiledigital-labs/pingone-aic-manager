@@ -40,8 +40,8 @@ aic saml metadata inspect src/saml/fixtures/entra-federationmetadata.xml
 ```
 
 - [ ] **Watch for:** the two `RoleDescriptor` blocks reported as WS-Fed rather than
-SAML 2.0, and the enveloped `<ds:Signature>`. Those three sections are what AIC's
-importer rejects, and this is the pain point the next step exists for.
+      SAML 2.0, and the enveloped `<ds:Signature>`. Those three sections are what AIC's
+      importer rejects, and this is the pain point the next step exists for.
 
 ### A2 · Strip it down to what AIC will accept
 
@@ -51,7 +51,7 @@ aic saml metadata sanitise src/saml/fixtures/entra-federationmetadata.xml \
 ```
 
 - [ ] **Watch for:** each removal named with its line number and its reason. Then
-confirm the tool spliced rather than rewrote:
+      confirm the tool spliced rather than rewrote:
 
 ```sh
 cmp /tmp/entra-clean.xml src/saml/fixtures/entra-federationmetadata.sanitised.xml
@@ -85,7 +85,7 @@ aic saml metadata inspect /tmp/truncated.xml; echo "exit $status"
 </details>
 
 - [ ] **Watch for:** a non-zero exit and a refusal that names the problem. A tool that
-reported something confident about a truncated document is the failure mode here.
+      reported something confident about a truncated document is the failure mode here.
 
 ---
 
@@ -110,8 +110,8 @@ aic saml metadata inspect /tmp/exported.xml
 ```
 
 - [ ] **Watch for:** this works with the agent **locked** as well as unlocked — the
-export endpoint takes no bearer. Try it after `aic session logout` if you want
-to confirm.
+      export endpoint takes no bearer. Try it after `aic session logout` if you want
+      to confirm.
 
 The interesting failure is invisible without the tool: an export failure comes
 back as **HTTP 200** with an `ERROR :` string in the body. Ask for an entity
@@ -141,11 +141,11 @@ aic saml cot list --realm bravo
 ```
 
 - [ ] **Watch for:** circles showing **0 providers** while being live, working
-federations. That is not a bug in the listing — AM stores membership twice, in
-the CoT document's `trustedProviders` (which REST returns) and in each entity's
-`cotlist` in extended metadata (which REST never exposes). The runtime trust
-check reads the half you cannot see. The caveat printed under the table says so
-every time, on purpose.
+      federations. That is not a bug in the listing — AM stores membership twice, in
+      the CoT document's `trustedProviders` (which REST returns) and in each entity's
+      `cotlist` in extended metadata (which REST never exposes). The runtime trust
+      check reads the half you cannot see. The caveat printed under the table says so
+      every time, on purpose.
 
 ---
 
@@ -160,8 +160,8 @@ aic saml show 'https://sp-a.example.com' --realm alpha
 ```
 
 - [ ] **Watch for:** the output telling you the 201 body is a stub and nothing was
-read back. Both the entity ID and the metaAlias are imposed by `aic`; AM
-requires neither, and without the second it fails with a 500 naming no field.
+      read back. Both the entity ID and the metaAlias are imposed by `aic`; AM
+      requires neither, and without the second it fails with a 500 naming no field.
 
 ### C2 · Preview an import, then do it
 
@@ -170,18 +170,18 @@ aic saml import /tmp/entra-clean.xml --realm alpha --dry-run
 ```
 
 - [ ] **Watch for:** every entity id listed exactly, the preflight against **both**
-collections, and `dry run: nothing was sent`. The preview cannot write — it
-holds no permit, so the write path will not compile for it, rather than being
-branched around.
+      collections, and `dry run: nothing was sent`. The preview cannot write — it
+      holds no permit, so the write path will not compile for it, rather than being
+      branched around.
 
 ```sh
 aic saml import /tmp/entra-clean.xml --realm alpha
 ```
 
 - [ ] **Watch for:** the entity id echoed back byte-identically, trailing `/` and all
-— Entra ids end in one, and this was the open question until it was measured on
-2026-09-18. Then the caveat that no post-import `cotlist` verification is
-possible, because `importEntity` rewrites extended metadata.
+      — Entra ids end in one, and this was the open question until it was measured on
+      2026-09-18. Then the caveat that no post-import `cotlist` verification is
+      possible, because `importEntity` rewrites extended metadata.
 
 ### C3 · Re-importing the same file is a certificate update, not a re-create
 
@@ -203,15 +203,15 @@ aic saml import /tmp/entra-clean.xml --realm alpha --dry-run
 </details>
 
 - [ ] **Watch for:** the headless run refuses, non-zero, asking for
-`--certs add|replace` and `--force`, and sends nothing. The file's one entity
-already exists as a **remote** entity, so the only thing an import can do is
-update its certificates (Part G exercises that). The dry run says so and prints
-both modes' plans; with the same certificate on both sides, each plan changes
-nothing.
+      `--certs add|replace` and `--force`, and sends nothing. The file's one entity
+      already exists as a **remote** entity, so the only thing an import can do is
+      update its certificates (Part G exercises that). The dry run says so and prints
+      both modes' plans; with the same certificate on both sides, each plan changes
+      nothing.
 - [ ] **Watch for:** **no** route to delete and re-import. `--force` only
-confirms a certificate update: the `cotlist` cannot be read back or restored,
-so a delete-and-recreate would silently drop a federation's trust and nothing
-could detect it.
+      confirms a certificate update: the `cotlist` cannot be read back or restored,
+      so a delete-and-recreate would silently drop a federation's trust and nothing
+      could detect it.
 
 ### C4 · A collision with a hosted entity still refuses whole
 
@@ -236,9 +236,9 @@ aic saml import /tmp/sp-a.xml --realm alpha --certs replace --force --no-prompt;
 </details>
 
 - [ ] **Watch for:** both runs refuse, non-zero, after a preflight that lists
-`https://sp-a.example.com (hosted)`. The first refuses the whole import as
-create-only; the second says `--certs` and `--force` apply only to an existing
-**remote** entity and that there is no forced create. `aic saml list --realm
+      `https://sp-a.example.com (hosted)`. The first refuses the whole import as
+      create-only; the second says `--certs` and `--force` apply only to an existing
+      **remote** entity and that there is no forced create. `aic saml list --realm
 alpha` afterwards shows the same entities as before.
 
 ---
@@ -248,7 +248,7 @@ alpha` afterwards shows the same entities as before.
 This is the part that answers "does an upload replace the certificate or add a
 second one?" The answer is neither, because **the certificate is not in the
 entity** — the entity holds a `secretIdIdentifier`, a label into AM's secret
-store, backed on AIC by an ESV secret. A rollover is an ESV secret *version*
+store, backed on AIC by an ESV secret. A rollover is an ESV secret _version_
 operation. There is nothing to upload and no metadata to push.
 
 ### D0 · Make three throwaway key pairs
@@ -289,10 +289,10 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 
 - [ ] **Watch for:** `phase       unconfigured — this role has no secret label of its
 own, so it signs with the realm-wide default certificate`, no `sharing` rows
-(there is no label yet, so nothing to survey), and one published certificate
-that is the **realm-wide default** — shared with every other entity in the realm. Note its
-fingerprint; it is your baseline, and the fact that it is a known, named
-certificate is what makes the next step's change observable rather than assumed.
+      (there is no label yet, so nothing to survey), and one published certificate
+      that is the **realm-wide default** — shared with every other entity in the realm. Note its
+      fingerprint; it is your baseline, and the fact that it is a known, named
+      certificate is what makes the next step's change observable rather than assumed.
 
 ### D2 · Preview, then perform, the one-time setup
 
@@ -304,7 +304,7 @@ aic saml rotate init 'https://sp-a.example.com' --realm alpha \
 
 - [ ] **Watch for:** three steps planned, each on a `  will   ` line — `PUT the whole
 entity with secretIdIdentifier "sprotatetest" (full replace, no If-Match)`,
-`create ESV secret esv-saml-sprotatetest-signing — encoding pem,
+      `create ESV secret esv-saml-sprotatetest-signing — encoding pem,
 useInPlaceholders false, certificate <cert1>`, and `map
 am.applications.federation.entity.providers.saml2.sprotatetest.signing at
 esv-saml-sprotatetest-signing` — then `dry run: nothing was sent`.
@@ -342,7 +342,7 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 the certificate it publishes — <default fingerprint> now — with certificate
 <cert1>, and is treated as cutting signing over to it at once.` … `Confirm at a
 terminal, or pass --force.` The status that follows is still `unconfigured`:
-the refusal came before anything was sent.
+      the refusal came before anything was sent.
 
 Here there is no peer yet, so go ahead:
 
@@ -355,14 +355,14 @@ aic saml rotate init 'https://sp-a.example.com' --realm alpha \
 - [ ] **Watch for:** a confirmation prompt — `Replace <default fingerprint> with
 certificate <cert1> for https://sp-a.example.com (SPSSODescriptor)? The peer
 must already trust the new one.` — answer yes. Without a terminal (or with
-`--no-prompt`) it refuses, as above. Then one line per step:
+      `--no-prompt`) it refuses, as above. Then one line per step:
 
 - `entity https://sp-a.example.com now points at secretIdIdentifier
-  "sprotatetest" (read back and compared whole)`;
+"sprotatetest" (read back and compared whole)`;
 - `ESV secret esv-saml-sprotatetest-signing created — encoding pem,
-  useInPlaceholders false, certificate <cert1>`;
+useInPlaceholders false, certificate <cert1>`;
 - `label am.applications.federation.entity.providers.saml2.sprotatetest.signing
-  now maps to esv-saml-sprotatetest-signing`;
+now maps to esv-saml-sprotatetest-signing`;
 - `https://sp-a.example.com (SPSSODescriptor) now publishes <cert1>`.
 
 The entity `PUT` is a full replace with no `If-Match` — sending
@@ -379,8 +379,8 @@ aic saml metadata inspect /tmp/d2.xml
 ```
 
 - [ ] **Watch for:** the signing certificate is now **cert1**, the encryption
-certificate is untouched, and **no restart was needed** — that is the
-`useInPlaceholders: false` ESV secret doing its job.
+      certificate is untouched, and **no restart was needed** — that is the
+      `useInPlaceholders: false` ESV secret doing its job.
 
 ### D3 · Pre-trust the new certificate at the peer — before anything is staged
 
@@ -405,10 +405,10 @@ aic saml rotate stage 'https://sp-a.example.com' --realm alpha \
 
 - [ ] **Watch for:** `will add a version to ESV secret esv-saml-sprotatetest-signing
 holding certificate <cert2>`, then `**treat this as the signing cutover**`,
-`stop here unless the peer already holds and trusts <cert2>`, and the
-**emergency signer restoration** lines — which say it needs the **old private
-key**, and that restoring alone leaves three ENABLED versions `rotate` will not
-finish. Then `dry run: nothing was sent`.
+      `stop here unless the peer already holds and trusts <cert2>`, and the
+      **emergency signer restoration** lines — which say it needs the **old private
+      key**, and that restoring alone leaves three ENABLED versions `rotate` will not
+      finish. Then `dry run: nothing was sent`.
 
 ```sh
 aic saml rotate stage 'https://sp-a.example.com' --realm alpha \
@@ -416,10 +416,10 @@ aic saml rotate stage 'https://sp-a.example.com' --realm alpha \
 ```
 
 - [ ] **Watch for:** the same plan, then a confirmation prompt naming the incoming
-certificate — `Add certificate <cert2> to esv-saml-sprotatetest-signing and
+      certificate — `Add certificate <cert2> to esv-saml-sprotatetest-signing and
 treat it as signing for https://sp-a.example.com (SPSSODescriptor) from now? The
 peer must already trust it.` — answer yes. Without a terminal it refuses
-instead (`would add certificate <cert2> …`, naming `--force`). Then:
+      instead (`would add certificate <cert2> …`, naming `--force`). Then:
 
 - `ESV secret esv-saml-sprotatetest-signing version 2 added`;
 - `https://sp-a.example.com (SPSSODescriptor) now publishes …` naming both
@@ -449,23 +449,23 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 
 - [ ] **Watch for:** `phase staged — two certificates published; treat the newest
 ENABLED version as the one already signing`, then cert2 attributed to "ESV
-secret version 2, staged here <time>", and cert1 marked "(no local record of
-which version holds it)". That asymmetry is the honest answer: secret values are
-write-only and AM publishes no `<ds:KeyName>`, so nothing on the tenant ties a
-certificate to a version. `aic` knows about cert2 only because **this install
-staged it** and confirmed it from the tenant's export afterwards. It never
-guesses the other by elimination.
+      secret version 2, staged here <time>", and cert1 marked "(no local record of
+      which version holds it)". That asymmetry is the honest answer: secret values are
+      write-only and AM publishes no `<ds:KeyName>`, so nothing on the tenant ties a
+      certificate to a version. `aic` knows about cert2 only because **this install
+      staged it** and confirmed it from the tenant's export afterwards. It never
+      guesses the other by elimination.
 
 The closing paragraph says what the signer measurement did and did not show:
 observed on the SP path only, and the newest ENABLED version was also always
 listed first, so which of the two AM selects by was not separated.
 
 - [ ] `sharing     nothing else in realms alpha, bravo resolves
-  esv-saml-sprotatetest-signing` — the consumer survey covers both realms,
-  because the ESV secret is tenant-global — and, as the last paragraph, the
-  root-realm caveat: `Who resolves an ESV secret is surveyed across realms alpha
-  and bravo. The root realm is not read: …`. The text report carries it whenever
-  a survey was made, as the JSON does.
+esv-saml-sprotatetest-signing` — the consumer survey covers both realms,
+      because the ESV secret is tenant-global — and, as the last paragraph, the
+      root-realm caveat: `Who resolves an ESV secret is surveyed across realms alpha
+and bravo. The root realm is not read: …`. The text report carries it whenever
+      a survey was made, as the JSON does.
 
 ```sh
 aic saml rotate status 'https://sp-a.example.com' --realm alpha --json \
@@ -473,9 +473,9 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha --json \
 ```
 
 - [ ] **Watch for:** `"exclusive": true`, `"realms": ["alpha", "bravo"]`,
-`"unsurveyedRealms": []`, `"unclaimedLabels": []` (each entry, when there is
-one, is an object `{realm, label}`, not a bare string), and `caveat` holding the
-same root-realm sentence.
+      `"unsurveyedRealms": []`, `"unclaimedLabels": []` (each entry, when there is
+      one, is an object `{realm, label}`, not a bare string), and `caveat` holding the
+      same root-realm sentence.
 
 The peer was given cert2 back in D3. What remains open now is only cert1's
 publication — which is what `complete` ends.
@@ -488,7 +488,7 @@ aic saml rotate complete 'https://sp-a.example.com' --realm alpha
 
 - [ ] **Watch for:** the plan — `will disable version 1`, and `not expected to change
 what signs: version 1 is not the newest ENABLED version` — then a confirmation
-prompt. Answer **no**: it refuses, naming the version and `--force`. Then:
+      prompt. Answer **no**: it refuses, naming the version and `--force`. Then:
 
 ```sh
 aic saml rotate complete 'https://sp-a.example.com' --realm alpha --force
@@ -509,9 +509,9 @@ aic saml metadata export 'https://sp-a.example.com' --realm alpha --out /tmp/d6.
 aic saml metadata inspect /tmp/d6.xml
 ```
 
-- [ ] **Watch for:** cert1 gone, cert2 alone. Checking the *count* would not have been
-enough — a `complete` that disabled the wrong version also leaves exactly one
-certificate published. It is the identity that matters.
+- [ ] **Watch for:** cert1 gone, cert2 alone. Checking the _count_ would not have been
+      enough — a `complete` that disabled the wrong version also leaves exactly one
+      certificate published. It is the identity that matters.
 
 ### D7 · Undo it, to prove nothing was lost
 
@@ -521,7 +521,7 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 ```
 
 - [ ] **Watch for:** both certificates published again; cert2 is still the newest
-ENABLED version, so it is still the one to treat as signing.
+      ENABLED version, so it is still the one to treat as signing.
 
 While both are enabled, ask to keep the **older** one:
 
@@ -543,9 +543,9 @@ aic saml rotate complete 'https://sp-a.example.com' --realm alpha \
 - [ ] **Watch for:** a non-zero exit and ``version 2 is the newest version of
 esv-saml-sprotatetest-signing, and AIC refuses to disable the latest version
 (`400 Cannot disable latest secret version`).`` Keeping the older certificate
-means retiring the newest version, which AIC does not allow, so this refusal is
-what you get here — not the "treat this as a signer cutover back" plan (see
-[What this plan cannot exercise](#what-this-plan-cannot-exercise)).
+      means retiring the newest version, which AIC does not allow, so this refusal is
+      what you get here — not the "treat this as a signer cutover back" plan (see
+      [What this plan cannot exercise](#what-this-plan-cannot-exercise)).
 
 Re-disable with `aic esv secret disable esv-saml-sprotatetest-signing 1` when
 you are done looking.
@@ -571,16 +571,16 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 ```
 
 - [ ] **Watch for:** three ENABLED versions (2 = cert2, 3 = cert3, and the restored
-cert2) and `phase inconsistent`. `rotate` does not finish this state:
+      cert2) and `phase inconsistent`. `rotate` does not finish this state:
 
 ```sh
 aic saml rotate complete 'https://sp-a.example.com' --realm alpha --force
 ```
 
 - [ ] **Watch for:** a refusal (`cannot complete a rollover: …`), with nothing sent.
-Finish by hand, disabling the two superseded versions — the one `stage` added
-and the one that was in service before it. Neither is the latest any more, so
-both are allowed:
+      Finish by hand, disabling the two superseded versions — the one `stage` added
+      and the one that was in service before it. Neither is the latest any more, so
+      both are allowed:
 
 ```sh
 aic esv secret disable esv-saml-sprotatetest-signing 3
@@ -589,7 +589,7 @@ aic saml rotate status 'https://sp-a.example.com' --realm alpha
 ```
 
 - [ ] **Watch for:** `phase settled`, cert2 alone, published by the restored version.
-Nothing was destroyed.
+      Nothing was destroyed.
 
 ### What this plan cannot exercise
 
@@ -617,7 +617,7 @@ in `src/saml/rotate/spec.rs` named here pin the wording.
   DISABLED version newer than the newest ENABLED one, which AIC's
   latest-version refusal (D7) prevents here. The plan line would read
   `**treat this as a signer cutover back to <sha>**` and the prompt `Treat this
-  as a signer cutover back to <sha>.`
+as a signer cutover back to <sha>.`
   (`keeping_the_older_certificate_disables_the_version_holding_the_newer_one`).
 
 ---
@@ -636,7 +636,7 @@ aic esv secret list | grep sprotatetest
 ```
 
 - [ ] **Watch for:** the mapping and the ESV secret both still there, now naming an
-entity that does not exist. Nothing in AM cleans these up.
+      entity that does not exist. Nothing in AM cleans these up.
 
 ### E2 · Repointing an entity's identifier orphans the old mapping
 
@@ -652,9 +652,9 @@ aic secretmap remove \
 ```
 
 - [ ] **Watch for:** it works. It did not before this sprint: `remove` consulted the
-schema enum to decide whether a label existed, and a label vanishes from that
-enum the moment the entity stops naming it — so the one mapping you most needed
-to delete was the one the tool said was not there.
+      schema enum to decide whether a label existed, and a label vanishes from that
+      enum the moment the entity stops naming it — so the one mapping you most needed
+      to delete was the one the tool said was not there.
 
 ---
 
@@ -697,9 +697,9 @@ scripts/saml-harness/harness.sh verify-rotate aic-idp
 ```
 
 - [ ] **Watch for:** this adds a key, removes one, and asserts the **surviving signing
-key is the added one and is not a pre-rotation one**, by certificate
-fingerprint. A count of `KeyDescriptor`s would pass whether or not the rotation
-worked, which is why it does not use one.
+      key is the added one and is not a pre-rotation one**, by certificate
+      fingerprint. A count of `KeyDescriptor`s would pass whether or not the rotation
+      worked, which is why it does not use one.
 
 ---
 
@@ -733,11 +733,11 @@ aic saml cert list 'https://sts.windows.net/<tenant-guid>/' --realm alpha --json
 ```
 
 - [ ] **Watch for:** one block per certificate — role, `use`, SHA-256, subject,
-issuer, validity with the days left, and the key algorithm and size. Note the
-original certificate's fingerprint: every later step is checked against it.
+      issuer, validity with the days left, and the key algorithm and size. Note the
+      original certificate's fingerprint: every later step is checked against it.
 - [ ] **Watch for:** it works with the agent locked (`aic logout`, run it, then
-`aic login` again). It reads only the metadata export, which takes no
-authentication.
+      `aic login` again). It reads only the metadata export, which takes no
+      authentication.
 
 ### G2 · Preview, then add a certificate
 
@@ -749,12 +749,12 @@ aic saml cert add 'https://sts.windows.net/<tenant-guid>/' --realm alpha \
 ```
 
 - [ ] **Watch for:** the plan names `gc1` under `add` and the original under
-`keep`, and the dry run ends `dry run: nothing was sent`.
+      `keep`, and the dry run ends `dry run: nothing was sent`.
 - [ ] **Watch for:** the real run ends `the export now publishes exactly the
 planned certificates`. That is a read of the export after the write, compared
-as a set — the entity JSON cannot show it, because certificates are not in it
-and its `_rev` does not move. Confirm with a tool that is not the one under
-test:
+      as a set — the entity JSON cannot show it, because certificates are not in it
+      and its `_rev` does not move. Confirm with a tool that is not the one under
+      test:
 
 ```sh
 aic saml metadata export 'https://sts.windows.net/<tenant-guid>/' --realm alpha \
@@ -805,8 +805,8 @@ aic saml cert remove 'https://sts.windows.net/<tenant-guid>/' <gc1-first-8-hex> 
 </details>
 
 - [ ] **Watch for:** a refusal, even with `--force`, that points at
-`aic saml cert add` and `aic saml delete`. AM itself accepts a role with no
-signing certificate — this guard is the only thing standing in the way.
+      `aic saml cert add` and `aic saml delete`. AM itself accepts a role with no
+      signing certificate — this guard is the only thing standing in the way.
 
 ### G6 · Import over the existing entity: add, then replace
 
@@ -828,12 +828,12 @@ aic saml import /tmp/entra-clean.xml --realm alpha --no-prompt; echo "exit $stat
 </details>
 
 - [ ] **Watch for:** the dry run says this import is a **certificate update**
-and prints both plans — `--certs add` keeps `gc1`, `--certs replace` removes
-it — and the headless run refuses and asks for `--certs` and `--force`. At a
-terminal without `--certs` it offers add / replace / cancel instead; choosing
-cancel sends nothing and exits non-zero.
+      and prints both plans — `--certs add` keeps `gc1`, `--certs replace` removes
+      it — and the headless run refuses and asks for `--certs` and `--force`. At a
+      terminal without `--certs` it offers add / replace / cancel instead; choosing
+      cancel sends nothing and exits non-zero.
 - [ ] **Watch for:** `--certs` alone is not consent. Headless, `--certs replace`
-without `--force` refuses; at a terminal it still shows the plan and asks.
+      without `--force` refuses; at a terminal it still shows the plan and asks.
 
 ```sh
 aic saml import /tmp/entra-clean.xml --realm alpha --certs add --force
@@ -845,7 +845,7 @@ aic saml metadata inspect /tmp/g6.xml | grep sha256
 ```
 
 - [ ] after `add`: the original and `gc1`. After `replace`: the original only —
-the entity is back where G1 found it.
+      the entity is back where G1 found it.
 
 ### G7 · What an update will not apply
 
@@ -856,9 +856,9 @@ aic saml import /tmp/entra-moved.xml --realm alpha --certs replace --dry-run
 ```
 
 - [ ] **Watch for:** each moved endpoint listed under `file only` and
-`tenant only`, headed **not applied — AIC ignores non-certificate changes on an
-update; changing them means delete and re-import, which drops the entity's
-circle-of-trust membership**. The plan itself contains only certificates.
+      `tenant only`, headed **not applied — AIC ignores non-certificate changes on an
+      update; changing them means delete and re-import, which drops the entity's
+      circle-of-trust membership**. The plan itself contains only certificates.
 
 ### G8 · A hosted entity is refused
 
@@ -871,8 +871,8 @@ aic saml delete 'https://sp-certprobe.example.com' --realm alpha --force
 ```
 
 - [ ] **Watch for:** the refusal points at `aic saml rotate`. AM would not have
-refused: the remote collection's certificate update writes to a hosted entity
-and can add a whole role to it.
+      refused: the remote collection's certificate update writes to a hosted entity
+      and can add a whole role to it.
 
 ---
 

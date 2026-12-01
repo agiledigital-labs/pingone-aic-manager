@@ -14,7 +14,7 @@ touches the wire.
 > `cargo build --release --features logs-store`. The gate exists because DuckDB
 > is a heavy dependency the rest of `aic` has no use for. Both halves of the
 > feature are still gated in CI — `cargo clippy --all-targets --features
-> logs-store` and `cargo test --features logs-store` — so this code is checked
+logs-store` and `cargo test --features logs-store` — so this code is checked
 > on every change even though it is not shipped by default.
 
 Why a local store at all: AIC retains logs for only **30 days** server-side.

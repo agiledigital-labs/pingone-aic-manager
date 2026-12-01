@@ -53,7 +53,7 @@ a username collector, a password collector and a scripted decision node):
   `400 Invalid config: Node does not exist: <child id>`. Children are written
   first, then the page, then the tree.
 - A page cannot hold a page: `400 Invalid config: Illegal child node type:
-  PageNode`.
+PageNode`.
 - Both refusals carry the diagnostic in the body's top-level `message`, with
   `reason` set to `Bad Request` and no other diagnostic field (verified
   2026-11-28: `PUT` of a fresh page id naming an absent child, then naming a
@@ -91,10 +91,10 @@ landed.
 
 ### Redirect validation
 
-| Op                     | Method | Path                                                         | Notes                                                                                                                                       |
-| ---------------------- | ------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read `goto` allowlist  | `GET`  | `/am/json{realm-path}/realm-config/services/validation`      | `validGotoDestinations`. Decides whether a `goto` becomes the `successUrl` — see [`goto` and the success URL](#goto-and-the-success-url-verified-2026-11-03). |
-| Validate a `goto`      | `POST` | `/am/json{realm-path}/users?_action=validateGoto`            | Body `{"goto": "<url>"}`, `Accept-API-Version: protocol=2.1,resource=3.0`. Returns `{"successURL": …}`; called by the hosted `/login/` UI.   |
+| Op                    | Method | Path                                                    | Notes                                                                                                                                                         |
+| --------------------- | ------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read `goto` allowlist | `GET`  | `/am/json{realm-path}/realm-config/services/validation` | `validGotoDestinations`. Decides whether a `goto` becomes the `successUrl` — see [`goto` and the success URL](#goto-and-the-success-url-verified-2026-11-03). |
+| Validate a `goto`     | `POST` | `/am/json{realm-path}/users?_action=validateGoto`       | Body `{"goto": "<url>"}`, `Accept-API-Version: protocol=2.1,resource=3.0`. Returns `{"successURL": …}`; called by the hosted `/login/` UI.                    |
 
 ### Custom (designed) nodes
 
@@ -417,9 +417,7 @@ realm listing that fails outright is an error with no output.
       "x": 60,
       "y": 427.75
     },
-    "a0000006-…": {
-      /* HOTP Generator … */
-    }
+    "a0000006-…": {/* HOTP Generator … */}
   }
 }
 ```
@@ -773,7 +771,7 @@ POST /am/json/realms/root/realms/alpha/authenticate
   ?authIndexType=service&authIndexValue=<tree>
 ```
 
-**Then send the cookie.** The cookie *name* is tenant-specific — read
+**Then send the cookie.** The cookie _name_ is tenant-specific — read
 `cookieName` from `GET /am/json/serverinfo/*` — and the value is `tokenId`:
 
 ```text
@@ -804,7 +802,7 @@ sets both), and holding the builder in a variable and calling it twice works
 the same way — the builder mutates rather than returning a copy.
 
 **You cannot set a property AM owns.** `putSessionProperty("UserId", …)` and
-`putSessionProperty("AuthLevel", …)` each make the *whole mini journey* fail:
+`putSessionProperty("AuthLevel", …)` each make the _whole mini journey_ fail:
 
 ```text
 HTTP 401  {"code":401,"reason":"Unauthorized","message":"Login failure"}
@@ -831,7 +829,7 @@ type caveat are in
 [12-script-bindings-matrix.md](12-script-bindings-matrix.md). There is no
 `username` key; the principal is `UserId`.
 
-A probe that ends by *completing* cannot report anything, because the
+A probe that ends by _completing_ cannot report anything, because the
 `/authenticate` response for a finished journey carries only
 `{tokenId, successUrl, realm}`. End the probe with
 `callbacksBuilder.hiddenValueCallback(...)` instead, and read the value out of
@@ -843,10 +841,10 @@ When a scripted decision node sends callbacks, the whole node re-executes from
 the top once the client submits them. What it can still see is not what you
 would guess.
 
-| Written on the first pass       | Visible on the resumed pass |
-| ------------------------------- | --------------------------- |
-| `nodeState.putShared(k, v)`     | **yes** — and still in `nodeState.keys()` |
-| `nodeState.putTransient(k, v)`  | **no** — `nodeState.get(k)` is `null` and the key is gone from `keys()` |
+| Written on the first pass      | Visible on the resumed pass                                             |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `nodeState.putShared(k, v)`    | **yes** — and still in `nodeState.keys()`                               |
+| `nodeState.putTransient(k, v)` | **no** — `nodeState.get(k)` is `null` and the key is gone from `keys()` |
 
 Transient state is **dropped, not promoted to secure state**. `nodeState.get`
 reads transient → secure → shared, so a promoted value would have come back;
@@ -929,13 +927,13 @@ outside the list is dropped **silently** — no error, the realm default
 
 What sets the success URL, measured on a throwaway tree in `alpha`:
 
-| Case                                                                    | `successUrl` returned |
-| ----------------------------------------------------------------------- | --------------------- |
-| no `goto`                                                               | realm default         |
-| `goto` on the tenant host, or on a listed host                          | the `goto`            |
-| `goto` on an unlisted host                                              | realm default         |
-| script `nodeState.putShared("successUrl", <unlisted URL>)`              | that URL              |
-| same, with a valid `goto` also on the request                           | the script's URL      |
+| Case                                                                     | `successUrl` returned |
+| ------------------------------------------------------------------------ | --------------------- |
+| no `goto`                                                                | realm default         |
+| `goto` on the tenant host, or on a listed host                           | the `goto`            |
+| `goto` on an unlisted host                                               | realm default         |
+| script `nodeState.putShared("successUrl", <unlisted URL>)`               | that URL              |
+| same, with a valid `goto` also on the request                            | the script's URL      |
 | `SetSuccessUrlNode` with an unlisted URL, with or without a valid `goto` | the node's URL        |
 
 So **a success URL set inside the journey is not validated and beats `goto`.**
@@ -951,10 +949,10 @@ session cookie and redirects to the `successURL` it returns. With an unlisted
 `goto` that endpoint falls back to the **session's** `successURL` property —
 the script-set URL — and only without one to the realm default:
 
-| Session minted by                     | `validateGoto` of the unlisted `goto` |
-| ------------------------------------- | ------------------------------------- |
-| a journey that copied `goto` (above)  | the copied URL                        |
-| an ordinary journey (control)         | realm default                         |
+| Session minted by                    | `validateGoto` of the unlisted `goto` |
+| ------------------------------------ | ------------------------------------- |
+| a journey that copied `goto` (above) | the copied URL                        |
+| an ordinary journey (control)        | realm default                         |
 
 The UI behaviour is read from the tenant's `/login/` bundle, not driven in a
 browser.
@@ -1024,7 +1022,7 @@ it in the confirming-read comparison rather than normalizing it away.
 
 ### Node and tree write/read-back normalization — 2026-09-14
 
-Measured to build a content comparator for a *reused* wrapper journey: what the
+Measured to build a content comparator for a _reused_ wrapper journey: what the
 tenant adds, owns, or rewrites between a `PUT` and the confirming `GET`.
 Throwaway resources under deterministic UUIDv5 ids, all deleted afterwards.
 
@@ -1050,7 +1048,6 @@ Throwaway resources under deterministic UUIDv5 ids, all deleted afterwards.
   (`true,false,done` sent, `true,false,done` returned). `displayName`,
   `nodeType` and the `x`/`y` coordinates were returned unchanged.
 - No reproduce script — the probe was a scratch file, not committed.
-
 
 - Tenant: `<your-tenant>.forgeblocks.com`
 - Date: 2026-05-17

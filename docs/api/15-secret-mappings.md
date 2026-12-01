@@ -6,13 +6,13 @@ Implemented in: `src/secretmap/`
 
 AM resolves cryptographic material (OAuth2 client secrets, OIDC signing/encryption
 keys, SAML2 signing keys, MFA/device encryption keys, agent secrets, …) by
-**secret label** (also called a *secret ID* or *purpose*) — a fixed dotted name
+**secret label** (also called a _secret ID_ or _purpose_) — a fixed dotted name
 like `am.applications.oauth2.client.client-a.secret`. A **secret mapping** binds one
 such label to an **ESV secret alias** (the ESV secret `_id`, e.g.
 `esv-client-a-client-secret`). This is the "Secret Mappings" page in the AIC console.
 
-This is the surface to use when you want to know *which ESV secret backs which AM
-purpose*, or to re-point a purpose at a different ESV secret.
+This is the surface to use when you want to know _which ESV secret backs which AM
+purpose_, or to re-point a purpose at a different ESV secret.
 
 ## Availability in pingone-aic-manager
 
@@ -54,16 +54,16 @@ Let `STORE = …/realm-config/secrets/stores/GoogleSecretManagerSecretStoreProvi
 
 All require `Accept-API-Version: protocol=2.0,resource=1.0`.
 
-| Op | Method | Path | Notes |
-|----|--------|------|-------|
-| List mappings | `GET` | `STORE/mappings?_queryFilter=true` | `{ "result": [ {mapping}, … ] }`. ~33 on the sandbox alpha. |
-| Read one | `GET` | `STORE/mappings/{secretId}` | `{secretId, aliases, _id, _rev, _type}`. 404 if unmapped. |
-| Field/enum schema | `POST` | `STORE/mappings?_action=schema` | JSON-Schema; `secretId.enum` is the full list of **valid** labels (190 on sandbox). See "Helper text". |
-| Starter body | `POST` | `STORE/mappings?_action=template` | Returns `{"aliases":[]}`. |
-| Create / update | `PUT` | `STORE/mappings/{secretId}` | Body **must** be `{"aliases":["<one-esv-id>"],"secretId":"<label>"}` (the `secretId` is required in the body — see Quirks). Create → 201, update → 200. |
-| Delete | `DELETE` | `STORE/mappings/{secretId}` | **→ 200, echoes the deleted object** (verified 2026-06-17); subsequent `GET` → 404. |
-| Store metadata | `GET` | `STORE` | The store config (encoding, GSM project, etc.). |
-| Store schema | `POST` | `…/GoogleSecretManagerSecretStoreProvider?_action=schema` | Store-level schema (rarely needed). |
+| Op                | Method   | Path                                                      | Notes                                                                                                                                                   |
+| ----------------- | -------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| List mappings     | `GET`    | `STORE/mappings?_queryFilter=true`                        | `{ "result": [ {mapping}, … ] }`. ~33 on the sandbox alpha.                                                                                             |
+| Read one          | `GET`    | `STORE/mappings/{secretId}`                               | `{secretId, aliases, _id, _rev, _type}`. 404 if unmapped.                                                                                               |
+| Field/enum schema | `POST`   | `STORE/mappings?_action=schema`                           | JSON-Schema; `secretId.enum` is the full list of **valid** labels (190 on sandbox). See "Helper text".                                                  |
+| Starter body      | `POST`   | `STORE/mappings?_action=template`                         | Returns `{"aliases":[]}`.                                                                                                                               |
+| Create / update   | `PUT`    | `STORE/mappings/{secretId}`                               | Body **must** be `{"aliases":["<one-esv-id>"],"secretId":"<label>"}` (the `secretId` is required in the body — see Quirks). Create → 201, update → 200. |
+| Delete            | `DELETE` | `STORE/mappings/{secretId}`                               | **→ 200, echoes the deleted object** (verified 2026-06-17); subsequent `GET` → 404.                                                                     |
+| Store metadata    | `GET`    | `STORE`                                                   | The store config (encoding, GSM project, etc.).                                                                                                         |
+| Store schema      | `POST`   | `…/GoogleSecretManagerSecretStoreProvider?_action=schema` | Store-level schema (rarely needed).                                                                                                                     |
 
 `{secretId}` goes in the path **verbatim** (it contains dots, e.g.
 `am.applications.oauth2.client.client-a.secret`); no URL-encoding needed on the dots.
@@ -91,15 +91,17 @@ All require `Accept-API-Version: protocol=2.0,resource=1.0`.
 ### Write body (PUT) — `secretId` is REQUIRED in the body
 
 ```json
-{ "aliases": ["esv-client-a-client-secret"], "secretId": "am.applications.oauth2.client.client-a.secret" }
+{
+  "aliases": ["esv-client-a-client-secret"],
+  "secretId": "am.applications.oauth2.client.client-a.secret"
+}
 ```
 
 **The body MUST repeat the `secretId` (the label), not just carry it in the path.**
 Omitting it makes the store reject the write with `400 "Invalid config: Secret
 value is missing"` — this was the #1 trap (a create with only `{"aliases":[…]}`
 fails every time). Verified live 2026-06-17 across many label/alias pairings: with
-`secretId` present, create → 201 and update → 200 for *any* ESV secret; without it,
-400. (`_id` is optional — `secretId` alone is enough. `If-None-Match` is NOT
+`secretId` present, create → 201 and update → 200 for _any_ ESV secret; without it, 400. (`_id` is optional — `secretId` alone is enough. `If-None-Match` is NOT
 needed; the console sends it but it makes no difference.) Strip `_rev` from a
 round-tripped body before PUT (content-snapshot hygiene).
 
@@ -115,15 +117,15 @@ curated by us**. Two-tier strategy (verified taxonomy of the 190 sandbox labels)
 ### Tier 1 — structural derivation (≈132/190, future-proof)
 
 `am.applications.oauth2.client.{client}.{kind}` — the per-OAuth2-client purposes.
-`{client}` may itself contain dots (e.g. `alpha.vktest`); parse it as *everything
-between `client.` and the known kind suffix*. The four kinds:
+`{client}` may itself contain dots (e.g. `alpha.vktest`); parse it as _everything
+between `client.` and the known kind suffix_. The four kinds:
 
-| Suffix | Meaning |
-|--------|---------|
-| `.secret` | Client secret for OAuth2/OIDC client **{client}**. |
-| `.jwt.public.key` | Public key verifying signed JWTs from client **{client}** (private_key_jwt auth, signed request objects). |
-| `.id.token.enc.public.key` | Public key used to **encrypt ID tokens** issued to client **{client}**. |
-| `.mtls.trusted.cert` | Trusted client certificate for **mTLS** authentication by client **{client}**. |
+| Suffix                     | Meaning                                                                                                   |
+| -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `.secret`                  | Client secret for OAuth2/OIDC client **{client}**.                                                        |
+| `.jwt.public.key`          | Public key verifying signed JWTs from client **{client}** (private_key_jwt auth, signed request objects). |
+| `.id.token.enc.public.key` | Public key used to **encrypt ID tokens** issued to client **{client}**.                                   |
+| `.mtls.trusted.cert`       | Trusted client certificate for **mTLS** authentication by client **{client}**.                            |
 
 A new OAuth2 client automatically yields good text — no catalogue edit needed.
 
@@ -227,11 +229,11 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "$AV" -H "Content-Type: appl
   Treat `aliases` as a single-value field in the UI.
 - **Create / update / delete all work via the obvious verbs** (verified
   2026-06-17): create new → `PUT {label}` → 201; update existing → 200; `DELETE
-  {label}` → 200 (echoes the deleted object), `GET` after → 404. No `If-Match`.
+{label}` → 200 (echoes the deleted object), `GET` after → 404. No `If-Match`.
 - **`400 "Invalid config: Secret value is missing"` means the PUT body omitted
   `secretId` — NOT eventual consistency, NOT a missing/unstaged value.** This was
-  a long red herring: a create body of only `{"aliases":[…]}` fails *every time*;
-  add `"secretId":"<label>"` and the *exact same* call returns 201, for any ESV
+  a long red herring: a create body of only `{"aliases":[…]}` fails _every time_;
+  add `"secretId":"<label>"` and the _exact same_ call returns 201, for any ESV
   secret and any label (verified across `esv-e000000002-secret`,
   `esv-client-a-client-secret`, etc., and reproduced from the console HAR which always
   includes `secretId`). There is no propagation/staging delay; never advise a
@@ -267,9 +269,9 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "$AV" -H "Content-Type: appl
   **200, `_rev` unchanged** (`1171649875`). No net change made.
 - **`secretId`-in-body requirement (the key finding):** create with body
   `{"aliases":[alias]}` (no `secretId`) → **400 "Secret value is missing"** every
-  time; the *same* call with `{"aliases":[alias],"secretId":"<label>"}` → **201**.
+  time; the _same_ call with `{"aliases":[alias],"secretId":"<label>"}` → **201**.
   Confirmed across `vktest.secret`/`vktest.mtls.trusted.cert`/`saml2.metadata.
-  signing.RSA` against `esv-e000000002-secret`, `esv-client-a-client-secret`,
+signing.RSA` against `esv-e000000002-secret`, `esv-client-a-client-secret`,
   `esv-e000000001-oauth2clientsecret` — i.e. any label/alias pairing. Isolation:
   `secretId` in body alone → 201; `If-None-Match:*` alone (no `secretId`) → 400.
   Matches the console HAR `adding-and-removing-esv-mapping2.har`, whose PUT body
@@ -277,7 +279,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "$AV" -H "Content-Type: appl
 - Other write errors (no config left behind): two aliases →
   `400 "Only a single alias per mapping is allowed…"`.
 - Add/remove lifecycle (left clean at 33 mappings): `PUT {label}
-  {"aliases":[alias],"secretId":label}` → **201** → GET 200 → DELETE 200 → GET 404.
+{"aliases":[alias],"secretId":label}` → **201** → GET 200 → DELETE 200 → GET 404.
 - Store enumeration: only `GoogleSecretManagerSecretStoreProvider/ESV` exists;
   other four types empty. `bravo` realm `…/ESV/mappings` → 200 (per-realm).
 - Console HAR also shows `?_action=getCreatableTypes` and the store-level
@@ -295,7 +297,7 @@ Evidence collected while rotating a SAML signing key; the full table is in
 - `PUT STORE/mappings/…aicrot1.signing` with
   `{"secretId":"…","aliases":["esv-…"]}` → 200; a second `PUT` carrying **two**
   aliases → `400 "Only a single alias per mapping is allowed for this secret
-  store type"`, re-confirming the 2026-06-17 finding on a different realm and a
+store type"`, re-confirming the 2026-06-17 finding on a different realm and a
   different label family.
 - `GET STORE/mappings?_queryFilter=true` after the entity `DELETE` → the mapping
   is still there (orphan). At measurement time `aic secretmap remove … --force`

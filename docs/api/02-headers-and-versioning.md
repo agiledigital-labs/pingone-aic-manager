@@ -31,14 +31,14 @@ the wrong one usually returns 400 with a "version not supported" message.
 
 ## Always-send headers
 
-| Header             | Value              | Notes                                                                                     |
-| ------------------ | ------------------ | ----------------------------------------------------------------------------------------- |
-| `Authorization`    | `Bearer <token>`   | Service-account token. Not for `/monitoring/logs/*`.                                      |
-| `Accept`           | `application/json` | Required for most JSON APIs.                                                              |
-| `Content-Type`     | `application/json` | On `POST`/`PUT` with a JSON body.                                                         |
-| `X-Requested-With` | `XMLHttpRequest`   | Required for anonymous POST to an IDM custom endpoint (verified 2026-09-21): a matching anonymous `config/access` grant still returned 403 without it; create/action succeeded with it. Continue mirroring it on AM calls. |
-| `User-Agent` | `aic/<version>` | Identifies the client and exact package version. |
-| `X-ForgeRock-TransactionId` | `aic-<uuid>` | Fresh for every request, for identification and audit-log correlation. |
+| Header                      | Value              | Notes                                                                                                                                                                                                                      |
+| --------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Authorization`             | `Bearer <token>`   | Service-account token. Not for `/monitoring/logs/*`.                                                                                                                                                                       |
+| `Accept`                    | `application/json` | Required for most JSON APIs.                                                                                                                                                                                               |
+| `Content-Type`              | `application/json` | On `POST`/`PUT` with a JSON body.                                                                                                                                                                                          |
+| `X-Requested-With`          | `XMLHttpRequest`   | Required for anonymous POST to an IDM custom endpoint (verified 2026-09-21): a matching anonymous `config/access` grant still returned 403 without it; create/action succeeded with it. Continue mirroring it on AM calls. |
+| `User-Agent`                | `aic/<version>`    | Identifies the client and exact package version.                                                                                                                                                                           |
+| `X-ForgeRock-TransactionId` | `aic-<uuid>`       | Fresh for every request, for identification and audit-log correlation.                                                                                                                                                     |
 
 ## CREST query parameters
 
@@ -71,7 +71,7 @@ that future `/monitoring/logs` queries can find the request.
 (verified 2026-09-14). Send `x-forgerock-transactionid: <your-id>` and the
 response echoes it back unchanged — no override by the edge, no decoration —
 and `/monitoring/logs` serves the resulting events under it. A caller that
-names its own id therefore knows the log key *before* it makes the call,
+names its own id therefore knows the log key _before_ it makes the call,
 instead of having to read a response header and correlate afterwards.
 
 `aic` sends a fresh `aic-<uuid>` value on every outbound request. The prefix

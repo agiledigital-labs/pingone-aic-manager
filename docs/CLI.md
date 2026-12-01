@@ -38,10 +38,11 @@ aic <command> <subcommand> --help
   at that point, every command needing the implicit tenant fails with that
   error rather than retrying. Commands whose output is machine-read print no
   banner, so their stdout and stderr stay clean for `$(…)`: `aic whoami
-  --token`, `aic auth --token`, `aic jwt-bearer key list --json`,
+--token`, `aic auth --token`, `aic jwt-bearer key list --json`,
   `aic jwt-bearer key export` without `--out`, and
   `aic jwt-bearer subjects list --json`. Bare `aic` (the TUI) opens on the
   same tenant.
+
 - **`--realm <alpha|bravo>`** selects the AM realm for realm-scoped commands
   (`journey`, `jwt-bearer`, `oauth`, `secretmap`, and AM `script` namespaces).
   Defaults to **`alpha`**. ESVs and IDM endpoints are tenant-global and take no
@@ -199,20 +200,20 @@ binary deliberately does not read passwords from environment variables.
 
 ### Context
 
-| Command                        | What it does                                                                                                   |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `aic ctx list [--json] [--domains]` | List tenants in `.aic/config.toml`, marking the effective tenant and the stored context. See below.            |
-| `aic ctx current [--tenant]`   | Print the effective tenant (stdout) and why it won (stderr). Alias: `aic ctx show`. See below.                 |
-| `aic ctx use <tenant>`         | Switch the active context.                                                                                     |
-| `aic ctx scopes [--tenant] [--add S]` | Show the scopes the tenant grants this install's SA beside the ones its tokens request; `--add` requests an already-granted scope. The SA cannot grant itself one. |
-| `aic ctx rm <tenant>`          | Remove a tenant entry and the local artifacts belonging to it. See below.                                      |
-| `aic whoami [--tenant <name>]` | Mint and print token info plus the local operator name and host for a context.                                 |
-| `aic whoami --token`           | Print **only** the bearer token (for scripting, e.g. `curl -H "Authorization: Bearer $(aic whoami --token)"`). |
-| `aic whoami --json`            | The same identity as plain `whoami`, as JSON: `tenant`, `host`, `sa`, `operator`, `expires_at`, `expires_in`. `access_token` is present only with `--token`. |
-| `aic whoami --min-ttl <secs>`  | Return a cached token only when it has at least `<secs>` left; otherwise the agent mints one in memory and checks the endpoint's raw `expires_in`. Replaces the 840s default used by `--token`, including with a lower floor. The CLI then checks remaining life from the reply and refuses a short result without printing the token. A floor at the full issued lifetime can fall short by elapsed time; choose a slightly lower floor. Older daemons get `aic session stop` guidance. |
-| `aic whoami --idm [--json]`    | Show the IDM component, its roles, and the scopes the service-account token requested. Prints no token and no id. States that a management scope is not the IDM admin role. Cannot be combined with `--token` or `--min-ttl`. |
-| `aic whoami --scope <scope>`   | Repeat for each scope. Mint a token that carries only those, each one this install already requests. The agent does not cache it in place of the normal token. Refuses a scope outside that list. A scope the service account does not hold fails the whole grant. Cannot be combined with `--idm` or `--min-ttl`. |
-| `aic whoami --token --host <url-or-host>` | As `--token`, for the context whose host the URL names (unless `--tenant` is given); refuses — no token printed, non-zero exit — unless the host is that context's own or one of its custom domains. |
+| Command                                   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aic ctx list [--json] [--domains]`       | List tenants in `.aic/config.toml`, marking the effective tenant and the stored context. See below.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `aic ctx current [--tenant]`              | Print the effective tenant (stdout) and why it won (stderr). Alias: `aic ctx show`. See below.                                                                                                                                                                                                                                                                                                                                                                                           |
+| `aic ctx use <tenant>`                    | Switch the active context.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `aic ctx scopes [--tenant] [--add S]`     | Show the scopes the tenant grants this install's SA beside the ones its tokens request; `--add` requests an already-granted scope. The SA cannot grant itself one.                                                                                                                                                                                                                                                                                                                       |
+| `aic ctx rm <tenant>`                     | Remove a tenant entry and the local artifacts belonging to it. See below.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `aic whoami [--tenant <name>]`            | Mint and print token info plus the local operator name and host for a context.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `aic whoami --token`                      | Print **only** the bearer token (for scripting, e.g. `curl -H "Authorization: Bearer $(aic whoami --token)"`).                                                                                                                                                                                                                                                                                                                                                                           |
+| `aic whoami --json`                       | The same identity as plain `whoami`, as JSON: `tenant`, `host`, `sa`, `operator`, `expires_at`, `expires_in`. `access_token` is present only with `--token`.                                                                                                                                                                                                                                                                                                                             |
+| `aic whoami --min-ttl <secs>`             | Return a cached token only when it has at least `<secs>` left; otherwise the agent mints one in memory and checks the endpoint's raw `expires_in`. Replaces the 840s default used by `--token`, including with a lower floor. The CLI then checks remaining life from the reply and refuses a short result without printing the token. A floor at the full issued lifetime can fall short by elapsed time; choose a slightly lower floor. Older daemons get `aic session stop` guidance. |
+| `aic whoami --idm [--json]`               | Show the IDM component, its roles, and the scopes the service-account token requested. Prints no token and no id. States that a management scope is not the IDM admin role. Cannot be combined with `--token` or `--min-ttl`.                                                                                                                                                                                                                                                            |
+| `aic whoami --scope <scope>`              | Repeat for each scope. Mint a token that carries only those, each one this install already requests. The agent does not cache it in place of the normal token. Refuses a scope outside that list. A scope the service account does not hold fails the whole grant. Cannot be combined with `--idm` or `--min-ttl`.                                                                                                                                                                       |
+| `aic whoami --token --host <url-or-host>` | As `--token`, for the context whose host the URL names (unless `--tenant` is given); refuses — no token printed, non-zero exit — unless the host is that context's own or one of its custom domains.                                                                                                                                                                                                                                                                                     |
 
 `aic ctx current` (or `aic ctx show`) answers "which tenant would a command
 run here hit?", not "what did I last `ctx use`?". stdout is the bare tenant
@@ -536,14 +537,14 @@ but this standalone command does not set `operator.name`.
 
 ### Remote fetch
 
-| Command                                                                                                                          | What it does                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `aic logs sources [--tenant <name>] [--json] [--output <path>]`                                                                  | List available log source ids. `--json` prints the list as JSON; `--output` writes it to a file. |
-| `aic logs tx <transaction_id> [--tenant <name>] [--source <csv>] [--output <path>] [--wait] [--timeout <secs>]`                  | Fetch all events for one transaction id. `--source` narrows to a comma-separated source list.    |
-| `aic logs range <begin> <end> [--tenant <name>] [--source <csv>] [--query <crest>] [--output <path>]`                            | Fetch events in an ISO-8601 time range. `--query` adds an optional CREST filter.                 |
-| `aic logs query <filter> [--begin <iso>] [--end <iso>] [--tenant <name>] [--source <csv>] [--output <path>]`                     | Run a CREST filter over the logs API. Defaults to the most recent 24 hours.                      |
+| Command                                                                                                                                                                | What it does                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `aic logs sources [--tenant <name>] [--json] [--output <path>]`                                                                                                        | List available log source ids. `--json` prints the list as JSON; `--output` writes it to a file. |
+| `aic logs tx <transaction_id> [--tenant <name>] [--source <csv>] [--output <path>] [--wait] [--timeout <secs>]`                                                        | Fetch all events for one transaction id. `--source` narrows to a comma-separated source list.    |
+| `aic logs range <begin> <end> [--tenant <name>] [--source <csv>] [--query <crest>] [--output <path>]`                                                                  | Fetch events in an ISO-8601 time range. `--query` adds an optional CREST filter.                 |
+| `aic logs query <filter> [--begin <iso>] [--end <iso>] [--tenant <name>] [--source <csv>] [--output <path>]`                                                           | Run a CREST filter over the logs API. Defaults to the most recent 24 hours.                      |
 | `aic logs grep <pattern> [--since <duration> \| --begin <iso> --end <iso>] [--source <csv>] [--limit <n>] [--max-time <duration>] [--tenant <name>] [--output <path>]` | Fetch live logs and match a case-sensitive substring within each normalized payload.             |
-| `aic logs tail [--source <csv>] [--pattern <text>] [--tenant <name>]`                                                            | Follow live logs until Ctrl-C, optionally filtering on the same payload substring match.         |
+| `aic logs tail [--source <csv>] [--pattern <text>] [--tenant <name>]`                                                                                                  | Follow live logs until Ctrl-C, optionally filtering on the same payload substring match.         |
 
 `logs grep` defaults to `--since 15m`; durations accept positive whole seconds,
 minutes, or hours (`30s`, `5m`, `1h`). `--begin` and `--end` are an alternative
@@ -591,11 +592,11 @@ Log ingestion can lag tens of seconds behind the request, so a short
 the CLI looks for the transaction's **completion event**, which depends on the
 sources asked for:
 
-| `--source` includes                                 | Completion event                          |
-| --------------------------------------------------- | ----------------------------------------- |
-| `am-access` or `am-everything` (the default does)   | `AM-ACCESS-OUTCOME`                       |
-| otherwise `idm-access` or `idm-everything`          | IDM's single `access` event               |
-| neither — e.g. `idm-core` or `am-core` alone        | none: an empty result cannot mean "done"  |
+| `--source` includes                               | Completion event                         |
+| ------------------------------------------------- | ---------------------------------------- |
+| `am-access` or `am-everything` (the default does) | `AM-ACCESS-OUTCOME`                      |
+| otherwise `idm-access` or `idm-everything`        | IDM's single `access` event              |
+| neither — e.g. `idm-core` or `am-core` alone      | none: an empty result cannot mean "done" |
 
 AM wins when both are present, because an AM request that calls IDM can log
 IDM's `access` event before its own outcome. If the event is missing, a note
@@ -714,7 +715,7 @@ longer declares. A pair in any of the last three names the `relationship
 verify` command to run. stdout stays the definition alone, so the diff above is
 unaffected. With `--property`, only that property's pair is shown. The TUI
 relationship editor shows the same line under its title. What neither can show
-is whether the running IDM has *picked up* a `repo.ds` change: `aic` knows of
+is whether the running IDM has _picked up_ a `repo.ds` change: `aic` knows of
 no endpoint that reports it, so the line describes configuration, not runtime.
 `relationship set` and `relationship map` can follow a new per-type entry with
 `--wait-activation`, described with the relationship waits below. That probe is
@@ -1595,7 +1596,7 @@ They compare the way `push` does, ignoring `_rev` everywhere.
 - `--check` exits non-zero unless every journey matches the tenant (`in sync`,
   `converged`, or `no snapshot` with local matching). `--json` prints
   `{ok, journeys: [{journey, realm, state, label, matches_tenant, problems,
-  notes, local_changes, remote_changes}], sharing_unknown_for}`, each change carrying
+notes, local_changes, remote_changes}], sharing_unknown_for}`, each change carrying
   `shared_with`, and node changes also `page` (the listing page's id for a
   page's child, else `null`; a `tree` change has no `page`). A child's page
   and sharing come from the tenant's current copy when it lists the child.
@@ -1707,8 +1708,7 @@ verify locally before it evaluates. See `docs/api/21-am-policies.md`.
 
 `status`, `reports`, `report` and `verify` only read; `lock`, `dry-run`,
 `promote` and `unlock` write (below). Needs `fr:idc:promotion:*`
-on the token (`aic ctx scopes`); a sandbox has no promotion service and answers
-503. Run it against the **upper** environment of a pair — only that one has been
+on the token (`aic ctx scopes`); a sandbox has no promotion service and answers 503. Run it against the **upper** environment of a pair — only that one has been
 measured to report both sides' lock and to hold the reports. API: `docs/api/23-promotion.md`.
 
 ```sh
@@ -1755,12 +1755,12 @@ environment; a tenant that does not report both sides of a pair is refused.
 Each verb starts only from a measured state, with every source agreeing —
 proxies included — and `blockingError` reported `false`:
 
-| Verb      | Starts from                                          | Settles at                                | Measured   |
-| --------- | ---------------------------------------------------- | ----------------------------------------- | ---------- |
-| `lock`    | unlocked everywhere                                  | locked both sides, status `READY`         | ~3 minutes |
-| `dry-run` | locked, `READY`                                      | `READY` again, after `RUNNING` was seen   | ~8½ minutes |
-| `promote` | locked, `READY`                                      | as `dry-run`                              | measured twice, not timed |
-| `unlock`  | locked, `READY`, with a `promotionId` on the status  | unlocked everywhere                       | ~3 minutes |
+| Verb      | Starts from                                         | Settles at                              | Measured                  |
+| --------- | --------------------------------------------------- | --------------------------------------- | ------------------------- |
+| `lock`    | unlocked everywhere                                 | locked both sides, status `READY`       | ~3 minutes                |
+| `dry-run` | locked, `READY`                                     | `READY` again, after `RUNNING` was seen | ~8½ minutes               |
+| `promote` | locked, `READY`                                     | as `dry-run`                            | measured twice, not timed |
+| `unlock`  | locked, `READY`, with a `promotionId` on the status | unlocked everywhere                     | ~3 minutes                |
 
 Any other reading — a transition, one side ahead of the other, a running
 promotion, a blocking error — is refused with what each source said. `lock`
@@ -2565,7 +2565,7 @@ reading a zero here is reading "the federation is consistent again", and that
 is the claim being protected. A non-zero exit is never a reason to re-run the
 delete — the message says so.
 
-`--force` is required. The refusal path *is* the preview — without `--force`
+`--force` is required. The refusal path _is_ the preview — without `--force`
 the command performs both reads, prints the cascade, and writes nothing — which
 is why there is no `--dry-run`: the preview holds no permission token, so it
 cannot reach the write.
@@ -2774,18 +2774,18 @@ placeholders **off**. And on the measured SP path AM **signed** with the newest
 ENABLED version by the first observation, no later than 12 s after it was added,
 which is what makes `stage` the moment everything hinges on.
 
-| Verb       | What it does                                            | Reversible?          |
-| ---------- | ------------------------------------------------------- | -------------------- |
-| `status`   | correlates five documents; surveys who shares the key   | writes nothing       |
-| `init`     | sets the identifier, creates the secret, maps the label — replaces the published certificate | one-time setup |
-| `stage`    | adds a version — **treat as the signing cutover**; both published | emergency signer restoration, then two disables |
-| `complete` | disables the **old** version — one certificate again    | `esv secret enable`  |
+| Verb       | What it does                                                                                 | Reversible?                                     |
+| ---------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `status`   | correlates five documents; surveys who shares the key                                        | writes nothing                                  |
+| `init`     | sets the identifier, creates the secret, maps the label — replaces the published certificate | one-time setup                                  |
+| `stage`    | adds a version — **treat as the signing cutover**; both published                            | emergency signer restoration, then two disables |
+| `complete` | disables the **old** version — one certificate again                                         | `esv secret enable`                             |
 
 **Treat `stage` as the cutover, not the preparation for one.** On the SP
 AuthnRequest-signing path, AM signed with the newest ENABLED version of the ESV
 secret by the first observation — no later than 12 s after the version was
 added — measured 2026-09-22 over five rounds, including a probe that re-added
-the *older* certificate as the newest version and watched it take over again
+the _older_ certificate as the newest version and watched it take over again
 (`docs/api/06-saml.md`). The newest ENABLED version was also always the first
 listed in the export, so whether AM selects by recency or by that order was not
 separated; the consequence is the same either way. **IdP assertion signing was
@@ -2807,13 +2807,13 @@ The safe order is therefore:
 `stage` and `complete` are **separate operations, and that is not a style
 choice**: `aic esv secret disable` cannot disable the latest version
 (`400 Cannot disable latest secret version`), so completion disables the old
-one. The interval between them is a peer that *refreshes* metadata catching up
+one. The interval between them is a peer that _refreshes_ metadata catching up
 from the two-certificate export — genuinely useful, and a human interval rather
 than a timeout, but a catch-up rather than the safety step. The safety step is
 number 2.
 
 **`init`, `stage` and `complete` confirm the same way.** Each is a certificate
-change — `init` because mapping the label *replaces* the published default,
+change — `init` because mapping the label _replaces_ the published default,
 with no two-certificate catch-up at all — so each prints its plan, then asks at
 a terminal (the prompt names the certificate coming in, or for `complete` the
 version going out), and refuses without one unless `--force` is given. The
@@ -2896,7 +2896,7 @@ as `import`'s `ImportPermit` and `scripts::gate`'s `WritePermit`.
 #### One secret and one role, or no rollover
 
 **AIC permits a secret label to back several providers**, and a rollover is a
-change to the ESV *secret*, not to an entity: `stage` adds a version and every
+change to the ESV _secret_, not to an entity: `stage` adds a version and every
 consumer starts publishing a second certificate; `complete` disables one and
 every consumer stops publishing what that version held. Everything else here —
 the phase, the export check, the settlement — reads only the entity named on
@@ -2978,7 +2978,7 @@ metadata lists the newest ENABLED version first, but that is an ordering
 convention, not an identity — and a `complete` that trusted it would be one
 convention-change away from retiring the new certificate and keeping the old.
 
-What *is* known, as a rule to act on, is which certificate to treat as **in
+What _is_ known, as a rule to act on, is which certificate to treat as **in
 use**: the newest ENABLED version's — observed on the SP path, where it was also
 always listed first, and assumed for the IdP. `status` prints that as a rule
 rather than pointing at one of the fingerprints in front of it, because pointing
@@ -3053,7 +3053,7 @@ Keeping the older certificate usually means retiring the newer one, whose
 version is the latest — and AIC will not disable the latest version
 (`400 Cannot disable latest secret version`). There is no flag for that: stage
 the key pair you want to keep as a new version and complete that rollover
-instead. Where it *is* reachable — a DISABLED spare version above the staged
+instead. Where it _is_ reachable — a DISABLED spare version above the staged
 one — that `complete` disables the version to treat as signing, so **treat it
 as a signer cutover** back to the retained certificate, with `stage`'s peer
 precondition. That is a prediction from the rule, never measured on either
@@ -3135,7 +3135,7 @@ re-run, which plans from what the tenant shows.
 
 The first two are not a formality, and leaving them out was a real gap.
 Published metadata carries no secret and no version attribution at all, so
-certificate equality cannot establish *which* secret is publishing a
+certificate equality cannot establish _which_ secret is publishing a
 certificate: a role repointed in the gap publishes exactly the set the plan
 expected, while the secret about to be written is somebody else's. What is
 required is that the fresh identifier and the fresh mapping still **resolve to
@@ -3403,7 +3403,7 @@ script goes. The summary line counts forgotten entries as `forgotten N`.
   - `--json` prints the same rows with `state`, `tracked`, both digests and
     `matches_tenant`, plus an overall `ok`.
   - A row whose tenant copy changed since the last sync — `modified on
-    remote`, `conflict`, or `converged` — also names who last wrote it and
+remote`, `conflict`, or `converged` — also names who last wrote it and
     when, the same `last modified` line and `modified` object `script who`
     prints (`last_modified` in `--json`). AM only: IDM config objects record no
     author, so IDM rows carry none; `script who` explains the logs route.
@@ -3498,8 +3498,8 @@ script goes. The summary line counts forgotten entries as `forgotten N`.
     objects carrying `_id`, `name` and `context` — takes the realm from a
     `realms/<realm>/` path component (`--realm` otherwise, default `alpha`),
     and compares each with the tenant's listing by name: `match`, `tenant id
-    <uuid>` (same name, other id — the case this exists for), `tenant name
-    <name>` (same id, other name: a rename on one side), `absent` (a push
+<uuid>` (same name, other id — the case this exists for), `tenant name
+<name>` (same id, other name: a rename on one side), `absent` (a push
     creates it), or a repository id that is not a UUID. It reads the listing
     only, never a body, and exits non-zero when any script disagrees; `absent`
     is not a disagreement.
@@ -3620,14 +3620,12 @@ script goes. The summary line counts forgotten entries as `forgotten N`.
 
 - **A generated bundle is pushed only to the script it was built for.** When
   an endpoint's or managed hook's source opens with the
-  `// @generated by \`npm run build\`` banner, the file named on its
-  `// Source:` line says what it belongs to: `…/endpoints/<name>.ts` is
-  `endpoint/<name>`, and `…/lifecycle/<object>.<hook>.ts` (the layout of the
-  outside project that builds hook bundles) is `managed/<object>.<hook>`. For an
-  endpoint, a file in any other directory still names `endpoint/<stem>`; for a
-  hook, it names nothing. Every write path (`push`, `sync`, `watch`, `create`,
-  `copy`, the TUI) refuses a bundle claiming another script before the syntax
-  check. No flag overrides this, `--force=syntax-check` included, because the
+  `// @generated by \`npm run build\``banner, the file named on its`// Source:`line says what it belongs to:`…/endpoints/<name>.ts`is`endpoint/<name>`, and `…/lifecycle/<object>.<hook>.ts`(the layout of the
+outside project that builds hook bundles) is`managed/<object>.<hook>`. For an
+endpoint, a file in any other directory still names `endpoint/<stem>`; for a
+hook, it names nothing. Every write path (`push`, `sync`, `watch`, `create`,
+`copy`, the TUI) refuses a bundle claiming another script before the syntax
+check. No flag overrides this, `--force=syntax-check` included, because the
   source may parse perfectly and still belong to another script. Rebuild, push
   the script the banner names, or delete the banner to push the file as
   hand-written. Source without the banner is not checked.
@@ -3642,8 +3640,8 @@ script goes. The summary line counts forgotten entries as `forgotten N`.
   a bundle inlines other modules and their markers belong to them; a leading
   byte-order mark and any spacing after `//` are allowed, so a marker is not
   missed. The source is read lossily, so a byte that is not UTF-8 elsewhere in
-the file does not hide the marker; a payload that cannot be decoded at all is
-refused. Unmarked source is not checked, so this protects a hook only once its
+  the file does not hide the marker; a payload that cannot be decoded at all is
+  refused. Unmarked source is not checked, so this protects a hook only once its
   producer writes the marker. Delete the marker to push the file unmarked.
 
 - **AM JavaScript that calls a member the AM engine lacks is refused.** After

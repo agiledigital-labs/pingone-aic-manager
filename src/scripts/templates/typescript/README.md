@@ -227,7 +227,7 @@ JDK — for the two things that have no JavaScript alternative here:
 
 - **HMAC**, via `javax.crypto.Mac` and `javax.crypto.spec.SecretKeySpec`.
   There is no JS crypto library on the engine, and `openidm.hash` is the
-  wrong tool wherever a *stable* digest is required: observed on the
+  wrong tool wherever a _stable_ digest is required: observed on the
   sandbox 2026-08-18, two calls in one request with the same input
   produced different `data`; it salts per call.
 - **Unicode normalisation**, via `java.text.Normalizer`.
@@ -248,7 +248,7 @@ Two silent traps, encoded in the types rather than only documented:
   error. `bytesToHex` is the conversion that masks.
 - `Normalizer.normalize` returns a `java.lang.String`, not a JS `string`.
   On the engine that object prints the same and even has JS string methods
-  (`slice` is a function); what it is *not* is `===` the JS string. The
+  (`slice` is a function); what it is _not_ is `===` the JS string. The
   branded type omits those methods so the only typed ways out are
   `String(...)` or `getBytes("UTF-8")`. Prefer `nfc(value)` /
   `normalize(value, form)`, which return a real `string`.
@@ -277,11 +277,11 @@ const mac = javax.crypto.Mac.getInstance("HmacSHA256");
 mac.init(
   new javax.crypto.spec.SecretKeySpec(
     new java.lang.String(secret).getBytes("UTF-8"),
-    "HmacSHA256"
-  )
+    "HmacSHA256",
+  ),
 );
 const digest = bytesToHex(
-  mac.doFinal(new java.lang.String(nfc(input)).getBytes("UTF-8"))
+  mac.doFinal(new java.lang.String(nfc(input)).getBytes("UTF-8")),
 );
 ```
 

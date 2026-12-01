@@ -23,10 +23,10 @@ segment**, like `config/access` and IDM config generally.
 
 ## Endpoints
 
-| Op      | Method | Path                              | Notes                                               |
-| ------- | ------ | --------------------------------- | --------------------------------------------------- |
-| Read    | `GET`  | `/openidm/config/authentication`  | 200, `{_id, rsFilter}`.                             |
-| Replace | `PUT`  | `/openidm/config/authentication`  | Whole-document replace. `_id` may be omitted.       |
+| Op      | Method | Path                             | Notes                                         |
+| ------- | ------ | -------------------------------- | --------------------------------------------- |
+| Read    | `GET`  | `/openidm/config/authentication` | 200, `{_id, rsFilter}`.                       |
+| Replace | `PUT`  | `/openidm/config/authentication` | Whole-document replace. `_id` may be omitted. |
 
 There is no per-mapping endpoint. Every change is a read-modify-write of the
 whole document. Do **not** send `Accept-API-Version`.
@@ -36,28 +36,28 @@ whole document. Do **not** send `Accept-API-Version`.
 Top-level keys on the sandbox are exactly `_id` (`"authentication"`) and
 `rsFilter`. There is **no `_rev`**. `rsFilter` keys observed 2026-08-15:
 
-| Key                      | Shape                                      | Notes                                      |
-| ------------------------ | ------------------------------------------ | ------------------------------------------ |
-| `anonymousUserMapping`   | object                                     | One mapping, not a list.                   |
-| `augmentSecurityContext` | `{type, source}`                           | Product JS.                                |
-| `cache`                  | `{maxTimeout}`                             |                                            |
-| `clientId` / `clientSecret` | ESV wrappers                            | `&{rsfilter.resource.server.*}`            |
-| `scopes`                 | array of strings                           | Sandbox: `["fr:idm:*"]`                    |
-| `staticUserMapping`      | array of objects                           | The individual "rules".                    |
-| `subjectMapping`         | array of objects                           | Realm user lookup; not individual grants.  |
-| `tokenIntrospectUrl`     | string                                     | Internal AM URL.                           |
+| Key                         | Shape            | Notes                                     |
+| --------------------------- | ---------------- | ----------------------------------------- |
+| `anonymousUserMapping`      | object           | One mapping, not a list.                  |
+| `augmentSecurityContext`    | `{type, source}` | Product JS.                               |
+| `cache`                     | `{maxTimeout}`   |                                           |
+| `clientId` / `clientSecret` | ESV wrappers     | `&{rsfilter.resource.server.*}`           |
+| `scopes`                    | array of strings | Sandbox: `["fr:idm:*"]`                   |
+| `staticUserMapping`         | array of objects | The individual "rules".                   |
+| `subjectMapping`            | array of objects | Realm user lookup; not individual grants. |
+| `tokenIntrospectUrl`        | string           | Internal AM URL.                          |
 
 ### `staticUserMapping[]`
 
 Five live entries. Keys and frequency:
 
-| Key                         | Present in | Notes                                              |
-| --------------------------- | ---------- | -------------------------------------------------- |
-| `subject`                   | 5 / 5      | Token subject. Unique on this tenant.              |
+| Key                         | Present in | Notes                                                         |
+| --------------------------- | ---------- | ------------------------------------------------------------- |
+| `subject`                   | 5 / 5      | Token subject. Unique on this tenant.                         |
 | `localUser`                 | 5 / 5      | Usually `internal/user/…`; `internal/role/client-a` is legal. |
-| `roles`                     | **4 / 5**  | **Array of strings.** `RCSClient` omits the key.   |
-| `userRoles`                 | 1 / 5      | `authzRoles/*` on `amadmin` only.                  |
-| `executeAugmentationScript` | 1 / 5      | `true` on `test_client-b` only.                  |
+| `roles`                     | **4 / 5**  | **Array of strings.** `RCSClient` omits the key.              |
+| `userRoles`                 | 1 / 5      | `authzRoles/*` on `amadmin` only.                             |
+| `executeAugmentationScript` | 1 / 5      | `true` on `test_client-b` only.                               |
 
 `roles` here is an **array**. The same conceptual field in `config/access` is
 a comma-separated string. Anything that writes both must know the

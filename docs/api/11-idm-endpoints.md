@@ -144,13 +144,13 @@ purpose-specific role.
 
 ## Endpoints
 
-| Op          | Method   | Path                                | Accept-API-Version | Notes                                                                       |
-| ----------- | -------- | ----------------------------------- | ------------------ | --------------------------------------------------------------------------- |
-| List config | `GET`    | `/openidm/config?_queryFilter=true` | none required      | Returns **all** config objects; filter `_id` starting `endpoint/`.          |
-| Read        | `GET`    | `/openidm/config/endpoint/{name}`   | none required      | `{name}` is the bare name (no `endpoint/` prefix in the call? — see below). |
-| Create      | `PUT`    | `/openidm/config/endpoint/{name}`   | none required      | Returns **201** + echoes the object on create.                              |
-| Update      | `PUT`    | `/openidm/config/endpoint/{name}`   | none required      | Returns **200** on replace of an existing object.                           |
-| Delete      | `DELETE` | `/openidm/config/endpoint/{name}`   | none required      | Returns **200** + echoes the deleted object. Subsequent `GET` → 404.        |
+| Op          | Method   | Path                                | Accept-API-Version | Notes                                                                                                                            |
+| ----------- | -------- | ----------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| List config | `GET`    | `/openidm/config?_queryFilter=true` | none required      | Returns **all** config objects; filter `_id` starting `endpoint/`.                                                               |
+| Read        | `GET`    | `/openidm/config/endpoint/{name}`   | none required      | `{name}` is the bare name (no `endpoint/` prefix in the call? — see below).                                                      |
+| Create      | `PUT`    | `/openidm/config/endpoint/{name}`   | none required      | Returns **201** + echoes the object on create.                                                                                   |
+| Update      | `PUT`    | `/openidm/config/endpoint/{name}`   | none required      | Returns **200** on replace of an existing object.                                                                                |
+| Delete      | `DELETE` | `/openidm/config/endpoint/{name}`   | none required      | Returns **200** + echoes the deleted object. Subsequent `GET` → 404.                                                             |
 | Compile     | `POST`   | `/openidm/script?_action=compile`   | none required      | Syntax-checks `source` **without storing it**. **200** `true`, **400** with a message, or **503** for a `type` it does not know. |
 
 The path segment after `/config/` is `endpoint/{name}` (e.g.
@@ -225,10 +225,10 @@ different syntax and AM is the stricter. The measured divergence table is in
 Verified 2026-09-09 with a control, because the obvious reading is registration
 lag:
 
-| Endpoint source | `PUT` config    | `GET /openidm/endpoint/{name}` |
-| --------------- | --------------- | ------------------------------ |
-| valid           | 201             | **200**, immediately           |
-| syntax error    | 201             | **404** `Resource … not found` |
+| Endpoint source | `PUT` config | `GET /openidm/endpoint/{name}` |
+| --------------- | ------------ | ------------------------------ |
+| valid           | 201          | **200**, immediately           |
+| syntax error    | 201          | **404** `Resource … not found` |
 
 The valid endpoint answered on the very next request, so the 404 is caused by
 the syntax error and not by timing (the broken one was also given 5s and still
@@ -297,9 +297,9 @@ endpoint takes a few seconds to register (first calls 404 until it does).
 
 | HTTP call                                             | `request.method` | Method-specific fields (beyond the common set)                                                                                                         |
 | ----------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /endpoint/x`                                     | `read`           | — (response carries an `_id` IDM adds; `""` at the root, the id for `/{id}`)                                                                            |
+| `GET /endpoint/x`                                     | `read`           | — (response carries an `_id` IDM adds; `""` at the root, the id for `/{id}`)                                                                           |
 | `GET /endpoint/x?_queryFilter=…` or `?_queryId=…`     | `query`          | `queryFilter`, `queryId`, `queryExpression` (string\|null), `pageSize`, `pagedResultsOffset` (number), `pagedResultsCookie` (string\|null), `sortKeys` |
-| `POST /endpoint/x` (optional `?_action=create`)       | `create`         | `newResourceId` (string\|null), `content`. HTTP 201, and the response body carries an `_id` IDM adds (probed 2026-08-18).                               |
+| `POST /endpoint/x` (optional `?_action=create`)       | `create`         | `newResourceId` (string\|null), `content`. HTTP 201, and the response body carries an `_id` IDM adds (probed 2026-08-18).                              |
 | `POST /endpoint/x?_action=NAME`                       | `action`         | `action` (the action name), `content`                                                                                                                  |
 | `PUT /endpoint/x/id` **with `If-Match`**              | `update`         | `revision` (string\|null), `content`; `resourcePath` = `id`                                                                                            |
 | `PUT /endpoint/x/id` **without a conditional header** | `create`         | `newResourceId` = `id`, `content`; `resourcePath` = **`""`**. HTTP 201.                                                                                |
@@ -359,6 +359,7 @@ caller receives.
 
     So `context.http.parameters` and `request.additionalParameters` are
     genuinely `Record<string, string>`; there is no arity to guard.
+
   - **A duplicated header is comma-joined into one string.** Two
     `X-Aic-Probe: alpha` / `X-Aic-Probe: bravo` headers arrive as the single
     value `"alpha,bravo"` — **indistinguishable** from one header sent as
@@ -548,18 +549,18 @@ var out = new Packages.org.mozilla.javascript.Synchronizer(function () {
   JavaScript, but only the bare word works for Groovy. Measured 2026-09-09 by
   sending each spelling with source known to compile:
 
-  | `type` sent                             | result           |
-  | --------------------------------------- | ---------------- |
-  | `javascript`                            | **200** `true`   |
-  | `text/javascript`                       | **200** `true`   |
-  | `application/javascript`                | **200** `true`   |
-  | `groovy`                                | **200** `true`   |
-  | `text/groovy`                           | 503              |
-  | `application/groovy`                    | 503              |
-  | `scripted`, `cron` (container types)    | 503              |
-  | `text/python` (unknown engine)          | 503              |
-  | `JAVASCRIPT`                            | 503              |
-  | `text/javascript` + a missing brace     | 400 with message |
+  | `type` sent                          | result           |
+  | ------------------------------------ | ---------------- |
+  | `javascript`                         | **200** `true`   |
+  | `text/javascript`                    | **200** `true`   |
+  | `application/javascript`             | **200** `true`   |
+  | `groovy`                             | **200** `true`   |
+  | `text/groovy`                        | 503              |
+  | `application/groovy`                 | 503              |
+  | `scripted`, `cron` (container types) | 503              |
+  | `text/python` (unknown engine)       | 503              |
+  | `JAVASCRIPT`                         | 503              |
+  | `text/javascript` + a missing brace  | 400 with message |
 
   The last row is the **control**: broken source under an accepted type comes
   back 400 with a message, so the `200 true` rows mean the engine actually
@@ -582,6 +583,7 @@ var out = new Packages.org.mozilla.javascript.Synchronizer(function () {
   verdict_, which is neither a pass nor a syntax failure. `aic` refuses the
   write on one rather than storing source it could not check
   (`--force=syntax-check` is the way past it).
+
 - **Nothing on the write path checks syntax.**
   `PUT /openidm/config/endpoint/{name}` stores unparseable `source` with a 201;
   the endpoint is then un-routable
@@ -752,8 +754,7 @@ Object shape (real example, `schedule/UpdateReviewList`):
   authenticated create POST returned 201; anonymous GET and POST both returned
   403 before a rule; `roles: "*"` plus `methods: "read,create"` on the exact
   child wildcard changed GET to 200 while POST remained 403; adding
-  `X-Requested-With: XMLHttpRequest` changed the same anonymous create POST to
-  201. A named action behaved the same way: 403 without the header, 200 with
+  `X-Requested-With: XMLHttpRequest` changed the same anonymous create POST to 201. A named action behaved the same way: 403 without the header, 200 with
   it and an `action`/`submit` grant. The public GET handler confirmed that
   `context.security` was non-null, but did not expose its fields. Every
   temporary rule and endpoint was removed; all four endpoint config reads then
@@ -820,7 +821,7 @@ Object shape (real example, `schedule/UpdateReviewList`):
 - Date: 2026-09-08 (`context.http` header/parameter arity — throwaway
   `endpoint/aic-probe-http-arity` created (201), invoked three times, deleted
   (200) and confirmed 404. A duplicated query parameter returned `400 "Multiple
-  values provided for a single-valued request parameter."` and the script did
+values provided for a single-valued request parameter."` and the script did
   not run; the single-parameter control on the same request returned 200, which
   is what makes the 400 attributable to the duplication. A duplicated header
   arrived as `"alpha,bravo"`, matching the comma-joined control byte for byte.
@@ -873,9 +874,9 @@ Object shape (real example, `schedule/UpdateReviewList`):
   / `init` / `doFinal` and `new java.lang.String(s).getBytes("UTF-8")` are live
   spellings, `doFinal` returns a `"[B"` (not a JS array) whose elements are
   **signed** (first byte of the published `HMAC-SHA256("key", "The quick brown
-  fox…")` vector came back as `-9`), `java.text.Normalizer.normalize` returns a
+fox…")` vector came back as `-9`), `java.text.Normalizer.normalize` returns a
   `java.lang.String` that is **not** `===` a JS literal of the same text but
-  *does* expose JS string methods such as `.slice`, no-arg `getBytes()` works
+  _does_ expose JS string methods such as `.slice`, no-arg `getBytes()` works
   (platform charset), and `openidm.hash(input, null)` returns a different salted
   hash on each call. Both endpoints were deleted and their absence confirmed by a
   404.)

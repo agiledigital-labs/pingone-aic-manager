@@ -75,15 +75,15 @@ session (onboarding); otherwise paste console-created keys.
 
 ## Query params (`/monitoring/logs`)
 
-| Param                 | Type                              | Notes                                                                                                                                                                                           |
-| --------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source`              | string (comma-separated)          | Required. e.g. `am-access`, `idm-everything`.                                                                                                                                                   |
-| `beginTime`           | ISO 8601 (`2026-05-17T10:00:00Z`) | ≤24h before `endTime`; exclusive at an exact event timestamp.                                                                                                                                   |
-| `endTime`             | ISO 8601                          | Required if `beginTime` set; inclusive at an exact event timestamp.                                                                                                                             |
+| Param                 | Type                              | Notes                                                                                                                                                                                                                                                                                                                                         |
+| --------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`              | string (comma-separated)          | Required. e.g. `am-access`, `idm-everything`.                                                                                                                                                                                                                                                                                                 |
+| `beginTime`           | ISO 8601 (`2026-05-17T10:00:00Z`) | ≤24h before `endTime`; exclusive at an exact event timestamp.                                                                                                                                                                                                                                                                                 |
+| `endTime`             | ISO 8601                          | Required if `beginTime` set; inclusive at an exact event timestamp.                                                                                                                                                                                                                                                                           |
 | `transactionId`       | string                            | **Direct top-level param** — `&transactionId=<id>` filters to one transaction. This is the working path (verified via the `gt`-style call), not `_queryFilter`. Matches on a **prefix**, not an exact id — see below. The caller may also choose the id: send `x-forgerock-transactionid` on the AM request (`02-headers-and-versioning.md`). |
-| `_queryFilter`        | CREST filter                      | Barely usable — `payload/transactionId eq "abc"` works; most other `payload/*` fields return **500**. No array indexing. Prefer the `transactionId` param, then filter client-side. See Quirks. |
-| `_pageSize`           | int                               | Default 1000, max 1000.                                                                                                                                                                         |
-| `_pagedResultsCookie` | opaque                            | From previous page.                                                                                                                                                                             |
+| `_queryFilter`        | CREST filter                      | Barely usable — `payload/transactionId eq "abc"` works; most other `payload/*` fields return **500**. No array indexing. Prefer the `transactionId` param, then filter client-side. See Quirks.                                                                                                                                               |
+| `_pageSize`           | int                               | Default 1000, max 1000.                                                                                                                                                                                                                                                                                                                       |
+| `_pagedResultsCookie` | opaque                            | From previous page.                                                                                                                                                                                                                                                                                                                           |
 
 ## Object shapes
 
@@ -246,11 +246,11 @@ Measured on the sandbox with one IDM read,
 `GET /openidm/managed/alpha_role?_queryFilter=true` sent with a caller-chosen
 `X-ForgeRock-TransactionId: <root>`, then `aic logs tx <root>` per source:
 
-| Source       | Events for `<root>`                                                                                 |
-| ------------ | --------------------------------------------------------------------------------------------------- |
+| Source       | Events for `<root>`                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------- |
 | `idm-access` | **one** `access` event, stored as `<root>/0`, carrying `response.status` and `response.statusCode` |
-| `am-access`  | `AM-ACCESS-ATTEMPT` + `AM-ACCESS-OUTCOME` for `/am/oauth2/introspect`, stored as `<root>/0/0`       |
-| `idm-core`   | none                                                                                                |
+| `am-access`  | `AM-ACCESS-ATTEMPT` + `AM-ACCESS-OUTCOME` for `/am/oauth2/introspect`, stored as `<root>/0/0`      |
+| `idm-core`   | none                                                                                               |
 
 So IDM has no attempt/outcome pair: its one `access` event is written when
 the request finishes and is the completion signal for an IDM-only lookup. The
@@ -353,7 +353,7 @@ one useful and one dangerous.
 request is stored as `<root>/0/0` and `<root>/0/1`. Querying the bare `<root>`
 retrieves both. A caller that supplies its own root id (see
 `02-headers-and-versioning.md`) can therefore query for it verbatim, and a
-caller that uses one root *stem* across several requests can fetch all of them
+caller that uses one root _stem_ across several requests can fetch all of them
 in a single call.
 
 **Dangerous:** the prefix relation also holds between ids the caller thinks are
@@ -365,7 +365,7 @@ query <stem>-10  ->  <stem>-10/0/0  <stem>-10/0/1
 ```
 
 Step 1's query silently absorbs step 10's events. Nothing errors; the answer is
-simply wrong, and wrong in the direction of returning *more* than asked for,
+simply wrong, and wrong in the direction of returning _more_ than asked for,
 which reads as a fuller log rather than as a bug. **Any scheme that numbers
 sub-requests must zero-pad** (`<stem>-01` … `<stem>-99`) so that no id is a
 prefix of another.
@@ -387,13 +387,13 @@ for one `authenticate` request: `am-access` (`AM-ACCESS-ATTEMPT`,
 for a journey script — unlike the IDM hook case above. One next-gen decision
 script called `trace`, `debug`, `info`, `warn`, `error` once each:
 
-| Call | In `am-core`? | `payload.level` |
-| --- | --- | --- |
-| `logger.trace` | no | — |
-| `logger.debug` | yes | `DEBUG` |
-| `logger.info` | yes | `INFO` |
-| `logger.warn` | yes | `WARN` |
-| `logger.error` | yes | `ERROR` |
+| Call           | In `am-core`? | `payload.level` |
+| -------------- | ------------- | --------------- |
+| `logger.trace` | no            | —               |
+| `logger.debug` | yes           | `DEBUG`         |
+| `logger.info`  | yes           | `INFO`          |
+| `logger.warn`  | yes           | `WARN`          |
+| `logger.error` | yes           | `ERROR`         |
 
 So **this tenant emits script `info` (and `debug`)**; the sandbox's level is not
 the production one, and nothing here says what a production tenant emits. The
@@ -512,11 +512,11 @@ absolute URL as the client sent it, `userId` the principal's full DN
 (`id=<uuid>,ou=user,ou=am-config`), and a successful write's
 `response.statusCode` empty.
 
-| Object | `component` | Path (after `/am/json/realms/root/realms/<realm>`) |
-| ------ | ----------- | --------------------------------------------------- |
-| script | `Script` | `/scripts/<uuid>` |
-| node | **`Config`** | `/realm-config/authentication/authenticationtrees/nodes/<NodeType>/<uuid>` |
-| tree | **`Config`** | `/realm-config/authentication/authenticationtrees/trees/<name>` |
+| Object | `component`  | Path (after `/am/json/realms/root/realms/<realm>`)                         |
+| ------ | ------------ | -------------------------------------------------------------------------- |
+| script | `Script`     | `/scripts/<uuid>`                                                          |
+| node   | **`Config`** | `/realm-config/authentication/authenticationtrees/nodes/<NodeType>/<uuid>` |
+| tree   | **`Config`** | `/realm-config/authentication/authenticationtrees/trees/<name>`            |
 
 A node and a tree are both `Config`; `Authentication Tree` and `Authentication
 Node` (guessed before this) do not occur. Select a journey deploy by path.
@@ -525,7 +525,7 @@ Node` (guessed before this) do not occur. Select a journey deploy by path.
   before the `UPDATE`/`SUCCESSFUL`**, same `transactionId`, for nodes and trees
   as for scripts. `response.detail.reason` of the refusal differs: a script
   `Script with UUID <id> already exist in realm /alpha`; a node `Unable to save
-  config: Service already exists`; a tree `Precondition Failed`.
+config: Service already exists`; a tree `Precondition Failed`.
 - A genuine create is `CREATE`/`SUCCESSFUL` with a non-null
   `response.detail.revision`. An update's revision is `null` for a script but
   **non-null for a node and a tree**.
@@ -543,11 +543,11 @@ no `component`, `operation` `CREATE`/`UPDATE`/`DELETE`, `userId` the principal's
 DN, `runAs` `id=dsameuser,ou=user,ou=am-config`, and `objectId` the object's
 place in AM's config tree:
 
-| Object | `objectId` |
-| ------ | ---------- |
+| Object | `objectId`                                                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | script | `ou=<uuid>,ou=scriptConfigurations,ou=default,ou=OrganizationConfig,ou=1.0,ou=ScriptingService,ou=services,o=<realm>,ou=services,ou=am-config` |
-| node | `ou=<uuid>,ou=default,ou=OrganizationConfig,ou=1.0,ou=<NodeType>,ou=services,o=<realm>,ou=services,ou=am-config` |
-| tree | `ou=<name>,ou=default,ou=OrganizationConfig,ou=1.0,ou=authenticationTreesService,ou=services,o=<realm>,ou=services,ou=am-config` |
+| node   | `ou=<uuid>,ou=default,ou=OrganizationConfig,ou=1.0,ou=<NodeType>,ou=services,o=<realm>,ou=services,ou=am-config`                               |
+| tree   | `ou=<name>,ou=default,ou=OrganizationConfig,ou=1.0,ou=authenticationTreesService,ou=services,o=<realm>,ou=services,ou=am-config`               |
 
 An `UPDATE` adds `changedFields` (the attributes that changed, e.g.
 `["description","uiConfig"]` for a tree, `["successUrl"]` for a node; an
@@ -582,13 +582,13 @@ tenants. Each call to the promotion API (see "The write cycle" in
 23-promotion) is one `PROMOTION-ACCESS-OUTCOME`; select with
 `/payload/http/request/path co "promotion"`:
 
-| Call | Meaning | `statusCode` / `response.status` |
-| ---- | ------- | -------------------------------- |
-| `POST /environment/promotion/lock` | lock | `202` / `SUCCESS` |
-| `POST /environment/promotion/promote` | promote (dry run or real; the body is not logged) | `202` / `SUCCESS` |
-| `DELETE /environment/promotion/lock/<promotionId>` | unlock | `202` / `SUCCESS` |
-| `GET /environment/promotion/promote`, `/lock/state` | status polling, many per run | reads |
-| `GET /environment/promotion/report(s)`, `/info` | reads | reads |
+| Call                                                | Meaning                                           | `statusCode` / `response.status` |
+| --------------------------------------------------- | ------------------------------------------------- | -------------------------------- |
+| `POST /environment/promotion/lock`                  | lock                                              | `202` / `SUCCESS`                |
+| `POST /environment/promotion/promote`               | promote (dry run or real; the body is not logged) | `202` / `SUCCESS`                |
+| `DELETE /environment/promotion/lock/<promotionId>`  | unlock                                            | `202` / `SUCCESS`                |
+| `GET /environment/promotion/promote`, `/lock/state` | status polling, many per run                      | reads                            |
+| `GET /environment/promotion/report(s)`, `/info`     | reads                                             | reads                            |
 
 `userId` is a bare uuid (not a DN), `transactionId` `<uuid>/0`,
 `request.detail.auth_type` `bearer_token`, and the user agent is the caller's (a

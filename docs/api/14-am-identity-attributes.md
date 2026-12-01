@@ -3,6 +3,7 @@
 Implemented in: `src/scripts/templates/`
 
 ## Purpose
+
 AM-side scripts (OIDC claims, SAML mappers, scripted decision nodes) read
 managed-user profile data through an identity binding keyed by **AM attribute
 names**, which differ from the IDM managed-object property names. This file is
@@ -10,6 +11,7 @@ the verified IDM-property → AM-attribute mapping that drives a typed `identity
 in the script workspace (Phase 3 of `docs/schema-driven-types-plan.md`).
 
 ## Authentication
+
 N/A — this is script-runtime behavior, probed in-tenant via the
 `scripts/rhino-script-tester/` harness, not a REST endpoint.
 
@@ -53,7 +55,7 @@ with `fixtures-legacy/legacy-idrepository-methods.script.js`
 - **The next-gen binding has no `getAttribute` at all** (verified 2026-09-10).
   `idRepository.getIdentity(uuid).getAttribute("fr-idm-custom-attrs")` throws
   `TypeError: Cannot find function getAttribute in object
-  …ScriptedIdentityScriptWrapper`.
+…ScriptedIdentityScriptWrapper`.
   `getAttribute` lives on the classic `AMIdentity` bindings instead (legacy OIDC
   claims, legacy access-token modification), where it returns a
   `java.util.HashSet` — see
@@ -86,76 +88,77 @@ trusted only where marked ✓live (CLAUDE.md §2).
 
 [ref]: https://docs.pingidentity.com/pingoneaic/identities/user-identity-properties-attributes-reference.html
 
-| IDM property | AM attribute | Status |
-|---|---|---|
-| `userName` | `uid` | ✓live |
-| `cn` | `cn` | ✓live |
-| `givenName` | `givenName` | ✓live |
-| `sn` | `sn` | ✓live |
-| `mail` | `mail` | ✓live |
-| `telephoneNumber` | `telephoneNumber` | ✓live |
-| `accountStatus` | `inetUserStatus` | ✓live |
-| `_id` | `fr-idm-uuid` | ✓live |
-| (custom attrs bag) | `fr-idm-custom-attrs` | ✓live (object; `{}` on this tenant) |
-| `displayName` | `displayName` | ✓live store (2026-10-01, one value → string) |
-| `description` | `description` | doc |
-| `password` | `userPassword` | doc |
-| `postalAddress` | `street` | doc |
-| `city` | `l` | doc |
-| `stateProvince` | `st` | doc |
-| `postalCode` | `postalCode` | doc |
-| `country` | `co` | doc |
-| `aliasList` | `iplanet-am-user-alias-list` | doc |
-| `applications` | `fr-idm-managed-application-member` | doc |
-| `ownerOfApp` | `fr-idm-managed-application-owner` | doc |
-| `assignedDashboard` | `assignedDashboard` | doc |
-| `assignments` | `fr-idm-managed-assignment-member` | doc |
-| `consentedMappings` | `fr-idm-consentedMapping` | doc |
-| `reports` | `manager` | **not exposed here** (see below) |
-| `manager` | `fr-idm-managed-user-manager` | **not exposed here** (see below) |
-| `passwordLastChangedTime` | `pwdChangedTime` | doc |
-| `passwordExpirationTime` | `pwdExpirationTime` | doc |
-| `groups` | `fr-idm-managed-user-groups` | doc |
-| `roles` | `fr-idm-managed-user-roles` | doc |
-| `kbaInfo` | `fr-idm-kbaInfo` | doc |
-| `preferences` | `fr-idm-preferences` | doc |
-| `profileImage` | `labeledURI` | doc |
-| `adminOfOrg` | `fr-idm-managed-organization-admin` | doc |
-| `ownerOfOrg` | `fr-idm-managed-organization-owner` | doc |
-| `memberOfOrg` | `fr-idm-managed-organization-member` | doc |
-| `memberOfOrgIDs` | `fr-idm-managed-user-memberoforgid` | doc |
-| `taskPrincipals` | `fr-idm-managed-user-task-principals` | doc |
-| `_notifications` | `fr-idm-managed-user-notifications` | doc |
-| `_rev` | `etag` | doc |
-| `_meta` | `fr-idm-managed-user-meta` | doc |
+| IDM property              | AM attribute                          | Status                                       |
+| ------------------------- | ------------------------------------- | -------------------------------------------- |
+| `userName`                | `uid`                                 | ✓live                                        |
+| `cn`                      | `cn`                                  | ✓live                                        |
+| `givenName`               | `givenName`                           | ✓live                                        |
+| `sn`                      | `sn`                                  | ✓live                                        |
+| `mail`                    | `mail`                                | ✓live                                        |
+| `telephoneNumber`         | `telephoneNumber`                     | ✓live                                        |
+| `accountStatus`           | `inetUserStatus`                      | ✓live                                        |
+| `_id`                     | `fr-idm-uuid`                         | ✓live                                        |
+| (custom attrs bag)        | `fr-idm-custom-attrs`                 | ✓live (object; `{}` on this tenant)          |
+| `displayName`             | `displayName`                         | ✓live store (2026-10-01, one value → string) |
+| `description`             | `description`                         | doc                                          |
+| `password`                | `userPassword`                        | doc                                          |
+| `postalAddress`           | `street`                              | doc                                          |
+| `city`                    | `l`                                   | doc                                          |
+| `stateProvince`           | `st`                                  | doc                                          |
+| `postalCode`              | `postalCode`                          | doc                                          |
+| `country`                 | `co`                                  | doc                                          |
+| `aliasList`               | `iplanet-am-user-alias-list`          | doc                                          |
+| `applications`            | `fr-idm-managed-application-member`   | doc                                          |
+| `ownerOfApp`              | `fr-idm-managed-application-owner`    | doc                                          |
+| `assignedDashboard`       | `assignedDashboard`                   | doc                                          |
+| `assignments`             | `fr-idm-managed-assignment-member`    | doc                                          |
+| `consentedMappings`       | `fr-idm-consentedMapping`             | doc                                          |
+| `reports`                 | `manager`                             | **not exposed here** (see below)             |
+| `manager`                 | `fr-idm-managed-user-manager`         | **not exposed here** (see below)             |
+| `passwordLastChangedTime` | `pwdChangedTime`                      | doc                                          |
+| `passwordExpirationTime`  | `pwdExpirationTime`                   | doc                                          |
+| `groups`                  | `fr-idm-managed-user-groups`          | doc                                          |
+| `roles`                   | `fr-idm-managed-user-roles`           | doc                                          |
+| `kbaInfo`                 | `fr-idm-kbaInfo`                      | doc                                          |
+| `preferences`             | `fr-idm-preferences`                  | doc                                          |
+| `profileImage`            | `labeledURI`                          | doc                                          |
+| `adminOfOrg`              | `fr-idm-managed-organization-admin`   | doc                                          |
+| `ownerOfOrg`              | `fr-idm-managed-organization-owner`   | doc                                          |
+| `memberOfOrg`             | `fr-idm-managed-organization-member`  | doc                                          |
+| `memberOfOrgIDs`          | `fr-idm-managed-user-memberoforgid`   | doc                                          |
+| `taskPrincipals`          | `fr-idm-managed-user-task-principals` | doc                                          |
+| `_notifications`          | `fr-idm-managed-user-notifications`   | doc                                          |
+| `_rev`                    | `etag`                                | doc                                          |
+| `_meta`                   | `fr-idm-managed-user-meta`            | doc                                          |
 
 General-purpose extension attributes from the Ping reference. "✓live store"
 means `identity.store()` was measured writing the representative named, with
 the layout in [What `store()` writes](#what-store-writes-measured-2026-10-01);
 the other members of the family are assumed to behave like it, not measured.
 
-| IDM property | AM attribute | Status |
-|---|---|---|
-| `frIndexedString1` … `frIndexedString20` | `fr-attr-istr1` … `fr-attr-istr20` | ✓live store (measured: istr1; istr2..20 assumed by family) |
-| `frUnindexedString1` … `frUnindexedString5` | `fr-attr-str1` … `fr-attr-str5` | ✓live store (measured: str1, str2; str3..5 assumed by family) |
-| `frIndexedMultivalued1` … `frIndexedMultivalued5` | `fr-attr-imulti1` … `fr-attr-imulti5` | ✓live store (measured: imulti1; imulti2..5 assumed by family) |
-| `frUnindexedMultivalued1` … `frUnindexedMultivalued5` | `fr-attr-multi1` … `fr-attr-multi5` | ✓live store (measured: multi1, multi2; multi3..5 assumed by family) |
-| `frIndexedDate1` … `frIndexedDate5` | `fr-attr-idate1` … `fr-attr-idate5` | ✓live store (measured: idate1; idate2..5 assumed by family) |
-| `frUnindexedDate1` … `frUnindexedDate5` | `fr-attr-date1` … `fr-attr-date5` | ✓live store (measured: date1; date2..5 assumed by family) |
-| `frIndexedInteger1` … `frIndexedInteger5` | `fr-attr-iint1` … `fr-attr-iint5` | ✓live store (measured: iint1; iint2..5 assumed by family) |
-| `frUnindexedInteger1` … `frUnindexedInteger5` | `fr-attr-int1` … `fr-attr-int5` | ✓live store (measured: int1, int2; int3..5 assumed by family) |
+| IDM property                                          | AM attribute                          | Status                                                              |
+| ----------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------- |
+| `frIndexedString1` … `frIndexedString20`              | `fr-attr-istr1` … `fr-attr-istr20`    | ✓live store (measured: istr1; istr2..20 assumed by family)          |
+| `frUnindexedString1` … `frUnindexedString5`           | `fr-attr-str1` … `fr-attr-str5`       | ✓live store (measured: str1, str2; str3..5 assumed by family)       |
+| `frIndexedMultivalued1` … `frIndexedMultivalued5`     | `fr-attr-imulti1` … `fr-attr-imulti5` | ✓live store (measured: imulti1; imulti2..5 assumed by family)       |
+| `frUnindexedMultivalued1` … `frUnindexedMultivalued5` | `fr-attr-multi1` … `fr-attr-multi5`   | ✓live store (measured: multi1, multi2; multi3..5 assumed by family) |
+| `frIndexedDate1` … `frIndexedDate5`                   | `fr-attr-idate1` … `fr-attr-idate5`   | ✓live store (measured: idate1; idate2..5 assumed by family)         |
+| `frUnindexedDate1` … `frUnindexedDate5`               | `fr-attr-date1` … `fr-attr-date5`     | ✓live store (measured: date1; date2..5 assumed by family)           |
+| `frIndexedInteger1` … `frIndexedInteger5`             | `fr-attr-iint1` … `fr-attr-iint5`     | ✓live store (measured: iint1; iint2..5 assumed by family)           |
+| `frUnindexedInteger1` … `frUnindexedInteger5`         | `fr-attr-int1` … `fr-attr-int5`       | ✓live store (measured: int1, int2; int3..5 assumed by family)       |
 
 Multivalue 2FA profile attributes from the Ping reference:
 
-| IDM property | AM attribute | Status |
-|---|---|---|
-| `deviceProfiles` | `deviceProfiles` | doc |
-| `devicePrintProfiles` | `devicePrintProfiles` | doc |
-| `webauthnDeviceProfiles` | `webauthnDeviceProfiles` | doc |
-| `oathDeviceProfiles` | `oathDeviceProfiles` | doc |
-| `pushDeviceProfiles` | `pushDeviceProfiles` | doc |
+| IDM property             | AM attribute             | Status |
+| ------------------------ | ------------------------ | ------ |
+| `deviceProfiles`         | `deviceProfiles`         | doc    |
+| `devicePrintProfiles`    | `devicePrintProfiles`    | doc    |
+| `webauthnDeviceProfiles` | `webauthnDeviceProfiles` | doc    |
+| `oathDeviceProfiles`     | `oathDeviceProfiles`     | doc    |
+| `pushDeviceProfiles`     | `pushDeviceProfiles`     | doc    |
 
 ### `fr-idm-custom-attrs`
+
 An AM attribute holding the custom-property bag as persisted JSON text.
 Custom fields are nested inside it, not exposed as separate AM attributes.
 The earlier no-custom-properties measurement returned one element `{}` (the
@@ -219,14 +222,14 @@ properties:
   exactly the text written. The bag is AM's source of truth; object-bag keys
   appear as IDM record properties, including unprefixed keys.
 
-| Bag element text | Fresh AM read-back | IDM observation |
-| --- | --- | --- |
-| `"x"` | `"x"` | full read throws “Response is not application/json”; `_id`-only filtered query still returns the row |
-| `1` | `1` | same full-read failure; `_id` query works |
-| `[]` | `[]` | same full-read failure; `_id` query works |
-| `null` | `null` | full read works; no `custom_*` keys or `plain` key |
-| `{"plain":"x"}` | `{"plain":"x"}` | full read exposes top-level `plain: "x"` |
-| `{"custom_rlNested":{"a":1}}` | as written | full read exposes the nested `custom_rlNested` property |
+| Bag element text              | Fresh AM read-back | IDM observation                                                                                      |
+| ----------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `"x"`                         | `"x"`              | full read throws “Response is not application/json”; `_id`-only filtered query still returns the row |
+| `1`                           | `1`                | same full-read failure; `_id` query works                                                            |
+| `[]`                          | `[]`               | same full-read failure; `_id` query works                                                            |
+| `null`                        | `null`             | full read works; no `custom_*` keys or `plain` key                                                   |
+| `{"plain":"x"}`               | `{"plain":"x"}`    | full read exposes top-level `plain: "x"`                                                             |
+| `{"custom_rlNested":{"a":1}}` | as written         | full read exposes the nested `custom_rlNested` property                                              |
 
 The full-read error is
 `JavaException: org.forgerock.openam.scripting.wrappers.ResourceExceptionScriptAdapter: Response is not application/json`.
@@ -255,13 +258,13 @@ at `f7d684b`, a throwaway managed user with no custom schema properties:
 
 The local script binding uses the following measured categories and refusals:
 
-| Persisted JSON category | Full `openidm.read` | `_queryFilter` with `["_id"]` | `openidm.delete` |
-| --- | --- | --- | --- |
-| object, or zero-element bag | existing object behavior | existing object behavior | existing object behavior |
-| string | measured adapter error | row returned | measured adapter error; record retained |
-| number, array | measured adapter error | row returned | unmeasured refusal |
-| boolean | measured adapter error | unmeasured refusal | unmeasured refusal |
-| null | full read works | row returned | unmeasured refusal |
+| Persisted JSON category     | Full `openidm.read`      | `_queryFilter` with `["_id"]` | `openidm.delete`                        |
+| --------------------------- | ------------------------ | ----------------------------- | --------------------------------------- |
+| object, or zero-element bag | existing object behavior | existing object behavior      | existing object behavior                |
+| string                      | measured adapter error   | row returned                  | measured adapter error; record retained |
+| number, array               | measured adapter error   | row returned                  | unmeasured refusal                      |
+| boolean                     | measured adapter error   | unmeasured refusal            | unmeasured refusal                      |
+| null                        | full read works          | row returned                  | unmeasured refusal                      |
 
 Projected reads, other query shapes, patch/update and create against an existing
 non-object-bag resource refuse as unmeasured before changing that record.
@@ -341,6 +344,7 @@ Update refreshes wrappers from the current record. The measured failed
 string-bag delete leaves both record and metadata unchanged.
 
 ### Relationship attributes are NOT exposed via scripted-decision `getAttributeValues` (verified)
+
 Probed with two purpose-built users — A (`probe-rpt-a`) with `manager` → B
 (`probe-mgr-b`), so B.reports = [A] (relationship confirmed in IDM). Yet on the
 `idRepository.getIdentity(uuid)` `ScriptedIdentity`, **all** of `manager`,
@@ -365,6 +369,7 @@ relationship names are kept in the union for completeness/other contexts but
 will return empty in scripted decision.
 
 ## Typing implication (Phase 3)
+
 The AM attribute-name set is **fixed/OOTB** (this table) plus the single
 `fr-idm-custom-attrs` — it is NOT per-tenant-schema-driven (custom fields nest
 inside `fr-idm-custom-attrs`). So a typed `identity` is a **static** workspace
@@ -397,8 +402,8 @@ Because that shape is unproven, the local script tester does not model
 attribute, named by the AM attribute the script used, and keeps it out of the
 `openidm` channel and its failure stubs (AM persists through the identity
 repository, not the `openidm` binding). It refuses an IDM field name passed to
-`setAttribute`/`addAttribute`: a wrong-name *read* returning no values is
-measured above, but what `store()` does with a wrong-name *write* is not.
+`setAttribute`/`addAttribute`: a wrong-name _read_ returning no values is
+measured above, but what `store()` does with a wrong-name _write_ is not.
 `live-identity-writes.e2e.test.ts` retains per-call diagnostics, and its
 fixture cleanup deletes the user.
 
@@ -431,17 +436,17 @@ attribute name unless the suite declares one (`identityAttributes`).
 Each row was its own `store()` through a fresh `getIdentity` wrapper; the IDM
 side was read with `openidm.read(path, null, [field])` in the same pass.
 
-| AM attribute (representative) | 1 value in IDM | 2+ values | `[]` | Value the script passes |
-|---|---|---|---|---|
-| `fr-attr-str1`, `fr-attr-istr1` | string | **throws** errorcode 65 | property removed (reads `null`) | any string |
-| `fr-attr-multi1`, `fr-attr-imulti1` | **array** (`["only"]`) | array | `[]` | any string |
-| `fr-attr-int1`, `fr-attr-iint1` | **number** (`"42"` → `42`) | **throws** 65 | removed | decimal integer string; `"abc"`, `"4.5"` **throw** errorcode 21 |
-| `fr-attr-date1`, `fr-attr-idate1` | ISO string (`"20261001120000Z"` → `"2026-10-01T12:00:00Z"`) | **throws** 65 | removed | LDAP GeneralizedTime `YYYYMMDDHHMMSSZ`; an ISO timestamp, a bare `2026-10-03` and free text **throw** 21 |
-| `givenName`, `telephoneNumber`, `mail` | string | **array** | removed | any string |
-| `sn` | string | array | **throws** 65 (required) | any string |
-| `fr-idm-custom-attrs` (2026-10-02) | whole-bag replace; object keys exposed in IDM, including unprefixed keys | **throws** 65 if all JSON is valid, otherwise 21 | all bag-owned properties removed; AM bag size 0 | one valid JSON string; malformed text **throws** 21; `["{}"]` reads one `{}`; string/number/array/boolean JSON breaks full IDM reads; string bags also block delete (see above) |
-| `displayName` | string | unmeasured | unmeasured | any string |
-| `cn` | not in IDM at all | unmeasured | **throws** 65 (required) | any string |
+| AM attribute (representative)          | 1 value in IDM                                                           | 2+ values                                        | `[]`                                            | Value the script passes                                                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fr-attr-str1`, `fr-attr-istr1`        | string                                                                   | **throws** errorcode 65                          | property removed (reads `null`)                 | any string                                                                                                                                                                      |
+| `fr-attr-multi1`, `fr-attr-imulti1`    | **array** (`["only"]`)                                                   | array                                            | `[]`                                            | any string                                                                                                                                                                      |
+| `fr-attr-int1`, `fr-attr-iint1`        | **number** (`"42"` → `42`)                                               | **throws** 65                                    | removed                                         | decimal integer string; `"abc"`, `"4.5"` **throw** errorcode 21                                                                                                                 |
+| `fr-attr-date1`, `fr-attr-idate1`      | ISO string (`"20261001120000Z"` → `"2026-10-01T12:00:00Z"`)              | **throws** 65                                    | removed                                         | LDAP GeneralizedTime `YYYYMMDDHHMMSSZ`; an ISO timestamp, a bare `2026-10-03` and free text **throw** 21                                                                        |
+| `givenName`, `telephoneNumber`, `mail` | string                                                                   | **array**                                        | removed                                         | any string                                                                                                                                                                      |
+| `sn`                                   | string                                                                   | array                                            | **throws** 65 (required)                        | any string                                                                                                                                                                      |
+| `fr-idm-custom-attrs` (2026-10-02)     | whole-bag replace; object keys exposed in IDM, including unprefixed keys | **throws** 65 if all JSON is valid, otherwise 21 | all bag-owned properties removed; AM bag size 0 | one valid JSON string; malformed text **throws** 21; `["{}"]` reads one `{}`; string/number/array/boolean JSON breaks full IDM reads; string bags also block delete (see above) |
+| `displayName`                          | string                                                                   | unmeasured                                       | unmeasured                                      | any string                                                                                                                                                                      |
+| `cn`                                   | not in IDM at all                                                        | unmeasured                                       | **throws** 65 (required)                        | any string                                                                                                                                                                      |
 
 - **The thrown error** is a `JavaException` whose text is
   `org.forgerock.openam.scripting.api.identity.ScriptedIdentityScriptWrapper$IdentityUpdateException: Exception persisting attribute: Plug-in org.forgerock.openam.idrepo.ldap.DJLDAPv3Repo encountered a ldap exception.  ldap errorcode=<n>`

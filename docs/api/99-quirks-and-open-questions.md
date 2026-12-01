@@ -296,7 +296,7 @@ top with `callbacks` non-empty and its `goTo` was then acted on. See
 ### Q18. Is `null` on an undefaulted property accepted? (2026-11-06; create answered 2026-11-08)
 
 - **Question:** every measured `null` refusal on a managed write (`403
-  NOT_NULL` on create; see `10-managed-objects.md`, `default` and `required`
+NOT_NULL` on create; see `10-managed-objects.md`, `default` and `required`
   table) used a property with a non-null `default`. Does a create or update
   sending `null` for a property with **no** `default` succeed?
 - **Answered for a create of a new record (2026-11-08, orchestrator probe note
@@ -514,7 +514,7 @@ top with `callbacks` non-empty and its `goTo` was then acted on. See
 - **Where custom domains are read (2026-10-31).**
   `GET /environment/custom-domains/{realm}` exists: on the sandbox and two
   client tenants it answers `403 "The access token does not have sufficient
-  scope"` to a token carrying `fr:am:*`, `fr:idm:*`, `fr:idc:esv:*`,
+scope"` to a token carrying `fr:am:*`, `fr:idm:*`, `fr:idc:esv:*`,
   `fr:idc:cookie-domain:*` (and, on one, `fr:idc:promotion:*`), and the bare
   `/environment/custom-domains` is `405` naming `POST`. The scope it wants is
   presumably `fr:idc:custom-domain:*`, which no context here holds, so the
@@ -569,8 +569,11 @@ body, and the create output carried `newResourceId` as the record `_id`.
 `DELETE /am/json{realm-path}/scripts/{id}` on a script that has executed returns:
 
 ```json
-{ "code": 500, "reason": "Internal Server Error",
-  "message": "The script <name> is used once" }
+{
+  "code": 500,
+  "reason": "Internal Server Error",
+  "message": "The script <name> is used once"
+}
 ```
 
 Observed on script `2e87a29c-…7201` in the sandbox's `alpha` realm. What was
@@ -1350,13 +1353,13 @@ Verified 2026-05-20: SA bearer minted from a Pattern-1-bootstrapped SA had
      Both noted in `05-oauth2-oidc.md`.
   4. **Token exchange widens scope by default.** A subject token holding only
      `openid` was exchanged for `payments.refund` — AM checks the request
-     against the *client's* allowed scopes, not the subject token's. Any
+     against the _client's_ allowed scopes, not the subject token's. Any
      "capability token" design needs an explicit mint-time gate or it is
      decorative.
   5. **The obvious gate does not work on this path.**
      `usePolicyEngineForScope` + `scopesPolicySet` does engage on the exchange
      (it zeroed the issued scope) but the policy engine is handed an
-     *unauthenticated* subject — `AuthenticatedUsers` grants nothing and
+     _unauthenticated_ subject — `AuthenticatedUsers` grants nothing and
      `NOT(AuthenticatedUsers)` grants. So the resource owner never reaches the
      policy. The working gate is a next-gen `validate-scope` script, where
      `identity` is also empty (`AMIdentity is null`) and the resource owner has
@@ -1403,8 +1406,8 @@ rather than "that one parameter is unsupported". Recorded in
 
 Corollary worth its own line: an access-token-modification script can set
 `aud` to anything with `setField`, with `acceptAudienceParametersInTokenExchangeRequests`
-off and no whitelist entry — so the audience whitelist constrains the *request
-parameter*, not the claim.
+off and no whitelist entry — so the audience whitelist constrains the _request
+parameter_, not the claim.
 
 ## 2026-08-28 — a stale relationship expansion mints a token with an empty claim
 
@@ -1491,7 +1494,7 @@ AM is the only place the duplication survives into the script.
   "sent twice" from "sent once with a comma". `x-forwarded-for` already arrives
   with two elements on an ordinary request, so the >1 case is not hypothetical.
 - **IDM endpoint, query parameter.** CREST refuses the request: `400 "Multiple
-  values provided for a single-valued request parameter."` — the endpoint script
+values provided for a single-valued request parameter."` — the endpoint script
   never runs. Note that AM's `/am/json/…/authenticate` accepts the same
   duplication happily, so "the platform rejects duplicated parameters" is true
   of exactly one half of the tenant.
@@ -1527,10 +1530,10 @@ unbalanced paren (throwaways created and deleted, 404 confirmed). Each family
 has an opt-in syntax action that the write path does not call, and the console
 does not gate saving on it either:
 
-| Family | Action                                          | Pass                 | Fail                                         | Line/col?                     |
-| ------ | ----------------------------------------------- | -------------------- | -------------------------------------------- | ----------------------------- |
-| AM     | `POST …/scripts/?_action=validate`              | `200 {success:true}` | **`200`** `{success:false, errors:[…]}`      | ✅ both languages             |
-| IDM    | `POST /openidm/script?_action=compile`          | `200 true`           | `400 {message:"…"}`                          | ❌ JS, ✅ Groovy (in message) |
+| Family | Action                                 | Pass                 | Fail                                    | Line/col?                     |
+| ------ | -------------------------------------- | -------------------- | --------------------------------------- | ----------------------------- |
+| AM     | `POST …/scripts/?_action=validate`     | `200 {success:true}` | **`200`** `{success:false, errors:[…]}` | ✅ both languages             |
+| IDM    | `POST /openidm/script?_action=compile` | `200 true`           | `400 {message:"…"}`                     | ❌ JS, ✅ Groovy (in message) |
 
 Three traps in that table, and they point in opposite directions:
 
@@ -1557,8 +1560,7 @@ that does not mention the script.
 
 Also: `script?_action=compile` returns **503** for an unrecognised `type` (e.g.
 `JAVASCRIPT`, `text/groovy`) rather than a 400 — reproduced twice with a healthy
-call in between, so **re-probing a known-bad type** deterministically returns
-503. That is the whole of it, and it does not invert: a 503 arriving on a call
+call in between, so **re-probing a known-bad type** deterministically returns 503. That is the whole of it, and it does not invert: a 503 arriving on a call
 you believed was well-formed cannot be classified from the response, because
 503 is also what an unwell service answers. Send only a type from the accepted
 set (`javascript`, `text/javascript`, `groovy`) and a 503 stops being ambiguous
@@ -1574,7 +1576,7 @@ Two claims in this repo were wrong, and they were wrong in opposite directions.
 
 `02-headers-and-versioning.md` described `X-ForgeRock-TransactionId` as
 something **AM responses include** — read it off the response, correlate later.
-It is also accepted on the *request*, and the supplied value wins: the response
+It is also accepted on the _request_, and the supplied value wins: the response
 echoes it back unchanged and `/monitoring/logs` serves the events under it. A
 caller can therefore know the log key before it makes the call. That is the
 difference between "find the logs for the request that just failed" and
@@ -1597,7 +1599,7 @@ query <stem>-10  ->  <stem>-10/0/0  <stem>-10/0/1
 ```
 
 A run that numbers its steps `-1`, `-2`, … `-10` has step 1 silently absorb
-step 10. Nothing errors, and the failure is *extra* events rather than missing
+step 10. Nothing errors, and the failure is _extra_ events rather than missing
 ones, so it reads as a fuller log rather than as a bug — the worst shape for
 something a human only looks at when already debugging something else. Zero-pad
 any sequential suffix.
@@ -1729,8 +1731,7 @@ around the XML, or multipart?"). It is a JSON wrapper.
 Three smaller contradictions from the same pass:
 
 - **`06-saml.md` said "Always send `Accept-API-Version: protocol=2.1,resource=1.0`".**
-  It is optional on this family — a request with no such header at all returns
-  200. `resource=2.0` returns `404 Resource '' not found`, which reads as a bad
+  It is optional on this family — a request with no such header at all returns 200. `resource=2.0` returns `404 Resource '' not found`, which reads as a bad
   path rather than a bad version. Corrected in place.
 - **A CoT `PUT` that returns 500 has still written the document.** Every
   `500 An error occurred while updating the COT memberships` observed left
@@ -1764,9 +1765,9 @@ that only touches `realm-config/saml2` cannot work.
 
 ## 2026-09-16 — the schema's own help text is wrong about mapping cleanup
 
-The SAML2 entity schema describes `secretIdIdentifier` with: *"When the secret
+The SAML2 entity schema describes `secretIdIdentifier` with: _"When the secret
 label identifier for a given role is modified, the corresponding mapping is
-removed if it isn't referenced by other entities."* Over REST it is not.
+removed if it isn't referenced by other entities."_ Over REST it is not.
 
 Measured on a throwaway hosted SP in the sandbox `bravo`, with only one entity
 referencing the identifier — the case the sentence is explicitly about:
@@ -1784,7 +1785,7 @@ Two things follow, both in `docs/api/15-secret-mappings.md`:
   mapping exists. `DELETE STORE/mappings/{label}` always worked — the refusal
   was an `aic` defect, not an API one.
 
-Contrast with `DELETE` on a SAML entity, which *does* silently edit every CoT
+Contrast with `DELETE` on a SAML entity, which _does_ silently edit every CoT
 that listed it (previous entry): AM cascades into circles of trust and does not
 cascade into secret mappings. Neither behaviour is guessable from the other.
 
@@ -1796,7 +1797,7 @@ documented way to publish a next signing key. On AIC the ESV store refuses it:
 store type` (first seen 2026-06-17 on `alpha`, re-confirmed 2026-09-16 on
 `bravo` against a SAML signing label).
 
-The rollover mechanism that *does* work is **versions of one ESV secret**: AM
+The rollover mechanism that _does_ work is **versions of one ESV secret**: AM
 publishes a `<KeyDescriptor>` for every ENABLED version of the mapped secret, so
 adding a version gives two certificates in the exported metadata and disabling
 the old one takes it away again — within seconds, with no tenant restart. Any
@@ -1889,11 +1890,11 @@ relationship delete alpha_poc_agg.children --remove-mapping` wrote nothing.
 that reverse end because it is the last mapped property of
 `managed/alpha_poc_child`. Removing a mapping another one reads through, and
 removing an object's last mapping, are both unmeasured
-(`src/managed/repair.rs`). *(2026-11-09: the last-mapping refusal is gone —
+(`src/managed/repair.rs`). _(2026-11-09: the last-mapping refusal is gone —
 the property is removed and the per-type entry kept with no properties, the
 measured state of a new entry — so this teardown would now go through, reverse
 end first. Removal of a last mapping was measured live the same day: records
-stayed readable and creatable, `10-managed-objects.md`.)* The refusal is judged on the managed document the
+stayed readable and creatable, `10-managed-objects.md`.)_ The refusal is judged on the managed document the
 delete would write, so both ends already look stale while the live objects are
 still there, and the command returns before either write. The three object
 deletes then removed the types from `config/managed` and left the two
@@ -1985,7 +1986,7 @@ rhino-local token-context probes (a stateless `client_credentials` token on a
 throwaway client, results read back from the token's `aicprobe` claim) found:
 
 - `accessToken.addExtraJsonData("<k>", "<json string>")` throws `Can't find
-  method …StatelessAccessToken.addExtraJsonData(string,string).` The earlier
+method …StatelessAccessToken.addExtraJsonData(string,string).` The earlier
   row never recorded which argument types it called with, so it may have used
   another overload; `(string, string)` is the refused shape.
 - `getAct()`, `getMayAct()`, `getPermissions()`, `getConfirmationKey()` and
@@ -2022,7 +2023,6 @@ validate scope on both engines"):
   `throw new org.forgerock.oauth2.core.exceptions.InvalidScopeException(msg)`
   (`400`, `msg` verbatim).
 
-
 ## 2026-11-10 — legacy may-act accepts a JsonValue, and the claim's nulls differ
 
 Three claims about the may-act context did not survive the rhino-local probes
@@ -2056,7 +2056,6 @@ engines"):
   `requestProperties.requestParams` values are JS strings on next-gen
   (`grant_type[0] === "client_credentials"`), not the `JavaString` the
   generated types describe.
-
 
 ## 2026-11-11 — a library's scope is the caller's common bindings, not the caller's context
 

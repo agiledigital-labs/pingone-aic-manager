@@ -209,17 +209,17 @@ not cache this field, so narrowing a list takes effect at once.
 Measured 2026-10-22 on the sandbox (alpha). The issuer, provider and client
 schemas have no setting for any of this, so every bound below is AM's own.
 
-| Check                         | Bound measured                                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------------------------- |
-| `exp` required                | Yes. No `exp` → `invalid_grant`.                                                                    |
-| `exp` in the future           | At most **now + 86400s (one day)**. `+86370` mints, `+86405` is refused. No skew on this side.      |
-| `exp` in the past             | Tolerated by **about 300s** of clock skew: `exp = now−295` mints, `now−299` is refused.             |
-| `iat` required                | No. An assertion without `iat` mints.                                                               |
-| `iat` in the past             | At most **one day** old: `now−86370` mints, `now−86405` is refused.                                 |
-| `iat` in the future           | Not checked on its own. `iat = now+86395` mints. Only the `exp` cap limits it.                      |
-| `nbf` in the future           | Tolerated by about 300s: `now+300` mints, `now+400` is refused.                                     |
-| `jti` required                | No. An assertion without `jti` mints, and can be presented again.                                   |
-| **`jti` replay**              | **Not enforced, and not configurable.** See below.                                                  |
+| Check               | Bound measured                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| `exp` required      | Yes. No `exp` → `invalid_grant`.                                                               |
+| `exp` in the future | At most **now + 86400s (one day)**. `+86370` mints, `+86405` is refused. No skew on this side. |
+| `exp` in the past   | Tolerated by **about 300s** of clock skew: `exp = now−295` mints, `now−299` is refused.        |
+| `iat` required      | No. An assertion without `iat` mints.                                                          |
+| `iat` in the past   | At most **one day** old: `now−86370` mints, `now−86405` is refused.                            |
+| `iat` in the future | Not checked on its own. `iat = now+86395` mints. Only the `exp` cap limits it.                 |
+| `nbf` in the future | Tolerated by about 300s: `now+300` mints, `now+400` is refused.                                |
+| `jti` required      | No. An assertion without `jti` mints, and can be presented again.                              |
+| **`jti` replay**    | **Not enforced, and not configurable.** See below.                                             |
 
 The one-day cap is on `exp − now`, not on `exp − iat`: `iat = now−1800` with
 `exp = now+86400` (a 24.5-hour span) mints. Every refusal in the table is the
@@ -427,7 +427,7 @@ a `subjects list` before anyone needs either under time pressure.
   (`Terraform_probe_client_secret_post`, `…_basic`), identical but for
   `tokenEndpointAuthMethod`, each `client_credentials` with scope
   `probe.scope` (201 create each). Four `POST
-  /am/oauth2/realms/root/realms/bravo/access_token` calls — POST-body
+/am/oauth2/realms/root/realms/bravo/access_token` calls — POST-body
   credentials and `Authorization: Basic`, against each client — all four
   returned an `access_token`. `DELETE` of both returned 200. No assertion and
   no JWKS is involved in `client_credentials`, which is the point: the

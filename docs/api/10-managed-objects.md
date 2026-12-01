@@ -99,10 +99,10 @@ The maintainer measured two fixture-relevant differences on the sandbox on
 **p22/p23**, **2026-11-02**, created and deleted UUID-named throwaway
 `alpha_user` records through `script?_action=eval`:
 
-| Read surface | `password` result |
-| --- | --- |
-| HTTP GET (2026-09-14 measurement above) | Omitted |
-| `openidm.read(path)`, `read(path, null, ["password"])`, `read(path, null, ["*"])` | Present, string |
+| Read surface                                                                      | `password` result               |
+| --------------------------------------------------------------------------------- | ------------------------------- |
+| HTTP GET (2026-09-14 measurement above)                                           | Omitted                         |
+| `openidm.read(path)`, `read(path, null, ["password"])`, `read(path, null, ["*"])` | Present, string                 |
 | `openidm.query(collection, {_queryFilter: ...})`, also with `_fields: "password"` | Present on returned row, string |
 
 The internal string was **90 characters**, began **`{PBKDF2-HMAC-SHA256}`**,
@@ -114,12 +114,12 @@ These are the orchestrator's tenant measurements, not local emulator runs.
 **Encoded password write-back.** The orchestrator's sandbox probe **p25**,
 **2026-11-02**, created two throwaway UUID `alpha_user` records and deleted both:
 
-| Internal write/call | Observed result |
-| --- | --- |
-| `openidm.update(path, null, readObject)` after changing `sn` | Stored password hash identical to the original (90 characters) |
-| `openidm.patch(path, null, [{operation: "replace", field: "password", value: hash}])` | Stored password hash identical |
-| `openidm.create(collection, secondId, {password: firstHash, ...})` | Second record's stored hash identical to the first record's; not re-hashed |
-| `openidm.matches(plain, hash)` | `false` for the original password against its own stored hash and every other pairing tried, including a hash passed as the plain argument |
+| Internal write/call                                                                   | Observed result                                                                                                                            |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `openidm.update(path, null, readObject)` after changing `sn`                          | Stored password hash identical to the original (90 characters)                                                                             |
+| `openidm.patch(path, null, [{operation: "replace", field: "password", value: hash}])` | Stored password hash identical                                                                                                             |
+| `openidm.create(collection, secondId, {password: firstHash, ...})`                    | Second record's stored hash identical to the first record's; not re-hashed                                                                 |
+| `openidm.matches(plain, hash)`                                                        | `false` for the original password against its own stored hash and every other pairing tried, including a hash passed as the plain argument |
 
 Thus an already encoded `{PBKDF2-HMAC-SHA256}` password can be written back
 verbatim, including to a different record; preservation is not conditional on
@@ -206,18 +206,14 @@ for example `idr_name_variants` for the tenant-wide IDR name-variant table.
         "properties": {
           /* per-field type, constraints, viewable, searchable, etc. */
         },
-        "required": [
-          /* … */
-        ]
+        "required": [/* … */]
       },
       "onCreate": { "type": "text/javascript", "source": "…" },
       "onUpdate": {
         "type": "text/javascript",
         "file": "scripts/managed/onUpdate-user.js"
       },
-      "onDelete": {
-        /* … */
-      }
+      "onDelete": {/* … */}
     }
     /* alpha_user, alpha_role, alpha_assignment, bravo_user, ... */
   ]
@@ -281,15 +277,15 @@ The `managed_hooks` sync path already polls, because it waits for hook source to
 go live in the running IDM runtime — which is a separate concern from config
 read-back, and remains so.
 
-| Shape                   | Accepted / observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Minimal custom object   | `{ "name": "...", "schema": { "type": "object", "title": "...", "properties": {}, "required": [], "order": [] } }`. Objects carry no `_id`/`$id`; the document's `_id: "managed"` is the only id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Standard object marker  | **Two markers, governing two different things — do not collapse them.** (a) Top-level `"type": "Managed Object"` was present on Ping's ten realm objects in the 2026-11-14 sandbox census; a console-created custom object carried no `type`. The census of 30 objects found exactly the ten Ping built-ins (`alpha_`/`bravo_` × `user`, `role`, `organization`, `application`, `assignment`) marked. Protection is by name only: `object_protection` refuses rename/delete for the existing `alpha_`/`bravo_` Ping-name list, regardless of marker, and allows custom names even when marked. The 2026-11-05 client report that console-created custom objects carry this marker is not reproduced in that sandbox. (b) Top-level `meta` marks the objects whose _fields_ Ping constrains: **only `alpha_user` and `bravo_user`** carry it (verified 2026-07-27, re-confirmed 2026-08-07). This is the `custom_` prefix and shipped-fields protection test — `object_class`. `role`/`organization`/`assignment`/`application` have `type` but no `meta`, and accept ordinary un-prefixed properties (maintainer confirmation against `alpha_organization`, 2026-08-07; not independently re-run here). Keying field capability on `type` would force `custom_` names the server never required.
-| Scalar property         | `{ "title": "...", "description": "...", "type": "string", "searchable": true, "viewable": true, "userEditable": true }` round-trips.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Enum-constrained scalar | `{ "type": "string", "title": "...", "enum": ["new", "done"], "options": { "enum_titles": ["Brand new", "All done"] }, "searchable": …, "viewable": …, "userEditable": … }`. **`enum` is a constraint on a scalar, not a distinct property type** — the property keeps its `type` and gains a sibling `enum` array. Round-trips verbatim, including optional `options.enum_titles` display labels. Also works on `"type": "number"` (`enum: [1,2,3]`) and on an array's items (`{"type":"array","items":{"type":"string","enum":[…]}}`). **Enforced on record write**, not just UI metadata — see "Enum constraints" below. Verified 2026-07-31.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Single relationship     | `{ "type": "relationship", "resourceCollection": [{ "path": "managed/<target>" }] }`. `reversePropertyName`, `validate`, and explicit `_ref`/`_refProperties` are optional at config-write time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Array of relationships  | `{ "type": "array", "items": { "type": "relationship", "resourceCollection": [{ "path": "managed/<target>" }] } }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Lifecycle hook          | Top-level sibling of `schema`, e.g. `"onCreate": { "type": "text/javascript", "source": "..." }`. Round-trips verbatim and is immediately discoverable/pullable via `aic script list managed` / `aic script pull managed/<object>.<hook>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Shape                   | Accepted / observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Minimal custom object   | `{ "name": "...", "schema": { "type": "object", "title": "...", "properties": {}, "required": [], "order": [] } }`. Objects carry no `_id`/`$id`; the document's `_id: "managed"` is the only id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Standard object marker  | **Two markers, governing two different things — do not collapse them.** (a) Top-level `"type": "Managed Object"` was present on Ping's ten realm objects in the 2026-11-14 sandbox census; a console-created custom object carried no `type`. The census of 30 objects found exactly the ten Ping built-ins (`alpha_`/`bravo_` × `user`, `role`, `organization`, `application`, `assignment`) marked. Protection is by name only: `object_protection` refuses rename/delete for the existing `alpha_`/`bravo_` Ping-name list, regardless of marker, and allows custom names even when marked. The 2026-11-05 client report that console-created custom objects carry this marker is not reproduced in that sandbox. (b) Top-level `meta` marks the objects whose _fields_ Ping constrains: **only `alpha_user` and `bravo_user`** carry it (verified 2026-07-27, re-confirmed 2026-08-07). This is the `custom_` prefix and shipped-fields protection test — `object_class`. `role`/`organization`/`assignment`/`application` have `type` but no `meta`, and accept ordinary un-prefixed properties (maintainer confirmation against `alpha_organization`, 2026-08-07; not independently re-run here). Keying field capability on `type` would force `custom_` names the server never required. |
+| Scalar property         | `{ "title": "...", "description": "...", "type": "string", "searchable": true, "viewable": true, "userEditable": true }` round-trips.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Enum-constrained scalar | `{ "type": "string", "title": "...", "enum": ["new", "done"], "options": { "enum_titles": ["Brand new", "All done"] }, "searchable": …, "viewable": …, "userEditable": … }`. **`enum` is a constraint on a scalar, not a distinct property type** — the property keeps its `type` and gains a sibling `enum` array. Round-trips verbatim, including optional `options.enum_titles` display labels. Also works on `"type": "number"` (`enum: [1,2,3]`) and on an array's items (`{"type":"array","items":{"type":"string","enum":[…]}}`). **Enforced on record write**, not just UI metadata — see "Enum constraints" below. Verified 2026-07-31.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Single relationship     | `{ "type": "relationship", "resourceCollection": [{ "path": "managed/<target>" }] }`. `reversePropertyName`, `validate`, and explicit `_ref`/`_refProperties` are optional at config-write time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Array of relationships  | `{ "type": "array", "items": { "type": "relationship", "resourceCollection": [{ "path": "managed/<target>" }] } }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Lifecycle hook          | Top-level sibling of `schema`, e.g. `"onCreate": { "type": "text/javascript", "source": "..." }`. Round-trips verbatim and is immediately discoverable/pullable via `aic script list managed` / `aic script pull managed/<object>.<hook>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### Enum constraints (verified 2026-07-31)
 
@@ -439,23 +435,23 @@ default is applied before policy, so every create would fail
 **Default validation (verified 2026-11-08).** What makes a `default` invalid,
 from the same probe (each type added alone, with `required: []`):
 
-| Declaration                                                         | Valid? | Notes                                                                                   |
-| ------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------- |
-| `{type: "boolean", default: true}`                                  | yes    | control; `create {}` stores `true`                                                      |
-| `{type: "boolean", default: "nope"}`                                | **no** | top-level type mismatch; freezes the config                                             |
-| `{type: "string", default: null}`                                   | yes    | `create {}` stores and returns `"text": null` (present, not absent)                     |
-| `{type: ["string", "null"], default: null}`                         | yes    | same as the plain string in every row                                                   |
-| `{type: "array", items: {type: "string"}, default: ["a", "b"]}`     | yes    | `create {}` stores `["a", "b"]`                                                         |
-| `{type: "array", items: {type: "string"}, default: ["a", 2]}`       | **no** | an item mismatching `items.type` is fatal, though a record's nested items are not checked |
-| `{type: "object", properties: {x: {type: "string"}}, default: {x: 1}}` | yes  | nested `properties` are **not** checked against an object default; stored `{x: 1}`      |
-| `{type: "boolean", default: null}`                                  | yes    | `create {}` stores `flag: null` (present); zzemu_nd                                     |
-| `{type: "number", default: null}`                                   | yes    | `create {}` stores `null`; zzemu_nd                                                     |
-| `{type: "integer", default: null}`                                  | yes    | `create {}` stores `null`; zzemu_nd                                                     |
-| `{type: "object", default: null}`                                   | yes    | `create {}` stores `null`; zzemu_nd                                                     |
-| `{type: "array", items: {type: "string"}, default: null}`           | yes    | `create {}` stores **`[]`**, not `null`; zzemu_nd                                       |
-| `{type: "string", default: null}`, no `required` key                | yes    | `create {}` stores `null`; zzemu_nd                                                     |
-| `{type: "number", default: 3}` / `default: 3.5`                     | yes    | applies `3` / `3.5`; zzemu_nd                                                           |
-| `{type: "integer", default: 3}` / `default: 3.5`                    | **no** | **both** freeze the config: no JSON number is an `integer` (below); zzemu_nd            |
+| Declaration                                                            | Valid? | Notes                                                                                     |
+| ---------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------- |
+| `{type: "boolean", default: true}`                                     | yes    | control; `create {}` stores `true`                                                        |
+| `{type: "boolean", default: "nope"}`                                   | **no** | top-level type mismatch; freezes the config                                               |
+| `{type: "string", default: null}`                                      | yes    | `create {}` stores and returns `"text": null` (present, not absent)                       |
+| `{type: ["string", "null"], default: null}`                            | yes    | same as the plain string in every row                                                     |
+| `{type: "array", items: {type: "string"}, default: ["a", "b"]}`        | yes    | `create {}` stores `["a", "b"]`                                                           |
+| `{type: "array", items: {type: "string"}, default: ["a", 2]}`          | **no** | an item mismatching `items.type` is fatal, though a record's nested items are not checked |
+| `{type: "object", properties: {x: {type: "string"}}, default: {x: 1}}` | yes    | nested `properties` are **not** checked against an object default; stored `{x: 1}`        |
+| `{type: "boolean", default: null}`                                     | yes    | `create {}` stores `flag: null` (present); zzemu_nd                                       |
+| `{type: "number", default: null}`                                      | yes    | `create {}` stores `null`; zzemu_nd                                                       |
+| `{type: "integer", default: null}`                                     | yes    | `create {}` stores `null`; zzemu_nd                                                       |
+| `{type: "object", default: null}`                                      | yes    | `create {}` stores `null`; zzemu_nd                                                       |
+| `{type: "array", items: {type: "string"}, default: null}`              | yes    | `create {}` stores **`[]`**, not `null`; zzemu_nd                                         |
+| `{type: "string", default: null}`, no `required` key                   | yes    | `create {}` stores `null`; zzemu_nd                                                       |
+| `{type: "number", default: 3}` / `default: 3.5`                        | yes    | applies `3` / `3.5`; zzemu_nd                                                             |
+| `{type: "integer", default: 3}` / `default: 3.5`                       | **no** | **both** freeze the config: no JSON number is an `integer` (below); zzemu_nd              |
 
 So the check is the top-level `type` against the default, plus each item of an
 array default against `items.type` — the same `VALID_TYPE` check a record
@@ -502,14 +498,14 @@ types flip the same way without the key was not measured.
 2026-11-08).** Captured for an invalid type, a valid type frozen behind it, and
 a name never declared: all three are byte-identical.
 
-| Lane       | Call                                                    | Result                                                                                              |
-| ---------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| REST       | `GET managed/<t>?_queryFilter=true`                      | 404 `{"code":404,"reason":"Not Found","message":"Resource &#39;managed/<t>&#39; not found"}` — the quote is HTML-escaped in the body |
-| REST       | `GET`/`PATCH`/`DELETE managed/<t>/<id>`                  | 404, message names `managed/<t>/<id>`                                                               |
-| REST       | `POST managed/<t>?_action=create`                        | 404, message names `managed/<t>`                                                                    |
-| REST       | `PUT managed/<t>/<id>` with `If-None-Match: *`           | 404, message names **`managed/<t>`**, not the id                                                    |
-| IDM script | `openidm.read("managed/<t>/<id>")`                       | returns **`null`**, does not throw (as for a missing record in a live type)                         |
-| IDM script | `openidm.query` / `create` / `patch` / `delete`          | throws `JavaException`: `org.forgerock.json.resource.NotFoundException: Resource 'managed/<t>' not found` (patch/delete name the id), `getCode()` 404, reason `Not Found`, `getDetail()` null; not HTML-escaped |
+| Lane       | Call                                            | Result                                                                                                                                                                                                          |
+| ---------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REST       | `GET managed/<t>?_queryFilter=true`             | 404 `{"code":404,"reason":"Not Found","message":"Resource &#39;managed/<t>&#39; not found"}` — the quote is HTML-escaped in the body                                                                            |
+| REST       | `GET`/`PATCH`/`DELETE managed/<t>/<id>`         | 404, message names `managed/<t>/<id>`                                                                                                                                                                           |
+| REST       | `POST managed/<t>?_action=create`               | 404, message names `managed/<t>`                                                                                                                                                                                |
+| REST       | `PUT managed/<t>/<id>` with `If-None-Match: *`  | 404, message names **`managed/<t>`**, not the id                                                                                                                                                                |
+| IDM script | `openidm.read("managed/<t>/<id>")`              | returns **`null`**, does not throw (as for a missing record in a live type)                                                                                                                                     |
+| IDM script | `openidm.query` / `create` / `patch` / `delete` | throws `JavaException`: `org.forgerock.json.resource.NotFoundException: Resource 'managed/<t>' not found` (patch/delete name the id), `getCode()` 404, reason `Not Found`, `getDetail()` null; not HTML-escaped |
 
 The next-gen journey (AM) `openidm` binding was not probed for an unavailable
 type.
@@ -531,25 +527,25 @@ false.
 `default` and `required` answer different questions and neither blocks the
 other:
 
-| Write                                                          | Result                                                                        |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| **Create** omitting a property that has a `default`            | 201, and the record comes back holding the default — `false`/`true`/`0` alike |
-| **Create** omitting a `required` property that has a `default` | 201 — the default is applied _before_ policy runs, so `REQUIRED` is satisfied |
-| **Create** sending an explicit `null` on a property with a non-null `default` | **403 `NOT_NULL`** (+ a separate `VALID_TYPE` entry when the property is also `required`, or the schema has no `required` key — 2026-11-08) |
-| **Create** from a next-gen journey script's `openidm.create` with the property `undefined` | **403 `NOT_NULL`**, exactly as `null` — the key is sent as `null`, not dropped, so the default does not land (2026-11-04, below) |
-| Same, with the property removed from `schema.required`         | **still 403 `NOT_NULL`** — for a defaulted property the null guard is independent of `required` |
-| **Create** omitting a property declaring `default: null` (`required: []`) | 201, stored and read back as `null` (2026-11-08) |
-| **Create** sending `null` on a property declaring `default: null` (`required: []`) | **201**, no `NOT_NULL` (2026-11-08), on every type tried |
-| **Create** omitting, or sending `null` on, an **array** declaring `default: null` (`required: []`) | 201, stored and read back as **`[]`** (2026-11-08, zzemu_nd) |
-| **Create** sending `null` on a **string** declaring `default: null`, the schema has **no `required` key** | **403 `VALID_TYPE`** `{invalidType: "null", validTypes: ["string"]}`; omitting it still stores `null` (2026-11-08, zzemu_nd) |
-| **Create** sending any number (`3`, `3.5`) to an `integer` property | **403 `VALID_TYPE`** `{invalidType: "number", validTypes: ["integer"]}` (2026-11-08, zzemu_nd) |
-| **Create** sending `null` on an **undefaulted** property, `schema.required` present and not naming it (`[]` or a list of others) | **201**, stored and read back as JSON `null` (2026-11-08) |
-| Same, the schema has **no `required` key**                     | **403 `VALID_TYPE`**, `{invalidType: "null", validTypes: [<type>]}` (2026-11-08) |
-| **Create** sending `null` on an undefaulted property that `required` names | **403 `VALID_TYPE`**, not `REQUIRED`: a null counts as present (2026-11-08) |
-| `PATCH remove` an undefaulted property that `required` does not name | **200**, the key absent on read-back, with `required: []` and with no key (2026-11-08) |
-| **Update** (`PUT` whole record) omitting the property          | **200, and the stored value is dropped** — `required` does not catch this     |
-| `PATCH remove` the property (still named in `schema.required`) | 403 `REQUIRED`                                                                |
-| `PATCH replace` it with `null`                                 | 400 — rejected as an invalid JSON patch, before policy                        |
+| Write                                                                                                                            | Result                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Create** omitting a property that has a `default`                                                                              | 201, and the record comes back holding the default — `false`/`true`/`0` alike                                                               |
+| **Create** omitting a `required` property that has a `default`                                                                   | 201 — the default is applied _before_ policy runs, so `REQUIRED` is satisfied                                                               |
+| **Create** sending an explicit `null` on a property with a non-null `default`                                                    | **403 `NOT_NULL`** (+ a separate `VALID_TYPE` entry when the property is also `required`, or the schema has no `required` key — 2026-11-08) |
+| **Create** from a next-gen journey script's `openidm.create` with the property `undefined`                                       | **403 `NOT_NULL`**, exactly as `null` — the key is sent as `null`, not dropped, so the default does not land (2026-11-04, below)            |
+| Same, with the property removed from `schema.required`                                                                           | **still 403 `NOT_NULL`** — for a defaulted property the null guard is independent of `required`                                             |
+| **Create** omitting a property declaring `default: null` (`required: []`)                                                        | 201, stored and read back as `null` (2026-11-08)                                                                                            |
+| **Create** sending `null` on a property declaring `default: null` (`required: []`)                                               | **201**, no `NOT_NULL` (2026-11-08), on every type tried                                                                                    |
+| **Create** omitting, or sending `null` on, an **array** declaring `default: null` (`required: []`)                               | 201, stored and read back as **`[]`** (2026-11-08, zzemu_nd)                                                                                |
+| **Create** sending `null` on a **string** declaring `default: null`, the schema has **no `required` key**                        | **403 `VALID_TYPE`** `{invalidType: "null", validTypes: ["string"]}`; omitting it still stores `null` (2026-11-08, zzemu_nd)                |
+| **Create** sending any number (`3`, `3.5`) to an `integer` property                                                              | **403 `VALID_TYPE`** `{invalidType: "number", validTypes: ["integer"]}` (2026-11-08, zzemu_nd)                                              |
+| **Create** sending `null` on an **undefaulted** property, `schema.required` present and not naming it (`[]` or a list of others) | **201**, stored and read back as JSON `null` (2026-11-08)                                                                                   |
+| Same, the schema has **no `required` key**                                                                                       | **403 `VALID_TYPE`**, `{invalidType: "null", validTypes: [<type>]}` (2026-11-08)                                                            |
+| **Create** sending `null` on an undefaulted property that `required` names                                                       | **403 `VALID_TYPE`**, not `REQUIRED`: a null counts as present (2026-11-08)                                                                 |
+| `PATCH remove` an undefaulted property that `required` does not name                                                             | **200**, the key absent on read-back, with `required: []` and with no key (2026-11-08)                                                      |
+| **Update** (`PUT` whole record) omitting the property                                                                            | **200, and the stored value is dropped** — `required` does not catch this                                                                   |
+| `PATCH remove` the property (still named in `schema.required`)                                                                   | 403 `REQUIRED`                                                                                                                              |
+| `PATCH replace` it with `null`                                                                                                   | 400 — rejected as an invalid JSON patch, before policy                                                                                      |
 
 **Explicit `null`, nested types and optional removes (verified 2026-11-08).**
 The 2026-08-05 `null` rows were all measured on properties with a `default`. A
@@ -826,8 +822,7 @@ is an inference, not an observation.
 **`/openidm/schema/managed/<obj>` refused every write form tried**, with the
 service-account bearer. It serves the object's schema on `GET`, but
 `PUT …/properties/<p>` is 400 "Create not supported", the same `PUT` with
-`If-Match: *` is 501, and `PUT`/`PATCH` on the object and `POST ?_action=…` are
-501. Those five forms are all that was tried; a write route needing another
+`If-Match: *` is 501, and `PUT`/`PATCH` on the object and `POST ?_action=…` are 501. Those five forms are all that was tried; a write route needing another
 shape, version or credential is not ruled out.
 
 **Superseded 2026-11-01** for the route itself, not for the service account:
@@ -884,11 +879,11 @@ a de-sync, but this is the "other method".
 **Converting a pair hides its existing links; it does not delete them.**
 Measured both ways round on generic pairs with links:
 
-| Step | Existing generic link | Link written while mapped |
-| ---- | --------------------- | ------------------------- |
-| Console save (pair becomes mapped)           | `null` on the forward end, absent from the reverse collection | — |
-| `aic`-style `repo.ds` write (becomes mapped) | `null` forward, absent reverse                                  | resolves from both ends |
-| Mapping removed again (back to generic)      | **back**, resolving from both ends                              | `null` — now the hidden one |
+| Step                                         | Existing generic link                                         | Link written while mapped   |
+| -------------------------------------------- | ------------------------------------------------------------- | --------------------------- |
+| Console save (pair becomes mapped)           | `null` on the forward end, absent from the reverse collection | —                           |
+| `aic`-style `repo.ds` write (becomes mapped) | `null` forward, absent reverse                                | resolves from both ends     |
+| Mapping removed again (back to generic)      | **back**, resolving from both ends                            | `null` — now the hidden one |
 
 So each store keeps its own links and `repo.ds` only chooses which one IDM
 reads. A hidden generic link cannot be read back (`/openidm/repo/relationships`
@@ -937,7 +932,7 @@ fresh reads of both config documents matched their pre-test backups
 ignoring `_rev`.
 
 **Reported from a client tenant (2026-11-03), not reproduced here:** a record
-created *immediately* after a new per-type entry went in landed in the old
+created _immediately_ after a new per-type entry went in landed in the old
 generic store; once the entry activated the record could no longer be read, and
 reverting the entry exposed it again. Waiting before creating records avoided
 it. How long activation takes is unmeasured. `relationship set`/`map` print a
@@ -949,7 +944,7 @@ interval either: it writes a probe record, as measured below.
 `{}` creates, every record read back by id and counted by `_queryFilter=true`
 60 s or more after the last create. Run 1 created a record every ~1.1 s from
 0.8 s to 52 s after `relationship set` returned (45 records). Run 2 created one
-every ~0.4 s from 3 s *before* `set` started, through the 4 s it ran, to 25 s
+every ~0.4 s from 3 s _before_ `set` started, through the 4 s it ran, to 25 s
 after it returned (76 records). Every record in both runs read back `200` and
 both query counts were complete, including those created before the per-type
 entry existed and during its write, and the run-2 records again several minutes
@@ -1055,7 +1050,7 @@ reports relationship-end liveness.
 **Promotion (measured 2026-11-02, three real dev → UAT promotions of
 throwaway types).** `repo.ds` is promoted as a **whole document**: after each
 promotion UAT's `repo.ds` was byte-equal to dev's, including when the
-promotion *removed* a mapping and two per-type entries that by then existed
+promotion _removed_ a mapping and two per-type entries that by then existed
 only in UAT. So a mapping present only in the upper environment is deleted,
 not merged. Links are records and are not promoted: UAT's three generic links
 on the converted pair were hidden from the record field and the reverse end
@@ -1073,12 +1068,12 @@ by renaming `test_from.hasOnehOne` (mapped, reverse `test_to.hasOneHasOne`) to
 200 and `repo.ds` did not change. Probed within about a minute of the rename;
 whether the state below persists, or settles, was not checked:
 
-| Read or write                                   | Result                                                         |
-| ----------------------------------------------- | -------------------------------------------------------------- |
-| Existing link, from the renamed forward         | absent                                                         |
-| Existing link, from the reverse                 | still present                                                  |
-| New link written on the forward side            | present forward, plain-UUID id (generic), **absent** from reverse |
-| New link written on the reverse side            | `400 "No reference configured for relationship."`              |
+| Read or write                           | Result                                                            |
+| --------------------------------------- | ----------------------------------------------------------------- |
+| Existing link, from the renamed forward | absent                                                            |
+| Existing link, from the reverse         | still present                                                     |
+| New link written on the forward side    | present forward, plain-UUID id (generic), **absent** from reverse |
+| New link written on the reverse side    | `400 "No reference configured for relationship."`                 |
 
 Restoring the original document (byte-identical) brought the existing link back
 on the forward side. So the failure is a **mixed** pair: one side's mapping no
@@ -1156,11 +1151,11 @@ sent back with `PUT /openidm/config/repo.ds`, was a `200` whose body equalled
 the document sent, as did every re-read (four, over 30 s). Three removals
 were measured:
 
-| Removed                                                                | Afterwards                                                                                                                                                                                     |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test_from.hasOneHasOne`, a stale `reference` nothing read through      | the mapped pairs left alone still resolved both ways and a new link on one got a mapped `<uuid>-<counter>` id; `set test_from.hasOneHasOne` with a reverse, refused before, succeeded and its links resolved both ways |
-| `test_to.hasOneHasOne`, a stale `reverseReference` whose forward `test_from.hasOnehOne` was also stale (the state `relationship delete` of the reverse end leaves) | `set test_from.<new key> --reverse-key hasOneHasOne`, refused before, succeeded and its links resolved both ways                                                                                  |
-| `test_to.hasOneHasOne`, a stale `reverseReference` whose forward `test_from.hasOnehOne` was still declared and mapped (no reverse) | the forward's existing link read back with the same mapped edge id, a new link on it got a mapped id, and both were found by `hasOnehOne pr`                                                    |
+| Removed                                                                                                                                                            | Afterwards                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test_from.hasOneHasOne`, a stale `reference` nothing read through                                                                                                 | the mapped pairs left alone still resolved both ways and a new link on one got a mapped `<uuid>-<counter>` id; `set test_from.hasOneHasOne` with a reverse, refused before, succeeded and its links resolved both ways |
+| `test_to.hasOneHasOne`, a stale `reverseReference` whose forward `test_from.hasOnehOne` was also stale (the state `relationship delete` of the reverse end leaves) | `set test_from.<new key> --reverse-key hasOneHasOne`, refused before, succeeded and its links resolved both ways                                                                                                       |
+| `test_to.hasOneHasOne`, a stale `reverseReference` whose forward `test_from.hasOnehOne` was still declared and mapped (no reverse)                                 | the forward's existing link read back with the same mapped edge id, a new link on it got a mapped id, and both were found by `hasOnehOne pr`                                                                           |
 
 `alpha_user` records still read `200` after each write.
 
@@ -1237,11 +1232,11 @@ and requires the far end to list the near record under the **same**
 `_refProperties._id`. A pair whose ends have no links in the records read is
 reported **untested**, not healthy. Measured shapes it relies on:
 
-| Read                                                                       | Mapped end                     | Generic end        |
-| -------------------------------------------------------------------------- | ------------------------------ | ------------------ |
-| `managed/<obj>?_queryFilter=<key> pr`                                      | finds the linked record        | **finds nothing**  |
-| `managed/<obj>/<id>/<key>?_queryFilter=_refResourceId eq "<near>"` (array) | the edge, same `_id` as forward | same               |
-| `managed/<obj>/<id>/<key>` on a singular end                               | not tried                      | `501 Not Implemented` |
+| Read                                                                       | Mapped end                      | Generic end           |
+| -------------------------------------------------------------------------- | ------------------------------- | --------------------- |
+| `managed/<obj>?_queryFilter=<key> pr`                                      | finds the linked record         | **finds nothing**     |
+| `managed/<obj>/<id>/<key>?_queryFilter=_refResourceId eq "<near>"` (array) | the edge, same `_id` as forward | same                  |
+| `managed/<obj>/<id>/<key>` on a singular end                               | not tried                       | `501 Not Implemented` |
 
 So links are found by paging records with `_fields=_id,<key>`, never by `pr`,
 and a singular far end is read with `_fields` on the record.
@@ -1295,12 +1290,12 @@ with a has-many reverse, plus a has-one ↔ has-one pair, both created through
 collection `managed/<obj>/<id>/<rel>` for a link the collection is known to
 list:
 
-| `_queryFilter` on the has-many collection | Generic pair         | Mapped pair |
-| ----------------------------------------- | -------------------- | ----------- |
-| `true`                                    | lists the link       | lists it    |
-| `/_refResourceId eq "<id>"`               | finds it             | finds it    |
-| `/_ref eq "managed/<obj>/<id>"`           | **0 results**        | finds it    |
-| a target field, e.g. `/userName eq "…"`   | **0 results**        | finds it    |
+| `_queryFilter` on the has-many collection | Generic pair   | Mapped pair |
+| ----------------------------------------- | -------------- | ----------- |
+| `true`                                    | lists the link | lists it    |
+| `/_refResourceId eq "<id>"`               | finds it       | finds it    |
+| `/_ref eq "managed/<obj>/<id>"`           | **0 results**  | finds it    |
+| a target field, e.g. `/userName eq "…"`   | **0 results**  | finds it    |
 
 And on both pairs:
 
@@ -1351,19 +1346,19 @@ them stays listed by the forward end and unlisted by the new reverse, which
 `relationship verify` reports as "the far end does not list it". No write that
 leaves the link in place changes that:
 
-| Write on the near record                          | Result                    |
-| ------------------------------------------------- | ------------------------- |
-| `PATCH replace /<key>` with the same `_ref`        | 200, still one-sided      |
-| `PATCH add` of a `_ref` already linked             | 200, still one-sided      |
-| `PATCH remove` naming the link by value            | 200, link **not** removed |
+| Write on the near record                    | Result                    |
+| ------------------------------------------- | ------------------------- |
+| `PATCH replace /<key>` with the same `_ref` | 200, still one-sided      |
+| `PATCH add` of a `_ref` already linked      | 200, still one-sided      |
+| `PATCH remove` naming the link by value     | 200, link **not** removed |
 
 Removing the edge and creating it again does, on both shapes — the new edge is
 listed by both ends, carries the old custom `_refProperties`, and other links
 on the record are untouched:
 
-| Near end | Remove                                                          | Create                                                                                                 |
-| -------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| has-many | `DELETE managed/<obj>/<id>/<key>/<edgeId>`                      | `POST managed/<obj>/<id>/<key>?_action=create` with `{"_ref": …, "_refProperties": {…}}`               |
+| Near end | Remove                                                                 | Create                                                                                          |
+| -------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| has-many | `DELETE managed/<obj>/<id>/<key>/<edgeId>`                             | `POST managed/<obj>/<id>/<key>?_action=create` with `{"_ref": …, "_refProperties": {…}}`        |
 | has-one  | `PATCH managed/<obj>/<id>` `[{"operation":"remove","field":"/<key>"}]` | `PATCH` `[{"operation":"replace","field":"/<key>","value":{"_ref": …, "_refProperties": {…}}}]` |
 
 `replace` with `null` is a `400` ("not a valid JSON patch"), which is why the
@@ -1431,11 +1426,11 @@ narrows it on a generic one.
 2026-10-31, writing from the near end to a far record whose has-one reverse
 already held another link:
 
-| Pair                                      | Write                              | Result                                                                                       |
-| ----------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------- |
-| mapped has-one ↔ has-one                  | near `PATCH replace`               | `400` "Field '<far key>' of managed object '<id>' is not null, and thus not available for assignment since there is an existing relationship to '<other>'"; nothing written |
-| generic has-many → has-one reverse        | near `POST …?_action=create`       | the same `400`; nothing written                                                              |
-| generic has-one ↔ has-one                 | near `PATCH replace`               | **`200`**: the near record links the far record, the far record still links the other one — one-sided, nothing displaced |
+| Pair                               | Write                        | Result                                                                                                                                                                      |
+| ---------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| mapped has-one ↔ has-one           | near `PATCH replace`         | `400` "Field '<far key>' of managed object '<id>' is not null, and thus not available for assignment since there is an existing relationship to '<other>'"; nothing written |
+| generic has-many → has-one reverse | near `POST …?_action=create` | the same `400`; nothing written                                                                                                                                             |
+| generic has-one ↔ has-one          | near `PATCH replace`         | **`200`**: the near record links the far record, the far record still links the other one — one-sided, nothing displaced                                                    |
 
 So in the three measured shapes a near-side write did not take a far
 has-one's link away; the worst a race on the far end caused was a refusal or
@@ -1587,7 +1582,7 @@ second type's records; one `PUT` create and one `PATCH` update fired them.
   token. The probe's sink records held one and were deleted at once.
 - A custom type created only via config (here `Terraform_lifecycle_probe`) has
   no storage entry: `PUT` create answers **500** and `PATCH` answers `404 No
-  Such Entry … ou=<type>,ou=managed`. `aic managed object create` produces a
+Such Entry … ou=<type>,ou=managed`. `aic managed object create` produces a
   type that works.
 
 **A custom type can carry the same hook shapes as the Ping-shipped objects.**
@@ -1620,15 +1615,15 @@ Probed by installing temporary `onCreate`/`onUpdate` hooks on the scratch type
 schema byte-identical and deleting the probe records. Full sanitized results:
 [`bindings/managed-hooks-idm.json`](bindings/managed-hooks-idm.json).
 
-| Binding                                          | onCreate                                                                   | onUpdate              | Notes                            |
-| ------------------------------------------------ | -------------------------------------------------------------------------- | --------------------- | -------------------------------- |
-| `object`                                         | draft record, **mutable**                                                  | new state, mutable    | writes persist                   |
-| `oldObject`                                      | `null`                                                                     | previous record state |                                  |
-| `newObject`                                      | `=== object`                                                               | `=== object`          | alias, verified                  |
-| `request`                                        | CreateRequest (`method:"create"`, `content`, `newResourceId`, …)           | `method:"update"`     |                                  |
+| Binding                                          | onCreate                                                                  | onUpdate              | Notes                            |
+| ------------------------------------------------ | ------------------------------------------------------------------------- | --------------------- | -------------------------------- |
+| `object`                                         | draft record, **mutable**                                                 | new state, mutable    | writes persist                   |
+| `oldObject`                                      | `null`                                                                    | previous record state |                                  |
+| `newObject`                                      | `=== object`                                                              | `=== object`          | alias, verified                  |
+| `request`                                        | CreateRequest (`method:"create"`, `content`, `newResourceId`, …)          | `method:"update"`     |                                  |
 | `context`                                        | full context chain (http headers ⚠ incl. Authorization, security, oauth2) | same                  | treat as sensitive               |
-| `resourceName`                                   | `ResourcePath` (`managed/<type>/<id>`)                                     | same                  | only Java-classed binding        |
-| `openidm`, `logger`, `identityServer`, `require` | present                                                                    | present               | same surface as endpoint scripts |
+| `resourceName`                                   | `ResourcePath` (`managed/<type>/<id>`)                                    | same                  | only Java-classed binding        |
+| `openidm`, `logger`, `identityServer`, `require` | present                                                                   | present               | same surface as endpoint scripts |
 
 **Fatal gotcha:** `for (var k in this)` at hook top level throws — the
 triggering request gets **HTTP 500** and the write rolls back. Any uncaught hook
@@ -1731,8 +1726,8 @@ incoming relationship change. The reproducible probe is
 The post-hooks are operation-specific; `postUpdate` does **not** run after
 `onCreate`:
 
-| Request | Hook sequence |
-| ------- | ------------- |
+| Request | Hook sequence                                 |
+| ------- | --------------------------------------------- |
 | create  | `onCreate` → repository create → `postCreate` |
 | update  | `onUpdate` → repository update → `postUpdate` |
 
@@ -2003,14 +1998,14 @@ a field change made from the child does not reach the parent. A parent field
 patch does not reach the child. `NOTIFY=2` runs the child's own hooks for an
 edge patch made through the child, and does not move the child's `_rev`.
 
-| Write | `NOTIFY=1` on `resourceCollection` | `NOTIFY=2` on `resourceCollection` |
-| ----- | ---------------------------------- | ---------------------------------- |
-| child `PATCH` of its reverse link | parent and child update | child update; no parent |
-| child `PATCH` of a plain field | child update; no parent | child update; no parent |
-| child record `DELETE` | parent update and child `onDelete` | child `onDelete`; no parent |
-| edge `PATCH` through the parent | parent update | child update; no parent |
-| edge `PATCH` through the child | parent update; no child | child update; no parent |
-| parent `PATCH add /<rel>/-` | parent, once; no child | parent, once, and child update |
+| Write                             | `NOTIFY=1` on `resourceCollection` | `NOTIFY=2` on `resourceCollection` |
+| --------------------------------- | ---------------------------------- | ---------------------------------- |
+| child `PATCH` of its reverse link | parent and child update            | child update; no parent            |
+| child `PATCH` of a plain field    | child update; no parent            | child update; no parent            |
+| child record `DELETE`             | parent update and child `onDelete` | child `onDelete`; no parent        |
+| edge `PATCH` through the parent   | parent update                      | child update; no parent            |
+| edge `PATCH` through the child    | parent update; no child            | child update; no parent            |
+| parent `PATCH add /<rel>/-`       | parent, once; no child             | parent, once, and child update     |
 
 `notify` on `resourceCollection` notifies the referenced object, which is
 where Ping's page says to put it. That includes `DELETE` of the child record.
@@ -2037,8 +2032,7 @@ puts this on the field (`alpha_role.temporalConstraints` names `members`).
 
 On the relationship property, naming that same relationship 404'd the
 managed resource (`Resource 'managed/<type>' not found`) for about 24 s
-while `config/managed` still listed the type. The other POC type stayed
-200. Clearing the property brought it back. Naming the other relationship,
+while `config/managed` still listed the type. The other POC type stayed 200. Clearing the property brought it back. Naming the other relationship,
 which is what `alpha_organization.parent` does, did not notify that other
 relationship's objects. The referenced object was notified only when
 `notify` was also on `resourceCollection`.
@@ -2113,11 +2107,11 @@ in `idm/types/common.d.ts`, `am/types/nextgen-common.d.ts` and
 next-gen journey, `managed/alpha_user`. Both `read(path, null, fields)` and
 `query(coll, params, fields)` returned:
 
-| `fields` | Keys returned |
-| --- | --- |
-| `["givenName", "sn"]` | `_id`, `_rev`, `givenName`, `sn` |
-| `["givenName,sn"]` | `_id`, `_rev`, `givenName`, `sn` |
-| `["givenName, sn"]` | `_id`, `_rev`, `givenName` |
+| `fields`                   | Keys returned                            |
+| -------------------------- | ---------------------------------------- |
+| `["givenName", "sn"]`      | `_id`, `_rev`, `givenName`, `sn`         |
+| `["givenName,sn"]`         | `_id`, `_rev`, `givenName`, `sn`         |
+| `["givenName, sn"]`        | `_id`, `_rev`, `givenName`               |
 | `["givenName,sn", "mail"]` | `_id`, `_rev`, `givenName`, `mail`, `sn` |
 
 Each element is split on commas **without trimming**: `" sn"` matches nothing.
@@ -2333,14 +2327,14 @@ tenant-backed `IdmHandle` in `packages/rhino-local/` has to implement, and the
 three traps below are all cases where the tenant answers 200 with the wrong
 answer rather than failing.
 
-| Call                                   | Status | Body                                     |
-| -------------------------------------- | ------ | ---------------------------------------- |
-| `POST .../alpha_user?_action=create`   | 201    | the full materialized record             |
-| `GET .../alpha_user/<present id>`      | 200    | the full materialized record             |
-| `GET .../alpha_user/<absent id>`       | 404    | `{code, reason, message}`                |
-| `GET .../alpha_user?_queryFilter=…`    | 200    | `{result, resultCount, …}`, `[]` if none |
-| `DELETE .../alpha_user/<present id>`   | 200    | **the deleted record**, not empty        |
-| `DELETE .../alpha_user/<absent id>`    | 404    | `{code, reason, message}`                |
+| Call                                 | Status | Body                                     |
+| ------------------------------------ | ------ | ---------------------------------------- |
+| `POST .../alpha_user?_action=create` | 201    | the full materialized record             |
+| `GET .../alpha_user/<present id>`    | 200    | the full materialized record             |
+| `GET .../alpha_user/<absent id>`     | 404    | `{code, reason, message}`                |
+| `GET .../alpha_user?_queryFilter=…`  | 200    | `{result, resultCount, …}`, `[]` if none |
+| `DELETE .../alpha_user/<present id>` | 200    | **the deleted record**, not empty        |
+| `DELETE .../alpha_user/<absent id>`  | 404    | `{code, reason, message}`                |
 
 **A read returns the whole schema, not what you wrote.** A record created with
 five properties read back with roughly sixty keys: every declared property is
@@ -2389,17 +2383,17 @@ The rest of the comparison is case- and edge-space-insensitive too (verified
 `alpha_user` stored with lower-case `userName` `<p>-alice` and `mail`
 `<p>@example.com`, each filter returning 0 or 1 row:
 
-| Filter | IDM REST | `openidm.query` (journey) | Control |
-| --- | --- | --- | --- |
-| `mail eq " <mail>"`, `mail eq "<mail> "` (leading / trailing space) | **1** | **1** | exact value: 1 |
-| `mail eq "<local>@ example.com"` (space after `@`) | 0 | 0 | exact value: 1 |
-| `userName eq " <name>"`, `"<name> "` | **1** | **1** | exact value: 1 |
-| `userName eq "zze mu…"` (interior space) | 0 | 0 | exact value: 1 |
-| `userName gt "<p>-Alice"` | **0** (code-point order would match) | 0 | `gt "<p>-alice"`: 0 |
-| `userName ge "<p>-ALICE"` | **1** (code-point order would not) | 1 | `ge "<p>-alice"`: 1 |
-| `userName lt "<p>-B"` | **1** (code-point order would not) | 1 | `lt "<p>-b"`: 1 |
-| `userName gt "<p>-alicd"` (same case) | 1 | 1 | — |
-| `givenName`, `sn`, `description`, `frIndexedString1`, `frUnindexedString1` `eq` the case-swapped value | **1** each (REST) | not run | exact value: 1 each |
+| Filter                                                                                                 | IDM REST                             | `openidm.query` (journey) | Control             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------ | ------------------------- | ------------------- |
+| `mail eq " <mail>"`, `mail eq "<mail> "` (leading / trailing space)                                    | **1**                                | **1**                     | exact value: 1      |
+| `mail eq "<local>@ example.com"` (space after `@`)                                                     | 0                                    | 0                         | exact value: 1      |
+| `userName eq " <name>"`, `"<name> "`                                                                   | **1**                                | **1**                     | exact value: 1      |
+| `userName eq "zze mu…"` (interior space)                                                               | 0                                    | 0                         | exact value: 1      |
+| `userName gt "<p>-Alice"`                                                                              | **0** (code-point order would match) | 0                         | `gt "<p>-alice"`: 0 |
+| `userName ge "<p>-ALICE"`                                                                              | **1** (code-point order would not)   | 1                         | `ge "<p>-alice"`: 1 |
+| `userName lt "<p>-B"`                                                                                  | **1** (code-point order would not)   | 1                         | `lt "<p>-b"`: 1     |
+| `userName gt "<p>-alicd"` (same case)                                                                  | 1                                    | 1                         | —                   |
+| `givenName`, `sn`, `description`, `frIndexedString1`, `frUnindexedString1` `eq` the case-swapped value | **1** each (REST)                    | not run                   | exact value: 1 each |
 
 Each `gt`/`ge`/`lt` filter was run ANDed with `_id eq "<uuid>"` and,
 separately, with `userName sw "<p>"`; both agreed. Identify Existing User
@@ -2434,14 +2428,14 @@ needs a mobile shape) is DS `telephoneNumberMatch` — **spaces, hyphens and
 `+` are ignored anywhere, in the value and the literal**, for `eq`, `sw` and
 `co` (`+` settled by the second probe; b stores `+614-1111-1111`):
 
-| Filter | Rows |
-| --- | --- |
-| `eq "+614-9999-9999"` / `eq "+614-9999-9998"` (controls) | a / — |
-| `eq "+614 9999 9999"`, `eq "+61499999999"`, `eq "+61 4 9999 9999"`, `eq "+6 1-4 99 99-9999"` | a |
-| `sw "+6149"`, `co "99 99"` | a |
-| `eq "61499999999"`, `eq "614-9999-9999"`, `eq "6+1499999999"`, `co "+9999"`, `co "9999"` (second probe) | a |
-| `sw "614"`, `sw "+614"` (second probe) | a, b |
-| `eq "61499999998"`, `eq "+61499999998"` (second probe, negative controls) | — |
+| Filter                                                                                                  | Rows  |
+| ------------------------------------------------------------------------------------------------------- | ----- |
+| `eq "+614-9999-9999"` / `eq "+614-9999-9998"` (controls)                                                | a / — |
+| `eq "+614 9999 9999"`, `eq "+61499999999"`, `eq "+61 4 9999 9999"`, `eq "+6 1-4 99 99-9999"`            | a     |
+| `sw "+6149"`, `co "99 99"`                                                                              | a     |
+| `eq "61499999999"`, `eq "614-9999-9999"`, `eq "6+1499999999"`, `co "+9999"`, `co "9999"` (second probe) | a     |
+| `sw "614"`, `sw "+614"` (second probe)                                                                  | a, b  |
+| `eq "61499999998"`, `eq "+61499999998"` (second probe, negative controls)                               | —     |
 
 Other separators (`(`, `)`, `.`) and ordering were not probed.
 
@@ -2479,12 +2473,12 @@ an empty result. The other integer attributes were not probed.
 `type: number` property on a type under the `managed/*` generic mapping, with
 records holding `7`, `8` and `7.5`:
 
-| Filter | Rows |
-| --- | --- |
-| `count eq 7` (control), `count eq 7.0` | the `7` record |
-| `count eq 7.5` | the `7.5` record — a fraction is an ordinary value |
-| `count gt 6.5` | all three |
-| `count eq "7"`, `eq "7.0"`, `eq "7.5"`, `gt "6"`, `lt "10"` | **none**, 200 |
+| Filter                                                      | Rows                                               |
+| ----------------------------------------------------------- | -------------------------------------------------- |
+| `count eq 7` (control), `count eq 7.0`                      | the `7` record                                     |
+| `count eq 7.5`                                              | the `7.5` record — a fraction is an ordinary value |
+| `count gt 6.5`                                              | all three                                          |
+| `count eq "7"`, `eq "7.0"`, `eq "7.5"`, `gt "6"`, `lt "10"` | **none**, 200                                      |
 
 So JSON storage compares numbers by value and never coerces a quoted literal
 — the **opposite** of `frIndexedInteger1`. A rule for "a number field"
@@ -2496,10 +2490,24 @@ create missing any of them is refused `403 Policy validation failed` — and the
 body names every offender, in `detail.failedPolicyRequirements`:
 
 ```json
-{"code":403,"reason":"Forbidden","message":"Policy validation failed",
- "detail":{"result":false,"failedPolicyRequirements":[
-   {"policyRequirements":[{"policyRequirement":"REQUIRED"}],"property":"givenName"},
-   {"policyRequirements":[{"policyRequirement":"REQUIRED"}],"property":"sn"}]}}
+{
+  "code": 403,
+  "reason": "Forbidden",
+  "message": "Policy validation failed",
+  "detail": {
+    "result": false,
+    "failedPolicyRequirements": [
+      {
+        "policyRequirements": [{ "policyRequirement": "REQUIRED" }],
+        "property": "givenName"
+      },
+      {
+        "policyRequirements": [{ "policyRequirement": "REQUIRED" }],
+        "property": "sn"
+      }
+    ]
+  }
+}
 ```
 
 Read `detail`, not `message`. The top-level message is the same opaque string
@@ -2574,14 +2582,14 @@ Request content includes unprefixed attributes for bravo_user: ["myClients"]
 ```
 
 The message says "unprefixed" and means one specific prefix. **`custom_` is the
-one that works** — and the realm prefix does *not*: `bravo_zzprobeClients` is
+one that works** — and the realm prefix does _not_: `bravo_zzprobeClients` is
 rejected with the same error as the bare name, which makes the message
 actively misleading if you guess from the object's own name. `custom_*`
 properties are **not indexed**, so filter on them at your peril; expanding one
 by `_id` (below) is unaffected.
 
 This matters most for a **reverse relationship**: the reverse property lives on
-the *target*, so a custom object pointing at `bravo_user` can only declare
+the _target_, so a custom object pointing at `bravo_user` can only declare
 `reversePropertyName: "custom_<something>"`.
 
 ```bash
@@ -2701,7 +2709,7 @@ on create, or when actually rotating it.
 
 - Date: 2026-11-14 — storage-activation signals, sandbox, throwaway
   `zzemuR3A_thing`, `zzemuR3A_ou`, and `zzemuR3A_rec` (each `managed object
-  create`, no relationships). `config/repo.ds` was backed up first. A per-type
+create`, no relationships). `config/repo.ds` was backed up first. A per-type
   entry for `zzemuR3A_thing` was added by whole-document `PUT` without
   `waitForCompletion` (200 in 0.102 s) and, on a second pass, with it (200 in
   0.272 s). Both times the entry was on the first re-read. A record created
@@ -2709,7 +2717,7 @@ on create, or when actually rotating it.
   200 by id across a ~20 s watch; the earlier record stayed readable after the
   entry was removed, then deleted (200, confirm `GET` 404). Query envelopes did
   not change shape (`_countOnly` needs `Accept-API-Version:
-  protocol=2.2,resource=1.0`, then 200). `info/ping` stayed `ACTIVE_READY`.
+protocol=2.2,resource=1.0`, then 200). `info/ping` stayed `ACTIVE_READY`.
   `/openidm/repo/managed/<object>` stayed 403. `info/config`, `maintenance`,
   and `config/repo` were 404. On a never-used name the missing-id 404 named
   the OU as missing; the per-type entry flipped it to a uid under the OU at
@@ -2734,7 +2742,7 @@ on create, or when actually rotating it.
 - Date: 2026-11-10 — removing the empty per-type `repo.ds` entry of an
   **existing** type, sandbox, throwaway `zzemuA_thing` and `zzemuA_owner`
   (`object create`, a `label` string each, `relationship set thing.owner
-  --forward one --reverse many`). Five `zzemuA_thing` records written while
+--forward one --reverse many`). Five `zzemuA_thing` records written while
   mapped, each linked to one owner; the owner showed 5 links. Reads, each of
   by id (5), `_queryFilter=true`, `label eq "zz"` and a fresh `POST` create
   read back by id, taken at four points: (1) mapped (positive control: 5/5 by
@@ -2748,7 +2756,7 @@ on create, or when actually rotating it.
   the empty entry of an existing type did not make its records unreadable or
   uncreatable in this run. The entry was the one `aic` generates; a custom
   `dnTemplate`, `jsonAttribute`, object classes or matching rule was not
-  measured, and `--empty-entry` refuses it. Not measured: a type with links *still stored*
+  measured, and `--empty-entry` refuses it. Not measured: a type with links _still stored_
   through a mapping (the mapping was removed first, so links through it
   were not read after), a restart of IDM, or a larger collection. All records
   and both types were then deleted.
@@ -2792,7 +2800,7 @@ on create, or when actually rotating it.
   carrying a readiness sentinel `zready: {type: "boolean", default: true}` and
   `required: []`; poll up to 150 s for the sentinel to land. Calls:
   `POST /openidm/managed/<t>?_action=create`, `GET`/`PUT`/`PATCH`/`DELETE
-  …/<id>`, `GET …?_queryFilter=true`, and `POST /openidm/script?_action=eval`
+…/<id>`, `GET …?_queryFilter=true`, and `POST /openidm/script?_action=eval`
   running `openidm.create/read/query/patch/delete`. Results: `default: null`
   valid on `string` and `["string","null"]` (`create {}` stores `null`; explicit
   `null` 201, no `NOT_NULL`); an object default with a nested mismatch valid and
@@ -2908,8 +2916,8 @@ on create, or when actually rotating it.
   `zzevalqa`/`zzevalqb` generic pairs. The probe's 404 → 200 (has-many) and
   404 → 501 (has-one) flip observed through `aic managed relationship set` on
   six new ends; a key that does not exist is 404. `aic managed relationship
-  relink` re-created 3 has-many and 2 has-one one-sided links; `relationship
-  verify` then resolved every link from both ends, and raw reads of the far
+relink` re-created 3 has-many and 2 has-one one-sided links; `relationship
+verify` then resolved every link from both ends, and raw reads of the far
   records showed the custom `note` carried over. See "Adding a reverse to a
   relationship that has links". The settling 404 measured the same day: three
   `relationship delete` → `relationship verify --probe` runs, the first of
@@ -2922,15 +2930,15 @@ on create, or when actually rotating it.
   scope, and confirmed cleanup. End-user bearer not exercised.
 - Date: 2026-10-26 — `config/managed` write-boundary check and `verify`
   coverage, sandbox. `aic managed field add test_from.hasOneHasOne --type
-  string` (a key `config/managed` no longer declares but `repo.ds` still maps as
+string` (a key `config/managed` no longer declares but `repo.ds` still maps as
   a `reference` to `managed/test_to`) was refused before any `PUT`; `verify
-  test_from.hasOneHasOne` afterwards still reported the key undeclared. Control:
+test_from.hasOneHasOne` afterwards still reported the key undeclared. Control:
   `field add`/`field delete` of the unmapped `test_from.zzBoundaryProbe` both
   wrote, and `config/managed` then read equal to a backup taken first on three
   reads over 40 s. `repo.ds` maps `_meta` (to `managed/<realm>_usermeta`) and
   `_notifications` (to `internal/notification`) on `alpha_user` and
   `bravo_user` as `reference`s that `config/managed` never declares; `verify
-  alpha_user` now skips them and exits 0, with `authzRoles` → `internal/role`
+alpha_user` now skips them and exits 0, with `authzRoles` → `internal/role`
   listed as unchecked and three sampled links resolving.
 - Date: 2026-10-26 — mapped-end delete and retarget, sandbox, on
   `test_from.hasOneHasNone` (mapped, no reverse). Backed up `config/managed`

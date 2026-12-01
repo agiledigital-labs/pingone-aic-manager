@@ -41,26 +41,26 @@ that report `nodeState` on their first pass and again after their own callback
 round trip. Variants `a` and `b` differ only in the scripted child's
 `action.goTo("a")` / `goTo("b")`, so each is the other's control.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Config: a child with more than one outcome that is not last | `PUT` of the page node is `400 Invalid config: Only the last node in a page can have more than one outcome` | — |
-| Callback order | Page order, child by child: `[Username, Password, Script…]` gives `NameCallback, PasswordCallback, <script's>`; `[Username, Script, Password]` puts the script's callbacks between the two | The order variant moved only the script and its callbacks moved with it |
-| Scripted child's callbacks | Merged into the page's single `callbacks` array **inline at the child's position**, in the order the script queued them | The `nocb` variant (script queues none) returns only the two collector callbacks |
-| `IDTokenN` input names | 1-based **position in the whole array, output-only callbacks included**: with a `TextOutputCallback` at index 2, the next `NameCallback` is `IDToken4` | — |
-| Page outcomes | The **last** child's outcomes. `listOutcomes` (below) reported `["a","b"]` for a page ending in a two-outcome script, `["outcome"]` for one ending in `PasswordCollectorNode` | — |
-| Script child's `goTo` | Becomes the page's outcome when the script is last: `goTo("a")` reached the `a` dump, `goTo("b")` the `b` dump. A script that is **not** last called `goTo("true")` and the page still left by `outcome` (the last child's) | Variants `a`/`b` |
-| An outcome with no connection | The page submission returns **HTTP 500 with an empty body**. The tree `PUT` accepted the unwired tree | `unwired` vs `order`: identical except `order` wires the page's real outcome (`outcome`) and returns 200 |
-| What the script child sees on submit | It runs with `callbacks` non-empty and sees **only its own** callbacks: `callbacks.getNameCallbacks()` held just its own answer, not the Username collector's | `nocb`: a script that queued none sees `getNameCallbacks().size() == 0` |
-| Children run in order on submit | A last-position script read `username` and `password` (length 15, as submitted). A middle-position script read `username` but `password` was `null` | Same script, position is the only change |
-| A script child with no callbacks | Runs **twice**: once when the page is first reached, invisibly (nothing in the first response), and once on submission; both runs see empty `callbacks`, and the submission run's `goTo` is the page outcome (`nocb` reached the `b` dump). The earlier "runs once" reading came from a `putShared` counter and was wrong — see the discovery rows below | Discovery rows below |
-| Discovery run, counted outside AM (2026-11-02, `experiment-journey-page-discovery.sh`) | Each execution of the child `openidm.create`s a `managed/alpha_user` with a fresh UUID; records counted by IDM query. `[Username, script]`: **1** after the first POST, **2** after submit. `[script, Username]`: **1** / **2**. Both discovery records say `callbacks` empty | Baseline count 0 before every variant; positive control below |
-| Discovery run of a callback-queuing child (positive control, `experiment-journey-page-discovery.sh`) | **1** record after the first POST (its `NameCallback` is on the page), **2** after submit: it runs again on submission with `callbacks` non-empty | Proves the channel sees a discovery-time run |
-| State written in the discovery run (`experiment-journey-page-discovery.sh`) | **Kept**, not discarded: the submission run read the discovery run's shared counter (`1`) and wrote `2`, and the next node read `2` | Same counter in all three create variants |
-| A `goTo` in the discovery run (`experiment-journey-page-discovery.sh`) | **Ignored**: a last-position callback-free child calling `goTo("b")` on its first execution still got the page shown; on submit it saw the flag its discovery run had written and took `a`, which the `a` dump confirmed | The flag is only written by the discovery run, so `a` proves both that it ran and that its `goTo` was not taken |
-| A throw in the discovery run (`experiment-journey-page-discovery.sh`) | The first POST is **`401 Login failure`**; no page is returned and no record is created | The same page with a non-throwing callback-free child returns 200 with the page |
-| State written by `UsernameCollectorNode` | `username`, **shared**: still readable after the next node's callback round trip | — |
-| State written by `PasswordCollectorNode` | `password`, **transient**: readable by the next node (length 15), `null` and gone from `keys()` after that node's own callback round trip | `username` in the same snapshot survived |
-| Other keys after a page | `nodeState.keys()` also listed **`pageNodeCallbacks`** (and `authLevel`, `realm`); `pageNodeCallbacks` survived a round trip, so it is shared | — |
+| Question                                                                                             | Observed                                                                                                                                                                                                                                                                                                                                                 | Control                                                                                                         |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Config: a child with more than one outcome that is not last                                          | `PUT` of the page node is `400 Invalid config: Only the last node in a page can have more than one outcome`                                                                                                                                                                                                                                              | —                                                                                                               |
+| Callback order                                                                                       | Page order, child by child: `[Username, Password, Script…]` gives `NameCallback, PasswordCallback, <script's>`; `[Username, Script, Password]` puts the script's callbacks between the two                                                                                                                                                               | The order variant moved only the script and its callbacks moved with it                                         |
+| Scripted child's callbacks                                                                           | Merged into the page's single `callbacks` array **inline at the child's position**, in the order the script queued them                                                                                                                                                                                                                                  | The `nocb` variant (script queues none) returns only the two collector callbacks                                |
+| `IDTokenN` input names                                                                               | 1-based **position in the whole array, output-only callbacks included**: with a `TextOutputCallback` at index 2, the next `NameCallback` is `IDToken4`                                                                                                                                                                                                   | —                                                                                                               |
+| Page outcomes                                                                                        | The **last** child's outcomes. `listOutcomes` (below) reported `["a","b"]` for a page ending in a two-outcome script, `["outcome"]` for one ending in `PasswordCollectorNode`                                                                                                                                                                            | —                                                                                                               |
+| Script child's `goTo`                                                                                | Becomes the page's outcome when the script is last: `goTo("a")` reached the `a` dump, `goTo("b")` the `b` dump. A script that is **not** last called `goTo("true")` and the page still left by `outcome` (the last child's)                                                                                                                              | Variants `a`/`b`                                                                                                |
+| An outcome with no connection                                                                        | The page submission returns **HTTP 500 with an empty body**. The tree `PUT` accepted the unwired tree                                                                                                                                                                                                                                                    | `unwired` vs `order`: identical except `order` wires the page's real outcome (`outcome`) and returns 200        |
+| What the script child sees on submit                                                                 | It runs with `callbacks` non-empty and sees **only its own** callbacks: `callbacks.getNameCallbacks()` held just its own answer, not the Username collector's                                                                                                                                                                                            | `nocb`: a script that queued none sees `getNameCallbacks().size() == 0`                                         |
+| Children run in order on submit                                                                      | A last-position script read `username` and `password` (length 15, as submitted). A middle-position script read `username` but `password` was `null`                                                                                                                                                                                                      | Same script, position is the only change                                                                        |
+| A script child with no callbacks                                                                     | Runs **twice**: once when the page is first reached, invisibly (nothing in the first response), and once on submission; both runs see empty `callbacks`, and the submission run's `goTo` is the page outcome (`nocb` reached the `b` dump). The earlier "runs once" reading came from a `putShared` counter and was wrong — see the discovery rows below | Discovery rows below                                                                                            |
+| Discovery run, counted outside AM (2026-11-02, `experiment-journey-page-discovery.sh`)               | Each execution of the child `openidm.create`s a `managed/alpha_user` with a fresh UUID; records counted by IDM query. `[Username, script]`: **1** after the first POST, **2** after submit. `[script, Username]`: **1** / **2**. Both discovery records say `callbacks` empty                                                                            | Baseline count 0 before every variant; positive control below                                                   |
+| Discovery run of a callback-queuing child (positive control, `experiment-journey-page-discovery.sh`) | **1** record after the first POST (its `NameCallback` is on the page), **2** after submit: it runs again on submission with `callbacks` non-empty                                                                                                                                                                                                        | Proves the channel sees a discovery-time run                                                                    |
+| State written in the discovery run (`experiment-journey-page-discovery.sh`)                          | **Kept**, not discarded: the submission run read the discovery run's shared counter (`1`) and wrote `2`, and the next node read `2`                                                                                                                                                                                                                      | Same counter in all three create variants                                                                       |
+| A `goTo` in the discovery run (`experiment-journey-page-discovery.sh`)                               | **Ignored**: a last-position callback-free child calling `goTo("b")` on its first execution still got the page shown; on submit it saw the flag its discovery run had written and took `a`, which the `a` dump confirmed                                                                                                                                 | The flag is only written by the discovery run, so `a` proves both that it ran and that its `goTo` was not taken |
+| A throw in the discovery run (`experiment-journey-page-discovery.sh`)                                | The first POST is **`401 Login failure`**; no page is returned and no record is created                                                                                                                                                                                                                                                                  | The same page with a non-throwing callback-free child returns 200 with the page                                 |
+| State written by `UsernameCollectorNode`                                                             | `username`, **shared**: still readable after the next node's callback round trip                                                                                                                                                                                                                                                                         | —                                                                                                               |
+| State written by `PasswordCollectorNode`                                                             | `password`, **transient**: readable by the next node (length 15), `null` and gone from `keys()` after that node's own callback round trip                                                                                                                                                                                                                | `username` in the same snapshot survived                                                                        |
+| Other keys after a page                                                                              | `nodeState.keys()` also listed **`pageNodeCallbacks`** (and `authLevel`, `realm`); `pageNodeCallbacks` survived a round trip, so it is shared                                                                                                                                                                                                            | —                                                                                                               |
 
 The next-gen `nodeState` in these scripts had `get`, `getObject`, `putShared`,
 `putTransient`, `mergeShared`, `mergeTransient`, `isDefined`, `remove` and
@@ -76,15 +76,15 @@ Measured on the sandbox with throwaway trees (`kdemo-g-`), none left behind.
 description every `scripts/experiment-journey-page*.sh` tree sends is the
 control for "sends neither".
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| A page whose only child is a callback-free scripted decision | Not shown: the script ran **once** (a counter it kept read `1` at the next node) and the response was the next node's callbacks; the page left by the script's outcome | The same counter, in a page with a collector, reads 2 after submit (rows above) |
-| `pageHeader` / `pageDescription` | Sent as top-level **`header`** and **`description`** strings beside `callbacks` (after it), taken from the localized map | A page with `{}` for both sends neither |
-| Several locales, no `Accept-Language` | `{en: "E", fr: "F"}` gave `"E"`; a sole `{fr: "F"}` gave `"F"`; an empty string omitted the field | The three maps differ only in their entries |
-| A rejected page re-sent | `header` and `description` repeat on the re-sent page | — |
-| `AcceptTermsAndConditionsNode` after a collector | A `TermsAndConditionsCallback` (version `5.0` here, the realm's terms) follows the `NameCallback`; `true` leaves, `false` re-sends the page with the collector's input echoed | Same page, only the answer changes |
-| `product-CaptchaNode` as the last child | A `ReCaptchaCallback` follows the collector's callback and the page outcomes are the node's `true`/`false`; a token the provider rejects left by `false`, **an empty token fails the journey with `401 Login failure`** | Empty versus non-empty token |
-| A rejected page's `NameCallback` | Re-sent with `input[0].value` set to the submitted name and no `value` output, beside the echoed attribute callbacks (measured with a rejected required attribute and with a declined terms child) | The password callback of the same page goes out empty |
+| Question                                                     | Observed                                                                                                                                                                                                                | Control                                                                         |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| A page whose only child is a callback-free scripted decision | Not shown: the script ran **once** (a counter it kept read `1` at the next node) and the response was the next node's callbacks; the page left by the script's outcome                                                  | The same counter, in a page with a collector, reads 2 after submit (rows above) |
+| `pageHeader` / `pageDescription`                             | Sent as top-level **`header`** and **`description`** strings beside `callbacks` (after it), taken from the localized map                                                                                                | A page with `{}` for both sends neither                                         |
+| Several locales, no `Accept-Language`                        | `{en: "E", fr: "F"}` gave `"E"`; a sole `{fr: "F"}` gave `"F"`; an empty string omitted the field                                                                                                                       | The three maps differ only in their entries                                     |
+| A rejected page re-sent                                      | `header` and `description` repeat on the re-sent page                                                                                                                                                                   | —                                                                               |
+| `AcceptTermsAndConditionsNode` after a collector             | A `TermsAndConditionsCallback` (version `5.0` here, the realm's terms) follows the `NameCallback`; `true` leaves, `false` re-sends the page with the collector's input echoed                                           | Same page, only the answer changes                                              |
+| `product-CaptchaNode` as the last child                      | A `ReCaptchaCallback` follows the collector's callback and the page outcomes are the node's `true`/`false`; a token the provider rejects left by `false`, **an empty token fails the journey with `401 Login failure`** | Empty versus non-empty token                                                    |
+| A rejected page's `NameCallback`                             | Re-sent with `input[0].value` set to the submitted name and no `value` output, beside the echoed attribute callbacks (measured with a rejected required attribute and with a declined terms child)                      | The password callback of the same page goes out empty                           |
 
 ### Validated password (verified 2026-11-25)
 
@@ -93,13 +93,13 @@ node, on the sandbox (**no committed probe**: `scripts/experiment-journey-collec
 `validateInput: false`); the realm's policy there is a minimum length of 8 and one character each from digits,
 upper case and lower case.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Callback | One `ValidatedCreatePasswordCallback`, outputs in order `echoOn` false, `policies` (`{policyRequirements: ["VALID_TYPE"], fallbackPolicies: null, name: "password", policies: [{policyRequirements: ["VALID_TYPE"], policyId: "valid-type", params: {types: ["string"]}}], conditionalPolicies: null}`), `failedPolicies` `[]`, `validateOnly` false, `prompt` `"Password"`; inputs `IDToken1` `""` and `IDToken1validateOnly` false | `validateInput: false` sends a plain `PasswordCallback` (above) |
-| A password that fails | `200` with the callback sent again; `failedPolicies` holds one **JSON text** per failed requirement, e.g. `{ "policyRequirement": "LENGTH_BASED", "params": { "max-password-length": 0, "min-password-length": 8 } }` and `{ "policyRequirement": "CHARACTER_SET", "params": { "allow-unclassified-characters": true, "character-set-ranges": [  ], "character-sets": [ "0:0123456789", "0:ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0:abcdefghijklmnopqrstuvwxyz" ], "min-character-sets": 3 } }`; the input stays `""` | — |
-| Which requirement fails | `abc` and the empty string: `CHARACTER_SET` then `LENGTH_BASED`; `abcdefgh1` (8 long, two sets): `CHARACTER_SET` only; `Aa1` (three sets, 3 long): `LENGTH_BASED` only; a 120-character three-set password and one with accented letters passed | Each differs from its neighbour in one requirement |
-| A passing password | The node left by `outcome`; transient `password` and transient `objectAttributes {password}`, exactly as with `validateInput: false` | — |
-| `IDToken1validateOnly` true | The callback is sent **again** with `validateOnly` true, `failedPolicies` `[]` for `Aa1Aa1Aa1` and both requirements for `abc`; the node did not leave | The same password with the flag false left |
+| Question                    | Observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Control                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| Callback                    | One `ValidatedCreatePasswordCallback`, outputs in order `echoOn` false, `policies` (`{policyRequirements: ["VALID_TYPE"], fallbackPolicies: null, name: "password", policies: [{policyRequirements: ["VALID_TYPE"], policyId: "valid-type", params: {types: ["string"]}}], conditionalPolicies: null}`), `failedPolicies` `[]`, `validateOnly` false, `prompt` `"Password"`; inputs `IDToken1` `""` and `IDToken1validateOnly` false                                                                         | `validateInput: false` sends a plain `PasswordCallback` (above) |
+| A password that fails       | `200` with the callback sent again; `failedPolicies` holds one **JSON text** per failed requirement, e.g. `{ "policyRequirement": "LENGTH_BASED", "params": { "max-password-length": 0, "min-password-length": 8 } }` and `{ "policyRequirement": "CHARACTER_SET", "params": { "allow-unclassified-characters": true, "character-set-ranges": [  ], "character-sets": [ "0:0123456789", "0:ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0:abcdefghijklmnopqrstuvwxyz" ], "min-character-sets": 3 } }`; the input stays `""` | —                                                               |
+| Which requirement fails     | `abc` and the empty string: `CHARACTER_SET` then `LENGTH_BASED`; `abcdefgh1` (8 long, two sets): `CHARACTER_SET` only; `Aa1` (three sets, 3 long): `LENGTH_BASED` only; a 120-character three-set password and one with accented letters passed                                                                                                                                                                                                                                                              | Each differs from its neighbour in one requirement              |
+| A passing password          | The node left by `outcome`; transient `password` and transient `objectAttributes {password}`, exactly as with `validateInput: false`                                                                                                                                                                                                                                                                                                                                                                         | —                                                               |
+| `IDToken1validateOnly` true | The callback is sent **again** with `validateOnly` true, `failedPolicies` `[]` for `Aa1Aa1Aa1` and both requirements for `abc`; the node did not leave                                                                                                                                                                                                                                                                                                                                                       | The same password with the flag false left                      |
 
 ### Attribute Collector `validateInputs: true` (verified 2026-11-25)
 
@@ -107,15 +107,15 @@ upper case and lower case.
 sandbox with throwaway `kdemo-g2-` objects (all deleted; re-list empty). Probe:
 `scripts/experiment-journey-attribute-validate.sh`.
 
-| Case | Measured |
-| --- | --- |
-| First callbacks | `StringAttributeInputCallback` per attribute, `failedPolicies: []`, and `policies` holding the attribute's IDM policy (e.g. `mail`: `policyRequirements ["REQUIRED","VALID_TYPE","VALID_EMAIL_ADDRESS_FORMAT"]`) |
-| `mail` = `not-an-email`, `required: true` | `200`, the page sent again, **every answer kept**, `mail`'s `failedPolicies` = `["{ \"policyRequirement\": \"VALID_EMAIL_ADDRESS_FORMAT\" }"]` (JSON text); nothing written; a valid address on the next step left the node |
-| `mail` empty, `required: true` | page sent again, `failedPolicies` `[]` (as without validation) |
-| `mail` empty, `required: false` | page sent again, `failedPolicies` = `["{ \"policyRequirement\": \"REQUIRED\" }"]` |
-| `givenName` of 600 characters | accepted (no length policy) |
-| `IDToken3validateOnly` true on a bad `mail` | page sent again with that callback's `validateOnly` true and the failed policy; the node did not leave; resubmitting with the flag still true stayed |
-| control: `validateInputs: false`, same bad `mail` | accepted unvalidated |
+| Case                                              | Measured                                                                                                                                                                                                                    |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First callbacks                                   | `StringAttributeInputCallback` per attribute, `failedPolicies: []`, and `policies` holding the attribute's IDM policy (e.g. `mail`: `policyRequirements ["REQUIRED","VALID_TYPE","VALID_EMAIL_ADDRESS_FORMAT"]`)            |
+| `mail` = `not-an-email`, `required: true`         | `200`, the page sent again, **every answer kept**, `mail`'s `failedPolicies` = `["{ \"policyRequirement\": \"VALID_EMAIL_ADDRESS_FORMAT\" }"]` (JSON text); nothing written; a valid address on the next step left the node |
+| `mail` empty, `required: true`                    | page sent again, `failedPolicies` `[]` (as without validation)                                                                                                                                                              |
+| `mail` empty, `required: false`                   | page sent again, `failedPolicies` = `["{ \"policyRequirement\": \"REQUIRED\" }"]`                                                                                                                                           |
+| `givenName` of 600 characters                     | accepted (no length policy)                                                                                                                                                                                                 |
+| `IDToken3validateOnly` true on a bad `mail`       | page sent again with that callback's `validateOnly` true and the failed policy; the node did not leave; resubmitting with the flag still true stayed                                                                        |
+| control: `validateInputs: false`, same bad `mail` | accepted unvalidated                                                                                                                                                                                                        |
 
 Not measured: `validateOnly` on a passing value, several failures on one attribute, the format rule beyond
 `not-an-email` failing and an ordinary address passing.
@@ -128,12 +128,12 @@ probe. That realm's schema has
 no nested string property, so the path walk and the storage were measured on `preferences/remember`, the nested
 boolean it does have.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Schema lookup | `attributesToCollect: ["preferences/remember"]` found `properties.preferences.properties.remember` (title `Trust this device`), so the lookup walks the path one segment at a time | — |
-| Callback `name` | The path as written, `preferences/remember` | A flat attribute (`givenName`) in the same node is named `givenName` |
-| Stored value | **Nested**: shared `objectAttributes` held `{"preferences":{"remember":true}}`, with no flat `preferences/remember` key | — |
-| Key order | `["preferences/remember","givenName"]` stored `{"givenName":…,"preferences":{…}}`, and the flat `["sn","givenName"]` stored `{"givenName":…,"sn":…}`: top-level keys are **alphabetical**, not in collection order | Both orders collected the same pair the other way round |
+| Question        | Observed                                                                                                                                                                                                           | Control                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Schema lookup   | `attributesToCollect: ["preferences/remember"]` found `properties.preferences.properties.remember` (title `Trust this device`), so the lookup walks the path one segment at a time                                 | —                                                                    |
+| Callback `name` | The path as written, `preferences/remember`                                                                                                                                                                        | A flat attribute (`givenName`) in the same node is named `givenName` |
+| Stored value    | **Nested**: shared `objectAttributes` held `{"preferences":{"remember":true}}`, with no flat `preferences/remember` key                                                                                            | —                                                                    |
+| Key order       | `["preferences/remember","givenName"]` stored `{"givenName":…,"preferences":{…}}`, and the flat `["sn","givenName"]` stored `{"givenName":…,"sn":…}`: top-level keys are **alphabetical**, not in collection order | Both orders collected the same pair the other way round              |
 
 A boolean property is a `BooleanAttributeInputCallback`; see the next section. A **string** slash path was not
 measured (no such property on the sandbox); the emulator stores one nested, as the boolean was, and tags that
@@ -144,14 +144,14 @@ assumed.
 `AttributeCollectorNode` over the nested boolean `preferences/remember` (title `Trust this device`) on the sandbox with
 throwaway `kdemo-g3-` objects (all deleted; get-after 404). Probe: `scripts/experiment-journey-attribute-boolean.sh`.
 
-| Case | Measured |
-| --- | --- |
-| First callback | `BooleanAttributeInputCallback`; output `name` (the path as written), `prompt` (the schema title), `required`, `policies` `{}`, `failedPolicies` `[]`, `validateOnly` false, `value` **false**; inputs `IDToken<n>` (a boolean) and `IDToken<n>validateOnly` |
-| Answered `true` / `false` | Stored as a JSON **boolean** (`{ "preferences": { "remember": true } }`), nested by the path |
-| `required: true`, answered `false` | Accepted: `false` is a value, the page does not stay |
-| `validateInputs: true` | Same callback, `policies` still `{}`; `true` accepted |
-| Answered with the string `"true"` | `400 {"code":400,"reason":"Bad Request","message":"Bad Request"}`; not coerced and not a retry |
-| Beside a string attribute | The string stays a `StringAttributeInputCallback` (`IDToken2`), in collection order; stored keys alphabetical as before |
+| Case                               | Measured                                                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| First callback                     | `BooleanAttributeInputCallback`; output `name` (the path as written), `prompt` (the schema title), `required`, `policies` `{}`, `failedPolicies` `[]`, `validateOnly` false, `value` **false**; inputs `IDToken<n>` (a boolean) and `IDToken<n>validateOnly` |
+| Answered `true` / `false`          | Stored as a JSON **boolean** (`{ "preferences": { "remember": true } }`), nested by the path                                                                                                                                                                 |
+| `required: true`, answered `false` | Accepted: `false` is a value, the page does not stay                                                                                                                                                                                                         |
+| `validateInputs: true`             | Same callback, `policies` still `{}`; `true` accepted                                                                                                                                                                                                        |
+| Answered with the string `"true"`  | `400 {"code":400,"reason":"Bad Request","message":"Bad Request"}`; not coerced and not a retry                                                                                                                                                               |
+| Beside a string attribute          | The string stays a `StringAttributeInputCallback` (`IDToken2`), in collection order; stored keys alphabetical as before                                                                                                                                      |
 
 Not measured: a boolean that is not nested (this realm's only boolean attribute is `preferences/remember`; the path
 walk is the same), a policy attached to a boolean, `validateOnly` true on a boolean, and a re-sent page echoing a
@@ -167,19 +167,19 @@ tree: a script writing `zzOuterShared` (shared) and `zzOuterTransient`
 transient key back and goes to the inner success node (`ok`) or the inner
 failure node (`fail`).
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Outcomes (`listOutcomes`) | `["true","false"]`; with `displayErrorOutcome: true`, `["true","false","error"]` | The flag is the only change |
-| Outcome mapping | Inner tree reaching its **success** node → evaluator `true`; reaching its **failure** node → `false` (the outer journey continued down `false`, it did not fail) | `ok` vs `fail` differ only in the inner `goTo` |
-| Outer **shared** state, inside | Visible (`zzInnerSawShared = "os"`) | — |
-| Outer **transient** state, inside | **Not visible** (`null`) | Inside the inner tree, transient written by its first node **was** visible to its second (`zzInner2SawTransient = "it"`), so the binding reads transient there |
-| Inner **shared** state, after | Visible (`zzInnerShared = "is"`), and survived the dump's round trip | — |
-| Inner **transient** state, after | **Not visible** (`null`) | — |
-| Outer transient, after the inner tree | **Visible again** (`zzOuterTransient = "ot"` on the dump's first pass, gone after its round trip) — the inner tree runs with its own transient state and the outer one is restored | — |
-| `journey.name()` | The tree **currently executing**: the inner tree's name inside, the outer's outside | — |
-| `journey.innerJourney()` | `true` inside, `false` in the outer tree | — |
-| `journey.mustRun()` / `identityResource()` | `false` / `managed/alpha_user` in both | — |
-| An `innerTreeOnly: true` tree invoked directly by `authIndexValue` | `400 {"code":400,"reason":"Bad Request","message":"No Configuration found"}` | The outer trees (`innerTreeOnly: false`) in the same run started normally |
+| Question                                                           | Observed                                                                                                                                                                           | Control                                                                                                                                                        |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Outcomes (`listOutcomes`)                                          | `["true","false"]`; with `displayErrorOutcome: true`, `["true","false","error"]`                                                                                                   | The flag is the only change                                                                                                                                    |
+| Outcome mapping                                                    | Inner tree reaching its **success** node → evaluator `true`; reaching its **failure** node → `false` (the outer journey continued down `false`, it did not fail)                   | `ok` vs `fail` differ only in the inner `goTo`                                                                                                                 |
+| Outer **shared** state, inside                                     | Visible (`zzInnerSawShared = "os"`)                                                                                                                                                | —                                                                                                                                                              |
+| Outer **transient** state, inside                                  | **Not visible** (`null`)                                                                                                                                                           | Inside the inner tree, transient written by its first node **was** visible to its second (`zzInner2SawTransient = "it"`), so the binding reads transient there |
+| Inner **shared** state, after                                      | Visible (`zzInnerShared = "is"`), and survived the dump's round trip                                                                                                               | —                                                                                                                                                              |
+| Inner **transient** state, after                                   | **Not visible** (`null`)                                                                                                                                                           | —                                                                                                                                                              |
+| Outer transient, after the inner tree                              | **Visible again** (`zzOuterTransient = "ot"` on the dump's first pass, gone after its round trip) — the inner tree runs with its own transient state and the outer one is restored | —                                                                                                                                                              |
+| `journey.name()`                                                   | The tree **currently executing**: the inner tree's name inside, the outer's outside                                                                                                | —                                                                                                                                                              |
+| `journey.innerJourney()`                                           | `true` inside, `false` in the outer tree                                                                                                                                           | —                                                                                                                                                              |
+| `journey.mustRun()` / `identityResource()`                         | `false` / `managed/alpha_user` in both                                                                                                                                             | —                                                                                                                                                              |
+| An `innerTreeOnly: true` tree invoked directly by `authIndexValue` | `400 {"code":400,"reason":"Bad Request","message":"No Configuration found"}`                                                                                                       | The outer trees (`innerTreeOnly: false`) in the same run started normally                                                                                      |
 
 Callbacks and nesting (measured 2026-11-25, sandbox, `kdemo-g-` trees; **no committed probe**, the driver was a
 one-off over `scripts/experiment_journey_lib.py`): outer tree (writes shared `zzOS`,
@@ -187,14 +187,13 @@ transient `zzOT`) → inner 1 (writes `zz1S`/`zz1T`) → inner 2 (writes `zz2S`/
 `UsernameCollectorNode`) → back up to a dump in the outer tree. Each script read the keys, `journey.name()` and
 `journey.innerJourney()`.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| A collector inside an inner tree | Its `NameCallback` is the response to the first POST; the submission resumes **in the inner tree** (`journey.name()` is the inner tree's, `innerJourney()` true) and the journey went on to finish the outer tree | The same trees with the collector removed finish in one POST |
-| Nested inner trees | Work: outer → inner 1 → inner 2 returned `true` up each level. Shared state is visible at every depth and written back up (`zz2S` seen in inner 1 and the outer tree) | — |
-| Transient at depth | Inner 2 saw neither the outer's `zzOT` nor inner 1's `zz1T`; it saw its own `zz2T` | Inner 1 saw only `zz1T`, not `zzOT` |
-| Transient restored on return, no callback in between | Inner 1 read `zz1T` again after inner 2 ended, and the outer tree read `zzOT` after inner 1 ended | The same run with a callback inside inner 2: both read `null` on return, because a callback round trip drops transient state at **every** level |
-| `journey.name()` / `innerJourney()` | The innermost executing tree's name at each level; `true` in both inner trees, `false` outside | — |
-
+| Question                                             | Observed                                                                                                                                                                                                          | Control                                                                                                                                         |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| A collector inside an inner tree                     | Its `NameCallback` is the response to the first POST; the submission resumes **in the inner tree** (`journey.name()` is the inner tree's, `innerJourney()` true) and the journey went on to finish the outer tree | The same trees with the collector removed finish in one POST                                                                                    |
+| Nested inner trees                                   | Work: outer → inner 1 → inner 2 returned `true` up each level. Shared state is visible at every depth and written back up (`zz2S` seen in inner 1 and the outer tree)                                             | —                                                                                                                                               |
+| Transient at depth                                   | Inner 2 saw neither the outer's `zzOT` nor inner 1's `zz1T`; it saw its own `zz2T`                                                                                                                                | Inner 1 saw only `zz1T`, not `zzOT`                                                                                                             |
+| Transient restored on return, no callback in between | Inner 1 read `zz1T` again after inner 2 ended, and the outer tree read `zzOT` after inner 1 ended                                                                                                                 | The same run with a callback inside inner 2: both read `null` on return, because a callback round trip drops transient state at **every** level |
+| `journey.name()` / `innerJourney()`                  | The innermost executing tree's name at each level; `true` in both inner trees, `false` outside                                                                                                                    | —                                                                                                                                               |
 
 ### A Page inside an inner tree (verified 2026-11-25)
 
@@ -202,19 +201,19 @@ Measured on the sandbox with `scripts/experiment-journey-inner-page.sh` (throwaw
 deleted, deletion confirmed by a `GET`). Outer tree: script, then `InnerTreeEvaluatorNode`, then dump nodes for `true` and
 `false`; the inner tree holds the page.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Callbacks and properties the client sees | The inner page's callbacks, in page order, with its own `header`, `description` and `stage` (`IN-H`, `IN-D`, `IN-S`) beside `callbacks` | An outer page sends the same shape (case B's outer page, a different page from case A's inner one) |
-| An outer page's properties | **Do not leak**: an outer page with `OUT-H`/`OUT-D`/`OUT-S` was answered, and the inner page (configured with none) came back with no `header`, `description` or `stage` | The outer page's own response carried all three |
-| Resuming | The submission resumes **inside the inner tree**: the inner script after the page ran (it saw the answers) and the inner tree's success routed the outer evaluator to `true` | — |
-| Shared state across the boundary | Outer shared written before the inner tree is read inside it (`os`); inner shared written after the page is read by the outer dump (`is`); the page's `username` is shared and read at every level | — |
-| Transient state across the boundary | Outer transient is **`null` inside** the inner tree (as in the Inner Tree table above); the page's transient `password` was readable (length 13) by the inner script after the page, and **`null` in the outer dump** after the evaluator | The inner script's own `putTransient` is likewise `null` outside |
-| A page visited twice (inner script after the page goes back to the page unless `username == "right"`) | `wrong1`, `wrong2`: the page is sent again each time with `header` and `description`, the outer tree not touched; `right` leaves and the outer dump (`true`) reads `username = "right"` | The `NameCallback` of the revisit carries an empty `input` value (no prefill from the shared `username`) |
-| Empty answers in an inner page | The whole page is sent again with its `header`/`description`; a later answer continues | — |
-| The inner tree ends by its failure node after the page | The outer evaluator takes `false` (the `false` dump ran) | — |
-| Two deep (outer, middle evaluator, innermost page) | The page's callbacks are the first response; its answer resumes in the innermost tree; its shared writes are visible to the middle tree's script and the outer dump | — |
-| `stage` | A page's non-empty `stage` is a top-level string beside `callbacks`; `stage: ""` and no `stage` send none (outer pages, same run). **Unrecorded**: that a re-sent page repeats its `stage`. Every committed page with a `stage` was answered first time, and the committed re-send (case E) is of a page with `header` and `description` only; the emulator repeats it and tags that assumed | Three pages differing only in `stage`. **Unrecorded**: the committed probe sets `stage` only on the inner page of case A and the outer page of case B; the empty and absent controls came from an uncommitted run |
-| Callback `_id` and `pageNodeCallbacks` | **`_id` is unrecorded by the committed probe**: `scripts/experiment_journey_lib.py`'s callback view (`cbs`) drops it, so the numbering below came from an uncommitted run. The `pageNodeCallbacks` value is in the probe's dump, which every case runs and which prints it with `String()`. Every callback the journey sends carries a top-level numeric `_id`, counting up across the whole journey (`0`, `1`, then `2`, `3` on a re-send; `0` then `1` on a revisit). Shared `pageNodeCallbacks` is a **map of callback `_id` to child index** (`{ "0": 0, "1": 1 }`) that **accumulates** one entry per callback of every visit to a page, a re-sent or revisited one included (`{ "0": 0, "1": 1, "2": 0, "3": 1 }` after a re-send). The emulator models both: `_id` counts across the journey, and a `pageNodeCallbacks` that is not a map is `missing` | — |
+| Question                                                                                              | Observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Control                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Callbacks and properties the client sees                                                              | The inner page's callbacks, in page order, with its own `header`, `description` and `stage` (`IN-H`, `IN-D`, `IN-S`) beside `callbacks`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | An outer page sends the same shape (case B's outer page, a different page from case A's inner one)                                                                                                                |
+| An outer page's properties                                                                            | **Do not leak**: an outer page with `OUT-H`/`OUT-D`/`OUT-S` was answered, and the inner page (configured with none) came back with no `header`, `description` or `stage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | The outer page's own response carried all three                                                                                                                                                                   |
+| Resuming                                                                                              | The submission resumes **inside the inner tree**: the inner script after the page ran (it saw the answers) and the inner tree's success routed the outer evaluator to `true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | —                                                                                                                                                                                                                 |
+| Shared state across the boundary                                                                      | Outer shared written before the inner tree is read inside it (`os`); inner shared written after the page is read by the outer dump (`is`); the page's `username` is shared and read at every level                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                 |
+| Transient state across the boundary                                                                   | Outer transient is **`null` inside** the inner tree (as in the Inner Tree table above); the page's transient `password` was readable (length 13) by the inner script after the page, and **`null` in the outer dump** after the evaluator                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | The inner script's own `putTransient` is likewise `null` outside                                                                                                                                                  |
+| A page visited twice (inner script after the page goes back to the page unless `username == "right"`) | `wrong1`, `wrong2`: the page is sent again each time with `header` and `description`, the outer tree not touched; `right` leaves and the outer dump (`true`) reads `username = "right"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | The `NameCallback` of the revisit carries an empty `input` value (no prefill from the shared `username`)                                                                                                          |
+| Empty answers in an inner page                                                                        | The whole page is sent again with its `header`/`description`; a later answer continues                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | —                                                                                                                                                                                                                 |
+| The inner tree ends by its failure node after the page                                                | The outer evaluator takes `false` (the `false` dump ran)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | —                                                                                                                                                                                                                 |
+| Two deep (outer, middle evaluator, innermost page)                                                    | The page's callbacks are the first response; its answer resumes in the innermost tree; its shared writes are visible to the middle tree's script and the outer dump                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | —                                                                                                                                                                                                                 |
+| `stage`                                                                                               | A page's non-empty `stage` is a top-level string beside `callbacks`; `stage: ""` and no `stage` send none (outer pages, same run). **Unrecorded**: that a re-sent page repeats its `stage`. Every committed page with a `stage` was answered first time, and the committed re-send (case E) is of a page with `header` and `description` only; the emulator repeats it and tags that assumed                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Three pages differing only in `stage`. **Unrecorded**: the committed probe sets `stage` only on the inner page of case A and the outer page of case B; the empty and absent controls came from an uncommitted run |
+| Callback `_id` and `pageNodeCallbacks`                                                                | **`_id` is unrecorded by the committed probe**: `scripts/experiment_journey_lib.py`'s callback view (`cbs`) drops it, so the numbering below came from an uncommitted run. The `pageNodeCallbacks` value is in the probe's dump, which every case runs and which prints it with `String()`. Every callback the journey sends carries a top-level numeric `_id`, counting up across the whole journey (`0`, `1`, then `2`, `3` on a re-send; `0` then `1` on a revisit). Shared `pageNodeCallbacks` is a **map of callback `_id` to child index** (`{ "0": 0, "1": 1 }`) that **accumulates** one entry per callback of every visit to a page, a re-sent or revisited one included (`{ "0": 0, "1": 1, "2": 0, "3": 1 }` after a re-send). The emulator models both: `_id` counts across the journey, and a `pageNodeCallbacks` that is not a map is `missing` | —                                                                                                                                                                                                                 |
 
 ## Identify Existing User
 
@@ -224,14 +223,14 @@ node, then one dump node per outcome. One throwaway `alpha_user` existed with
 `userName` U and `mail` M. Node config `identityAttribute: "mail"`,
 `identifier: "userName"` unless stated.
 
-| Seed (state before the node) | Outcome | State after (dump) |
-| --- | --- | --- |
-| shared `objectAttributes = {mail: M}` | `true` | `username = U`, `_id = <user _id>`, `objectAttributes = {mail: M, userName: U}` — all **shared** (survived a round trip) |
-| shared `username = M`, no `objectAttributes` | `true` | `username = U` (overwritten with the `identifier` attribute's value), `_id`, shared `objectAttributes = {userName: U}` (created) |
-| shared `username = U` (the userName, not the mail) | `false` | nothing written: no `_id`, no `objectAttributes` |
-| the same, with `identityAttribute: "userName"` | `true` | as the second row — the control that the previous row failed because the lookup is on `identityAttribute` |
-| transient `objectAttributes = {mail: M}` | `true` | as the first row; the node's `objectAttributes = {userName: U}` went to **shared** (visible after the round trip, when the transient copy was gone) |
-| shared `objectAttributes.mail` and `username` both a non-existent address | `false` | nothing written |
+| Seed (state before the node)                                              | Outcome | State after (dump)                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| shared `objectAttributes = {mail: M}`                                     | `true`  | `username = U`, `_id = <user _id>`, `objectAttributes = {mail: M, userName: U}` — all **shared** (survived a round trip)                            |
+| shared `username = M`, no `objectAttributes`                              | `true`  | `username = U` (overwritten with the `identifier` attribute's value), `_id`, shared `objectAttributes = {userName: U}` (created)                    |
+| shared `username = U` (the userName, not the mail)                        | `false` | nothing written: no `_id`, no `objectAttributes`                                                                                                    |
+| the same, with `identityAttribute: "userName"`                            | `true`  | as the second row — the control that the previous row failed because the lookup is on `identityAttribute`                                           |
+| transient `objectAttributes = {mail: M}`                                  | `true`  | as the first row; the node's `objectAttributes = {userName: U}` went to **shared** (visible after the round trip, when the transient copy was gone) |
+| shared `objectAttributes.mail` and `username` both a non-existent address | `false` | nothing written                                                                                                                                     |
 
 So: the lookup value is `objectAttributes[identityAttribute]` (shared or
 transient), or `username` when `objectAttributes` lacks it; it is matched
@@ -246,16 +245,16 @@ first column), run twice with the same result. Two throwaway users, A (`userName
 UA, `mail` MA) and B (`userName` UB, `mail` MB); same node config. A next-gen
 seed script `putShared` exactly the keys shown; N is a `mail` nobody has.
 
-| Variant: shared `username` / `objectAttributes.mail` | Outcome | State after (dump) |
-| --- | --- | --- |
-| `agree`: UA / MA (control) | `true` | `username = UA`, `_id` = A's, `objectAttributes = {userName: UA, mail: MA}` |
-| `oaB-unameA`: UA / MB | `true` | **B**: `username = UB`, `_id` = B's — the seeded `username` is overwritten |
-| `oaB-umailA`: MA / MB | `true` | **B** — a `username` that would itself find A (second row of the table above) still loses |
-| `oaB-unobody`: N / MB | `true` | B — a non-matching `username` does not stop the lookup |
-| `oanobody-unameA`: UA / N | `false` | no `_id`; `username` left as UA |
-| `oanobody-umailA`: MA / N | **`false`** | no `_id`; `username` left as MA — **no fallback** to `username`, although `username = MA` alone is `true` |
-| `page-agree`: Page[`UsernameCollectorNode`, `AttributeCollectorNode(mail)`] answered UA, MA | `true` | A, as `agree` |
-| `page-disagree`: the same page answered UA, MB | `true` | B, as `oaB-unameA` |
+| Variant: shared `username` / `objectAttributes.mail`                                        | Outcome     | State after (dump)                                                                                        |
+| ------------------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------- |
+| `agree`: UA / MA (control)                                                                  | `true`      | `username = UA`, `_id` = A's, `objectAttributes = {userName: UA, mail: MA}`                               |
+| `oaB-unameA`: UA / MB                                                                       | `true`      | **B**: `username = UB`, `_id` = B's — the seeded `username` is overwritten                                |
+| `oaB-umailA`: MA / MB                                                                       | `true`      | **B** — a `username` that would itself find A (second row of the table above) still loses                 |
+| `oaB-unobody`: N / MB                                                                       | `true`      | B — a non-matching `username` does not stop the lookup                                                    |
+| `oanobody-unameA`: UA / N                                                                   | `false`     | no `_id`; `username` left as UA                                                                           |
+| `oanobody-umailA`: MA / N                                                                   | **`false`** | no `_id`; `username` left as MA — **no fallback** to `username`, although `username = MA` alone is `true` |
+| `page-agree`: Page[`UsernameCollectorNode`, `AttributeCollectorNode(mail)`] answered UA, MA | `true`      | A, as `agree`                                                                                             |
+| `page-disagree`: the same page answered UA, MB                                              | `true`      | B, as `oaB-unameA`                                                                                        |
 
 So when `objectAttributes` holds `identityAttribute`, it is the **only** lookup
 value: `username` is consulted only when that key is absent, a miss on
@@ -270,15 +269,15 @@ one.
 Measured with `scripts/experiment-journey-identify-key.sh` (throwaway `kdemo-g4-` trees and users, all deleted).
 The node's `identityAttribute` was `userName`, two users existed, and a dump node after each outcome read both keys.
 
-| Seed | Outcome | Identified |
-| --- | --- | --- |
-| shared `username = A` | `true` | user A |
-| shared `userName = A` (camel case only) | `false` | nobody; `userName` is not a lookup key |
-| shared `username = A`, shared `userName = B` | `true` | user **A**: the lower-case key wins |
-| shared `username = B`, shared `userName = A` | `true` | user **B** |
-| transient `username = A` | `false` | nobody: a transient value is **not** read |
-| transient `userName = A` | `false` | nobody |
-| shared `userName = B`, transient `username = A` | `false` | nobody |
+| Seed                                            | Outcome | Identified                                |
+| ----------------------------------------------- | ------- | ----------------------------------------- |
+| shared `username = A`                           | `true`  | user A                                    |
+| shared `userName = A` (camel case only)         | `false` | nobody; `userName` is not a lookup key    |
+| shared `username = A`, shared `userName = B`    | `true`  | user **A**: the lower-case key wins       |
+| shared `username = B`, shared `userName = A`    | `true`  | user **B**                                |
+| transient `username = A`                        | `false` | nobody: a transient value is **not** read |
+| transient `userName = A`                        | `false` | nobody                                    |
+| shared `userName = B`, transient `username = A` | `false` | nobody                                    |
 
 So Identify Existing User reads the **shared** `username` only. Neither the camel-case key nor the transient state is
 consulted, and a camel-case value beside a lower-case one is ignored. The emulator used to read a transient
@@ -292,17 +291,17 @@ node before Identify recorded what `nodeState.get("objectAttributes")` held.
 Same node config unless stated. `username = MA` was chosen so that a fallback
 to `username` would find A (`true`) while a lookup of `""` would not.
 
-| Variant | `objectAttributes.mail` before | Outcome | State after |
-| --- | --- | --- | --- |
-| `blank`: Page[`UsernameCollectorNode`, `AttributeCollectorNode(mail, required: false)`] answered MA, `""` | key **present**, `""` (a string) | **`false`** | no `_id`; `username` left as MA — `""` is looked up, no fallback |
-| `filled`: the same page answered MA, MA (control) | MA | `true` | A |
-| `seed-empty`: `putShared` `username = MA`, `objectAttributes = {mail: ""}` | `""` | `false` | as `blank` — so the collector's write, not the page, decides it |
-| `seed-null`: the same with `{mail: null}` | key present, `null` | **`true`** | A; `objectAttributes.mail` stays `null` beside the added `userName` — a `null` counts as absent and `username` is used |
-| `seed-nomail`: `objectAttributes = {sn}` (control) | key absent | `true` | A, as the 2026-11-02 second row |
-| `ieu-mail-mixed`: `objectAttributes = {mail: <alternating-case MA>}` | mixed case | **`true`** | A; `username` = UA (stored case), `objectAttributes.mail` keeps the mixed-case input |
-| `ieu-mail-exact` (control) | MA | `true` | A |
-| `ieu-uname-mixed`: `username = <alternating-case UA>`, `identityAttribute: "userName"` | — | **`true`** | A; `username` overwritten with stored-case UA |
-| `ieu-uname-exact` (control) | — | `true` | A |
+| Variant                                                                                                   | `objectAttributes.mail` before   | Outcome     | State after                                                                                                            |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `blank`: Page[`UsernameCollectorNode`, `AttributeCollectorNode(mail, required: false)`] answered MA, `""` | key **present**, `""` (a string) | **`false`** | no `_id`; `username` left as MA — `""` is looked up, no fallback                                                       |
+| `filled`: the same page answered MA, MA (control)                                                         | MA                               | `true`      | A                                                                                                                      |
+| `seed-empty`: `putShared` `username = MA`, `objectAttributes = {mail: ""}`                                | `""`                             | `false`     | as `blank` — so the collector's write, not the page, decides it                                                        |
+| `seed-null`: the same with `{mail: null}`                                                                 | key present, `null`              | **`true`**  | A; `objectAttributes.mail` stays `null` beside the added `userName` — a `null` counts as absent and `username` is used |
+| `seed-nomail`: `objectAttributes = {sn}` (control)                                                        | key absent                       | `true`      | A, as the 2026-11-02 second row                                                                                        |
+| `ieu-mail-mixed`: `objectAttributes = {mail: <alternating-case MA>}`                                      | mixed case                       | **`true`**  | A; `username` = UA (stored case), `objectAttributes.mail` keeps the mixed-case input                                   |
+| `ieu-mail-exact` (control)                                                                                | MA                               | `true`      | A                                                                                                                      |
+| `ieu-uname-mixed`: `username = <alternating-case UA>`, `identityAttribute: "userName"`                    | —                                | **`true`**  | A; `username` overwritten with stored-case UA                                                                          |
+| `ieu-uname-exact` (control)                                                                               | —                                | `true`      | A                                                                                                                      |
 
 So the precedence rule above reads "`objectAttributes[identityAttribute]`
 unless it is absent **or `null`**": an empty string is a real lookup value and
@@ -321,19 +320,19 @@ deleted by name, re-listed empty). Same node config (`identityAttribute: "mail"`
 script wrote exactly the keys shown, one dump node per outcome reported what the
 node left.
 
-| Seed | Outcome | State after |
-| --- | --- | --- |
-| `objectAttributes = {mail: <existing>}` (control) | `true` | `_id` and `username` written, as above |
-| `objectAttributes = {mail: <nobody>}` (control) | `false` | no `_id`, `username` null |
-| nothing | **`false`** | no `_id`, no `username`, no `objectAttributes` created |
-| `objectAttributes = {}` | `false` | no `_id`, no `username` |
-| `objectAttributes = {sn: "x"}` | `false` | no `_id`, no `username` |
-| `username = ""` | `false` | no `_id`; `username` stays `""` |
-| `username = null` | `false` | no `_id`, no `username` |
-| `objectAttributes = {mail: null}` | `false` | no `_id` |
-| `objectAttributes = {mail: null}`, `username = null` | `false` | no `_id` |
-| transient `objectAttributes = {mail: null}` | `false` | no `_id` |
-| the same "nothing" with `identityAttribute: "userName"` | `false` | no `_id` |
+| Seed                                                    | Outcome     | State after                                            |
+| ------------------------------------------------------- | ----------- | ------------------------------------------------------ |
+| `objectAttributes = {mail: <existing>}` (control)       | `true`      | `_id` and `username` written, as above                 |
+| `objectAttributes = {mail: <nobody>}` (control)         | `false`     | no `_id`, `username` null                              |
+| nothing                                                 | **`false`** | no `_id`, no `username`, no `objectAttributes` created |
+| `objectAttributes = {}`                                 | `false`     | no `_id`, no `username`                                |
+| `objectAttributes = {sn: "x"}`                          | `false`     | no `_id`, no `username`                                |
+| `username = ""`                                         | `false`     | no `_id`; `username` stays `""`                        |
+| `username = null`                                       | `false`     | no `_id`, no `username`                                |
+| `objectAttributes = {mail: null}`                       | `false`     | no `_id`                                               |
+| `objectAttributes = {mail: null}`, `username = null`    | `false`     | no `_id`                                               |
+| transient `objectAttributes = {mail: null}`             | `false`     | no `_id`                                               |
+| the same "nothing" with `identityAttribute: "userName"` | `false`     | no `_id`                                               |
 
 So the node never errors for want of an identity value: no value, an empty
 object, an object without the key, and nulls in either bucket all take `false`
@@ -353,11 +352,11 @@ back from IDM, not inferred from the outcome.
 
 ### Create Object (`listOutcomes`: `["CREATED","FAILURE"]`)
 
-| Seed | Outcome | IDM | State after |
-| --- | --- | --- | --- |
-| shared `objectAttributes` with `userName`, `givenName`, `sn`, `mail` | `CREATED` | user exists | **no `_id`, no `username`** written — `keys()` was the seed's keys plus `authLevel`, `realm` |
-| the same in **transient** `objectAttributes` | `CREATED` | user exists | nothing written; `objectAttributes` gone after a round trip (it was never copied to shared) |
-| shared `objectAttributes = {userName}` only (required fields missing) | `FAILURE` | no user | nothing written |
+| Seed                                                                  | Outcome   | IDM         | State after                                                                                  |
+| --------------------------------------------------------------------- | --------- | ----------- | -------------------------------------------------------------------------------------------- |
+| shared `objectAttributes` with `userName`, `givenName`, `sn`, `mail`  | `CREATED` | user exists | **no `_id`, no `username`** written — `keys()` was the seed's keys plus `authLevel`, `realm` |
+| the same in **transient** `objectAttributes`                          | `CREATED` | user exists | nothing written; `objectAttributes` gone after a round trip (it was never copied to shared)  |
+| shared `objectAttributes = {userName}` only (required fields missing) | `FAILURE` | no user     | nothing written                                                                              |
 
 So Create Object reads `objectAttributes` from either map (when both hold one,
 they are overlaid key by key, transient winning: see "Split
@@ -379,13 +378,13 @@ Measured with `scripts/experiment-journey-create-nopassword.sh` (throwaway `kdem
 
 ### Patch Object (`listOutcomes`: `["PATCHED","FAILURE"]`)
 
-| Seed | Outcome | IDM `sn` after |
-| --- | --- | --- |
-| shared `objectAttributes = {userName: U, sn: "PatchedShared"}` | `PATCHED` | `PatchedShared` |
-| transient `objectAttributes = {userName: U, sn: "PatchedTransient"}` | `PATCHED` | `PatchedTransient` |
-| shared `username = U`, `objectAttributes = {sn: "PatchedByUsername"}` | `PATCHED` | `PatchedByUsername` — the object is found from `username` when `objectAttributes` lacks `identityAttribute` |
-| shared `_id = <user _id>`, `objectAttributes = {sn: "PatchedById"}` | `FAILURE` | unchanged — **`_id` is not used** to find the object |
-| shared `objectAttributes = {userName: "zzemu-nobody", sn}` (no such user) | **none — the journey ended `HTTP 401 {"code":401,"reason":"Unauthorized","message":"Login failure"}`** | unchanged |
+| Seed                                                                      | Outcome                                                                                                | IDM `sn` after                                                                                              |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| shared `objectAttributes = {userName: U, sn: "PatchedShared"}`            | `PATCHED`                                                                                              | `PatchedShared`                                                                                             |
+| transient `objectAttributes = {userName: U, sn: "PatchedTransient"}`      | `PATCHED`                                                                                              | `PatchedTransient`                                                                                          |
+| shared `username = U`, `objectAttributes = {sn: "PatchedByUsername"}`     | `PATCHED`                                                                                              | `PatchedByUsername` — the object is found from `username` when `objectAttributes` lacks `identityAttribute` |
+| shared `_id = <user _id>`, `objectAttributes = {sn: "PatchedById"}`       | `FAILURE`                                                                                              | unchanged — **`_id` is not used** to find the object                                                        |
+| shared `objectAttributes = {userName: "zzemu-nobody", sn}` (no such user) | **none — the journey ended `HTTP 401 {"code":401,"reason":"Unauthorized","message":"Login failure"}`** | unchanged                                                                                                   |
 
 The last two rows are worth separating in an emulator: no identifier at all is
 the `FAILURE` outcome, but an identifier naming nobody aborts the whole journey
@@ -400,17 +399,17 @@ Measured 2026-11-02 with `scripts/experiment-journey-collectors.sh`. Variant
 `validateInputs: true, required: true`, and `ValidatedPasswordNode`
 (`validateInput: false`), submitted first with `mail` empty and then complete.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Outcomes | `listOutcomes`: `["outcome"]` (also `ValidatedUsernameNode`, `ValidatedPasswordNode`) | — |
-| Callbacks | One `StringAttributeInputCallback` per attribute, in `attributesToCollect` order. Outputs: `name` (the attribute), `prompt` (the schema title: `First Name`, `Last Name`, `Email Address`), `required`, `policies`, `failedPolicies`, `validateOnly: false`, `value: ""`. Inputs: `IDTokenN` **and `IDTokenNvalidateOnly`** | — |
-| `policies` output | `{}` with `validateInputs: false`; with `true`, a JSON object holding the attribute's IDM policy (`policyRequirements: ["REQUIRED","VALID_TYPE", …]`, `policies`, `fallbackPolicies: null`, `name`) | The flag is the only change between the variants |
-| `required` output | Mirrors the node's `required` flag | Same |
-| State written | **Shared** `objectAttributes = {givenName, sn, mail}`, nothing at top level (`nodeState.get("mail")` is `null`) | Present after the dump's round trip |
-| A non-required attribute left blank (2026-11-04, `scripts/experiment-journey-defaults-case.sh`) | The page is **not** re-sent; `objectAttributes.mail` is written as the empty string `""` — key present, `typeof` `string`, not `null`, not absent | The same page with `mail` filled wrote the value |
-| A required attribute left empty | The whole page is **sent again**, with every submitted value echoed in its callback's `value` output — and `failedPolicies` on `mail` still `[]`; no message says why | The next submission, differing only in a filled `mail`, left the page |
-| `ValidatedUsernameNode` | Emits `ValidatedCreateUsernameCallback` (outputs `policies`, `failedPolicies`, `validateOnly`, `prompt: "Username"`; no `name`). An empty submission came back with the page re-sent and `failedPolicies` naming `REQUIRED` and `MIN_LENGTH` — an array of **JSON-encoded strings** (`["{ \"policyRequirement\": \"REQUIRED\" }", …]`), not of objects. Writes **shared** `username` and shared `objectAttributes.userName` | — |
-| `ValidatedPasswordNode` with `validateInput: false` | Emits a plain **`PasswordCallback`** (`prompt: "Password"`), not `ValidatedCreatePasswordCallback`. Writes **transient** `password` and a **transient** `objectAttributes = {password}` | Both gone after the dump's round trip, while `username` survived |
+| Question                                                                                        | Observed                                                                                                                                                                                                                                                                                                                                                                                                                    | Control                                                               |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Outcomes                                                                                        | `listOutcomes`: `["outcome"]` (also `ValidatedUsernameNode`, `ValidatedPasswordNode`)                                                                                                                                                                                                                                                                                                                                       | —                                                                     |
+| Callbacks                                                                                       | One `StringAttributeInputCallback` per attribute, in `attributesToCollect` order. Outputs: `name` (the attribute), `prompt` (the schema title: `First Name`, `Last Name`, `Email Address`), `required`, `policies`, `failedPolicies`, `validateOnly: false`, `value: ""`. Inputs: `IDTokenN` **and `IDTokenNvalidateOnly`**                                                                                                 | —                                                                     |
+| `policies` output                                                                               | `{}` with `validateInputs: false`; with `true`, a JSON object holding the attribute's IDM policy (`policyRequirements: ["REQUIRED","VALID_TYPE", …]`, `policies`, `fallbackPolicies: null`, `name`)                                                                                                                                                                                                                         | The flag is the only change between the variants                      |
+| `required` output                                                                               | Mirrors the node's `required` flag                                                                                                                                                                                                                                                                                                                                                                                          | Same                                                                  |
+| State written                                                                                   | **Shared** `objectAttributes = {givenName, sn, mail}`, nothing at top level (`nodeState.get("mail")` is `null`)                                                                                                                                                                                                                                                                                                             | Present after the dump's round trip                                   |
+| A non-required attribute left blank (2026-11-04, `scripts/experiment-journey-defaults-case.sh`) | The page is **not** re-sent; `objectAttributes.mail` is written as the empty string `""` — key present, `typeof` `string`, not `null`, not absent                                                                                                                                                                                                                                                                           | The same page with `mail` filled wrote the value                      |
+| A required attribute left empty                                                                 | The whole page is **sent again**, with every submitted value echoed in its callback's `value` output — and `failedPolicies` on `mail` still `[]`; no message says why                                                                                                                                                                                                                                                       | The next submission, differing only in a filled `mail`, left the page |
+| `ValidatedUsernameNode`                                                                         | Emits `ValidatedCreateUsernameCallback` (outputs `policies`, `failedPolicies`, `validateOnly`, `prompt: "Username"`; no `name`). An empty submission came back with the page re-sent and `failedPolicies` naming `REQUIRED` and `MIN_LENGTH` — an array of **JSON-encoded strings** (`["{ \"policyRequirement\": \"REQUIRED\" }", …]`), not of objects. Writes **shared** `username` and shared `objectAttributes.userName` | —                                                                     |
+| `ValidatedPasswordNode` with `validateInput: false`                                             | Emits a plain **`PasswordCallback`** (`prompt: "Password"`), not `ValidatedCreatePasswordCallback`. Writes **transient** `password` and a **transient** `objectAttributes = {password}`                                                                                                                                                                                                                                     | Both gone after the dump's round trip, while `username` survived      |
 
 **`objectAttributes` lives in both channels at once, and `nodeState.get` does
 not merge them.** After that page, `nodeState.get("objectAttributes")` returned
@@ -429,11 +428,11 @@ Measured 2026-11-02 with `scripts/experiment-journey-flow.sh` (part 1).
 `S1` wrote `zzT` (transient) and `zzS` (shared) and went straight to `S2`,
 which read both, then to a dump node.
 
-| Boundary | `zzT` (transient) | Control |
-| --- | --- | --- |
-| `S1` → `S2`, no callback | **Visible** (`"t1"`) | — |
-| `S1` → `S2` → dump, still no callback | Visible on the dump's first pass | — |
-| The dump's own callback round trip | **Gone** (`null`, absent from `keys()`) | `zzS` (shared) survived the same round trip |
+| Boundary                              | `zzT` (transient)                       | Control                                     |
+| ------------------------------------- | --------------------------------------- | ------------------------------------------- |
+| `S1` → `S2`, no callback              | **Visible** (`"t1"`)                    | —                                           |
+| `S1` → `S2` → dump, still no callback | Visible on the dump's first pass        | —                                           |
+| The dump's own callback round trip    | **Gone** (`null`, absent from `keys()`) | `zzS` (shared) survived the same round trip |
 
 Transient state lives for the whole server-side run between two client
 round trips, across any number of nodes, and is dropped at the round trip — the
@@ -446,23 +445,23 @@ Measured 2026-11-02 with `scripts/experiment-journey-flow.sh` (part 2). Each
 variant is a one-script tree, `true` → Success, `false` → Failure. `f-plain`
 is the control the message variants are compared against.
 
-| Variant | HTTP | Body |
-| --- | --- | --- |
-| `goTo("false")` → Failure node | 401 | `{"code":401,"reason":"Unauthorized","message":"Login failure"}` |
-| `goTo("false").withErrorMessage("x")` | 401 | same, **`message: "x"`** |
-| `withErrorMessage("x").goTo("false")` | 401 | same, `message: "x"` — order does not matter |
-| `goTo("false").withLockoutMessage("x")` | 401 | `message: "Login failure"` — the lockout message did **not** appear |
-| the script throws `new Error(…)` | 401 | `Login failure` (no hint of the exception) |
-| `goTo("nope")`, an outcome the node does not declare | 401 | `Login failure` |
-| `goTo("other")`, declared on the node but **not connected** in the tree | **500** | **empty body** (the page-node variant of this is in the Page node table) |
-| `goTo("true")` → Success with shared `username` set | 200 | `{"tokenId":"…","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
-| `goTo("true")` → Success with **no `username`** | **500** | **empty body** |
-| `goTo("true").withErrorMessage("x")`, no `username` | 500 | empty body — same as the row above |
-| `goTo("true").withErrorMessage("x")` with `username` | 200 | a normal success; the message is ignored |
-| `authIndexValue` naming no tree | 400 | `{"code":400,"reason":"Bad Request","message":"No Configuration found"}` — identical to invoking an `innerTreeOnly` tree |
-| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission |
-| `authId` with its last 8 characters altered | 400 | `{"code":400,"reason":"Bad Request","message":"Authentication Error: Invalid AuthId Signature"}` |
-| The callbacks resubmitted **without** `authId` | 200 | A **new** journey starts, and its first node receives the submitted callbacks as if resuming (the probe node took its `callbacks`-non-empty branch, with the first-pass-only key `maxAuthenticationSessionDuration` present) |
+| Variant                                                                                  | HTTP    | Body                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `goTo("false")` → Failure node                                                           | 401     | `{"code":401,"reason":"Unauthorized","message":"Login failure"}`                                                                                                                                                             |
+| `goTo("false").withErrorMessage("x")`                                                    | 401     | same, **`message: "x"`**                                                                                                                                                                                                     |
+| `withErrorMessage("x").goTo("false")`                                                    | 401     | same, `message: "x"` — order does not matter                                                                                                                                                                                 |
+| `goTo("false").withLockoutMessage("x")`                                                  | 401     | `message: "Login failure"` — the lockout message did **not** appear                                                                                                                                                          |
+| the script throws `new Error(…)`                                                         | 401     | `Login failure` (no hint of the exception)                                                                                                                                                                                   |
+| `goTo("nope")`, an outcome the node does not declare                                     | 401     | `Login failure`                                                                                                                                                                                                              |
+| `goTo("other")`, declared on the node but **not connected** in the tree                  | **500** | **empty body** (the page-node variant of this is in the Page node table)                                                                                                                                                     |
+| `goTo("true")` → Success with shared `username` set                                      | 200     | `{"tokenId":"…","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}`                                                                                                                                                     |
+| `goTo("true")` → Success with **no `username`**                                          | **500** | **empty body**                                                                                                                                                                                                               |
+| `goTo("true").withErrorMessage("x")`, no `username`                                      | 500     | empty body — same as the row above                                                                                                                                                                                           |
+| `goTo("true").withErrorMessage("x")` with `username`                                     | 200     | a normal success; the message is ignored                                                                                                                                                                                     |
+| `authIndexValue` naming no tree                                                          | 400     | `{"code":400,"reason":"Bad Request","message":"No Configuration found"}` — identical to invoking an `innerTreeOnly` tree                                                                                                     |
+| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission                                                                                                                                |
+| `authId` with its last 8 characters altered                                              | 400     | `{"code":400,"reason":"Bad Request","message":"Authentication Error: Invalid AuthId Signature"}`                                                                                                                             |
+| The callbacks resubmitted **without** `authId`                                           | 200     | A **new** journey starts, and its first node receives the submitted callbacks as if resuming (the probe node took its `callbacks`-non-empty branch, with the first-pass-only key `maxAuthenticationSessionDuration` present) |
 
 The `authId` is a signed, client-held token of roughly 2 KB (lengths 1,900–3,100
 here, growing with state), and a replayed one is not rejected — replay
@@ -478,16 +477,16 @@ Measured 2026-11-02 (all scripts above call it): **`POST
 /am/json/realms/root/realms/alpha/realm-config/authentication/authenticationtrees/nodes/{nodeType}?_action=listOutcomes`
 with a node _config_ as the body** returns `[{"id": …, "displayName": …}]`.
 
-| Node type | Body | Outcomes |
-| --- | --- | --- |
-| `UsernameCollectorNode`, `PasswordCollectorNode`, `AttributeCollectorNode`, `ValidatedUsernameNode`, `ValidatedPasswordNode` | `{}` or their config | `outcome` |
-| `ScriptedDecisionNode` | `{}` | `[]` — its outcomes are the config's `outcomes` |
-| `PageNode` | `{}` | `[]` |
-| `PageNode` | `{"nodes": [<child refs>]}` | the **last** child's outcomes, read from that child's stored config by `_id` (`["a","b"]`, `["outcome"]`, `["true"]` measured) |
-| `InnerTreeEvaluatorNode` | `{"displayErrorOutcome": false}` / `true` | `true,false` / `true,false,error` |
-| `IdentifyExistingUserNode` | `{}` | `true,false` |
-| `CreateObjectNode` | `{}` | `CREATED,FAILURE` |
-| `PatchObjectNode` | `{}` | `PATCHED,FAILURE` |
+| Node type                                                                                                                    | Body                                      | Outcomes                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `UsernameCollectorNode`, `PasswordCollectorNode`, `AttributeCollectorNode`, `ValidatedUsernameNode`, `ValidatedPasswordNode` | `{}` or their config                      | `outcome`                                                                                                                      |
+| `ScriptedDecisionNode`                                                                                                       | `{}`                                      | `[]` — its outcomes are the config's `outcomes`                                                                                |
+| `PageNode`                                                                                                                   | `{}`                                      | `[]`                                                                                                                           |
+| `PageNode`                                                                                                                   | `{"nodes": [<child refs>]}`               | the **last** child's outcomes, read from that child's stored config by `_id` (`["a","b"]`, `["outcome"]`, `["true"]` measured) |
+| `InnerTreeEvaluatorNode`                                                                                                     | `{"displayErrorOutcome": false}` / `true` | `true,false` / `true,false,error`                                                                                              |
+| `IdentifyExistingUserNode`                                                                                                   | `{}`                                      | `true,false`                                                                                                                   |
+| `CreateObjectNode`                                                                                                           | `{}`                                      | `CREATED,FAILURE`                                                                                                              |
+| `PatchObjectNode`                                                                                                            | `{}`                                      | `PATCHED,FAILURE`                                                                                                              |
 
 The per-instance form, `POST …/nodes/{nodeType}/{id}?_action=listOutcomes`,
 is **`501 listOutcomes not supported`** for every type tried (Page, Scripted
@@ -499,10 +498,10 @@ Measured 2026-11-02 with `scripts/experiment-journey-flow.sh` (part 3),
 re-running the measurement `99-quirks-and-open-questions.md` (2026-09-30)
 recorded as supplied but never re-run.
 
-| Variant | Step 1 | Step 2 |
-| --- | --- | --- |
+| Variant                                                                                     | Step 1                                                 | Step 2                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cb-and-goto`: on its first pass queues a `TextOutputCallback` **and** calls `goTo("true")` | **The callback is returned**; the outcome is discarded | Resubmitting runs the script **again** (its pass counter, kept in shared state, read `2`; `callbacks.isEmpty()` was `false`), its `goTo("true")` is now acted on and the dump node runs |
-| `goto-only`: identical minus the callback (control) | The dump node runs straight away; pass counter `1` | — |
+| `goto-only`: identical minus the callback (control)                                         | The dump node runs straight away; pass counter `1`     | —                                                                                                                                                                                       |
 
 Confirmed: queued callbacks win over `goTo` on the same pass, the node is
 re-executed from the top on resume, and shared state written on the
@@ -546,18 +545,18 @@ it back and AM writes it into that node's `AM-NODE-LOGIN-COMPLETED` record as
 `entries[0].info.nodeExtraLogging.auditInfo`. It works on next-gen (2.0) and
 legacy (1.0) decision nodes alike.
 
-| Script (next-gen ends `action.goTo("true");`, legacy ends `outcome = "true";`) | Observed in `entries[0].info` | Engines |
-| --- | --- | --- |
-| `auditEntryDetail = {"k": "v", "list": ["a", "b"]};` (implicit global) | `nodeExtraLogging: {"auditInfo": {"k": "v", "list": ["a", "b"]}}` | both |
-| `var auditEntryDetail = {…};` at top level | the same | both |
-| `auditEntryDetail = "KDEMO-STR";` | `nodeExtraLogging: {"auditInfo": "KDEMO-STR"}` | both |
-| `auditEntryDetail = ["KDEMO-A", "KDEMO-B"];` (top-level **array**) | **Rejected**: client gets `401 Login failure`; `am-core` WARN `script auditEntryDetail not type String or Map`; no node record; `AM-TREE-LOGIN-COMPLETED` `FAILED` with `nodeExtraLogging: {exception: "An exception occurred during the authentication process", failureReason: "Invalid auditEntryDetail type from script"}`. An array is fine **inside** an object (first row) | both |
-| `{"n": 1, "f": 1.5, "b": true, "z": null, "o": {"x": "y"}, "e": "", "u": undefined}` | `auditInfo: {"b": true, "e": "", "f": 1.5, "n": 1, "o": {"x": "y"}, "u": null, "z": null}`: numbers, booleans, nested objects and `""` survive; `undefined` becomes `null`; the keys came back in alphabetical order | next-gen |
-| `auditEntryDetail = {};` | `nodeExtraLogging: {"auditInfo": {}}` | next-gen |
-| `auditEntryDetail = null;` | no `nodeExtraLogging` key at all (same as never assigning) | next-gen |
-| Assigned, then `goTo("false")` to a sink node | `AM-NODE-LOGIN-COMPLETED` with `nodeOutcome: "false"` **and** `nodeExtraLogging.auditInfo` | both |
-| Assigned, then `goTo("false")` to the Failure node | that node's `AM-NODE-LOGIN-COMPLETED` carries `auditInfo` (`nodeOutcome: "false"`); the following `AM-TREE-LOGIN-COMPLETED` (`FAILED`) has `nodeExtraLogging: {failureReason: "Login failure"}` and no `auditInfo` | next-gen |
-| Assigned, then the script throws (`throw new Error("KDEMO-THROWN")`; legacy throws a string) | **Not emitted.** No `AM-NODE-LOGIN-COMPLETED` for the node; the `AM-TREE-LOGIN-COMPLETED` `nodeExtraLogging` is only the usual `{exception, failureReason}` and the assigned value appears nowhere in `am-authentication` | both |
+| Script (next-gen ends `action.goTo("true");`, legacy ends `outcome = "true";`)               | Observed in `entries[0].info`                                                                                                                                                                                                                                                                                                                                                     | Engines  |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `auditEntryDetail = {"k": "v", "list": ["a", "b"]};` (implicit global)                       | `nodeExtraLogging: {"auditInfo": {"k": "v", "list": ["a", "b"]}}`                                                                                                                                                                                                                                                                                                                 | both     |
+| `var auditEntryDetail = {…};` at top level                                                   | the same                                                                                                                                                                                                                                                                                                                                                                          | both     |
+| `auditEntryDetail = "KDEMO-STR";`                                                            | `nodeExtraLogging: {"auditInfo": "KDEMO-STR"}`                                                                                                                                                                                                                                                                                                                                    | both     |
+| `auditEntryDetail = ["KDEMO-A", "KDEMO-B"];` (top-level **array**)                           | **Rejected**: client gets `401 Login failure`; `am-core` WARN `script auditEntryDetail not type String or Map`; no node record; `AM-TREE-LOGIN-COMPLETED` `FAILED` with `nodeExtraLogging: {exception: "An exception occurred during the authentication process", failureReason: "Invalid auditEntryDetail type from script"}`. An array is fine **inside** an object (first row) | both     |
+| `{"n": 1, "f": 1.5, "b": true, "z": null, "o": {"x": "y"}, "e": "", "u": undefined}`         | `auditInfo: {"b": true, "e": "", "f": 1.5, "n": 1, "o": {"x": "y"}, "u": null, "z": null}`: numbers, booleans, nested objects and `""` survive; `undefined` becomes `null`; the keys came back in alphabetical order                                                                                                                                                              | next-gen |
+| `auditEntryDetail = {};`                                                                     | `nodeExtraLogging: {"auditInfo": {}}`                                                                                                                                                                                                                                                                                                                                             | next-gen |
+| `auditEntryDetail = null;`                                                                   | no `nodeExtraLogging` key at all (same as never assigning)                                                                                                                                                                                                                                                                                                                        | next-gen |
+| Assigned, then `goTo("false")` to a sink node                                                | `AM-NODE-LOGIN-COMPLETED` with `nodeOutcome: "false"` **and** `nodeExtraLogging.auditInfo`                                                                                                                                                                                                                                                                                        | both     |
+| Assigned, then `goTo("false")` to the Failure node                                           | that node's `AM-NODE-LOGIN-COMPLETED` carries `auditInfo` (`nodeOutcome: "false"`); the following `AM-TREE-LOGIN-COMPLETED` (`FAILED`) has `nodeExtraLogging: {failureReason: "Login failure"}` and no `auditInfo`                                                                                                                                                                | next-gen |
+| Assigned, then the script throws (`throw new Error("KDEMO-THROWN")`; legacy throws a string) | **Not emitted.** No `AM-NODE-LOGIN-COMPLETED` for the node; the `AM-TREE-LOGIN-COMPLETED` `nodeExtraLogging` is only the usual `{exception, failureReason}` and the assigned value appears nowhere in `am-authentication`                                                                                                                                                         | both     |
 
 **Unmeasured edges the emulator assumes** (each tagged assumed in its evidence):
 only a top-level **array** was measured as rejected, so a number, a boolean or a
@@ -575,14 +574,14 @@ nodes that finish. The legacy runs also logged the unrelated `am-core` WARN
 
 Other probes, all from a script that did **not** assign `auditEntryDetail`:
 
-| Question | Observed |
-| --- | --- |
-| `action.goTo("true").withDescription(…).withErrorMessage(…).withStage(…).withHeader(…).putSessionProperty(…)` | `AM-NODE-LOGIN-COMPLETED` identical to a bare `goTo("true")`; none of the strings reaches `am-authentication` |
-| `nodeState.putShared("auditEntryDetail", {…})`, `putTransient("nodeExtraLogging", "…")` | no effect on the record. Only an **assignment to the script variable** works |
-| The `action` builder | Methods: `goTo, withDescription, withErrorMessage, withLockoutMessage, withStage, withHeader, withMaxIdleTime, withMaxSessionTime, withIdentifiedUser, withIdentifiedAgent, putSessionProperty, removeSessionProperty, suspend`; none is an audit method |
-| Global scope before assignment | next-gen: `samlApplication, logger, callbacks, idRepository, jwtAssertion, utils, context, action, callbacksBuilder, openidm, requestCookies, cookieName, policy, httpClient, journey, requestParameters, require, cacheManager, secrets, oauthApplication, emailService, locales, systemEnv, requestHeaders, nodeState, resumedFromSuspend, scriptName, realm, jwtValidator`; legacy: `httpClient, sharedState, logger, requestParameters, callbacks, secrets, idRepository, systemEnv, requestHeaders, nodeState, resumedFromSuspend, context, scriptName, realm, transientState`. No audit name in either |
-| A custom outcome name, `goTo("KDEMO-OUTCOME-A")` on a node declaring two such outcomes | `info.nodeOutcome` is `"KDEMO-OUTCOME-A"` |
-| A script that throws (no assignment) | Client `401 Login failure`; no node record; one `AM-TREE-LOGIN-COMPLETED` `FAILED` with `nodeExtraLogging: {exception: "An exception occurred during the authentication process", failureReason: "javax.script.ScriptException: java.util.concurrent.ExecutionException: javax.script.ScriptException: <String(thrown)> (<script name>#1) in <script name> at line number 1 at column number 0"}`. `logger` calls made before the throw are still in `am-core` |
+| Question                                                                                                      | Observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `action.goTo("true").withDescription(…).withErrorMessage(…).withStage(…).withHeader(…).putSessionProperty(…)` | `AM-NODE-LOGIN-COMPLETED` identical to a bare `goTo("true")`; none of the strings reaches `am-authentication`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `nodeState.putShared("auditEntryDetail", {…})`, `putTransient("nodeExtraLogging", "…")`                       | no effect on the record. Only an **assignment to the script variable** works                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| The `action` builder                                                                                          | Methods: `goTo, withDescription, withErrorMessage, withLockoutMessage, withStage, withHeader, withMaxIdleTime, withMaxSessionTime, withIdentifiedUser, withIdentifiedAgent, putSessionProperty, removeSessionProperty, suspend`; none is an audit method                                                                                                                                                                                                                                                                                                                                                     |
+| Global scope before assignment                                                                                | next-gen: `samlApplication, logger, callbacks, idRepository, jwtAssertion, utils, context, action, callbacksBuilder, openidm, requestCookies, cookieName, policy, httpClient, journey, requestParameters, require, cacheManager, secrets, oauthApplication, emailService, locales, systemEnv, requestHeaders, nodeState, resumedFromSuspend, scriptName, realm, jwtValidator`; legacy: `httpClient, sharedState, logger, requestParameters, callbacks, secrets, idRepository, systemEnv, requestHeaders, nodeState, resumedFromSuspend, context, scriptName, realm, transientState`. No audit name in either |
+| A custom outcome name, `goTo("KDEMO-OUTCOME-A")` on a node declaring two such outcomes                        | `info.nodeOutcome` is `"KDEMO-OUTCOME-A"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| A script that throws (no assignment)                                                                          | Client `401 Login failure`; no node record; one `AM-TREE-LOGIN-COMPLETED` `FAILED` with `nodeExtraLogging: {exception: "An exception occurred during the authentication process", failureReason: "javax.script.ScriptException: java.util.concurrent.ExecutionException: javax.script.ScriptException: <String(thrown)> (<script name>#1) in <script name> at line number 1 at column number 0"}`. `logger` calls made before the throw are still in `am-core`                                                                                                                                               |
 
 The earlier probe that only read `typeof auditEntryDetail` (and listed the
 global scope) found it undefined; that was correct but did not test assignment.
@@ -630,66 +629,66 @@ doubt.
 Config `{}`. Driven with state put by a script (a page of collectors gave the
 same answers).
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Right password | `true`; **no state written** (no `_id`, `universalId` or `authLevel` change) | Keys before and after identical |
-| Wrong password, another user's password, empty password, unknown user | `false` | Same tree, right password: `true` |
-| Letter case of the username | Case-insensitive: `ALICE`-style input of an existing `userName` is `true` | Exact case: `true` |
-| A mail address as the username | `false`: the lookup is `userName` only | The same user's `userName`: `true` |
-| Where the username and password are read | Username from **shared** state only: a username put in transient state **aborts the journey with 401 `Login failure`**, as does no username or no password. The password is found in either bucket | Shared username plus transient or shared password: `true` |
+| Question                                                              | Observed                                                                                                                                                                                           | Control                                                   |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Right password                                                        | `true`; **no state written** (no `_id`, `universalId` or `authLevel` change)                                                                                                                       | Keys before and after identical                           |
+| Wrong password, another user's password, empty password, unknown user | `false`                                                                                                                                                                                            | Same tree, right password: `true`                         |
+| Letter case of the username                                           | Case-insensitive: `ALICE`-style input of an existing `userName` is `true`                                                                                                                          | Exact case: `true`                                        |
+| A mail address as the username                                        | `false`: the lookup is `userName` only                                                                                                                                                             | The same user's `userName`: `true`                        |
+| Where the username and password are read                              | Username from **shared** state only: a username put in transient state **aborts the journey with 401 `Login failure`**, as does no username or no password. The password is found in either bucket | Shared username plus transient or shared password: `true` |
 
 ### Set Session Properties (`listOutcomes`: `["outcome"]`)
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Config validation (node `PUT`) | `400 Invalid config: At least one of the following properties must be set: properties, maxSessionTime, maxIdleTime` for `{}` and for `{"properties":{}}`. `400 Invalid config: Provided properties cannot include system session properties: [clientType, FullLoginURL, Principals, XUSRef, Locale, amlbcookie, UserId, loginURL, logoutHooks, Service, HostName, UserToken, IndexType, webhooks, UserProfile, AuthLevel, CharSet, authInstant, Host, AMCtxId, OidcSid, sun.am.UniversalIdentifier, Organization, Principal]` for any of them, also beside an allowed one | An allowed name (`kdemoNtProp`) and `maxIdleTime` alone: accepted |
-| Effect | A second journey given the first's session cookie saw every configured property in `existingSession` beside the system ones. `maxIdleTime: 7` / `maxSessionTime: 11` (minutes) moved `getSessionInfo`'s `maxIdleExpirationTime` / `maxSessionExpirationTime` to 7 and 11 minutes after login | A node with neither: 45 and 120 minutes (the realm defaults) |
-| `getSessionProperties` and `getSessionInfo` | Return only the allow-listed properties (`AMCtxId`): a configured property is **not** visible there, only in `existingSession` | — |
+| Question                                    | Observed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Control                                                           |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Config validation (node `PUT`)              | `400 Invalid config: At least one of the following properties must be set: properties, maxSessionTime, maxIdleTime` for `{}` and for `{"properties":{}}`. `400 Invalid config: Provided properties cannot include system session properties: [clientType, FullLoginURL, Principals, XUSRef, Locale, amlbcookie, UserId, loginURL, logoutHooks, Service, HostName, UserToken, IndexType, webhooks, UserProfile, AuthLevel, CharSet, authInstant, Host, AMCtxId, OidcSid, sun.am.UniversalIdentifier, Organization, Principal]` for any of them, also beside an allowed one | An allowed name (`kdemoNtProp`) and `maxIdleTime` alone: accepted |
+| Effect                                      | A second journey given the first's session cookie saw every configured property in `existingSession` beside the system ones. `maxIdleTime: 7` / `maxSessionTime: 11` (minutes) moved `getSessionInfo`'s `maxIdleExpirationTime` / `maxSessionExpirationTime` to 7 and 11 minutes after login                                                                                                                                                                                                                                                                              | A node with neither: 45 and 120 minutes (the realm defaults)      |
+| `getSessionProperties` and `getSessionInfo` | Return only the allow-listed properties (`AMCtxId`): a configured property is **not** visible there, only in `existingSession`                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                 |
 
 ### Set Persistent Cookie (`listOutcomes`: `["outcome"]`)
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Signing key | With neither `hmacSigningKey` nor a secret label configured the journey ends **500 with an empty body**. With a base64 256-bit `hmacSigningKey`: success | Same tree with the key |
-| What the response sets | Three `Set-Cookie`: the session cookie, the persistent cookie, then `amlbcookie`. The persistent one is named `persistentCookieName`, holds a ~1.5 KB value, and has `Expires` = login + `maxLife` **hours** (9 gave +9 h, 3 gave +3 h), `Path=/`, the tenant `Domain`, `Secure`, `HttpOnly`, `SameSite` | `useHttpOnlyCookie: false` dropped `HttpOnly` only |
-| `useSecureCookie: false` | `Secure` was **still set** (the platform forces it) | `true`: set |
-| `sameSite` | `LAX`, `STRICT`, `NONE` came back as `lax`, `strict`, `none` | — |
+| Question                 | Observed                                                                                                                                                                                                                                                                                                 | Control                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Signing key              | With neither `hmacSigningKey` nor a secret label configured the journey ends **500 with an empty body**. With a base64 256-bit `hmacSigningKey`: success                                                                                                                                                 | Same tree with the key                             |
+| What the response sets   | Three `Set-Cookie`: the session cookie, the persistent cookie, then `amlbcookie`. The persistent one is named `persistentCookieName`, holds a ~1.5 KB value, and has `Expires` = login + `maxLife` **hours** (9 gave +9 h, 3 gave +3 h), `Path=/`, the tenant `Domain`, `Secure`, `HttpOnly`, `SameSite` | `useHttpOnlyCookie: false` dropped `HttpOnly` only |
+| `useSecureCookie: false` | `Secure` was **still set** (the platform forces it)                                                                                                                                                                                                                                                      | `true`: set                                        |
+| `sameSite`               | `LAX`, `STRICT`, `NONE` came back as `lax`, `strict`, `none`                                                                                                                                                                                                                                             | —                                                  |
 
 The value's shape is under "Persistent cookie value" below. Not measured: the
 effect of `idleTimeout`, and signing through a secret label.
 
 ### One Time Password Generator (`listOutcomes`: `["outcome"]`)
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| State written | **Shared** `oneTimePassword` (a string of digits, **leading zeros kept**, `00241136`) and `oneTimePasswordTimestamp` (a **number**, epoch **seconds**). Both survived the callback round trip | `maxAuthenticationSessionDuration` (transient) did not |
-| Length | 6, 7 and 8 gave that many digits; a different password every run. A `length` of **9, 10, 11, 12 or 20 passes the node `PUT` but fails the journey with 401 `Login failure`** | A `length` of 0, 3, 4 or 5 is refused at `PUT`: `400 Data validation failed for the attribute, One Time Password Length`. No `length` is accepted, and ran as 8. **Unmeasured**: an ESV-backed `{"$int": "&{esv.…}"}` length; the emulator refuses it when the config loads as not modelled, though Retry Limit's `retryLimit` accepts that form. A literal `{"$int": "7"}` is not a number and keeps the number refusal |
+| Question      | Observed                                                                                                                                                                                      | Control                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| State written | **Shared** `oneTimePassword` (a string of digits, **leading zeros kept**, `00241136`) and `oneTimePasswordTimestamp` (a **number**, epoch **seconds**). Both survived the callback round trip | `maxAuthenticationSessionDuration` (transient) did not                                                                                                                                                                                                                                                                                                                                                                   |
+| Length        | 6, 7 and 8 gave that many digits; a different password every run. A `length` of **9, 10, 11, 12 or 20 passes the node `PUT` but fails the journey with 401 `Login failure`**                  | A `length` of 0, 3, 4 or 5 is refused at `PUT`: `400 Data validation failed for the attribute, One Time Password Length`. No `length` is accepted, and ran as 8. **Unmeasured**: an ESV-backed `{"$int": "&{esv.…}"}` length; the emulator refuses it when the config loads as not modelled, though Retry Limit's `retryLimit` accepts that form. A literal `{"$int": "7"}` is not a number and keeps the number refusal |
 
 ### Retry Limit Decision (`listOutcomes`: `["Retry","Reject"]`)
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Counter | **Shared** `<node id>.retryCount`, a number that survives round trips; the node id is the key's prefix, so two retry nodes count separately | — |
-| Behaviour | `retryLimit: N` gives `Retry` for visits 1 to N (the count reads 1 to N), then `Reject` on every later visit with the count left at N. Limits 1, 2, 3 and an unset limit (default 3) all fit that | `retryLimit: 0` is refused at `PUT`: `400 Data validation failed for the attribute, Retry Limit. Reason: The value must be greater than zero` |
-| `incrementUserAttributeOnFailure: true` | With `_id` and `username` in shared state, a limit of 2 reached `Reject` and the user's managed record held **no changed attribute** (`GET` with `_fields=*`) | Not measured: AM's own invalid-attempts attribute, which IDM may not expose |
+| Question                                | Observed                                                                                                                                                                                          | Control                                                                                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Counter                                 | **Shared** `<node id>.retryCount`, a number that survives round trips; the node id is the key's prefix, so two retry nodes count separately                                                       | —                                                                                                                                             |
+| Behaviour                               | `retryLimit: N` gives `Retry` for visits 1 to N (the count reads 1 to N), then `Reject` on every later visit with the count left at N. Limits 1, 2, 3 and an unset limit (default 3) all fit that | `retryLimit: 0` is refused at `PUT`: `400 Data validation failed for the attribute, Retry Limit. Reason: The value must be greater than zero` |
+| `incrementUserAttributeOnFailure: true` | With `_id` and `username` in shared state, a limit of 2 reached `Reject` and the user's managed record held **no changed attribute** (`GET` with `_fields=*`)                                     | Not measured: AM's own invalid-attempts attribute, which IDM may not expose                                                                   |
 
 ### Accept Terms and Conditions (`listOutcomes`: `["outcome"]`)
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Callback | One `TermsAndConditionsCallback`, outputs `version`, `terms`, `createDate` (the realm's Terms and Conditions service); `IDToken1` starts as the boolean `false` | — |
-| Answers | `true` or the string `"true"` takes `outcome`. `false`, `"false"` and `""` send the same callback again, writing nothing | — |
-| State | **Shared** `termsAccepted`, a **string** `{ "acceptDate": "<ISO instant, nanoseconds>", "termsVersion": "<version>" }`, and `termsVersion` | Both survived the round trip |
+| Question | Observed                                                                                                                                                        | Control                      |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Callback | One `TermsAndConditionsCallback`, outputs `version`, `terms`, `createDate` (the realm's Terms and Conditions service); `IDToken1` starts as the boolean `false` | —                            |
+| Answers  | `true` or the string `"true"` takes `outcome`. `false`, `"false"` and `""` send the same callback again, writing nothing                                        | —                            |
+| State    | **Shared** `termsAccepted`, a **string** `{ "acceptDate": "<ISO instant, nanoseconds>", "termsVersion": "<version>" }`, and `termsVersion`                      | Both survived the round trip |
 
 ### Username and Password collectors (`listOutcomes`: `["outcome"]`)
 
 Measured 2026-11-25 alone and in a Page of both, answers `""`, `"  "`, a name and a
 password, with a dump script after.
 
-| Question | Observed | Control |
-| --- | --- | --- |
-| Empty username, alone | The `NameCallback` is sent again (HTTP 200, a new `authId`); nothing is written | `"  "` (spaces) was **accepted** and written as `username` |
-| Empty username, empty password or both, in a Page | The Page is sent again with both callbacks | A name and a password: the Page completes and writes `username` and `password` |
+| Question                                          | Observed                                                                        | Control                                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Empty username, alone                             | The `NameCallback` is sent again (HTTP 200, a new `authId`); nothing is written | `"  "` (spaces) was **accepted** and written as `username`                     |
+| Empty username, empty password or both, in a Page | The Page is sent again with both callbacks                                      | A name and a password: the Page completes and writes `username` and `password` |
 
 Not measured: whether a re-sent `NameCallback` echoes the submitted value.
 
@@ -704,11 +703,11 @@ Re-measured 2026-11-25 (sandbox, throwaway `kdemo-g3-` trees and nodes, deleted;
 `scripts/experiment-journey-captcha-v3.sh`) with invented site and secret keys, `reCaptchaV3` true and false, standalone and
 as the last child of a Page after a username collector:
 
-| Case | Measured |
-| ---- | -------- |
-| `reCaptchaV3: true` | The same callback with `reCaptchaV3` **true**; every other output as with false; the same `true`/`false` outcomes |
-| An **empty** token, v2 or v3, alone or in a Page | `401 Login failure` |
-| A **non-empty fake** token, v2 or v3, alone or in a Page | `200`, the node left by **`false`** (the page's `false` outcome in a Page; the collector's username was written) |
+| Case                                                     | Measured                                                                                                          |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `reCaptchaV3: true`                                      | The same callback with `reCaptchaV3` **true**; every other output as with false; the same `true`/`false` outcomes |
+| An **empty** token, v2 or v3, alone or in a Page         | `401 Login failure`                                                                                               |
+| A **non-empty fake** token, v2 or v3, alone or in a Page | `200`, the node left by **`false`** (the page's `false` outcome in a Page; the collector's username was written)  |
 
 This corrects the earlier note here that a fake token also ended 401: with invented keys the non-empty token reached
 `false`. Not measured: a token the provider accepts (so `true` is never reached by a probe), and what `scoreThreshold` does.
@@ -792,18 +791,18 @@ literal>"}` both mint, and the two cookies have the same shape.
 
 Replayed against a `PersistentCookieDecisionNode` holding the same key:
 
-| Request cookie | Result |
-| --- | --- |
-| The minted value | `true`; shared `username` = the user's `_id` |
-| Another cookie name | `false` |
-| The node holds another key | `false` |
-| Outer re-signed with the same key (control) | `true`, same user |
-| Outer re-signed with the **inner part of another user's cookie** | `true`, **the other user's `_id`**: the identity is in the encrypted part, the signing key only vouches for the outer |
-| One ciphertext byte of the inner part flipped, outer re-signed | `false` |
-| Hand-signed: payload is plain JSON claims (right key, with or without `cty`) | **`401 Login failure`** |
-| Hand-signed: payload is five dotted garbage parts | `false` |
-| Two dotted parts | `false` |
-| Empty value, or no dot | `401 Login failure` |
+| Request cookie                                                               | Result                                                                                                                |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| The minted value                                                             | `true`; shared `username` = the user's `_id`                                                                          |
+| Another cookie name                                                          | `false`                                                                                                               |
+| The node holds another key                                                   | `false`                                                                                                               |
+| Outer re-signed with the same key (control)                                  | `true`, same user                                                                                                     |
+| Outer re-signed with the **inner part of another user's cookie**             | `true`, **the other user's `_id`**: the identity is in the encrypted part, the signing key only vouches for the outer |
+| One ciphertext byte of the inner part flipped, outer re-signed               | `false`                                                                                                               |
+| Hand-signed: payload is plain JSON claims (right key, with or without `cty`) | **`401 Login failure`**                                                                                               |
+| Hand-signed: payload is five dotted garbage parts                            | `false`                                                                                                               |
+| Two dotted parts                                                             | `false`                                                                                                               |
+| Empty value, or no dot                                                       | `401 Login failure`                                                                                                   |
 
 Not measured: the inner claim names, the expiry rule (the cookie's `Expires`
 is the only known bound), `idleTimeout`, and a value with other dot counts.
@@ -904,19 +903,19 @@ G0, `sn` S0), seeded `objectAttributes` `{userName, givenName: G1, sn: S1}`, and
 config `identityAttribute: "userName"`, `patchAsObject: false`; the IDM record
 was read back after the run.
 
-| `ignoredFields` | IDM after | Outcome |
-| --- | --- | --- |
-| `[]` and the key absent (controls) | `givenName` G1, `sn` S1 | `PATCHED` |
-| `["sn"]` | `givenName` G1, **`sn` S0** | `PATCHED` |
-| `["/sn"]` | `givenName` G1, **`sn` S0**: a leading slash names the same field | `PATCHED` |
-| `["SN"]` | `givenName` G1, `sn` S1: matched exactly, **case-sensitive** | `PATCHED` |
-| `["zzz"]` | both changed | `PATCHED` |
-| `["sn", "givenName"]` | both unchanged | `PATCHED` |
-| `["/sn", "givenName"]` | both unchanged: a pointer beside a bare name | `PATCHED` |
-| `["userName"]` | both changed; the lookup by `userName` still found the user | `PATCHED` |
-| `["userName", "sn", "givenName"]` (every seeded field) | nothing changed | **`PATCHED`**, not `FAILURE` |
-| `["sn"]` with `sn` in the **transient** `objectAttributes` and the rest shared | `givenName` G1, `sn` S0 | `PATCHED` |
-| `[]` with the same split (control) | both changed | `PATCHED` |
+| `ignoredFields`                                                                | IDM after                                                         | Outcome                      |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------- | ---------------------------- |
+| `[]` and the key absent (controls)                                             | `givenName` G1, `sn` S1                                           | `PATCHED`                    |
+| `["sn"]`                                                                       | `givenName` G1, **`sn` S0**                                       | `PATCHED`                    |
+| `["/sn"]`                                                                      | `givenName` G1, **`sn` S0**: a leading slash names the same field | `PATCHED`                    |
+| `["SN"]`                                                                       | `givenName` G1, `sn` S1: matched exactly, **case-sensitive**      | `PATCHED`                    |
+| `["zzz"]`                                                                      | both changed                                                      | `PATCHED`                    |
+| `["sn", "givenName"]`                                                          | both unchanged                                                    | `PATCHED`                    |
+| `["/sn", "givenName"]`                                                         | both unchanged: a pointer beside a bare name                      | `PATCHED`                    |
+| `["userName"]`                                                                 | both changed; the lookup by `userName` still found the user       | `PATCHED`                    |
+| `["userName", "sn", "givenName"]` (every seeded field)                         | nothing changed                                                   | **`PATCHED`**, not `FAILURE` |
+| `["sn"]` with `sn` in the **transient** `objectAttributes` and the rest shared | `givenName` G1, `sn` S0                                           | `PATCHED`                    |
+| `[]` with the same split (control)                                             | both changed                                                      | `PATCHED`                    |
 
 So `ignoredFields` removes each named attribute from the patch, whichever
 `objectAttributes` map held it (the split-map reading in the section below is
@@ -955,11 +954,11 @@ Measured on the sandbox with `scripts/experiment-journey-page-children.sh`, each
 `PageNode` child alone and after a `UsernameCollectorNode`. Before one, the probe only `PUT`s the page config
 (the page rule below); no journey runs through it.
 
-| Node | Callbacks as a child | Answer | State written |
-| ---- | -------------------- | ------ | ------------- |
-| `MessageNode` | `TextOutputCallback` (messageType `"0"`) + `ConfirmationCallback` (options yes/no, default 1), same as standalone | index 0 gives `true`; 1 and 5 give `false` | none |
-| `ValidatedUsernameNode` (`validateInput: false`) | one `NameCallback`, prompt `User Name` | any text; empty writes nothing and the node still leaves by `outcome` | shared `username` and `objectAttributes.userName` |
-| `GetAuthenticatorAppNode` | `TextOutputCallback` (messageType `"4"`) + `ConfirmationCallback` with one option, the continue label | any index (0, 1, 7) leaves by `outcome` | none |
+| Node                                             | Callbacks as a child                                                                                              | Answer                                                                | State written                                     |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------- |
+| `MessageNode`                                    | `TextOutputCallback` (messageType `"0"`) + `ConfirmationCallback` (options yes/no, default 1), same as standalone | index 0 gives `true`; 1 and 5 give `false`                            | none                                              |
+| `ValidatedUsernameNode` (`validateInput: false`) | one `NameCallback`, prompt `User Name`                                                                            | any text; empty writes nothing and the node still leaves by `outcome` | shared `username` and `objectAttributes.userName` |
+| `GetAuthenticatorAppNode`                        | `TextOutputCallback` (messageType `"4"`) + `ConfirmationCallback` with one option, the continue label             | any index (0, 1, 7) leaves by `outcome`                               | none                                              |
 
 - Outcomes: `MessageNode` `true`/`false`, `GetAuthenticatorAppNode` `outcome`.
 - `GetAuthenticatorAppNode` message: a script
@@ -982,7 +981,7 @@ Measured on the sandbox with `scripts/experiment-journey-page-children.sh`, each
 - Where `pageNodeCallbacks` exists the tenant's value is a map of callback `_id`
   to child index (`{ "0": 0, "1": 1 }`), and the emulator stores that map.
 - Not modelled, loud `missing`: `ValidatedUsernameNode` with `validateInput:
-  true` as a child; `GetAuthenticatorAppNode` messages with other wildcards
+true` as a child; `GetAuthenticatorAppNode` messages with other wildcards
   (`{{appleLabel}}`, `{{googleLabel}}`) or a quote, backslash or line break.
 
 ### One Time Password Collector Decision and Choice Collector as Page children (verified 2026-11-25)
@@ -990,13 +989,13 @@ Measured on the sandbox with `scripts/experiment-journey-page-children.sh`, each
 Measured with `scripts/experiment-journey-page-choice-otp.sh`, each node alone and as a page child (alone, and after a
 `UsernameCollectorNode`), with shared `oneTimePassword = 123456` seeded.
 
-| Node | Callbacks as a child | Answer | Outcome |
-| --- | --- | --- | --- |
-| `OneTimePasswordCollectorDecisionNode` | one `PasswordCallback`, prompt `One Time Password`; after a username child its input is `IDToken2` | `123456` | `true`; shared `oneTimePassword` and `oneTimePasswordTimestamp` are **removed** |
-| | | `000000` | `false`; both keys stay |
-| | | empty | the same page is sent again, no outcome |
-| `ChoiceCollectorNode` (choices alpha, beta, gamma) | one `ChoiceCallback`, prompt `Pick`, `choices`, `defaultChoice` 1 | index 0 / 2 | outcome `alpha` / `gamma` |
-| | | index 7 | `401 Login failure` |
+| Node                                               | Callbacks as a child                                                                               | Answer      | Outcome                                                                         |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `OneTimePasswordCollectorDecisionNode`             | one `PasswordCallback`, prompt `One Time Password`; after a username child its input is `IDToken2` | `123456`    | `true`; shared `oneTimePassword` and `oneTimePasswordTimestamp` are **removed** |
+|                                                    |                                                                                                    | `000000`    | `false`; both keys stay                                                         |
+|                                                    |                                                                                                    | empty       | the same page is sent again, no outcome                                         |
+| `ChoiceCollectorNode` (choices alpha, beta, gamma) | one `ChoiceCallback`, prompt `Pick`, `choices`, `defaultChoice` 1                                  | index 0 / 2 | outcome `alpha` / `gamma`                                                       |
+|                                                    |                                                                                                    | index 7     | `401 Login failure`                                                             |
 
 Standalone and as a child the behaviour is the same. `pageNodeCallbacks` is the `{ "0": 0, "1": 1 }` map of
 callback to child as above when a username child sits beside them; a page whose **only** child is one of these two
@@ -1011,15 +1010,15 @@ Measured on the sandbox: one throwaway `alpha_user` per `accountStatus`, all wit
 the user name in shared `username` and the password in transient `password`; `DataStoreDecisionNode` led to dump
 nodes. Probe: `scripts/experiment-journey-datastore-status.sh`. All objects `kdemo-g3-`, deleted, get-after 404.
 
-| `accountStatus` written | Stored | Right password | Wrong password |
-| ----------------------- | ------ | -------------- | -------------- |
-| `active` | `active` | `true` | not run |
-| `Active` | `Active` | `true` | not run |
-| `inactive` | `inactive` | `true` | `false` |
-| `Inactive` | `Inactive` | `true` | not run |
-| `""` | **`active`** | `true` | not run |
-| `null` | **`active`** | `true` | not run |
-| absent | **`active`** | `true` | `false` |
+| `accountStatus` written | Stored       | Right password | Wrong password |
+| ----------------------- | ------------ | -------------- | -------------- |
+| `active`                | `active`     | `true`         | not run        |
+| `Active`                | `Active`     | `true`         | not run        |
+| `inactive`              | `inactive`   | `true`         | `false`        |
+| `Inactive`              | `Inactive`   | `true`         | not run        |
+| `""`                    | **`active`** | `true`         | not run        |
+| `null`                  | **`active`** | `true`         | not run        |
+| absent                  | **`active`** | `true`         | `false`        |
 
 - The node does not read `accountStatus`: any status, in any case, takes the password verdict. The emulator used to
   refuse anything but `active` as missing; that guess is gone.
@@ -1035,15 +1034,15 @@ throwaway `kdemo-g3-` trees and users (all deleted; get-after 404). A script ide
 the journey succeeded, and a second journey given the first's session cookie dumped `existingSession`. Probe:
 `scripts/experiment-journey-session-property.sh`.
 
-| Case | Measured |
-| ---- | -------- |
-| `goTo("true").putSessionProperty("A","1").putSessionProperty("B","2")` | Both on the session |
-| Put then remove the same key in one script | Absent |
-| Script 1 puts A and B, script 2 puts A again and removes B | A is the second value, B is absent: a later node sees and can remove an earlier node's property, and the last write wins |
-| A number value (`5`) | The string `"5"` |
-| Put, then a later node waits on a callback, then success | Kept |
-| Put `UserId`, `AuthLevel`, `Service` or `Locale` | The journey fails `401 Login failure` with no session |
-| Put `UserId`, then a node that sends a callback | `401` straight away: the callback was never sent, so the failure is at the put, not at session creation |
+| Case                                                                   | Measured                                                                                                                 |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `goTo("true").putSessionProperty("A","1").putSessionProperty("B","2")` | Both on the session                                                                                                      |
+| Put then remove the same key in one script                             | Absent                                                                                                                   |
+| Script 1 puts A and B, script 2 puts A again and removes B             | A is the second value, B is absent: a later node sees and can remove an earlier node's property, and the last write wins |
+| A number value (`5`)                                                   | The string `"5"`                                                                                                         |
+| Put, then a later node waits on a callback, then success               | Kept                                                                                                                     |
+| Put `UserId`, `AuthLevel`, `Service` or `Locale`                       | The journey fails `401 Login failure` with no session                                                                    |
+| Put `UserId`, then a node that sends a callback                        | `401` straight away: the callback was never sent, so the failure is at the put, not at session creation                  |
 
 Not measured: the other AM-owned names for a script (the emulator refuses them as `missing`; the 24-name list is
 `SetSessionPropertiesNode`'s validation above), `removeSessionProperty` of a property on the incoming session (`missing`),
@@ -1055,11 +1054,11 @@ Not measured: the other AM-owned names for a script (the emulator refuses them a
 separate `try` blocks. Sandbox, throwaway `kdemo-g3-` trees and scripts (deleted; get-after 404). Probe:
 `scripts/experiment-journey-http-failure.sh`. Targets: loopback port 1, a `.invalid` name, a documentation address.
 
-| Target | Thrown by | Message after `java.util.concurrent.ExecutionException: org.forgerock.openam.scripting.wrappers.HttpClientScriptException: java.lang.RuntimeException: ` |
-| ------ | --------- | ------- |
-| refused (`127.0.0.1:1`) | `.get()` | `java.net.ConnectException: Connection refused (connect failed)` |
-| unresolvable name | `.get()` | `java.net.UnknownHostException: <host>: Name or service not known` |
-| non-routable (`192.0.2.1:81`) | `.get()` | `java.net.ConnectException: Timeout connecting to [/192.0.2.1:81]` |
+| Target                        | Thrown by | Message after `java.util.concurrent.ExecutionException: org.forgerock.openam.scripting.wrappers.HttpClientScriptException: java.lang.RuntimeException: ` |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| refused (`127.0.0.1:1`)       | `.get()`  | `java.net.ConnectException: Connection refused (connect failed)`                                                                                         |
+| unresolvable name             | `.get()`  | `java.net.UnknownHostException: <host>: Name or service not known`                                                                                       |
+| non-routable (`192.0.2.1:81`) | `.get()`  | `java.net.ConnectException: Timeout connecting to [/192.0.2.1:81]`                                                                                       |
 
 - `send()` itself returns an object; nothing throws until `.get()`. The thrown value has `name` `JavaException`,
   `String(e)` is `JavaException: <message>`, `e instanceof Error` is true, and its own keys are
@@ -1081,16 +1080,16 @@ type and creates none). A node-designer type with a BOOLEAN, a STRING and a
 NUMBER property, its instances `PUT` with a placeholder, and the script
 reporting `typeof properties.<name>`:
 
-| Instance value | Result |
-| --- | --- |
-| BOOLEAN `{"$bool": "&{esv.<bool ESV>}"}` | stored; the script sees a **boolean** equal to the ESV |
-| BOOLEAN `{"$bool": "true"}`, `"TRUE"`, `"false"` | boolean `true`, `true`, `false` |
-| BOOLEAN `{"$bool": "maybe"}` | stored; boolean **`false`** (any text but `true`, any case) |
-| NUMBER `{"$int": "&{esv.<int ESV>}"}` and `{"$int": "7"}` | stored; a **number** |
-| NUMBER `{"$int": "abc"}`, `{"$int": "1.5"}` | `PUT` refused `500` with an empty body |
+| Instance value                                                     | Result                                                                         |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| BOOLEAN `{"$bool": "&{esv.<bool ESV>}"}`                           | stored; the script sees a **boolean** equal to the ESV                         |
+| BOOLEAN `{"$bool": "true"}`, `"TRUE"`, `"false"`                   | boolean `true`, `true`, `false`                                                |
+| BOOLEAN `{"$bool": "maybe"}`                                       | stored; boolean **`false`** (any text but `true`, any case)                    |
+| NUMBER `{"$int": "&{esv.<int ESV>}"}` and `{"$int": "7"}`          | stored; a **number**                                                           |
+| NUMBER `{"$int": "abc"}`, `{"$int": "1.5"}`                        | `PUT` refused `500` with an empty body                                         |
 | STRING `{"$string": "&{…}"}`, bare `"&{…}"`, embedded `"a-&{…}-b"` | stored; the script sees the substituted **string** (a bool ESV reads `"true"`) |
-| BOOLEAN or NUMBER with a **bare** `"&{…}"` | `PUT` refused `400 Invalid attribute` |
-| Any placeholder naming an ESV that is not defined | `PUT` refused `400` (`Unable to evaluate the placeholder…`) |
+| BOOLEAN or NUMBER with a **bare** `"&{…}"`                         | `PUT` refused `400 Invalid attribute`                                          |
+| Any placeholder naming an ESV that is not defined                  | `PUT` refused `400` (`Unable to evaluate the placeholder…`)                    |
 
 So the wrapper names the property's type (`$bool`, `$int`, `$string`) and a
 bare placeholder is only legal in a STRING property. The emulator reads all
@@ -1107,7 +1106,7 @@ None of these was exercised; do not build on them as measured:
 - Patch Object with `patchAsObject: true`, or `ignoredFields` entries that are nested pointers.
 - `ValidatedPasswordNode` with `validateInput: true` inside a Page, or with a
   `maxLength` or a character-set minimum count other than `0`, or the effect of
-  `IDTokenNvalidateOnly: true` on a validated *password* callback inside a Page; `validateOnly` on a *passing* attribute value.
+  `IDTokenNvalidateOnly: true` on a validated _password_ callback inside a Page; `validateOnly` on a _passing_ attribute value.
 - A Page node holding a node other than the collectors, a scripted decision,
   Terms and Conditions, Captcha and the nodes in "Nodes as Page children"; a
   scripted child that calls

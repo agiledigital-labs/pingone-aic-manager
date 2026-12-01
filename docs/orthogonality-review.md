@@ -22,15 +22,15 @@ clients, `cli/` commands), so one feature is smeared across every layer plus
 four global chokepoints. Editing the ESV feature today means touching or
 reading **seven files**:
 
-| File | Role for ESV | Lines |
-|---|---|---|
-| `src/screens/esv.rs` | state, key handlers, save/delete/restart plans, undo | 2,106 |
-| `src/ui/mod.rs` | ESV rendering is **inline** here (~670 of 902 lines) — there is no `ui/esv.rs` | 902 |
-| `src/aic/esv.rs` | HTTP wrappers | 448 |
-| `src/cli/mod.rs` | `EsvCommand` + `SecretCommand` defs and impls, shared with every other feature | 1,842 |
-| `src/app.rs` | 5 ESV `InputMode` variants, `esv` field, 5 `handle_event` arms | 668 |
-| `src/event.rs` | 5 ESV `AppEvent` variants | — |
-| `src/keymap.rs` | 5 dispatch arms + Normal-mode bind conditions | 619 |
+| File                 | Role for ESV                                                                   | Lines |
+| -------------------- | ------------------------------------------------------------------------------ | ----- |
+| `src/screens/esv.rs` | state, key handlers, save/delete/restart plans, undo                           | 2,106 |
+| `src/ui/mod.rs`      | ESV rendering is **inline** here (~670 of 902 lines) — there is no `ui/esv.rs` | 902   |
+| `src/aic/esv.rs`     | HTTP wrappers                                                                  | 448   |
+| `src/cli/mod.rs`     | `EsvCommand` + `SecretCommand` defs and impls, shared with every other feature | 1,842 |
+| `src/app.rs`         | 5 ESV `InputMode` variants, `esv` field, 5 `handle_event` arms                 | 668   |
+| `src/event.rs`       | 5 ESV `AppEvent` variants                                                      | —     |
+| `src/keymap.rs`      | 5 dispatch arms + Normal-mode bind conditions                                  | 619   |
 
 Scripts and Secrets have the same shape. The four global chokepoints — files
 **every** feature change must touch:
@@ -42,7 +42,7 @@ Scripts and Secrets have the same shape. The four global chokepoints — files
    `ui/mod.rs`).
 2. **`event::AppEvent`** — one flat enum of every feature's background-task
    completions, with a matching dispatch block in `app::handle_event`.
-3. **`cli/mod.rs`** — all subcommand definitions *and implementations* for
+3. **`cli/mod.rs`** — all subcommand definitions _and implementations_ for
    every feature in one 1,842-line file (~700 lines are `aic script` alone).
 4. **`ui::draw`** — global match over `InputMode`, plus ESV dashboard
    rendering living inline in the same file.
@@ -135,7 +135,7 @@ Each feature exposes `handle_key(app, key, mode)`, `draw(f, app)`, and
 have exactly **one arm per feature**. Plain enums and matches — no trait
 framework; the registration cost of a whole new feature is a new directory
 plus ~6 one-line arms, and that recipe gets written down in CLAUDE.md.
-Adding a modal *within* a feature touches only the feature's `Mode` enum and
+Adding a modal _within_ a feature touches only the feature's `Mode` enum and
 its own handler/view — zero global edits.
 
 Same move for the CLI: `Command::Esv(esv::cli::Cmd)` delegating to
@@ -154,15 +154,15 @@ Same move for the CLI: `Command::Esv(esv::cli::Cmd)` delegating to
 
 ### Stale / wrong (an agent reading these gets a false map)
 
-| Doc | Problem | Action |
-|---|---|---|
-| `CLAUDE.md` §9 | Says `src/main.rs # stub — TUI implementation comes in Step 2`; project is ~21k lines with agent + CLI + 4 screens | Rewrite with the vertical layout + routing table |
-| `docs/api/README.md` index | Missing `12-script-bindings-matrix.md`, `13-script-contexts.md`, `bindings/` | Add rows |
-| `docs/handoff.md` | Snapshot of an in-progress yubikey branch, long merged; references `src/yubikey.rs` (now `security_key.rs`) | Delete |
-| `PLAN.md` | "Step 5 (next): ESV edit + apply" — done; "Deferred app.rs screen-split" — done | Refresh to current truth; keep as the single roadmap |
-| `script-linting-uplift-plan.md` (repo root) | Completed plan; describes a "current state" that no longer exists | Delete (or `docs/archive/`) |
-| `README.md` status paragraph | Hand-maintained status duplicate of PLAN.md, already drifting | Point at PLAN.md instead |
-| `docs/*.html` (keybind / TUI-async / undo design, ~93 KB) | Decision records in HTML — bulky to load, easy to miss | Extract still-binding rules into markdown (`docs/design/`), archive the HTML |
+| Doc                                                       | Problem                                                                                                            | Action                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `CLAUDE.md` §9                                            | Says `src/main.rs # stub — TUI implementation comes in Step 2`; project is ~21k lines with agent + CLI + 4 screens | Rewrite with the vertical layout + routing table                             |
+| `docs/api/README.md` index                                | Missing `12-script-bindings-matrix.md`, `13-script-contexts.md`, `bindings/`                                       | Add rows                                                                     |
+| `docs/handoff.md`                                         | Snapshot of an in-progress yubikey branch, long merged; references `src/yubikey.rs` (now `security_key.rs`)        | Delete                                                                       |
+| `PLAN.md`                                                 | "Step 5 (next): ESV edit + apply" — done; "Deferred app.rs screen-split" — done                                    | Refresh to current truth; keep as the single roadmap                         |
+| `script-linting-uplift-plan.md` (repo root)               | Completed plan; describes a "current state" that no longer exists                                                  | Delete (or `docs/archive/`)                                                  |
+| `README.md` status paragraph                              | Hand-maintained status duplicate of PLAN.md, already drifting                                                      | Point at PLAN.md instead                                                     |
+| `docs/*.html` (keybind / TUI-async / undo design, ~93 KB) | Decision records in HTML — bulky to load, easy to miss                                                             | Extract still-binding rules into markdown (`docs/design/`), archive the HTML |
 
 ### Gaps in CLAUDE.md (tripwires that live only in module docs or memory)
 
@@ -180,7 +180,7 @@ Same move for the CLI: `Command::Esv(esv::cli::Cmd)` delegating to
 ### Keeping docs/api current (explicit goal)
 
 The verify-then-document loop in CLAUDE.md §1–2 is sound; the index drift
-shows the weak point is *discoverability*, not process. Two cheap additions:
+shows the weak point is _discoverability_, not process. Two cheap additions:
 
 1. **Bidirectional links**: each vertical's `mod.rs` header names its
    docs/api file(s) (several already do); each docs/api file gains an
@@ -188,28 +188,28 @@ shows the weak point is *discoverability*, not process. Two cheap additions:
    finds the other half in one hop.
 2. **CLAUDE.md routing table** (the core of the new §9):
 
-   | Feature | Code | API doc |
-   |---|---|---|
-   | ESV variables | `src/esv/` | `docs/api/03-esvs.md` |
-   | ESV secrets | `src/secrets/` | `docs/api/03-esvs.md` |
-   | Script sync | `src/scripts/` | `04`, `11`, `12`, `13` |
-   | Auth/tokens/agent | `src/aic/`, `src/agent/` | `00`, `01`, `02` |
-   | Local vault/unlock | `src/vault/` | — (local only) |
-   | Onboarding | `src/onboard/` | `00-auth.md` |
+   | Feature            | Code                     | API doc                |
+   | ------------------ | ------------------------ | ---------------------- |
+   | ESV variables      | `src/esv/`               | `docs/api/03-esvs.md`  |
+   | ESV secrets        | `src/secrets/`           | `docs/api/03-esvs.md`  |
+   | Script sync        | `src/scripts/`           | `04`, `11`, `12`, `13` |
+   | Auth/tokens/agent  | `src/aic/`, `src/agent/` | `00`, `01`, `02`       |
+   | Local vault/unlock | `src/vault/`             | — (local only)         |
+   | Onboarding         | `src/onboard/`           | `00-auth.md`           |
 
 ## 4. Migration plan (each step lands green: `cargo check && cargo test && cargo fmt`)
 
 **Phase 0 — docs only (no code risk, do first):**
 fix `docs/api/README.md` index; rewrite CLAUDE.md §9 + add the gotchas above;
 delete `docs/handoff.md` + `script-linting-uplift-plan.md`; refresh PLAN.md;
-trim README status. *(~1 session)*
+trim README status. _(~1 session)_
 
 **Phase 1 — pilot vertical: `src/scripts/`.**
 Most self-contained, biggest single payoff (frees ~700 lines out of
 `cli/mod.rs`). Move `aic/script/*` + `screens/scripts.rs` + `ui/scripts.rs` +
 the `ScriptCommand` block; nest `scripts::Mode` / `scripts::Event`; write the
 vertical's `mod.rs` header with doc links. This validates the whole pattern —
-review it before replicating. *(~1 session)*
+review it before replicating. _(~1 session)_
 
 **Phase 2 — `src/esv/` + `src/secrets/`.**
 Includes the two hairiest mechanical steps: splitting `screens/esv.rs` and
@@ -226,9 +226,10 @@ auth_settings/security_key. Delete the app.rs compat shims here.
 to match reality.
 
 **Operational notes for whoever executes:**
+
 - Behaviour-preserving throughout; no feature work mixed in.
 - Delete compat shims at the move, never re-export old paths.
-- After touching `src/agent/`, test against a *restarted* agent (`aic session stop`).
+- After touching `src/agent/`, test against a _restarted_ agent (`aic session stop`).
 - Commit per phase at minimum, per vertical ideally.
 
 ## 5. Out of scope / explicitly not proposed

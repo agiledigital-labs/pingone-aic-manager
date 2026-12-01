@@ -33,24 +33,24 @@ looks satisfied from `curl` may be satisfied only because the SA is the subject.
 sets need `Accept-API-Version: protocol=1.0,resource=2.0`; resource types,
 `subjecttypes` and `conditiontypes` answer on the default `resource=1.0`.
 
-| Op                    | Method   | Path                                          | Notes                                                                     |
-| --------------------- | -------- | --------------------------------------------- | ------------------------------------------------------------------------- |
-| List policies         | `GET`    | `/am/json{realm-path}/policies?_queryFilter=true` | `resource=1.0` and `2.0` both answer; `2.0` adds `resourceTypeUuid`.  |
-| Read policy           | `GET`    | `…/policies/{name}`                           |                                                                           |
-| **Create** policy     | `POST`   | `…/policies?_action=create`                   | 201. `name` goes in the body.                                             |
-| Update policy         | `PUT`    | `…/policies/{name}`                           | 200. **Update only** — see the create asymmetry below.                    |
-| Delete policy         | `DELETE` | `…/policies/{name}`                           | 200.                                                                      |
-| Evaluate              | `POST`   | `…/policies?_action=evaluate`                 | The PDP call. Body and semantics below.                                   |
-| Evaluate tree         | `POST`   | `…/policies?_action=evaluateTree`             | `resource` (singular). Returned rows were empty in our probe — see Quirks. |
-| List policy sets      | `GET`    | `…/applications?_queryFilter=true`            | Each set carries its permitted `conditions[]` / `subjects[]`.             |
-| Read policy set       | `GET`    | `…/applications/{name}`                       |                                                                           |
-| **Create** policy set | `POST`   | `…/applications?_action=create`               | 201.                                                                      |
-| Update policy set     | `PUT`    | `…/applications/{name}`                       | 200. **Update only.**                                                     |
-| Policy-set template   | `POST`   | `…/applications?_action=template`             | **501 Not Implemented.** Copy a stock set instead.                        |
-| List resource types   | `GET`    | `…/resourcetypes?_queryFilter=true`           |                                                                           |
-| **Create** / update RT | `PUT`   | `…/resourcetypes/{id}`                        | **201 on create with an id you choose** — it need not be a UUID.          |
-| Subject-type schemas  | `GET`    | `…/subjecttypes?_queryFilter=true`            | JSON Schema per subject type. **Authoritative catalog source.**           |
-| Condition-type schemas | `GET`   | `…/conditiontypes?_queryFilter=true`          | Ditto for conditions.                                                     |
+| Op                     | Method   | Path                                              | Notes                                                                      |
+| ---------------------- | -------- | ------------------------------------------------- | -------------------------------------------------------------------------- |
+| List policies          | `GET`    | `/am/json{realm-path}/policies?_queryFilter=true` | `resource=1.0` and `2.0` both answer; `2.0` adds `resourceTypeUuid`.       |
+| Read policy            | `GET`    | `…/policies/{name}`                               |                                                                            |
+| **Create** policy      | `POST`   | `…/policies?_action=create`                       | 201. `name` goes in the body.                                              |
+| Update policy          | `PUT`    | `…/policies/{name}`                               | 200. **Update only** — see the create asymmetry below.                     |
+| Delete policy          | `DELETE` | `…/policies/{name}`                               | 200.                                                                       |
+| Evaluate               | `POST`   | `…/policies?_action=evaluate`                     | The PDP call. Body and semantics below.                                    |
+| Evaluate tree          | `POST`   | `…/policies?_action=evaluateTree`                 | `resource` (singular). Returned rows were empty in our probe — see Quirks. |
+| List policy sets       | `GET`    | `…/applications?_queryFilter=true`                | Each set carries its permitted `conditions[]` / `subjects[]`.              |
+| Read policy set        | `GET`    | `…/applications/{name}`                           |                                                                            |
+| **Create** policy set  | `POST`   | `…/applications?_action=create`                   | 201.                                                                       |
+| Update policy set      | `PUT`    | `…/applications/{name}`                           | 200. **Update only.**                                                      |
+| Policy-set template    | `POST`   | `…/applications?_action=template`                 | **501 Not Implemented.** Copy a stock set instead.                         |
+| List resource types    | `GET`    | `…/resourcetypes?_queryFilter=true`               |                                                                            |
+| **Create** / update RT | `PUT`    | `…/resourcetypes/{id}`                            | **201 on create with an id you choose** — it need not be a UUID.           |
+| Subject-type schemas   | `GET`    | `…/subjecttypes?_queryFilter=true`                | JSON Schema per subject type. **Authoritative catalog source.**            |
+| Condition-type schemas | `GET`    | `…/conditiontypes?_queryFilter=true`              | Ditto for conditions.                                                      |
 
 ### The create asymmetry — read this before writing a client
 
@@ -78,7 +78,7 @@ in the catalog rather than rediscovering per resource.
   "name": "CapTokenDemo Shop API",
   "description": "…",
   "patterns": ["https://*:*/orders/*", "https://*:*/payments/*"],
-  "actions": { "read": true, "approve": false, "refund": false }  // value = default
+  "actions": { "read": true, "approve": false, "refund": false }, // value = default
 }
 ```
 
@@ -94,7 +94,15 @@ in the catalog rather than rediscovering per resource.
   "applicationType": "iPlanetAMWebAgentService",
   "entitlementCombiner": "DenyOverride",
   "conditions": ["OAuth2Scope", "AND", "OR", "NOT", "Script", "SimpleTime"],
-  "subjects":   ["JwtClaim", "AuthenticatedUsers", "Identity", "AND", "OR", "NOT", "NONE"]
+  "subjects": [
+    "JwtClaim",
+    "AuthenticatedUsers",
+    "Identity",
+    "AND",
+    "OR",
+    "NOT",
+    "NONE",
+  ],
 }
 ```
 
@@ -113,11 +121,22 @@ plain `PUT` of the set.
   "resourceTypeUuid": "CapTokenDemoShopApi",
   "resources": ["https://*:*/orders/*"],
   "actionValues": { "approve": true },
-  "subject": { "type": "AND", "subjects": [
-    { "type": "JwtClaim", "claimName": "demoRoles", "claimValue": "orders.approver" },
-    { "type": "JwtClaim", "claimName": "scope",     "claimValue": "orders.approve"  }
-  ]},
-  "condition": { "type": "OAuth2Scope", "requiredScopes": ["orders.approve"] }  // optional
+  "subject": {
+    "type": "AND",
+    "subjects": [
+      {
+        "type": "JwtClaim",
+        "claimName": "demoRoles",
+        "claimValue": "orders.approver",
+      },
+      {
+        "type": "JwtClaim",
+        "claimName": "scope",
+        "claimValue": "orders.approve",
+      },
+    ],
+  },
+  "condition": { "type": "OAuth2Scope", "requiredScopes": ["orders.approve"] }, // optional
 }
 ```
 
@@ -132,30 +151,30 @@ provider is the precedent, not the flat node specs.
 `GET …/subjecttypes?_queryFilter=true` and `…/conditiontypes?_queryFilter=true`
 return a JSON Schema per type. Verified fields (bravo, 2026-08-25):
 
-| Subject | Fields |
-| ------- | ------ |
-| `AND` / `OR` | `subjects` |
-| `NOT` | `subject` |
-| `AuthenticatedUsers`, `NONE` | *(none)* |
-| `Identity` | `subjectValues` |
-| `JwtClaim` | `claimName`, `claimValue` |
-| `Policy` | `className`, `name`, `values` |
+| Subject                      | Fields                        |
+| ---------------------------- | ----------------------------- |
+| `AND` / `OR`                 | `subjects`                    |
+| `NOT`                        | `subject`                     |
+| `AuthenticatedUsers`, `NONE` | _(none)_                      |
+| `Identity`                   | `subjectValues`               |
+| `JwtClaim`                   | `claimName`, `claimValue`     |
+| `Policy`                     | `className`, `name`, `values` |
 
-| Condition | Fields |
-| --------- | ------ |
-| `AND` / `OR` | `conditions` · `NOT`: `condition` |
-| `OAuth2Scope` | `requiredScopes` |
-| `IdmUser` | `identityResource`, `queryField`, `decisionField`, `comparator` (`EQUALS`/`CONTAINS`/`STARTS_WITH`/`ENDS_WITH`/`REGEX`), `value` |
-| `Script` | `scriptId` |
-| `SimpleTime` | `startTime`, `endTime`, `startDay`, `endDay`, `startDate`, `endDate`, `enforcementTimeZone` |
-| `AuthLevel` / `LEAuthLevel` | `authLevel` |
-| `IPv4` / `IPv6` | `startIp`, `endIp`, `dnsName` |
-| `AMIdentityMembership` | `amIdentityName` |
-| `AuthScheme` | `authScheme`, `applicationName`, `applicationIdleTimeout` |
-| `AuthenticateToRealm` / `AuthenticateToService` | `authenticateToRealm` / `authenticateToService` |
-| `LDAPFilter` | `ldapFilter` · `SessionProperty`: `properties`, `ignoreValueCase` |
-| `Session` | `maxSessionTime`, `terminateSession` · `Transaction`: `authenticationStrategy`, `strategySpecifier` |
-| `ResourceEnvIP` | `resourceEnvIPConditionValue` · `Policy`: `className`, `properties` |
+| Condition                                       | Fields                                                                                                                           |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `AND` / `OR`                                    | `conditions` · `NOT`: `condition`                                                                                                |
+| `OAuth2Scope`                                   | `requiredScopes`                                                                                                                 |
+| `IdmUser`                                       | `identityResource`, `queryField`, `decisionField`, `comparator` (`EQUALS`/`CONTAINS`/`STARTS_WITH`/`ENDS_WITH`/`REGEX`), `value` |
+| `Script`                                        | `scriptId`                                                                                                                       |
+| `SimpleTime`                                    | `startTime`, `endTime`, `startDay`, `endDay`, `startDate`, `endDate`, `enforcementTimeZone`                                      |
+| `AuthLevel` / `LEAuthLevel`                     | `authLevel`                                                                                                                      |
+| `IPv4` / `IPv6`                                 | `startIp`, `endIp`, `dnsName`                                                                                                    |
+| `AMIdentityMembership`                          | `amIdentityName`                                                                                                                 |
+| `AuthScheme`                                    | `authScheme`, `applicationName`, `applicationIdleTimeout`                                                                        |
+| `AuthenticateToRealm` / `AuthenticateToService` | `authenticateToRealm` / `authenticateToService`                                                                                  |
+| `LDAPFilter`                                    | `ldapFilter` · `SessionProperty`: `properties`, `ignoreValueCase`                                                                |
+| `Session`                                       | `maxSessionTime`, `terminateSession` · `Transaction`: `authenticationStrategy`, `strategySpecifier`                              |
+| `ResourceEnvIP`                                 | `resourceEnvIPConditionValue` · `Policy`: `className`, `properties`                                                              |
 
 `conditiontypes` lists types (`IdmUser`) that the stock policy sets do **not**
 permit. Availability in the realm and permission in the set are two different
@@ -177,17 +196,25 @@ Accept-API-Version: protocol=1.0,resource=2.0
 Response, one row per requested resource:
 
 ```jsonc
-[{ "resource": "…", "actions": { "approve": true }, "attributes": {}, "ttl": 9223372036854775807, "advices": {} }]
+[
+  {
+    "resource": "…",
+    "actions": { "approve": true },
+    "attributes": {},
+    "ttl": 9223372036854775807,
+    "advices": {},
+  },
+]
 ```
 
 ### Subject forms
 
-| Form | Behaviour |
-| ---- | --------- |
-| *omitted* | Evaluates as the **caller**. A service-account bearer satisfies `AuthenticatedUsers`. |
-| `{"ssoToken": "…"}` | A real AM SSO token. Handing it an OAuth2 access token is `400 "Invalid value subject"`. |
-| `{"jwt": "<signed JWT>"}` | **Accepted, and this is the useful one.** A malformed string is rejected `400`, so the JWT really is parsed. |
-| `{"claims": {…}}` | Accepted, but satisfies neither `AuthenticatedUsers` nor `JwtClaim` — effectively an anonymous subject. Do not reach for it. |
+| Form                      | Behaviour                                                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| _omitted_                 | Evaluates as the **caller**. A service-account bearer satisfies `AuthenticatedUsers`.                                        |
+| `{"ssoToken": "…"}`       | A real AM SSO token. Handing it an OAuth2 access token is `400 "Invalid value subject"`.                                     |
+| `{"jwt": "<signed JWT>"}` | **Accepted, and this is the useful one.** A malformed string is rejected `400`, so the JWT really is parsed.                 |
+| `{"claims": {…}}`         | Accepted, but satisfies neither `AuthenticatedUsers` nor `JwtClaim` — effectively an anonymous subject. Do not reach for it. |
 
 ### `subject.jwt` is unauthenticated input — the PEP must verify the token
 
@@ -265,22 +292,22 @@ so a match reads `{"read": true}` and a non-match `{}`. The probe objects were
 deleted afterwards. Every row below is an observation, not a reading of the
 vendor docs — which describe `*` the other way round.
 
-| Pattern | Resource | Result |
-| ------- | -------- | ------ |
-| `https://*:*/g/*` | `https://x:443/g/one` | ✅ |
-| `https://*:*/g/*` | `https://x:443/g/one/two` | ✅ **crosses `/`** |
-| `https://*:*/g/*` | `https://x:443/g/` | ✅ matches zero characters |
-| `https://*:*/g/*` | `https://x:443/g` | ❌ the literal `/` must be present |
-| `https://*:*/h/-*-` | `https://x:443/h/one` | ✅ |
-| `https://*:*/h/-*-` | `https://x:443/h/one/two` | ❌ **`-*-` is the single-level wildcard** |
-| `https://*:*/i/*/z` | `https://x:443/i/one/two/z` | ✅ a mid-pattern `*` crosses `/` too |
-| `https://*:*/lit/One` | `https://x:443/LIT/one` | ✅ **matching is case-insensitive** |
-| `https://*:*/g/*` | `https://x:443/g/one?b=1` | ❌ **a query string is part of the resource** |
-| `https://*:*/q/a?*` | `https://x:443/q/a?b=1` | ✅ … and needs its own `?*` |
-| `https://*:*/q/a?*` | `https://x:443/q/a` | ❌ `?*` then requires a query string |
-| `https://*:*/t/*/` | `https://x:443/t/one` | ❌ a trailing `/` is significant |
-| `https://*:*/g/*` | `https://x/g/one` | ✅ a missing port defaults by scheme |
-| `https://*:*/g/*` | `http://x:80/g/one` | ❌ the scheme is compared literally |
+| Pattern               | Resource                    | Result                                        |
+| --------------------- | --------------------------- | --------------------------------------------- |
+| `https://*:*/g/*`     | `https://x:443/g/one`       | ✅                                            |
+| `https://*:*/g/*`     | `https://x:443/g/one/two`   | ✅ **crosses `/`**                            |
+| `https://*:*/g/*`     | `https://x:443/g/`          | ✅ matches zero characters                    |
+| `https://*:*/g/*`     | `https://x:443/g`           | ❌ the literal `/` must be present            |
+| `https://*:*/h/-*-`   | `https://x:443/h/one`       | ✅                                            |
+| `https://*:*/h/-*-`   | `https://x:443/h/one/two`   | ❌ **`-*-` is the single-level wildcard**     |
+| `https://*:*/i/*/z`   | `https://x:443/i/one/two/z` | ✅ a mid-pattern `*` crosses `/` too          |
+| `https://*:*/lit/One` | `https://x:443/LIT/one`     | ✅ **matching is case-insensitive**           |
+| `https://*:*/g/*`     | `https://x:443/g/one?b=1`   | ❌ **a query string is part of the resource** |
+| `https://*:*/q/a?*`   | `https://x:443/q/a?b=1`     | ✅ … and needs its own `?*`                   |
+| `https://*:*/q/a?*`   | `https://x:443/q/a`         | ❌ `?*` then requires a query string          |
+| `https://*:*/t/*/`    | `https://x:443/t/one`       | ❌ a trailing `/` is significant              |
+| `https://*:*/g/*`     | `https://x/g/one`           | ✅ a missing port defaults by scheme          |
+| `https://*:*/g/*`     | `http://x:80/g/one`         | ❌ the scheme is compared literally           |
 
 Three of those are worth pulling out, because each produces a silent `{}` that
 reads like an authorization bug:
@@ -326,12 +353,12 @@ scripts/aicurl.sh POST "/am/json/realms/root/realms/bravo/policies?_action=evalu
 Observed matrix, with no `environment` at all — the policies read everything
 they need out of the presented token:
 
-| Token | Resource | `actions` |
-| ----- | -------- | --------- |
+| Token                                                  | Resource      | `actions`           |
+| ------------------------------------------------------ | ------------- | ------------------- |
 | alice, `scope=[orders.approve]`, roles reader+approver | `/orders/123` | `{"approve": true}` |
-| alice, same token | `/payments/9` | `{}` |
-| bob, `scope=[orders.read]`, role reader | `/orders/123` | `{"read": true}` |
-| **alice's base token, `scope=[openid]`** | `/orders/123` | `{}` |
+| alice, same token                                      | `/payments/9` | `{}`                |
+| bob, `scope=[orders.read]`, role reader                | `/orders/123` | `{"read": true}`    |
+| **alice's base token, `scope=[openid]`**               | `/orders/123` | `{}`                |
 
 The last row is the point of the pattern: same user, same resource, denied,
 because the token she is holding does not carry the capability.

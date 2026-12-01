@@ -3,7 +3,7 @@
 Implemented in: — (collection API is forbidden; per-type secret mappings live in `src/secretmap/`)
 
 > **Correction (2026-06-17):** the original blanket "secret stores are entirely
-> disabled" claim was over-broad — it was tested only against the *collection*
+> disabled" claim was over-broad — it was tested only against the _collection_
 > calls below. The **per-store-type subpaths are open** and that is where ESV
 > **secret mappings** live (ESV secret → AM secret label). See
 > [15-secret-mappings.md](15-secret-mappings.md). What remains blocked is the
@@ -12,7 +12,7 @@ Implemented in: — (collection API is forbidden; per-type secret mappings live 
 
 ## Status (collection API)
 
-**The AM secret-stores *collection* API (enumerate/create stores via
+**The AM secret-stores _collection_ API (enumerate/create stores via
 `nextdescendents`, `secrets/types`, the global-config variants) is disabled in
 PingOne Advanced Identity Cloud.** These return:
 
@@ -54,7 +54,7 @@ isn't exposed in AIC, the implementation should be:
   the ESV management screen.
 - **Do not** expose a generic "Secret Stores" management tab (enumerate/create
   stores) — those collection calls 403.
-- **A secret-*mappings* surface IS viable**, though: listing/editing the ESV
+- **A secret-_mappings_ surface IS viable**, though: listing/editing the ESV
   store's secret-label → ESV-alias mappings works fine. See
   [15-secret-mappings.md](15-secret-mappings.md).
 
@@ -75,5 +75,5 @@ hsm-backed default-keystore for inspection), revisit this file and add it.
 
 ## Open questions
 
-- Are *any* secret-store sub-endpoints exposed (e.g. for read-only schema
+- Are _any_ secret-store sub-endpoints exposed (e.g. for read-only schema
   introspection)? Worth testing periodically; Ping may relax this.

@@ -105,7 +105,7 @@ Cross-context shape facts (worth knowing before hand-writing types):
   contexts the binding is present and its inner `AMIdentity` is `null`, so the
   first method call throws
   `InternalError: Cannot invoke "…AMIdentity.getName()" because "this.amIdentity"
-  is null` and takes the whole token request with it. Measured on
+is null` and takes the whole token request with it. Measured on
   `OAUTH2_VALIDATE_SCOPE_NEXT_GEN` for `client_credentials` and token exchange
   (2026-09-10) and for `password` (2026-08-25,
   [22-token-exchange.md](22-token-exchange.md#identity-is-bound-but-empty-use-requestproperties));

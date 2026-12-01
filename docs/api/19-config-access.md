@@ -49,14 +49,14 @@ Top-level keys are exactly `_id` and `configs`. Each `configs` entry is a rule:
 
 Key frequency over the sandbox's 65 rules (2026-08-11):
 
-| Key               | Present in  | Notes                                                          |
-| ----------------- | ----------- | -------------------------------------------------------------- |
-| `pattern`         | 65 / 65     | The route glob. `*` matches everything.                        |
-| `roles`           | 65 / 65     | **Comma-separated string**, or `*`. No sandbox rule lists two. |
-| `methods`         | 65 / 65     | Comma-separated. Observed vocabulary below.                    |
+| Key               | Present in  | Notes                                                                                                                       |
+| ----------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `pattern`         | 65 / 65     | The route glob. `*` matches everything.                                                                                     |
+| `roles`           | 65 / 65     | **Comma-separated string**, or `*`. No sandbox rule lists two.                                                              |
+| `methods`         | 65 / 65     | Comma-separated. Observed vocabulary below.                                                                                 |
 | `actions`         | **59 / 65** | **Optional — six live rules omit the key entirely.** Three of the 59 store `""`, which is not the same as omitting the key. |
-| `customAuthz`     | 22 / 65     | A JS expression that can only _deny_; see below.               |
-| `excludePatterns` | 1 / 65      | Comma-separated globs. **Semantics inferred, not observed.**   |
+| `customAuthz`     | 22 / 65     | A JS expression that can only _deny_; see below.                                                                            |
+| `excludePatterns` | 1 / 65      | Comma-separated globs. **Semantics inferred, not observed.**                                                                |
 
 **`actions` being optional is a tooling trap.** Anything that round-trips a rule
 through typed fields and re-serialises it will hand those six rules an `actions`

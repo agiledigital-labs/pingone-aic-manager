@@ -389,9 +389,9 @@ Fixtures: `fixtures/java-class-shutter.script.js` and
 
 ### Two failure shapes, and only one says "prohibited"
 
-| How the class is hidden                       | What you get                                                             |
-| --------------------------------------------- | ------------------------------------------------------------------------ |
-| You name it yourself (`new java.util.Date()`) | `TypeError: [JavaPackage java.util.Date] is not a function, it is object.` |
+| How the class is hidden                       | What you get                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------ |
+| You name it yourself (`new java.util.Date()`) | `TypeError: [JavaPackage java.util.Date] is not a function, it is object.`     |
 | A call or binding hands you one               | `InternalError: Access to Java class "java.util.ArrayList$Itr" is prohibited.` |
 
 The first is the one to recognise: a hidden name does not throw a security
@@ -451,15 +451,15 @@ and `Collections$UnmodifiableCollection$1` are. Enforcement follows exactly that
 which means "iterators are banned" is the wrong model. Next-gen decision node
 unless the row says otherwise:
 
-| Call                                                 | Result                                             |
-| ---------------------------------------------------- | -------------------------------------------------- |
-| `new java.util.ArrayList().iterator()`               | ❌ `java.util.ArrayList$Itr` prohibited            |
-| `new java.util.HashSet().iterator()`                 | ✅ works                                            |
-| `new java.util.LinkedHashSet().iterator()`           | ❌ `java.util.LinkedHashMap$LinkedKeyIterator`      |
-| `new java.util.TreeSet().iterator()`                 | ❌ `java.util.TreeMap$KeyIterator`                  |
-| `Collections.singletonMap("a",1).keySet().iterator()`| ✅ works                                            |
-| `Collections.unmodifiableList(list).iterator()`      | ✅ works                                            |
-| `requestedScopes.iterator()` (validate-scope)        | ❌ `java.util.ArrayList$Itr` prohibited             |
+| Call                                                  | Result                                         |
+| ----------------------------------------------------- | ---------------------------------------------- |
+| `new java.util.ArrayList().iterator()`                | ❌ `java.util.ArrayList$Itr` prohibited        |
+| `new java.util.HashSet().iterator()`                  | ✅ works                                       |
+| `new java.util.LinkedHashSet().iterator()`            | ❌ `java.util.LinkedHashMap$LinkedKeyIterator` |
+| `new java.util.TreeSet().iterator()`                  | ❌ `java.util.TreeMap$KeyIterator`             |
+| `Collections.singletonMap("a",1).keySet().iterator()` | ✅ works                                       |
+| `Collections.unmodifiableList(list).iterator()`       | ✅ works                                       |
+| `requestedScopes.iterator()` (validate-scope)         | ❌ `java.util.ArrayList$Itr` prohibited        |
 
 The last row is the point of the section: a binding AM handed us, in a context
 with no identity involved, fails with the identical error the identity-attributes
@@ -467,12 +467,12 @@ page reported. **The rule is general.**
 
 ### `for each` is not sugar for `.iterator()`
 
-| Loop                                             | Result                                        |
-| ------------------------------------------------ | --------------------------------------------- |
-| `for each (v in ["a","b"])`                      | ✅ both contexts                              |
-| `for each (v in new java.util.ArrayList())`      | ✅ decision node                              |
-| `for each (v in new java.util.HashSet())`        | ❌ decision node, `java.lang.Class` prohibited |
-| `for each (v in requestedScopes)`                | ✅ validate-scope, returns both scopes        |
+| Loop                                        | Result                                         |
+| ------------------------------------------- | ---------------------------------------------- |
+| `for each (v in ["a","b"])`                 | ✅ both contexts                               |
+| `for each (v in new java.util.ArrayList())` | ✅ decision node                               |
+| `for each (v in new java.util.HashSet())`   | ❌ decision node, `java.lang.Class` prohibited |
+| `for each (v in requestedScopes)`           | ✅ validate-scope, returns both scopes         |
 
 `for each` over a Java **List** iterates fine even where `.iterator()` on the
 same list is prohibited. Over a **Set** it trips `java.lang.Class`, because
@@ -499,14 +499,14 @@ work at runtime — harmless, because the index loop it steers you to is correct
 - **`JSON.stringify` is safe until the walk reaches a hidden class.** It is not
   a blanket hazard, and it is not blanket safe either:
 
-  | Value                                    | Decision node   | Validate-scope                            |
-  | ---------------------------------------- | --------------- | ----------------------------------------- |
-  | `java.util.ArrayList`                    | ✅ `["a","b"]`  | n/a (cannot construct one)                |
-  | `java.util.LinkedHashSet`                | ✅ `["a"]`      | n/a                                       |
-  | `Collections.singletonMap("a",1)`        | ✅ `{"a":1}`    | n/a                                       |
-  | `requestedScopes`                        | n/a             | ✅ `["aicedit-probe","aicedit-probe-keep"]` |
-  | `requestProperties`                      | n/a             | ✅ 1065 chars                             |
-  | `clientProperties`                       | n/a             | ❌ `java.util.LinkedHashSet` prohibited   |
+  | Value                             | Decision node  | Validate-scope                              |
+  | --------------------------------- | -------------- | ------------------------------------------- |
+  | `java.util.ArrayList`             | ✅ `["a","b"]` | n/a (cannot construct one)                  |
+  | `java.util.LinkedHashSet`         | ✅ `["a"]`     | n/a                                         |
+  | `Collections.singletonMap("a",1)` | ✅ `{"a":1}`   | n/a                                         |
+  | `requestedScopes`                 | n/a            | ✅ `["aicedit-probe","aicedit-probe-keep"]` |
+  | `requestProperties`               | n/a            | ✅ 1065 chars                               |
+  | `clientProperties`                | n/a            | ❌ `java.util.LinkedHashSet` prohibited     |
 
   `clientProperties` fails because stringify descends into its values and one of
   them is a `LinkedHashSet` — a class that is reachable in a decision node and
@@ -516,7 +516,7 @@ work at runtime — harmless, because the index loop it steers you to is correct
 - **An uncaught one costs the whole request.** Letting the
   `JSON.stringify(clientProperties)` error propagate out of
   `validateAccessTokenScope` returns **`500 server_error: Error while running
-  validate scope script`** and issues no token
+validate scope script`** and issues no token
   (`fixtures-oauth2/stringify-uncaught.script.js`, against
   `control-passthrough.script.js`'s `200` on the identical request). A logging
   line added to debug something else becomes the outage.
@@ -525,10 +525,10 @@ work at runtime — harmless, because the index loop it steers you to is correct
   `String(requestedScopes)` → `[aicedit-probe, aicedit-probe-keep]`. The two
   property bags enumerate as:
 
-  | Binding             | Keys                                                                                          |
-  | ------------------- | --------------------------------------------------------------------------------------------- |
+  | Binding             | Keys                                                                                                         |
+  | ------------------- | ------------------------------------------------------------------------------------------------------------ |
   | `clientProperties`  | `allowedGrantTypes`, `allowedResponseTypes`, `allowedScopes`, `clientId`, `customProperties`, `redirectUris` |
-  | `requestProperties` | `realm`, `requestHeaders`, `requestParams`, `requestUri`                                      |
+  | `requestProperties` | `realm`, `requestHeaders`, `requestParams`, `requestUri`                                                     |
 
   Do not log the **values** of either: the request carried `client_secret`, and
   the client profile is the same one whose `userpassword` leaks through
@@ -541,16 +541,16 @@ Fixtures: `fixtures/engine-package-access.script.js` (next-gen decision node,
 (legacy, 1.0). Both engines gave identical answers, every step in its own
 `try`/`catch`:
 
-| Expression                                           | Result (both engines)                                                                  |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `typeof Packages.org.mozilla.javascript`             | `object`                                                                               |
-| `typeof Packages.org.mozilla.javascript.Context`     | `object` (a `[JavaPackage …]` placeholder, not a class)                                |
-| `typeof org.mozilla.javascript.Context`              | `object`                                                                               |
-| `new Packages.org.mozilla.javascript.Context()`      | `TypeError: [JavaPackage org.mozilla.javascript.Context] is not a function, it is object.` |
-| `new org.mozilla.javascript.Context()`               | the same `TypeError`                                                                   |
-| `JavaImporter(Packages.org.mozilla.javascript).Context` | `undefined`                                                                         |
+| Expression                                                  | Result (both engines)                                                                                                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `typeof Packages.org.mozilla.javascript`                    | `object`                                                                                                                 |
+| `typeof Packages.org.mozilla.javascript.Context`            | `object` (a `[JavaPackage …]` placeholder, not a class)                                                                  |
+| `typeof org.mozilla.javascript.Context`                     | `object`                                                                                                                 |
+| `new Packages.org.mozilla.javascript.Context()`             | `TypeError: [JavaPackage org.mozilla.javascript.Context] is not a function, it is object.`                               |
+| `new org.mozilla.javascript.Context()`                      | the same `TypeError`                                                                                                     |
+| `JavaImporter(Packages.org.mozilla.javascript).Context`     | `undefined`                                                                                                              |
 | `java.lang.Class.forName("org.mozilla.javascript.Context")` | `TypeError: Cannot call property forName in object [JavaPackage java.lang.Class]. It is not a function, it is "object".` |
-| `typeof Packages.org.mozilla.javascript.ScriptableObject` | `object`                                                                          |
+| `typeof Packages.org.mozilla.javascript.ScriptableObject`   | `object`                                                                                                                 |
 
 So AM treats the engine package like any class off the allow-list: a script
 cannot construct a `Context`, hence cannot call `decompileFunction` or
@@ -609,17 +609,17 @@ third data point for the allow-list caveat in `docs/api/13-script-contexts.md`.
 integers that come from the Java side, as an object body and again as a
 `JSON.stringify` string body. As echoed by the receiver:
 
-| Source value                                   | Object body | `JSON.stringify` string body |
-| ---------------------------------------------- | ----------- | ---------------------------- |
-| `3` (JS literal)                               | **`3.0`**   | `3`                          |
-| `1 + 2` (JS computed)                          | **`3.0`**   | `3`                          |
-| `new java.lang.String("abc").length()`         | `3`         | `3`                          |
-| `new java.lang.String("abc").indexOf("c")`     | `2`         | `2`                          |
-| `list.size()` on a `java.util.ArrayList`       | `3`         | `3`                          |
-| `nodeState.keys().size()`                      | `3`         | `3`                          |
-| `requestHeaders.size()`                        | `20`        | `20`                         |
-| `"abc".length` (JS string literal)             | `3`         | `3`                          |
-| `"abc".indexOf("c")` (JS string literal)       | `2`         | `2`                          |
+| Source value                               | Object body | `JSON.stringify` string body |
+| ------------------------------------------ | ----------- | ---------------------------- |
+| `3` (JS literal)                           | **`3.0`**   | `3`                          |
+| `1 + 2` (JS computed)                      | **`3.0`**   | `3`                          |
+| `new java.lang.String("abc").length()`     | `3`         | `3`                          |
+| `new java.lang.String("abc").indexOf("c")` | `2`         | `2`                          |
+| `list.size()` on a `java.util.ArrayList`   | `3`         | `3`                          |
+| `nodeState.keys().size()`                  | `3`         | `3`                          |
+| `requestHeaders.size()`                    | `20`        | `20`                         |
+| `"abc".length` (JS string literal)         | `3`         | `3`                          |
+| `"abc".indexOf("c")` (JS string literal)   | `2`         | `2`                          |
 
 So the trap is the JS _number_, not integer-ness: a count or index obtained
 from a method call renders without a fraction, while a literal or an
@@ -654,12 +654,12 @@ the legacy `httpClient` was not probed.
 `scripts/experiment-journey-precedence.sh`, next-gen journey decision node, the
 same httpbin.org echo as above; `data` is the raw body httpbin received.
 
-| `options` passed to `httpClient.send` (all `POST`, `Content-Type: application/json`) | Body on the wire | Echoed `Content-Type` |
-| --- | --- | --- |
-| no `body` key (control) | empty, `Content-Length: 0` | `application/json` |
-| `body: undefined` | **`null`** (4 bytes) | `application/json; charset=UTF-8` |
-| `body: null` (control) | `null` (4 bytes) | `application/json; charset=UTF-8` |
-| `body: {count: 1}` | `{"count":1.0}`; the script's own `JSON.stringify` gave `{"count":1}` | `application/json; charset=UTF-8` |
+| `options` passed to `httpClient.send` (all `POST`, `Content-Type: application/json`) | Body on the wire                                                      | Echoed `Content-Type`             |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | --------------------------------- |
+| no `body` key (control)                                                              | empty, `Content-Length: 0`                                            | `application/json`                |
+| `body: undefined`                                                                    | **`null`** (4 bytes)                                                  | `application/json; charset=UTF-8` |
+| `body: null` (control)                                                               | `null` (4 bytes)                                                      | `application/json; charset=UTF-8` |
+| `body: {count: 1}`                                                                   | `{"count":1.0}`; the script's own `JSON.stringify` gave `{"count":1}` | `application/json; charset=UTF-8` |
 
 So `body: undefined` is not "no body": a conditional body built as
 `body: maybeObject` posts the JSON literal `null` when the value is missing.
@@ -675,17 +675,17 @@ so the bytes below are exact; `Content-Length` agreed with every count).
 Control: the script's own `JSON.stringify` of the same object, returned
 alongside. Hex is the UTF-8 the receiver got.
 
-| String in the body | `JSON.stringify` (Rhino) | On the wire via `httpClient` |
-| --- | --- | --- |
-| every char `0x20`–`0x7e` in one value | `"` → `\"`, `\` → `\\`, nothing else escaped | **byte-identical**: no `\/`, and `<`, `>`, `&`, `'` stay literal |
-| `"é"`, U+00A0, U+2028, U+FEFF | raw | raw UTF-8: `c3 a9`, `c2 a0`, `e2 80 a8`, `ef bb bf` — U+2028 is **not** escaped |
-| U+007F | raw | raw `7f` |
-| `"\n"`, `"\t"` | `\n`, `\t` | `\n`, `\t` |
-| U+0001, U+001F | `\u0001`, `\u001f` | `\u0001`, **`\u001F`** — upper-case hex |
-| `"\ud83d\ude00"` (an astral emoji) | raw (4 UTF-8 bytes) | **`\uD83D\uDE00`** — escaped, upper-case, ASCII only |
-| lone surrogate `"\ud800"` | raw lone surrogate | **accepted, sent as `\uD800`** (status 200) |
-| key `"k/<é"` | `{"k/<é":"x"}` | identical — keys are escaped like values, `é` raw (`c3 a9`) |
-| `nul: null` | `"nul":null` | `"nul":null` — a null value keeps its key |
+| String in the body                    | `JSON.stringify` (Rhino)                     | On the wire via `httpClient`                                                    |
+| ------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------- |
+| every char `0x20`–`0x7e` in one value | `"` → `\"`, `\` → `\\`, nothing else escaped | **byte-identical**: no `\/`, and `<`, `>`, `&`, `'` stay literal                |
+| `"é"`, U+00A0, U+2028, U+FEFF         | raw                                          | raw UTF-8: `c3 a9`, `c2 a0`, `e2 80 a8`, `ef bb bf` — U+2028 is **not** escaped |
+| U+007F                                | raw                                          | raw `7f`                                                                        |
+| `"\n"`, `"\t"`                        | `\n`, `\t`                                   | `\n`, `\t`                                                                      |
+| U+0001, U+001F                        | `\u0001`, `\u001f`                           | `\u0001`, **`\u001F`** — upper-case hex                                         |
+| `"\ud83d\ude00"` (an astral emoji)    | raw (4 UTF-8 bytes)                          | **`\uD83D\uDE00`** — escaped, upper-case, ASCII only                            |
+| lone surrogate `"\ud800"`             | raw lone surrogate                           | **accepted, sent as `\uD800`** (status 200)                                     |
+| key `"k/<é"`                          | `{"k/<é":"x"}`                               | identical — keys are escaped like values, `é` raw (`c3 a9`)                     |
+| `nul: null`                           | `"nul":null`                                 | `"nul":null` — a null value keeps its key                                       |
 
 So for strings the serializer agrees with `JSON.stringify` except in two
 places: control characters other than the short escapes use upper-case hex,
@@ -708,16 +708,16 @@ beside a sentinel `a: "x"`. Positive control: `{a: "x"}` arrived as exactly
 `{"a":"x"}` (9 bytes). No case failed the journey (every `authenticate` was
 HTTP 200 with the node's callback).
 
-| `v` in the body | `JSON.stringify` (Rhino) | `httpClient.send` | On the wire |
-| --- | --- | --- | --- |
-| `new Date(0)` | `"1970-01-01T00:00:00.000Z"` | sends (200) | **a ~1 KB bean dump of the Rhino `NativeDate`**: `{"className":"Date","empty":true,…,"prototype":{…"allIds":["constructor","toString",…]}…}` — the time value is **not** in it |
-| `NaN` | `null` | sends | **`"NaN"`** — a string |
-| `1/0`, `-1/0` | `null`, `null` | sends | **`"Infinity"`**, **`"-Infinity"`** — strings |
-| `-0` | `0` | sends | **`-0.0`** |
-| `function () { return 1; }` | key omitted | sends | **a ~1.7 KB bean dump of the Rhino function**: `sourceName` (the script's name), `encodedSource` (Rhino's encoded form of the function source), line numbers, and the `ids` of the enclosing `ScriptContextScope` — every binding and top-level variable **name** in the script |
-| cycle (`b.self = b`) | throws `TypeError: Cyclic org.mozilla.javascript.NativeObject value not allowed.` | **throws, catchable**: `InternalError: Cannot produce JSON from [object Object]` | nothing sent |
-| `/a/g` | `{}` | sends | **a ~1 KB bean dump of the Rhino `NativeRegExp`** (same scope `ids` list); neither source nor flags appear |
-| `new java.util.Date(0)` | `"Thu Jan 01 00:00:00 UTC 1970"` (constructs: the class shutter allows it) | sends | **`0`** — an integer. Epoch 0 is the same in milliseconds, seconds and microseconds, so the unit is **inferred** as milliseconds (Jackson's default), not measured |
+| `v` in the body             | `JSON.stringify` (Rhino)                                                          | `httpClient.send`                                                                | On the wire                                                                                                                                                                                                                                                                     |
+| --------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `new Date(0)`               | `"1970-01-01T00:00:00.000Z"`                                                      | sends (200)                                                                      | **a ~1 KB bean dump of the Rhino `NativeDate`**: `{"className":"Date","empty":true,…,"prototype":{…"allIds":["constructor","toString",…]}…}` — the time value is **not** in it                                                                                                  |
+| `NaN`                       | `null`                                                                            | sends                                                                            | **`"NaN"`** — a string                                                                                                                                                                                                                                                          |
+| `1/0`, `-1/0`               | `null`, `null`                                                                    | sends                                                                            | **`"Infinity"`**, **`"-Infinity"`** — strings                                                                                                                                                                                                                                   |
+| `-0`                        | `0`                                                                               | sends                                                                            | **`-0.0`**                                                                                                                                                                                                                                                                      |
+| `function () { return 1; }` | key omitted                                                                       | sends                                                                            | **a ~1.7 KB bean dump of the Rhino function**: `sourceName` (the script's name), `encodedSource` (Rhino's encoded form of the function source), line numbers, and the `ids` of the enclosing `ScriptContextScope` — every binding and top-level variable **name** in the script |
+| cycle (`b.self = b`)        | throws `TypeError: Cyclic org.mozilla.javascript.NativeObject value not allowed.` | **throws, catchable**: `InternalError: Cannot produce JSON from [object Object]` | nothing sent                                                                                                                                                                                                                                                                    |
+| `/a/g`                      | `{}`                                                                              | sends                                                                            | **a ~1 KB bean dump of the Rhino `NativeRegExp`** (same scope `ids` list); neither source nor flags appear                                                                                                                                                                      |
+| `new java.util.Date(0)`     | `"Thu Jan 01 00:00:00 UTC 1970"` (constructs: the class shutter allows it)        | sends                                                                            | **`0`** — an integer. Epoch 0 is the same in milliseconds, seconds and microseconds, so the unit is **inferred** as milliseconds (Jackson's default), not measured                                                                                                              |
 
 So the serializer never refuses a value except a cycle, and it did not apply
 `Date.prototype.toJSON`. No other `toJSON` was sent, so that it never calls one
@@ -738,20 +738,20 @@ echo returns the form it parsed and the headers it received, and
 parse to the same value were told apart. The probe is a throwaway
 `kdemo-g-` fixture set, deleted by name and re-listed empty.
 
-| `options` | Received | `Content-Length` |
-| --- | --- | --- |
-| `form: {a: "1", b: "x y"}` | `Content-Type: application/x-www-form-urlencoded` (no charset), `a=1`, `b=x y` | 9, which is `a=1&b=x+y`: space is `+`, not `%20` (11) |
-| keys and values `"k e&y": "v=1&z"`, `p: "a+b"`, `u: "é"`, `s: "/?#"` | all four parsed back exactly | 46, equal to the standard encoding with `&` `=` `+` `/` `?` `#` and the key's space and `&` escaped |
-| `a: "*"`, `a: "~"` | parsed back | 3 and 5: `*` stays literal, `~` is `%7E` (Java's `URLEncoder`, not RFC 3986's unreserved set) |
-| `a: "%41"` | `%41` back | 7: `%` is `%25` |
-| `a: "\ud83d\ude00"` (astral) | the emoji back | 14: four UTF-8 bytes, `%F0%9F%98%80` |
-| `headers: {"Content-Type": "text/plain"}, form: {a: "1"}` | `application/x-www-form-urlencoded` | 3: the script's header is **replaced** |
-| `body: {x: 1}, form: {a: "1"}` | only `a=1` | 3: the form **wins**, the body is not sent |
-| `form: {}` | `application/x-www-form-urlencoded`, empty | 0 |
-| `headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "a=1&b=x+y"` (control) | same as the first row | 9 |
-| `form: {n: 1, f: 1.5, t: true, z: null}` | **throws, catchable**: `InternalError: class java.lang.Double cannot be cast to class java.lang.String ...` | nothing sent |
-| `form: {a: "1", u: undefined}` | **throws**: `InternalError: Cannot invoke "String.length()" because "s" is null` | nothing sent |
-| `form: {a: ["p", "q"]}` | **throws**: `InternalError: class org.mozilla.javascript.NativeArray cannot be cast to class java.lang.String ...` | nothing sent |
+| `options`                                                                                     | Received                                                                                                           | `Content-Length`                                                                                    |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `form: {a: "1", b: "x y"}`                                                                    | `Content-Type: application/x-www-form-urlencoded` (no charset), `a=1`, `b=x y`                                     | 9, which is `a=1&b=x+y`: space is `+`, not `%20` (11)                                               |
+| keys and values `"k e&y": "v=1&z"`, `p: "a+b"`, `u: "é"`, `s: "/?#"`                          | all four parsed back exactly                                                                                       | 46, equal to the standard encoding with `&` `=` `+` `/` `?` `#` and the key's space and `&` escaped |
+| `a: "*"`, `a: "~"`                                                                            | parsed back                                                                                                        | 3 and 5: `*` stays literal, `~` is `%7E` (Java's `URLEncoder`, not RFC 3986's unreserved set)       |
+| `a: "%41"`                                                                                    | `%41` back                                                                                                         | 7: `%` is `%25`                                                                                     |
+| `a: "\ud83d\ude00"` (astral)                                                                  | the emoji back                                                                                                     | 14: four UTF-8 bytes, `%F0%9F%98%80`                                                                |
+| `headers: {"Content-Type": "text/plain"}, form: {a: "1"}`                                     | `application/x-www-form-urlencoded`                                                                                | 3: the script's header is **replaced**                                                              |
+| `body: {x: 1}, form: {a: "1"}`                                                                | only `a=1`                                                                                                         | 3: the form **wins**, the body is not sent                                                          |
+| `form: {}`                                                                                    | `application/x-www-form-urlencoded`, empty                                                                         | 0                                                                                                   |
+| `headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "a=1&b=x+y"` (control) | same as the first row                                                                                              | 9                                                                                                   |
+| `form: {n: 1, f: 1.5, t: true, z: null}`                                                      | **throws, catchable**: `InternalError: class java.lang.Double cannot be cast to class java.lang.String ...`        | nothing sent                                                                                        |
+| `form: {a: "1", u: undefined}`                                                                | **throws**: `InternalError: Cannot invoke "String.length()" because "s" is null`                                   | nothing sent                                                                                        |
+| `form: {a: ["p", "q"]}`                                                                       | **throws**: `InternalError: class org.mozilla.javascript.NativeArray cannot be cast to class java.lang.String ...` | nothing sent                                                                                        |
 
 Every value must be a string; there is no stringification and no repeated key
 for an array. Not measured: the order of the pairs on the wire (the echo parses
@@ -778,23 +778,23 @@ that is **not** a `java.lang.String`: `typeof` reports `"object"` and it has no
 `java.lang.String` (`typeof` `"string"`). Wherever AIC needs a `java.lang.String`
 the two differ, and **what it does about it depends on the position**:
 
-| Position | Value | Result |
-| --- | --- | --- |
-| header value | literal; `.toString()`, `.concat`, `String()`, `slice`, `join`, `replace`, `JSON.parse` result; the folded `"Bearer " + "abc"` | sent, and echoed |
-| header value | `"Bearer " + t`; `"" + t`; `s += t`; `"Bearer " + JSON.parse(..).a`; a template literal (via `eval`); `new String(..)` | **`send` throws, catchable**: `InternalError: Cannot add values for key 'X-Probe': Bearer abc` (the same for `Authorization`); nothing sent. It throws at `send`, before `.get()` |
-| header value | `1`, `1.5`, `0`, `1e21`, `true`, `{a: 1}` | the same error, with the value's Java text: `1.0`, `1.5`, `0.0`, `1.0E21`, `true`, `[object Object]` |
-| header value | `null`, `undefined`, `[]` | the header is **absent** at the receiver; no error |
-| header value | `["a"]`, `["a", "b"]` | accepted; the receiver saw `a` and `a,b` (one line or one per element: the echo cannot tell) |
-| header value | `[1]`, `["a", "b" + t]`, `[["a"]]` | throws `InternalError`: `class java.lang.Double cannot be cast to class java.lang.String ...`, the same for `ConsString`, and `null` for the nested array; the first two messages name the web application's class loader |
-| header key | `h["X-" + t] = "v"` | sent as `X-abc`: keys are always strings |
-| URL | `"https://httpbin.org/" + (cond ? "post" : "get")` | sent: the URL is converted |
-| `method` | `"PO" + t.slice(0, 0) + "ST"` | throws `InternalError: class org.mozilla.javascript.ConsString cannot be cast to class java.lang.String ...` (loader named) |
-| `form` value | `{a: "1", b: "x" + t}` | the same `ClassCastException` text; the literal control is sent (docs/api/12 §6) |
-| object `body` value | `{a: "x" + t}` | fine: `{"a":"xabc"}`, `Content-Type: application/json; charset=UTF-8`, length 12 |
-| string `body` | a literal or `.toString()` result, with `Content-Type: application/x-www-form-urlencoded` | sent **raw**, the form parsed by the receiver, the script's header kept (`text/plain`, `application/json` and no header likewise) |
-| string `body` | `"a=1&b=" + t` under **any** header (urlencoded, `text/plain`, `application/json`, none) | sent as a **JSON string**: `"a=1&b=abc"` with its quotes (length 11, not 9), `Content-Type: application/json; charset=UTF-8`, the script's header replaced |
-| string `body` | `"q=\"" + t + "\\\u00e9"` | `"q=\"abc\\é"`: quote and backslash escaped, `é` raw (§4) |
-| string `body` | `JSON.stringify({a: 1})` under `application/json` | raw `{"a":1}`, header unchanged, no charset |
+| Position            | Value                                                                                                                          | Result                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| header value        | literal; `.toString()`, `.concat`, `String()`, `slice`, `join`, `replace`, `JSON.parse` result; the folded `"Bearer " + "abc"` | sent, and echoed                                                                                                                                                                                                          |
+| header value        | `"Bearer " + t`; `"" + t`; `s += t`; `"Bearer " + JSON.parse(..).a`; a template literal (via `eval`); `new String(..)`         | **`send` throws, catchable**: `InternalError: Cannot add values for key 'X-Probe': Bearer abc` (the same for `Authorization`); nothing sent. It throws at `send`, before `.get()`                                         |
+| header value        | `1`, `1.5`, `0`, `1e21`, `true`, `{a: 1}`                                                                                      | the same error, with the value's Java text: `1.0`, `1.5`, `0.0`, `1.0E21`, `true`, `[object Object]`                                                                                                                      |
+| header value        | `null`, `undefined`, `[]`                                                                                                      | the header is **absent** at the receiver; no error                                                                                                                                                                        |
+| header value        | `["a"]`, `["a", "b"]`                                                                                                          | accepted; the receiver saw `a` and `a,b` (one line or one per element: the echo cannot tell)                                                                                                                              |
+| header value        | `[1]`, `["a", "b" + t]`, `[["a"]]`                                                                                             | throws `InternalError`: `class java.lang.Double cannot be cast to class java.lang.String ...`, the same for `ConsString`, and `null` for the nested array; the first two messages name the web application's class loader |
+| header key          | `h["X-" + t] = "v"`                                                                                                            | sent as `X-abc`: keys are always strings                                                                                                                                                                                  |
+| URL                 | `"https://httpbin.org/" + (cond ? "post" : "get")`                                                                             | sent: the URL is converted                                                                                                                                                                                                |
+| `method`            | `"PO" + t.slice(0, 0) + "ST"`                                                                                                  | throws `InternalError: class org.mozilla.javascript.ConsString cannot be cast to class java.lang.String ...` (loader named)                                                                                               |
+| `form` value        | `{a: "1", b: "x" + t}`                                                                                                         | the same `ClassCastException` text; the literal control is sent (docs/api/12 §6)                                                                                                                                          |
+| object `body` value | `{a: "x" + t}`                                                                                                                 | fine: `{"a":"xabc"}`, `Content-Type: application/json; charset=UTF-8`, length 12                                                                                                                                          |
+| string `body`       | a literal or `.toString()` result, with `Content-Type: application/x-www-form-urlencoded`                                      | sent **raw**, the form parsed by the receiver, the script's header kept (`text/plain`, `application/json` and no header likewise)                                                                                         |
+| string `body`       | `"a=1&b=" + t` under **any** header (urlencoded, `text/plain`, `application/json`, none)                                       | sent as a **JSON string**: `"a=1&b=abc"` with its quotes (length 11, not 9), `Content-Type: application/json; charset=UTF-8`, the script's header replaced                                                                |
+| string `body`       | `"q=\"" + t + "\\\u00e9"`                                                                                                      | `"q=\"abc\\é"`: quote and backslash escaped, `é` raw (§4)                                                                                                                                                                 |
+| string `body`       | `JSON.stringify({a: 1})` under `application/json`                                                                              | raw `{"a":1}`, header unchanged, no charset                                                                                                                                                                               |
 
 Two measured consequences that were found the hard way. A header built as
 `"Bearer " + token` fails on the tenant with the error above. A urlencoded
@@ -823,12 +823,12 @@ Same script; one next-gen journey decision node called
 `openidm.create("managed/alpha_user", <uuid>, content)` four times, each
 `content` being `{userName, givenName, sn, mail}` plus:
 
-| `description` in `content` | Create | Returned object's `description` | IDM REST re-read | `description pr` query |
-| --- | --- | --- | --- | --- |
-| key omitted (control) | succeeds | `null` | `"description": null` | no match |
-| `undefined` | **succeeds** | `null` | `"description": null` | no match |
-| `null` (control) | succeeds | `null` | `"description": null` | no match |
-| `"zz-set"` (positive control) | succeeds | `"zz-set"` | `"zz-set"` | **match** |
+| `description` in `content`    | Create       | Returned object's `description` | IDM REST re-read      | `description pr` query |
+| ----------------------------- | ------------ | ------------------------------- | --------------------- | ---------------------- |
+| key omitted (control)         | succeeds     | `null`                          | `"description": null` | no match               |
+| `undefined`                   | **succeeds** | `null`                          | `"description": null` | no match               |
+| `null` (control)              | succeeds     | `null`                          | `"description": null` | no match               |
+| `"zz-set"` (positive control) | succeeds     | `"zz-set"`                      | `"zz-set"`            | **match**              |
 
 `description eq "undefined"` matched none of the four. So an `undefined` value
 neither fails the create nor stores the string `"undefined"`; the record is
@@ -842,12 +842,12 @@ sent as `null`** (verified 2026-11-04, `scripts/experiment-journey-defaults-case
 run twice). `alpha_user` has no defaulted property, so the probe used
 `bravo_user.frIndexedInteger1` (`default: 0`) and wrote no schema:
 
-| `frIndexedInteger1` in `content` | `openidm.create` | Stored |
-| --- | --- | --- |
-| key omitted (control) | returns the record | `0` — the default applied |
-| `null` (control) | throws `JavaException: …ResourceExceptionScriptAdapter: Policy validation failed`; `e.javaException.getDetail()` names `NOT_NULL` on the property | no record (GET 404) |
-| `undefined` | **throws the same, with the same `NOT_NULL` detail** | no record |
-| `7` (positive control) | returns the record | `7` |
+| `frIndexedInteger1` in `content` | `openidm.create`                                                                                                                                  | Stored                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| key omitted (control)            | returns the record                                                                                                                                | `0` — the default applied |
+| `null` (control)                 | throws `JavaException: …ResourceExceptionScriptAdapter: Policy validation failed`; `e.javaException.getDetail()` names `NOT_NULL` on the property | no record (GET 404)       |
+| `undefined`                      | **throws the same, with the same `NOT_NULL` detail**                                                                                              | no record                 |
+| `7` (positive control)           | returns the record                                                                                                                                | `7`                       |
 
 So `openidm.create` serializes an `undefined` value as `null` — the same rule
 as `httpClient`'s top-level body above. Where the property has no default
@@ -874,14 +874,14 @@ the type rows, all agreeing.
 | Question                                                             | Result                                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | What is top-level `this` in a decision node?                         | The binding scope: `this.nodeState === nodeState` and `this.action === action` are both `true`. Not `globalThis` (`false`). An arrow function at top level sees the same `this`                                                                                                                                                              |
-| Can a library read the node's bindings through `require(…).fn(this)` | ✅ `nodeState`, `requestHeaders`, `requestParameters`, `requestCookies`, `action`, `logger` all reachable. `existingSession` is `undefined` on an anonymous journey                                                                                                                                                                           |
-| `"name" in this`                                                     | ✅ works — `true` for `nodeState`/`realm`/`logger`, `false` for an unset name. Usable as a "would shadow a binding" guard                                                                                                                                                                                                                     |
-| Library writes `scope[k] = v`; caller reads bare `k`                 | ✅ resolves — in an arrow defined **before** the write, in one defined after, and in a named function                                                                                                                                                                                                                                         |
-| Does a write onto the scope survive into a later journey?            | ❌ never — 27/27 runs started with the injected names `undefined` and a scope counter unset, concurrent runs included. Each evaluation gets a fresh top-level scope                                                                                                                                                                           |
-| Is a library's module state cached between journeys?                 | ❌ no — a module-level counter read `1` on every run. The library is re-evaluated per evaluation, so a module-level cache buys nothing                                                                                                                                                                                                        |
+| Can a library read the node's bindings through `require(…).fn(this)` | ✅ `nodeState`, `requestHeaders`, `requestParameters`, `requestCookies`, `action`, `logger` all reachable. `existingSession` is `undefined` on an anonymous journey                                                                                                                                                                          |
+| `"name" in this`                                                     | ✅ works — `true` for `nodeState`/`realm`/`logger`, `false` for an unset name. Usable as a "would shadow a binding" guard                                                                                                                                                                                                                    |
+| Library writes `scope[k] = v`; caller reads bare `k`                 | ✅ resolves — in an arrow defined **before** the write, in one defined after, and in a named function                                                                                                                                                                                                                                        |
+| Does a write onto the scope survive into a later journey?            | ❌ never — 27/27 runs started with the injected names `undefined` and a scope counter unset, concurrent runs included. Each evaluation gets a fresh top-level scope                                                                                                                                                                          |
+| Is a library's module state cached between journeys?                 | ❌ no — a module-level counter read `1` on every run. The library is re-evaluated per evaluation, so a module-level cache buys nothing                                                                                                                                                                                                       |
 | Types after a write onto the scope                                   | Literal strings, numbers, `false`, `0`, `null`, arrays and objects keep their JS type and truthiness. A **concatenated** string (`"c-" + x`, and a template literal) reads back as `[object JavaObject]`: `typeof` `"object"`, `===` `false`, `==` `true`. `String(x)`, `x.toString()` and `x.slice(0)` before the write keep it a JS string |
-| `Object.defineProperty` on the scope                                 | ❌ `TypeError: Expected argument of type object, but instead had type object`                                                                                                                                                                                                                                                                 |
-| `getClass()` inside a library                                        | ❌ `Access to Java class "java.lang.Class" is prohibited`                                                                                                                                                                                                                                                                                     |
+| `Object.defineProperty` on the scope                                 | ❌ `TypeError: Expected argument of type object, but instead had type object`                                                                                                                                                                                                                                                                |
+| `getClass()` inside a library                                        | ❌ `Access to Java class "java.lang.Class" is prohibited`                                                                                                                                                                                                                                                                                    |
 | `nodeState.get` of a stored JS object                                | A JS object: `.region` works, `.get("region")` is `Cannot find function get`. A missing key is `null`                                                                                                                                                                                                                                        |
 | `requestHeaders.get(h)` / `requestParameters.get(p)`                 | `[object JavaList]`, `Array.isArray` `false`, `.length` and `JSON.stringify` work; `[0]` is a JS string                                                                                                                                                                                                                                      |
 | `requestCookies.get(c)` / `requestCookies.c`                         | A JS string either way                                                                                                                                                                                                                                                                                                                       |
@@ -902,26 +902,26 @@ two meanings in one file; it is unprobed on AM.
 `evaluatorVersion`: `2.0` = next-gen, `1.0` = legacy. "Folder slug" is the
 workspace routing slug from `src/aic/script/am.rs::slug_for`.
 
-| Binding                                  | Legacy                                                     | Next-gen                             | Status    | Shape / notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------------- | ---------------------------------------------------------- | ------------------------------------ | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `logger`                                 | yes                                                        | yes                                  | **V**     | Legacy: `error/message/warning(+Enabled)`. Next-gen: slf4j-style `trace/debug/info/warn/error`. **Shapes differ** — must split legacy vs next-gen. The METHOD NAMES differ; the ARGUMENT HANDLING does not — both engines bind `{}` from extra args and both take a trailing throwable (verified 2026-08-27, below). Live AIC-lane probe, 2026-10-01 (next-gen AUTHENTICATION_TREE_DECISION_NODE only): `getName()` returned `scripts.AUTHENTICATION_TREE_DECISION_NODE.<script _id uuid>.(<script name>)`; other contexts unmeasured. |
-| `httpClient`                             | partial                                                    | yes                                  | **D/I**   | Next-gen: `httpClient.send(url, opts).get()` returning fetch-like `{status,ok,json(),text()}`. Legacy: Java `Request`/`Response`. Used in 25 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `openidm`                                | no                                                         | yes                                  | **D/I**   | CRUDPAQ. Next-gen scripted decision + IDM only. Used in 63 `src/`. Not a legacy decision-node binding. `read` and **`query`** both take a third `fields` argument (verified 2026-08-17 — docs/api/10; the IDM type definitions were missing it on `query`). **LIBRARY confirmed** (2026-07-14): `openidm.read(...)` called from inside a function in a `require()`d LIBRARY script (not just the top-level decision-node script) works and returns the real record — `fixtures/lib-openidm-read-probe.lib.js` + `lib-openidm-read-consumer.script.js`, read `managed/alpha_name_variant/aaron_erin` and got the seeded row back verbatim. |
-| `utils`                                  | no                                                         | yes                                  | **D/I**   | base64/UUID/random. Used in 86 `src/`. Next-gen only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `nodeState`                              | yes                                                        | yes                                  | **D/I**   | Next-gen returns coerced JS types; legacy returns `JsonValue` needing `.asString()`. Used in 250 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `sharedState`/`transientState`           | yes                                                        | **deprecated/removed**               | **D/I**   | Replaced by `nodeState.putShared/putTransient` in next-gen. Still in 34/4 `src/` (legacy).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `action`                                 | via `Action` class                                         | binding                              | **D/I**   | Next-gen: `action.goTo(...)` chainable `ActionWrapper`. Legacy: static `Action.goTo()` (`ActionBuilder`). Used in 106 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `callbacks` / `callbacksBuilder`         | `callbacks`                                                | `callbacksBuilder`                   | **D/I**   | Legacy reads `callbacks`; next-gen builds via `callbacksBuilder.*`. Both names appear (~142 each).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `idRepository`                           | direct attr methods + `getIdentity()` → `ScriptedIdentity` | `getIdentity()` → `ScriptedIdentity` | **D/V/I** | `getIdentity()` exists on both engines. Legacy also has direct `getAttribute(user,attr)`. Used in 40 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `requestHeaders`/`requestParameters`     | yes                                                        | yes                                  | **D/V/I** | `Map<String,String[]>`-ish `.get()` (case-insensitive on headers). **The lists really do hold more than one element**: repeat a header or a query parameter and you get one element per occurrence, in the order sent — and `x-forwarded-for` arrives with two without anyone duplicating anything (verified 2026-09-08 on both engines, below). `Origin` and `Referer` are passed through when the client sends them — used for hosted-UI vs custom-UI branching (verified 2026-08-13; see `docs/api/09-journeys.md`). `keySet()` is blocked; iterate with `for…in`, `String(map)` or `map.forEach(function (key, list) { … })` (next-gen, verified 2026-11-08, below); copy a value list into a JS array with `[].concat(map.get(k))`, and `JSON.stringify` writes it as a JSON array (next-gen, verified 2026-11-10, below).                                                                                                                                                                                                                                                                                                                                             |
-| `requestCookies`                         | no                                                         | yes                                  | **D**     | Next-gen only (migrate doc).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Binding                                  | Legacy                                                     | Next-gen                             | Status    | Shape / notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------- | ---------------------------------------------------------- | ------------------------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logger`                                 | yes                                                        | yes                                  | **V**     | Legacy: `error/message/warning(+Enabled)`. Next-gen: slf4j-style `trace/debug/info/warn/error`. **Shapes differ** — must split legacy vs next-gen. The METHOD NAMES differ; the ARGUMENT HANDLING does not — both engines bind `{}` from extra args and both take a trailing throwable (verified 2026-08-27, below). Live AIC-lane probe, 2026-10-01 (next-gen AUTHENTICATION_TREE_DECISION_NODE only): `getName()` returned `scripts.AUTHENTICATION_TREE_DECISION_NODE.<script _id uuid>.(<script name>)`; other contexts unmeasured.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `httpClient`                             | partial                                                    | yes                                  | **D/I**   | Next-gen: `httpClient.send(url, opts).get()` returning fetch-like `{status,ok,json(),text()}`. Legacy: Java `Request`/`Response`. Used in 25 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `openidm`                                | no                                                         | yes                                  | **D/I**   | CRUDPAQ. Next-gen scripted decision + IDM only. Used in 63 `src/`. Not a legacy decision-node binding. `read` and **`query`** both take a third `fields` argument (verified 2026-08-17 — docs/api/10; the IDM type definitions were missing it on `query`). **LIBRARY confirmed** (2026-07-14): `openidm.read(...)` called from inside a function in a `require()`d LIBRARY script (not just the top-level decision-node script) works and returns the real record — `fixtures/lib-openidm-read-probe.lib.js` + `lib-openidm-read-consumer.script.js`, read `managed/alpha_name_variant/aaron_erin` and got the seeded row back verbatim.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `utils`                                  | no                                                         | yes                                  | **D/I**   | base64/UUID/random. Used in 86 `src/`. Next-gen only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `nodeState`                              | yes                                                        | yes                                  | **D/I**   | Next-gen returns coerced JS types; legacy returns `JsonValue` needing `.asString()`. Used in 250 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `sharedState`/`transientState`           | yes                                                        | **deprecated/removed**               | **D/I**   | Replaced by `nodeState.putShared/putTransient` in next-gen. Still in 34/4 `src/` (legacy).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `action`                                 | via `Action` class                                         | binding                              | **D/I**   | Next-gen: `action.goTo(...)` chainable `ActionWrapper`. Legacy: static `Action.goTo()` (`ActionBuilder`). Used in 106 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `callbacks` / `callbacksBuilder`         | `callbacks`                                                | `callbacksBuilder`                   | **D/I**   | Legacy reads `callbacks`; next-gen builds via `callbacksBuilder.*`. Both names appear (~142 each).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `idRepository`                           | direct attr methods + `getIdentity()` → `ScriptedIdentity` | `getIdentity()` → `ScriptedIdentity` | **D/V/I** | `getIdentity()` exists on both engines. Legacy also has direct `getAttribute(user,attr)`. Used in 40 `src/`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `requestHeaders`/`requestParameters`     | yes                                                        | yes                                  | **D/V/I** | `Map<String,String[]>`-ish `.get()` (case-insensitive on headers). **The lists really do hold more than one element**: repeat a header or a query parameter and you get one element per occurrence, in the order sent — and `x-forwarded-for` arrives with two without anyone duplicating anything (verified 2026-09-08 on both engines, below). `Origin` and `Referer` are passed through when the client sends them — used for hosted-UI vs custom-UI branching (verified 2026-08-13; see `docs/api/09-journeys.md`). `keySet()` is blocked; iterate with `for…in`, `String(map)` or `map.forEach(function (key, list) { … })` (next-gen, verified 2026-11-08, below); copy a value list into a JS array with `[].concat(map.get(k))`, and `JSON.stringify` writes it as a JSON array (next-gen, verified 2026-11-10, below).                                                                                                                                                                                                                                                                                                                                                               |
+| `requestCookies`                         | no                                                         | yes                                  | **D**     | Next-gen only (migrate doc).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `existingSession` / `resumedFromSuspend` | yes                                                        | yes                                  | **V**     | `existingSession` is `undefined` unless the request carries a session cookie; with one it is a **flat string map**, enumerable with `for…in`. 23 keys on a minimal journey-issued session (2026-09-14): `AMCtxId`, `AuthLevel`, `CharSet`, `FullLoginURL`, `Host`, `HostName`, `IndexType`, `Locale`, `OidcSid`, `Organization`, `Principal`, `Principals`, `Service`, `UserId`, `UserProfile`, `UserToken`, `amlbcookie`, `authInstant`, `clientType`, `loginURL`, `successURL`, `sun.am.UniversalIdentifier`, plus every property a prior journey set with `action.putSessionProperty`. Values are strings (`AuthLevel` is `"0"`, not `0`). There is **no `username` key** — the principal is `UserId`/`Principals`. See `09-journeys.md` → "Minting a session for a test". `resumedFromSuspend` is **false on a callback round trip** (measured 2026-09-14): it belongs to `action.suspend()`, not to the ordinary send-callbacks-and-re-execute cycle, so it is not the way to tell a node's first pass from its later ones — `callbacks.isEmpty()` is. Shared state survives that round trip and transient state does not; see `09-journeys.md` → "What survives a callback round trip". |
-| `cacheManager`                           | no                                                         | yes                                  | **D**     | Next-gen scripted decision only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `oauthApplication` / `samlApplication`   | no                                                         | yes                                  | **D**     | Next-gen only, journey-associated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `auditEntryDetail`                       | **output (measured)**                                      | **output (measured)**                | **D/V**   | **Not a binding the script is handed; a variable it assigns (measured 2026-11-25).** `typeof` is `"undefined"` before assignment and reading it is a `ReferenceError`, on both engines. Assigning a string or an object (`auditEntryDetail = {…}` or `var auditEntryDetail = {…}`) makes the node's `AM-NODE-LOGIN-COMPLETED` carry `info.nodeExtraLogging.auditInfo = <value>`; a top-level array fails the tree (`Invalid auditEntryDetail type from script`); a throw suppresses it. `nodeState` writes and `action.with*` do not reach the record. See `25-journey-runtime.md` and `08-logs.md`. |
-| `realm` / `systemEnv` / `scriptName`     | yes                                                        | yes                                  | **D/V**   | Live AIC-lane probe, 2026-10-01 (next-gen AUTHENTICATION_TREE_DECISION_NODE): `typeof scriptName` was `"string"`; its value was the uploaded subject name. `systemEnv.getProperty("esv.rl.probe.missing")` returned `null` for an absent ESV. |
-| `require()` / library scripts            | **no**                                                     | **yes**                              | **D/V/I** | Only next-gen can `require` libraries. Libraries can require other libraries (17 `lib/` files do). Used in 225 `src/`. **Verified beyond scripted decision (2026-07-29):** works end-to-end from next-gen **token mod, validate scope, evaluate scope and may-act** (the whole reachable OAuth2 family — see the two sections below); `typeof require === "undefined"` in the legacy (`1.0`) token-mod script (`ReferenceError: "require" is not defined.`).                                                                                                                                                                              |
-| `JavaImporter` / Java allowlist          | yes                                                        | **no**                               | **D/I**   | Legacy only. 26 `src/` use `JavaImporter`. Next-gen has no configurable Java access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `cacheManager`                           | no                                                         | yes                                  | **D**     | Next-gen scripted decision only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `oauthApplication` / `samlApplication`   | no                                                         | yes                                  | **D**     | Next-gen only, journey-associated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `auditEntryDetail`                       | **output (measured)**                                      | **output (measured)**                | **D/V**   | **Not a binding the script is handed; a variable it assigns (measured 2026-11-25).** `typeof` is `"undefined"` before assignment and reading it is a `ReferenceError`, on both engines. Assigning a string or an object (`auditEntryDetail = {…}` or `var auditEntryDetail = {…}`) makes the node's `AM-NODE-LOGIN-COMPLETED` carry `info.nodeExtraLogging.auditInfo = <value>`; a top-level array fails the tree (`Invalid auditEntryDetail type from script`); a throw suppresses it. `nodeState` writes and `action.with*` do not reach the record. See `25-journey-runtime.md` and `08-logs.md`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `realm` / `systemEnv` / `scriptName`     | yes                                                        | yes                                  | **D/V**   | Live AIC-lane probe, 2026-10-01 (next-gen AUTHENTICATION_TREE_DECISION_NODE): `typeof scriptName` was `"string"`; its value was the uploaded subject name. `systemEnv.getProperty("esv.rl.probe.missing")` returned `null` for an absent ESV.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `require()` / library scripts            | **no**                                                     | **yes**                              | **D/V/I** | Only next-gen can `require` libraries. Libraries can require other libraries (17 `lib/` files do). Used in 225 `src/`. **Verified beyond scripted decision (2026-07-29):** works end-to-end from next-gen **token mod, validate scope, evaluate scope and may-act** (the whole reachable OAuth2 family — see the two sections below); `typeof require === "undefined"` in the legacy (`1.0`) token-mod script (`ReferenceError: "require" is not defined.`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `JavaImporter` / Java allowlist          | yes                                                        | **no**                               | **D/I**   | Legacy only. 26 `src/` use `JavaImporter`. Next-gen has no configurable Java access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ### Runtime-verified binding presence (next-gen scripted decision, 2026-06-03)
 
@@ -975,25 +975,25 @@ It is **not a plain JavaScript object**. Next-gen wraps the session map in
 `org.forgerock.openam.scripting.javascript.MapScriptWrapper` (the class names
 itself in the arity error below); legacy hands over the Java map directly.
 
-| Access                                  | Result                                                              |
-| --------------------------------------- | ------------------------------------------------------------------- |
-| `typeof existingSession`                | `"object"` with a cookie, `"undefined"` without                     |
-| `session.UserId`, `session["UserId"]`   | the value, as a string                                              |
-| a key that is not set                   | `undefined`                                                         |
-| `for…in`, `Object.keys(...)`            | both enumerate the data keys (23 on a minimal session)              |
-| `"UserId" in session`                   | `true`                                                              |
-| `session.get("UserId")`                 | the value; `get` of an absent key returns **`null`**, not `undefined` |
-| `session.get()`                         | `InternalError: Can't find method …MapScriptWrapper.get().`         |
-| `session.size()`                        | the key count; `put` and `containsKey` are present too              |
-| `session.keySet()`                      | **throws** — see below                                              |
-| `session.hasOwnProperty`                | `undefined` — the wrapper has no `Object` prototype                 |
-| `Object.prototype.hasOwnProperty.call(session, k)` | works                                                    |
+| Access                                             | Result                                                                |
+| -------------------------------------------------- | --------------------------------------------------------------------- |
+| `typeof existingSession`                           | `"object"` with a cookie, `"undefined"` without                       |
+| `session.UserId`, `session["UserId"]`              | the value, as a string                                                |
+| a key that is not set                              | `undefined`                                                           |
+| `for…in`, `Object.keys(...)`                       | both enumerate the data keys (23 on a minimal session)                |
+| `"UserId" in session`                              | `true`                                                                |
+| `session.get("UserId")`                            | the value; `get` of an absent key returns **`null`**, not `undefined` |
+| `session.get()`                                    | `InternalError: Can't find method …MapScriptWrapper.get().`           |
+| `session.size()`                                   | the key count; `put` and `containsKey` are present too                |
+| `session.keySet()`                                 | **throws** — see below                                                |
+| `session.hasOwnProperty`                           | `undefined` — the wrapper has no `Object` prototype                   |
+| `Object.prototype.hasOwnProperty.call(session, k)` | works                                                                 |
 
 Two of these bite:
 
 - **`keySet()` is a trap.** The method exists, and calling it fails with
   `Access to Java class "java.util.HashMap$KeySet" is prohibited.` — the class
-  shutter refuses the *return value*. Iterate with `for…in`, exactly as
+  shutter refuses the _return value_. Iterate with `for…in`, exactly as
   `requestHeaders` already requires.
 - **`session.hasOwnProperty(k)` throws**, because the wrapper's prototype is not
   `Object.prototype`. This is the one that catches people: it is the idiom a
@@ -1075,6 +1075,7 @@ Consequences (applied to the type layering):
   per binding under `scripts/rhino-script-tester/` and add a dated row here.
   Migrating the script to next-gen is usually worth more: it brings `openidm`,
   `utils`, `require()` and the generated overlay.
+
 - **2026-08-26:** Java lookup parameters take a JS string. `JavaMap.get`,
   `JavaSet.contains` and `JavaArray.includes`/`contains` typed their argument as
   the collection's own element type, so every ordinary
@@ -1125,11 +1126,12 @@ Consequences (applied to the type layering):
   incompatible returns are not. Put explicit JSDoc return types on exported
   library functions when a context-relative value escapes, so a caller's more
   precise type cannot silently change what the export infers.
+
 - **2026-08-26:** the same argument applies to every other binding a caller can
   hand a library — `CallbacksBuilder` was the one that surfaced it — so the
   library leaf now also includes **`library-args.d.ts`**, one type per binding
   merged from every next-gen context's metadata (`gen-binding-types.mjs
-  --library-args`, regenerate command in the file's footer). The types are
+--library-args`, regenerate command in the file's footer). The types are
   there; the `declare const`s are not, which is the distinction library scope
   actually makes. `NodeState` stays hand-written in `library.d.ts` (the metadata
   types `get` as a bare `object`), and `ExistingSession` and the
@@ -1177,7 +1179,7 @@ What follows from that:
 - **Check the arity before you read element 0** of anything you make a decision
   with. Two values means the request is ambiguous, and for an authorization or
   origin test the safe answer is to refuse rather than to pick one — a fronting
-  proxy that honours the *last* occurrence and a script that reads the first
+  proxy that honours the _last_ occurrence and a script that reads the first
   disagree about what the request said. No type can catch this: `.get()` returns
   a list either way, populated or not.
 
@@ -1195,17 +1197,17 @@ on `requestParameters` and `requestHeaders` (through
 `Cookie: probeqc=alpha; probeqd=bravo` header), on a next-gen scripted decision.
 All three maps answered alike:
 
-| Probe                                    | Result                                                                    |
-| ---------------------------------------- | ------------------------------------------------------------------------- |
-| `typeof map.forEach`                     | `"function"`                                                              |
-| callback arguments                       | exactly two, `(key, value)`; key is a JS `string`; `arguments[2]` absent  |
-| `this` in the callback                   | an object, not the map                                                    |
-| return value                             | `undefined`                                                               |
+| Probe                                    | Result                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------- |
+| `typeof map.forEach`                     | `"function"`                                                                    |
+| callback arguments                       | exactly two, `(key, value)`; key is a JS `string`; `arguments[2]` absent        |
+| `this` in the callback                   | an object, not the map                                                          |
+| return value                             | `undefined`                                                                     |
 | a `throw new Error("x")` in the callback | reaches the caller as that same `Error` (`name`, `message`, no `javaException`) |
-| `map.forEach()`                          | `InternalError: Can't find method java.util.Map.forEach().`               |
-| `map.forEach(5)`                         | `InternalError: Can't find method java.util.Map.forEach(number).`         |
-| a one-parameter callback                 | called once per key                                                       |
-| key order                                | neither send order nor sorted: the map's hash order                       |
+| `map.forEach()`                          | `InternalError: Can't find method java.util.Map.forEach().`                     |
+| `map.forEach(5)`                         | `InternalError: Can't find method java.util.Map.forEach(number).`               |
+| a one-parameter callback                 | called once per key                                                             |
+| key order                                | neither send order nor sorted: the map's hash order                             |
 
 The value a parameter or header key holds is a Java list, not a JS array:
 `typeof` is `"object"`, `Array.isArray` is `false`, `length`, `[0]`, `size()`
@@ -1222,24 +1224,24 @@ each probe header and query parameter twice (`alpha`, `bravo`), once (`solo`),
 once comma-joined (`alpha,bravo`) and once empty (`probeqempty=` and an empty
 `X-Aic-Probe-Empty;` header). Parameters and headers answered identically.
 
-| Probe (`many` = the two-value list, `single` = the one-value list) | Result |
-| ------------------------------------------------------------------ | ------ |
-| `[].concat(many)`                                                  | a JS array (`Array.isArray` true), `length` 2, elements `typeof "string"` and `=== "alpha"` true; `join`, `String()` and `JSON.stringify` behave as on any array |
-| `[].concat(single)`, `[].concat(joined)`                           | one element each: `solo`, `alpha,bravo` (a comma never splits) |
-| an empty value                                                     | `get` returns a list of **one** empty string, not an empty list: `size()` 1, `String(v)` `[]`, `[].concat(v)` is `[""]` |
-| a key not sent                                                     | `get` returns `null`, so `[].concat(missing)` is `[null]` |
-| `[].concat(many, single)`                                          | `[alpha, bravo, solo]` |
-| `[].concat("x", many, 1, single, ["y"])`                           | `["x","alpha","bravo",1,"solo","y"]`, the number still a number |
-| `["first"].concat(many)`                                           | `["first","alpha","bravo"]` |
-| `[].concat(parametersList, headersList)`                           | the four elements, in argument order |
-| `Array.prototype.concat.call(many, "z")`                           | `["alpha","bravo","z"]`: as the receiver the list is copied too |
-| `typeof many.concat`                                               | `"undefined"` (no `Array.prototype` member, as measured 2026-11-08) |
-| `String(many)`                                                     | `[alpha, bravo]` (as measured 2026-11-08) |
-| `JSON.stringify(many)`, `JSON.stringify({ k: many })`, `[many]`    | `["alpha","bravo"]`, `{"k":["alpha","bravo"]}`, `[["alpha","bravo"]]` |
-| the list returned from `toJSON`, from a getter, from a replacer    | written as the same JSON array |
-| a function replacer's view of the list                             | the list itself: `Array.isArray` false, `typeof v.size` `"function"`, `v === many` |
-| under a property list (`JSON.stringify(many, ["0"])`, `({ v: many, w: 1 }, ["v"])`) | still the whole array of strings |
-| with `space` 1                                                     | the indented array |
+| Probe (`many` = the two-value list, `single` = the one-value list)                  | Result                                                                                                                                                           |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[].concat(many)`                                                                   | a JS array (`Array.isArray` true), `length` 2, elements `typeof "string"` and `=== "alpha"` true; `join`, `String()` and `JSON.stringify` behave as on any array |
+| `[].concat(single)`, `[].concat(joined)`                                            | one element each: `solo`, `alpha,bravo` (a comma never splits)                                                                                                   |
+| an empty value                                                                      | `get` returns a list of **one** empty string, not an empty list: `size()` 1, `String(v)` `[]`, `[].concat(v)` is `[""]`                                          |
+| a key not sent                                                                      | `get` returns `null`, so `[].concat(missing)` is `[null]`                                                                                                        |
+| `[].concat(many, single)`                                                           | `[alpha, bravo, solo]`                                                                                                                                           |
+| `[].concat("x", many, 1, single, ["y"])`                                            | `["x","alpha","bravo",1,"solo","y"]`, the number still a number                                                                                                  |
+| `["first"].concat(many)`                                                            | `["first","alpha","bravo"]`                                                                                                                                      |
+| `[].concat(parametersList, headersList)`                                            | the four elements, in argument order                                                                                                                             |
+| `Array.prototype.concat.call(many, "z")`                                            | `["alpha","bravo","z"]`: as the receiver the list is copied too                                                                                                  |
+| `typeof many.concat`                                                                | `"undefined"` (no `Array.prototype` member, as measured 2026-11-08)                                                                                              |
+| `String(many)`                                                                      | `[alpha, bravo]` (as measured 2026-11-08)                                                                                                                        |
+| `JSON.stringify(many)`, `JSON.stringify({ k: many })`, `[many]`                     | `["alpha","bravo"]`, `{"k":["alpha","bravo"]}`, `[["alpha","bravo"]]`                                                                                            |
+| the list returned from `toJSON`, from a getter, from a replacer                     | written as the same JSON array                                                                                                                                   |
+| a function replacer's view of the list                                              | the list itself: `Array.isArray` false, `typeof v.size` `"function"`, `v === many`                                                                               |
+| under a property list (`JSON.stringify(many, ["0"])`, `({ v: many, w: 1 }, ["v"])`) | still the whole array of strings                                                                                                                                 |
+| with `space` 1                                                                      | the indented array                                                                                                                                               |
 
 A truly empty list (size 0) could not be produced: an empty header or
 parameter arrives as one empty string. The legacy engine was not probed.
@@ -1252,17 +1254,17 @@ next-gen scripted decision, described `openidm.query("managed/alpha_user",
 `result` of a query matching nothing, and the empty `roles` of a user read with
 `fields: ["roles"]`. All three answered alike, apart from their length:
 
-| Probe                                  | Result                                                         |
-| -------------------------------------- | -------------------------------------------------------------- |
-| `typeof v` / `Array.isArray(v)`        | `"object"` / `false`                                           |
-| `v.length`, `v.size()`                 | the element count                                              |
-| `typeof v[0]`, `typeof v.get(0)`       | `"object"` (two-record query); `v.get(0)` on an empty list throws `InternalError: Index 0 out of bounds for length 0` |
-| `typeof` `some` / `map` / `filter` / `join` | `"undefined"`; calling `v.some(fn)` throws `TypeError: Cannot find function some` |
-| `typeof v.forEach`                     | `"function"` (not called)                                      |
-| `[].concat(v)`                         | a JS array (`Array.isArray` true) holding every element        |
-| `Array.prototype.slice.call(v).length` | the element count                                              |
-| `for (k in v)`                         | one key per element                                            |
-| `v.getClass()`                         | the shutter's `Access to Java class "java.lang.Class" is prohibited.` |
+| Probe                                       | Result                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `typeof v` / `Array.isArray(v)`             | `"object"` / `false`                                                                                                  |
+| `v.length`, `v.size()`                      | the element count                                                                                                     |
+| `typeof v[0]`, `typeof v.get(0)`            | `"object"` (two-record query); `v.get(0)` on an empty list throws `InternalError: Index 0 out of bounds for length 0` |
+| `typeof` `some` / `map` / `filter` / `join` | `"undefined"`; calling `v.some(fn)` throws `TypeError: Cannot find function some`                                     |
+| `typeof v.forEach`                          | `"function"` (not called)                                                                                             |
+| `[].concat(v)`                              | a JS array (`Array.isArray` true) holding every element                                                               |
+| `Array.prototype.slice.call(v).length`      | the element count                                                                                                     |
+| `for (k in v)`                              | one key per element                                                                                                   |
+| `v.getClass()`                              | the shutter's `Access to Java class "java.lang.Class" is prohibited.`                                                 |
 
 So a query's `result`, and a has-many relationship array on a read, are Java
 lists, not JS arrays: array methods are absent, and `[].concat(v)` is the
@@ -1274,14 +1276,14 @@ A second probe, `fixtures/openidm-query-result-string.script.js` (sandbox,
 2026-11-08), read the same query `result` populated (two records, fields
 `["_id"]`) and empty:
 
-| Probe                                   | Populated (2 records)                                    | Empty                                          |
-| --------------------------------------- | -------------------------------------------------------- | ---------------------------------------------- |
-| `typeof v.toJSON`                       | `"undefined"`                                            | `"undefined"`                                  |
-| `String(v)`, `"" + v`                   | shape only (the probe never emits a populated list's contents): starts `[`, ends `]`, holds `{`, `=` and `_id`, no `":` | `[]` |
-| `JSON.stringify(v)`                     | a JSON array of 2 objects, keys `_id,_rev`               | `[]`                                           |
-| `v.get(2)` / `v.get(-1)`                | `InternalError: Index 2 out of bounds for length 2` / `InternalError: Index -1 out of bounds for length 2` | — |
-| `v.some(fn)` / `v.map(fn)`              | `TypeError: Cannot find function some`                   | `TypeError: Cannot find function some in object [].` / `… map in object [].` |
-| `JSON.stringify(response)`              | —                                                        | `{"totalPagedResults":-1,"result":[],"resultCount":0,"totalPagedResultsPolicy":"NONE","pagedResultsCookie":null}` (one call; see below — the order varies) |
+| Probe                      | Populated (2 records)                                                                                                   | Empty                                                                                                                                                      |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `typeof v.toJSON`          | `"undefined"`                                                                                                           | `"undefined"`                                                                                                                                              |
+| `String(v)`, `"" + v`      | shape only (the probe never emits a populated list's contents): starts `[`, ends `]`, holds `{`, `=` and `_id`, no `":` | `[]`                                                                                                                                                       |
+| `JSON.stringify(v)`        | a JSON array of 2 objects, keys `_id,_rev`                                                                              | `[]`                                                                                                                                                       |
+| `v.get(2)` / `v.get(-1)`   | `InternalError: Index 2 out of bounds for length 2` / `InternalError: Index -1 out of bounds for length 2`              | —                                                                                                                                                          |
+| `v.some(fn)` / `v.map(fn)` | `TypeError: Cannot find function some`                                                                                  | `TypeError: Cannot find function some in object [].` / `… map in object [].`                                                                               |
+| `JSON.stringify(response)` | —                                                                                                                       | `{"totalPagedResults":-1,"result":[],"resultCount":0,"totalPagedResultsPolicy":"NONE","pagedResultsCookie":null}` (one call; see below — the order varies) |
 
 So `JSON.stringify` serialises the list without any `toJSON` member, and the
 `String` form has the shape of Java's `AbstractCollection` / `AbstractMap`
@@ -1294,10 +1296,10 @@ A third probe, `fixtures/openidm-query-response-order.script.js` (sandbox,
 2026-11-09), read the key order of four responses (populated and empty, each
 with and without a field list) three ways:
 
-| Read                               | Order                                                                                   |
-| ---------------------------------- | --------------------------------------------------------------------------------------- |
-| `for (k in resp)`, `Object.keys`   | `pagedResultsCookie, totalPagedResultsPolicy, totalPagedResults, resultCount, result` on all four |
-| `JSON.stringify(resp)`             | different between calls: `result` came second, third or fourth, and `resultCount` second or third, with `totalPagedResults` first and `pagedResultsCookie` last each time |
+| Read                             | Order                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `for (k in resp)`, `Object.keys` | `pagedResultsCookie, totalPagedResultsPolicy, totalPagedResults, resultCount, result` on all four                                                                         |
+| `JSON.stringify(resp)`           | different between calls: `result` came second, third or fourth, and `resultCount` second or third, with `totalPagedResults` first and `pagedResultsCookie` last each time |
 
 So enumeration order is stable and serialisation order is not; a script or a
 test must not depend on the order of a serialised response.
@@ -1326,11 +1328,11 @@ create with `frIndexedInteger1: null` (policy), a delete of a missing
 Each threw a `JavaException` whose `e.javaException` answered
 `typeof getDetail === "function"`:
 
-| Call            | `getCode()` / `getReason()` | `String(e.javaException.getDetail())`                             |
-| --------------- | --------------------------- | ----------------------------------------------------------------- |
-| policy create   | `403` / `Forbidden`         | `{ "result": false, "failedPolicyRequirements": [ { "policyRequirements": [ { "policyRequirement": "NOT_NULL" } ], "property": "frIndexedInteger1" } ] }` |
-| missing delete  | `404` / `Not Found`         | `null`                                                            |
-| unknown action  | `400` / `Bad Request`       | `null`                                                            |
+| Call           | `getCode()` / `getReason()` | `String(e.javaException.getDetail())`                                                                                                                     |
+| -------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| policy create  | `403` / `Forbidden`         | `{ "result": false, "failedPolicyRequirements": [ { "policyRequirements": [ { "policyRequirement": "NOT_NULL" } ], "property": "frIndexedInteger1" } ] }` |
+| missing delete | `404` / `Not Found`         | `null`                                                                                                                                                    |
+| unknown action | `400` / `Bad Request`       | `null`                                                                                                                                                    |
 
 The detail is never a JS `null`: it is a CREST `org.forgerock.json.JsonValue`
 (`typeof` `"object"`) in every case. `d.get("result")` is another `JsonValue`
@@ -1347,19 +1349,19 @@ entry it looked for, so it carries the record's id.
 (403) and missing delete (404) from a next-gen scripted decision (nothing was
 created) and read their `getDetail()` `JsonValue`s:
 
-| Read                                                                      | Result |
-| ------------------------------------------------------------------------- | ------ |
-| `d.get("failedPolicyRequirements").get(0).get("property").asString()`     | `"frIndexedInteger1"`, a JS `string` (`===` a literal is `true`) |
-| `asString()` on the 404's null detail, on `.get("result")` of it, and on a missing key of the 403's | `null` |
-| `asString()` on `get("result")` (a boolean)                               | `InternalError: /detail/result: Expecting a java.lang.String but got java.lang.Boolean` |
-| `asString()` on the detail, `failedPolicyRequirements`, its element `0`, and that element's `policyRequirements` | the same, with `/detail`, `/detail/failedPolicyRequirements`, `…/0`, `…/0/policyRequirements` and `java.util.LinkedHashMap` / `java.util.ArrayList` |
-| `asString(1)`                                                             | `InternalError: Can't find method org.forgerock.json.JsonValue.asString(number).` |
-| `String(d.asString)`                                                      | `function asString() {/*\njava.lang.String asString()\n*/}\n` |
-| `get(5)` past the end of an array, `get("property")` on an array, `get(0)` on an object or a string, `get(…)` on a null value, a missing key | a `JsonValue` whose `isNull()` is `true` and `String` is `null` (never a JS `null`) |
-| `get(-1)` on an array                                                     | `InternalError: /detail/failedPolicyRequirements: List index out of range: -1` |
-| `typeof d.<m>` / `"<m>" in d` for `asString`, `isString`, `asBoolean`, `asInteger`, `asList`, `asMap`, `isNull`, `get`, `size`, `keys`, `expect`, `defaultTo`, `required` | `"function"` / `true`, on the object, null and string values alike |
-| `typeof d.class`                                                          | the class shutter's `InternalError: Access to Java class "java.lang.Class" is prohibited.`; `"class" in d` is `true` |
-| `typeof d.zzNotAMember` / `in`                                            | `"undefined"` / `false` |
+| Read                                                                                                                                                                      | Result                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `d.get("failedPolicyRequirements").get(0).get("property").asString()`                                                                                                     | `"frIndexedInteger1"`, a JS `string` (`===` a literal is `true`)                                                                                    |
+| `asString()` on the 404's null detail, on `.get("result")` of it, and on a missing key of the 403's                                                                       | `null`                                                                                                                                              |
+| `asString()` on `get("result")` (a boolean)                                                                                                                               | `InternalError: /detail/result: Expecting a java.lang.String but got java.lang.Boolean`                                                             |
+| `asString()` on the detail, `failedPolicyRequirements`, its element `0`, and that element's `policyRequirements`                                                          | the same, with `/detail`, `/detail/failedPolicyRequirements`, `…/0`, `…/0/policyRequirements` and `java.util.LinkedHashMap` / `java.util.ArrayList` |
+| `asString(1)`                                                                                                                                                             | `InternalError: Can't find method org.forgerock.json.JsonValue.asString(number).`                                                                   |
+| `String(d.asString)`                                                                                                                                                      | `function asString() {/*\njava.lang.String asString()\n*/}\n`                                                                                       |
+| `get(5)` past the end of an array, `get("property")` on an array, `get(0)` on an object or a string, `get(…)` on a null value, a missing key                              | a `JsonValue` whose `isNull()` is `true` and `String` is `null` (never a JS `null`)                                                                 |
+| `get(-1)` on an array                                                                                                                                                     | `InternalError: /detail/failedPolicyRequirements: List index out of range: -1`                                                                      |
+| `typeof d.<m>` / `"<m>" in d` for `asString`, `isString`, `asBoolean`, `asInteger`, `asList`, `asMap`, `isNull`, `get`, `size`, `keys`, `expect`, `defaultTo`, `required` | `"function"` / `true`, on the object, null and string values alike                                                                                  |
+| `typeof d.class`                                                                                                                                                          | the class shutter's `InternalError: Access to Java class "java.lang.Class" is prohibited.`; `"class" in d` is `true`                                |
+| `typeof d.zzNotAMember` / `in`                                                                                                                                            | `"undefined"` / `false`                                                                                                                             |
 
 So a script can feature-detect a `JsonValue` method with `typeof`, and
 `asString()` is a safe read of an optional string field: `null` when absent,
@@ -1372,13 +1374,13 @@ created two throwaway `alpha_role` records, one `alpha_user` holding both in
 `roles` and one holding none, read each user with the selectors below, and
 deleted all four. Per element of `roles`:
 
-| Selector                                                    | Each element carries                                                                         |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `roles`                                                     | `_ref`, `_refResourceCollection`, `_refResourceId`, `_refProperties`                         |
-| `roles/*`                                                   | those, plus `_id`, `_rev`, `_refResourceRev` and every field of the role                     |
-| `roles/*/name`, `roles/*/name/x`                            | the envelope with `_id`, `_rev`, `_refResourceRev`, plus `name` (whole: `/x` below a string is ignored) |
-| `roles/_id`, `roles/name`, `roles/_ref`, `roles/_refProperties`, `roles/0`, `roles/*/_id`, `roles/*/_refProperties` | the envelope with `_id`, `_rev`, `_refResourceRev` only. `roles/name` does **not** return `name` |
-| `roles/*` with `roles/_id`; `roles` with `roles/*`          | the union: the same as `roles/*`                                                             |
+| Selector                                                                                                            | Each element carries                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `roles`                                                                                                             | `_ref`, `_refResourceCollection`, `_refResourceId`, `_refProperties`                                    |
+| `roles/*`                                                                                                           | those, plus `_id`, `_rev`, `_refResourceRev` and every field of the role                                |
+| `roles/*/name`, `roles/*/name/x`                                                                                    | the envelope with `_id`, `_rev`, `_refResourceRev`, plus `name` (whole: `/x` below a string is ignored) |
+| `roles/_id`, `roles/name`, `roles/_ref`, `roles/_refProperties`, `roles/0`, `roles/*/_id`, `roles/*/_refProperties` | the envelope with `_id`, `_rev`, `_refResourceRev` only. `roles/name` does **not** return `name`        |
+| `roles/*` with `roles/_id`; `roles` with `roles/*`                                                                  | the union: the same as `roles/*`                                                                        |
 
 - **`*` combines with a child selector.** `["*", "roles/*"]` and
   `["*", "roles/name"]` return every top-level field, with `roles` projected as
@@ -1414,13 +1416,13 @@ validate-scope script that logs the element counts; the answer is the LOG LINE
 (`aic logs tx <txid>` for `AICPROBE-MV`), because this context has no callback
 to emit a payload through.
 
-| Sent on `POST …/access_token`               | `requestProperties` value        |
-| ------------------------------------------- | -------------------------------- |
+| Sent on `POST …/access_token`               | `requestProperties` value         |
+| ------------------------------------------- | --------------------------------- |
 | `X-Aic-Probe: alpha` + `X-Aic-Probe: bravo` | `requestHeaders` — **2** elements |
-| `X-Aic-Probe-Joined: alpha,bravo`           | `requestHeaders` — 1 element     |
-| `scope=a` + `scope=b` (form body, twice)    | `requestParams` — **2** elements |
-| `?probeq=alpha&probeq=bravo` (query string) | `requestParams` — **2** elements |
-| `scope=a b` (once, space-delimited)         | `requestParams` — 1 element      |
+| `X-Aic-Probe-Joined: alpha,bravo`           | `requestHeaders` — 1 element      |
+| `scope=a` + `scope=b` (form body, twice)    | `requestParams` — **2** elements  |
+| `?probeq=alpha&probeq=bravo` (query string) | `requestParams` — **2** elements  |
+| `scope=a b` (once, space-delimited)         | `requestParams` — 1 element       |
 
 - **Query and form parameters land in the same map.** An unknown query
   parameter on the token endpoint is not rejected (`200`) and arrives in
@@ -1486,19 +1488,19 @@ aic logs tx <txid> | jq -r '.[] | select(.payload.message|tostring|test("AICPROB
 
 Identical answers on both engines:
 
-| Call                                    | Logged as                                    |
-| --------------------------------------- | -------------------------------------------- |
-| `error("a")`                            | `a`                                          |
-| `error("a {} b", "X")`                  | `a X b`                                      |
-| `error("a {} b {} c", "X", "Y")`        | `a X b Y c`                                  |
-| `error("a {} b {} c", "X")`             | `a X b {} c` — **spare `{}` left verbatim**  |
-| `error("a", "X")`                       | `a` — **surplus argument dropped**           |
-| `error("a", throwable)`                 | `a` + an `exception` field with the stack    |
-| `error("a {} b", "X", throwable)`       | `a X b` + the `exception` field              |
-| `error("a {} b", throwable)`            | `a {} b` + the `exception` field — see below |
-| `error("a \\{} b", "X")`                | `a {} b` — the `\` escapes it, binds nothing |
-| `error("a \\\\{} b", "X")`              | `a \X b` — **`\\` is literal; `{}` binds**   |
-| `error("a", new Error("boom"))`         | `a`, **no** `exception` field — dropped      |
+| Call                              | Logged as                                    |
+| --------------------------------- | -------------------------------------------- |
+| `error("a")`                      | `a`                                          |
+| `error("a {} b", "X")`            | `a X b`                                      |
+| `error("a {} b {} c", "X", "Y")`  | `a X b Y c`                                  |
+| `error("a {} b {} c", "X")`       | `a X b {} c` — **spare `{}` left verbatim**  |
+| `error("a", "X")`                 | `a` — **surplus argument dropped**           |
+| `error("a", throwable)`           | `a` + an `exception` field with the stack    |
+| `error("a {} b", "X", throwable)` | `a X b` + the `exception` field              |
+| `error("a {} b", throwable)`      | `a {} b` + the `exception` field — see below |
+| `error("a \\{} b", "X")`          | `a {} b` — the `\` escapes it, binds nothing |
+| `error("a \\\\{} b", "X")`        | `a \X b` — **`\\` is literal; `{}` binds**   |
+| `error("a", new Error("boom"))`   | `a`, **no** `exception` field — dropped      |
 
 Four of those rows are the ones that decide the type's shape, and three of them
 were added only after a review pointed out the first pass could not have found
@@ -1681,26 +1683,26 @@ returned; every exclusion is either an invocation that threw or a `typeof` of
 
 #### Top-level bindings
 
-| Binding             | Present | Notes                                                          |
-| ------------------- | ------- | -------------------------------------------------------------- |
-| `accessToken`       | yes     | Shape below. Not the next-gen shape.                           |
-| `identity`          | yes     | Classic `AMIdentity`, not the next-gen `Identity`.             |
-| `session`           | **null**| On `client_credentials` AND `password`.                        |
-| `scopes`            | yes     | A `java.util.HashSet`.                                         |
-| `requestProperties` | yes     | `requestParams`, `requestHeaders`, `realm`, `requestUri`.      |
-| `clientProperties`  | yes     | Plus `customProperties`, which next-gen does not have.         |
-| `logger`            | yes     | Classic Debug names, slf4j formatting (above).                 |
-| `httpClient`        | yes     | `send` is a function.                                          |
-| `systemEnv`         | yes     | `getProperty` is a function.                                   |
-| `realm`             | yes     | `/alpha` — a JS string, not a `JavaString`.                    |
-| `scriptName`        | yes     | JS string.                                                     |
-| `JavaImporter`      | yes     | `new java.lang.RuntimeException(...)` constructs here.         |
-| **`secrets`**       | **no**  | `undefined`. See below — this one was declared and should not have been. |
-| `openidm`           | no      | Next-gen only.                                                 |
-| `utils`             | no      | Next-gen only.                                                 |
-| `idRepository`      | no      | —                                                              |
-| `emailService`      | no      | Next-gen only.                                                 |
-| `require`           | no      | Consistent with the 2026-07-29 finding above.                  |
+| Binding             | Present  | Notes                                                                    |
+| ------------------- | -------- | ------------------------------------------------------------------------ |
+| `accessToken`       | yes      | Shape below. Not the next-gen shape.                                     |
+| `identity`          | yes      | Classic `AMIdentity`, not the next-gen `Identity`.                       |
+| `session`           | **null** | On `client_credentials` AND `password`.                                  |
+| `scopes`            | yes      | A `java.util.HashSet`.                                                   |
+| `requestProperties` | yes      | `requestParams`, `requestHeaders`, `realm`, `requestUri`.                |
+| `clientProperties`  | yes      | Plus `customProperties`, which next-gen does not have.                   |
+| `logger`            | yes      | Classic Debug names, slf4j formatting (above).                           |
+| `httpClient`        | yes      | `send` is a function.                                                    |
+| `systemEnv`         | yes      | `getProperty` is a function.                                             |
+| `realm`             | yes      | `/alpha` — a JS string, not a `JavaString`.                              |
+| `scriptName`        | yes      | JS string.                                                               |
+| `JavaImporter`      | yes      | `new java.lang.RuntimeException(...)` constructs here.                   |
+| **`secrets`**       | **no**   | `undefined`. See below — this one was declared and should not have been. |
+| `openidm`           | no       | Next-gen only.                                                           |
+| `utils`             | no       | Next-gen only.                                                           |
+| `idRepository`      | no       | —                                                                        |
+| `emailService`      | no       | Next-gen only.                                                           |
+| `require`           | no       | Consistent with the 2026-07-29 finding above.                            |
 
 **`secrets` was a false declaration.** `am/types/common.d.ts` had it in the
 "present on ALL AM leaves" set, so this leaf's scripts type-checked against a
@@ -1714,21 +1716,21 @@ which is a small corroboration that the type layer was the thing that was wrong.
 
 Callable, and what they return on a plain `client_credentials` token:
 
-| Call                                                             | Returns                                     |
-| ---------------------------------------------------------------- | ------------------------------------------- |
-| `getRealm`                                                       | `/alpha`                                    |
-| `getResourceOwnerId`                                             | client id; the IDM uuid on a user grant     |
-| `getAuditTrackingId`, `getAuthGrantId`, `getTokenId`             | `JavaString`                                |
-| `getTokenName`, `getTokenType`, `getClientId`, `getGrantType`    | `JavaString`                                |
-| `getAuthTimeSeconds`                                             | epoch **seconds**                           |
-| `getExpiryTime`                                                  | epoch **milliseconds**                      |
-| `isExpired`                                                      | `boolean`                                   |
-| `getAudience`                                                    | Java list                                   |
-| `getScope`                                                       | `java.util.Set`                             |
-| `getCustomFields`                                                | `{subname, expires_in}`                     |
-| `toMap`                                                          | `access_token, scope, token_type, expires_in` |
-| `getTokenInfo`                                                   | object                                      |
-| `getNonce`, `getClaims`, `getAuthLevel` | **`null`** |
+| Call                                                                                 | Returns                                                                                                         |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `getRealm`                                                                           | `/alpha`                                                                                                        |
+| `getResourceOwnerId`                                                                 | client id; the IDM uuid on a user grant                                                                         |
+| `getAuditTrackingId`, `getAuthGrantId`, `getTokenId`                                 | `JavaString`                                                                                                    |
+| `getTokenName`, `getTokenType`, `getClientId`, `getGrantType`                        | `JavaString`                                                                                                    |
+| `getAuthTimeSeconds`                                                                 | epoch **seconds**                                                                                               |
+| `getExpiryTime`                                                                      | epoch **milliseconds**                                                                                          |
+| `isExpired`                                                                          | `boolean`                                                                                                       |
+| `getAudience`                                                                        | Java list                                                                                                       |
+| `getScope`                                                                           | `java.util.Set`                                                                                                 |
+| `getCustomFields`                                                                    | `{subname, expires_in}`                                                                                         |
+| `toMap`                                                                              | `access_token, scope, token_type, expires_in`                                                                   |
+| `getTokenInfo`                                                                       | object                                                                                                          |
+| `getNonce`, `getClaims`, `getAuthLevel`                                              | **`null`**                                                                                                      |
 | `getAct`, `getMayAct`, `getPermissions`, `getConfirmationKey`, `getField("<unset>")` | an **object** that prints `null`, `size()` 0 — not JS `null` (corrected 2026-11-10, stateless token; see below) |
 
 Writers that work: `setField`, `setFields`, `setNonce`, `setRealm`, `setClaims`,
@@ -1756,7 +1758,7 @@ would have gotten wrong:
   not decoration. `may_act` is what makes an
   RFC 8693 token exchange legal at all: without a claim naming the acting
   client, every exchange is refused with `400 invalid_request "Invalid token
-  exchange."`, the same message four unrelated causes produce. See
+exchange."`, the same message four unrelated causes produce. See
   [22-token-exchange.md](22-token-exchange.md#may_act-is-the-gate-and-it-is-stamped-by-a-script),
   and `aic oauth exchange list` for which clients in a realm actually stamp it.
 - **`setScope` wants a `java.util.Set`.** A JS array throws
@@ -1772,10 +1774,10 @@ would have gotten wrong:
   `java.lang.Integer.valueOf`"; that is only half true, corrected 2026-08-28
   after probing all four cells:
 
-  |                             | top-level `setField`  | inside a nested object |
-  | --------------------------- | --------------------- | ---------------------- |
-  | plain JS number             | `45000.0`             | `45000.0`              |
-  | `java.lang.Integer.valueOf` | `45000.0`             | **`45000`**            |
+  |                             | top-level `setField` | inside a nested object |
+  | --------------------------- | -------------------- | ---------------------- |
+  | plain JS number             | `45000.0`            | `45000.0`              |
+  | `java.lang.Integer.valueOf` | `45000.0`            | **`45000`**            |
 
   So an integer claim is reachable **only** as a boxed value inside an object:
   `setField("tctx", { cost_cents: java.lang.Integer.valueOf(45000) })` emits
@@ -1833,7 +1835,7 @@ Absent (`typeof undefined`, or a call that threw): `getType`, `getValue`,
 - **`scopes` is a `java.util.HashSet`**: `contains`, `size`, `isEmpty`,
   `iterator`, `toArray`, `add`, `remove`. No `length`, and `scopes[0]` throws
   `Java class "java.util.HashSet" has no public instance field or method named
-  "0"`.
+"0"`.
 
 - **`requestProperties`** members are read as PROPERTIES: `requestParams`,
   `requestHeaders`, `realm`, `requestUri`. The maps inside are Java multimaps —
@@ -1868,16 +1870,16 @@ afterwards. `identity.getAttributes()` was never called.
 
 #### Next-gen top-level bindings
 
-| Binding | Present | Notes |
-| --- | --- | --- |
-| `accessToken` | yes | `AccessTokenScriptWrapper`. Getters return JS strings and numbers: `getClientId() === "<id>"` is `true`. |
-| `identity` | yes | `ScriptedIdentityScriptWrapper`: `getName`, `getUniversalId`, `exists()`, `getAttributeValues` (a list; `[]` for an attribute it lacks). `getAttribute` and `isExists` are `Cannot find function`. `setAttribute` stages values. On `password`, `store()` persists the user write (verified 2026-11-14 and rechecked 2026-11-15); `authorization_code`, `refresh_token`, implicit, `device_code` and JWT bearer behave the same, and token exchange follows the subject token's owner (verified 2026-11-28). On `client_credentials`, `store()` throws a catchable `IdentityUpdateException` and no write persists (verified 2026-11-15). See the [identity persistence probes below](#clientagent-identity-persistence-verified-2026-11-15). For other grants the emulator raises `oauth2-token-unmeasured/identity.store()`. |
-| `session` | **no** | Not bound at all: reading it is `ReferenceError: "session" is not defined.`, where legacy binds `null`. |
-| `scopes` | yes | A Java list: `size()`, `contains()`, `scopes[0]` and `length` work, and `add()` mutates it. |
-| `requestProperties` | yes | Four entries (`size()` is 4): `realm`, `requestHeaders`, `requestParams`, `requestUri`. Param and header values are lists; headers answer to lower and Title case. `requestParams` renders as JSON (`{ "grant_type": [ … ] }`). |
-| `clientProperties` | yes | Six entries: `clientId`, `allowedGrantTypes`, `allowedScopes`, `allowedResponseTypes`, `customProperties`, `redirectUris`. **Reading any of the three `allowed*` sets throws** `Access to Java class "java.util.HashSet"` (`TreeSet`, `LinkedHashSet`) `is prohibited.` |
-| `logger`, `httpClient`, `systemEnv`, `openidm`, `secrets`, `utils`, `require`, `cookieName`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `realm`, `scriptName` | yes | `typeof` only, except `realm` (`/alpha`). |
-| `nodeState`, `action`, `callbacksBuilder`, `requestHeaders`, `existingSession`, `idRepository`, … | no | `typeof` is `undefined`. |
+| Binding                                                                                                                                                                      | Present | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `accessToken`                                                                                                                                                                | yes     | `AccessTokenScriptWrapper`. Getters return JS strings and numbers: `getClientId() === "<id>"` is `true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `identity`                                                                                                                                                                   | yes     | `ScriptedIdentityScriptWrapper`: `getName`, `getUniversalId`, `exists()`, `getAttributeValues` (a list; `[]` for an attribute it lacks). `getAttribute` and `isExists` are `Cannot find function`. `setAttribute` stages values. On `password`, `store()` persists the user write (verified 2026-11-14 and rechecked 2026-11-15); `authorization_code`, `refresh_token`, implicit, `device_code` and JWT bearer behave the same, and token exchange follows the subject token's owner (verified 2026-11-28). On `client_credentials`, `store()` throws a catchable `IdentityUpdateException` and no write persists (verified 2026-11-15). See the [identity persistence probes below](#clientagent-identity-persistence-verified-2026-11-15). For other grants the emulator raises `oauth2-token-unmeasured/identity.store()`. |
+| `session`                                                                                                                                                                    | **no**  | Not bound at all: reading it is `ReferenceError: "session" is not defined.`, where legacy binds `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scopes`                                                                                                                                                                     | yes     | A Java list: `size()`, `contains()`, `scopes[0]` and `length` work, and `add()` mutates it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `requestProperties`                                                                                                                                                          | yes     | Four entries (`size()` is 4): `realm`, `requestHeaders`, `requestParams`, `requestUri`. Param and header values are lists; headers answer to lower and Title case. `requestParams` renders as JSON (`{ "grant_type": [ … ] }`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `clientProperties`                                                                                                                                                           | yes     | Six entries: `clientId`, `allowedGrantTypes`, `allowedScopes`, `allowedResponseTypes`, `customProperties`, `redirectUris`. **Reading any of the three `allowed*` sets throws** `Access to Java class "java.util.HashSet"` (`TreeSet`, `LinkedHashSet`) `is prohibited.`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `logger`, `httpClient`, `systemEnv`, `openidm`, `secrets`, `utils`, `require`, `cookieName`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `realm`, `scriptName` | yes     | `typeof` only, except `realm` (`/alpha`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `nodeState`, `action`, `callbacksBuilder`, `requestHeaders`, `existingSession`, `idRepository`, …                                                                            | no      | `typeof` is `undefined`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `String(identity)` is the wrapper's Java `toString` (`…ScriptedIdentityScriptWrapper@<hash>`),
 but `identity.toString()` is `TypeError: Cannot find function toString`.
@@ -1917,13 +1919,13 @@ Before any write, `getField("aud")` is a string equal to the client id and
 `getAudience()` is a one-element JavaList of that same id. The issued `aud`
 is that string. `typeof accessToken.removeField` is `undefined`.
 
-| Call | Throws | Issued `aud` |
-| --- | --- | --- |
-| `setField("aud", "zzemuR3M-aud")` | no; returns `undefined` | the string `zzemuR3M-aud` |
-| `setField("aud", ["zzemuR3M-aud"])` | no; returns `undefined` | a one-element JSON array of that string |
-| `setField("aud", ["zzemuR3M-a", "zzemuR3M-b"])` | no; returns `undefined` | a two-element JSON array, that order |
-| `setField("aud", null)` | no; returns `undefined` | claim absent (not JSON `null`) |
-| `removeField("aud")` | `TypeError: Cannot find function removeField` | unchanged client-id string |
+| Call                                            | Throws                                        | Issued `aud`                            |
+| ----------------------------------------------- | --------------------------------------------- | --------------------------------------- |
+| `setField("aud", "zzemuR3M-aud")`               | no; returns `undefined`                       | the string `zzemuR3M-aud`               |
+| `setField("aud", ["zzemuR3M-aud"])`             | no; returns `undefined`                       | a one-element JSON array of that string |
+| `setField("aud", ["zzemuR3M-a", "zzemuR3M-b"])` | no; returns `undefined`                       | a two-element JSON array, that order    |
+| `setField("aud", null)`                         | no; returns `undefined`                       | claim absent (not JSON `null`)          |
+| `removeField("aud")`                            | `TypeError: Cannot find function removeField` | unchanged client-id string              |
 
 After a string write, `getField("aud")` is that string and `getAudience()` is
 a one-element JavaList of it. After an array write, `getField` is that array
@@ -2008,11 +2010,11 @@ The same setup with throwaway `zzr4gr-…` objects, the client's grant and
 response types changed for each grant, and the scripts also reading
 `accessToken.getGrantType()`:
 
-| Grant | How the token was obtained | `getGrantType()` | `requestParams` `grant_type` |
-| --- | --- | --- | --- |
-| `refresh_token` | Code issued and exchanged under the caught script, the description reset to the baseline, then `grant_type=refresh_token` | `refresh_token` | `[refresh_token]` |
-| implicit | `/authorize` with `response_type=token`; the token read from the redirect fragment | `token` | `null` |
-| `device_code` | `/device/code`, then `/device/user` with the session and `decision=allow`, then polling `/access_token` | `urn:ietf:params:oauth:grant-type:device_code` | `[urn:ietf:params:oauth:grant-type:device_code]` |
+| Grant           | How the token was obtained                                                                                                | `getGrantType()`                               | `requestParams` `grant_type`                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------ |
+| `refresh_token` | Code issued and exchanged under the caught script, the description reset to the baseline, then `grant_type=refresh_token` | `refresh_token`                                | `[refresh_token]`                                |
+| implicit        | `/authorize` with `response_type=token`; the token read from the redirect fragment                                        | `token`                                        | `null`                                           |
+| `device_code`   | `/device/code`, then `/device/user` with the session and `decision=allow`, then polling `/access_token`                   | `urn:ietf:params:oauth:grant-type:device_code` | `[urn:ietf:params:oauth:grant-type:device_code]` |
 
 For all three, caught and uncaught alike, `identity.exists()` was `true`, the
 name was the user's 36-character id, `store()` returned, the wrapper and a
@@ -2038,9 +2040,9 @@ exchange grant and carrying the modification scripts. `getGrantType()` returned
 `urn:ietf:params:oauth:grant-type:token-exchange`. The identity is the
 **subject token's** owner, not the acting client:
 
-| Subject token | Identity | `store()` caught | `store()` uncaught |
-| --- | --- | --- | --- |
-| user (`password` grant) | the user (36-character id) | persisted; token 200 | persisted; token 200 |
+| Subject token                       | Identity                                                  | `store()` caught                                               | `store()` uncaught                                        |
+| ----------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------- |
+| user (`password` grant)             | the user (36-character id)                                | persisted; token 200                                           | persisted; token 200                                      |
 | client (`client_credentials` grant) | the subject client's agent (`agentonly=<subject client>`) | throws `IdentityUpdateException`; nothing persisted; token 200 | HTTP **400** `invalid_request`, "Invalid token exchange." |
 
 An uncaught agent `store()` fails the exchange with a 400, not the 500
@@ -2071,10 +2073,10 @@ name's length is 36. `typeof identity.setAttribute` and
 `getAttributeValues("description")` is a one-element list
 `["zzemuR3M-baseline"]`.
 
-| Call | Throws | Same wrapper afterwards | Fresh managed read |
-| --- | --- | --- | --- |
-| `setAttribute("description", ["zzemuR3M-nostore"])`, no `store()` | no; returns `undefined` | still `["zzemuR3M-baseline"]` | `description` still `zzemuR3M-baseline`; `accountStatus` `active`; revision unchanged |
-| `setAttribute("description", ["zzemuR3M-stored"])` then `store()` | neither throws; both return `undefined`. Before `store()`, the wrapper still reads the baseline | after `store()`, `["zzemuR3M-stored"]` | `description` is `zzemuR3M-stored`; `accountStatus` `active`; revision changed |
+| Call                                                              | Throws                                                                                          | Same wrapper afterwards                | Fresh managed read                                                                    |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------- |
+| `setAttribute("description", ["zzemuR3M-nostore"])`, no `store()` | no; returns `undefined`                                                                         | still `["zzemuR3M-baseline"]`          | `description` still `zzemuR3M-baseline`; `accountStatus` `active`; revision unchanged |
+| `setAttribute("description", ["zzemuR3M-stored"])` then `store()` | neither throws; both return `undefined`. Before `store()`, the wrapper still reads the baseline | after `store()`, `["zzemuR3M-stored"]` | `description` is `zzemuR3M-stored`; `accountStatus` `active`; revision changed        |
 
 A JSON Patch replacing `/description` with `zzemuR3M-baseline` returned
 HTTP 200. A fresh managed read then showed that baseline, `accountStatus`
@@ -2098,7 +2100,7 @@ still `zzemuR3M-baseline`. A query for that `userName` returned `resultCount`
   `getExpiryTime` are numbers.
 - They are real `java.lang.String`s (measured 2026-11-10, `zzemuC3`
   client_credentials token): inside a function, `identity.getName() ==
-  accessToken.getClientId()` of the same text is `true` and `===` is `false`;
+accessToken.getClientId()` of the same text is `true` and `===` is `false`;
   `identity.getName() === identity.getName()` is `true` (AMIdentity returns the
   same object each call); the tag is `[object JavaObject]`, `length` is a
   method and `name + ""` is a JS string. **A top-level `var` reads back as a JS
@@ -2115,7 +2117,7 @@ still `zzemuR3M-baseline`. A query for that `userName` returned `resultCount`
   `[object JavaObject]`, and its members cannot be read as properties
   (`v.a` is `undefined`).
 - `addExtraJsonData("<k>", "<json string>")` is `Can't find method
-  …StatelessAccessToken.addExtraJsonData(string,string).` The 2026-08-27 list
+…StatelessAccessToken.addExtraJsonData(string,string).` The 2026-08-27 list
   above calls it working without recording the argument types, so the
   `(string, string)` shape is the one measured refusal.
 - `clientProperties` has five entries (no `redirectUris`), and the `allowed*`
@@ -2162,14 +2164,14 @@ afterwards. `identity.getAttributes()` was never called.
 The result is the script's **completion value** (its last expression), not a
 `return`.
 
-| Completion value | Legacy | Next-gen |
-| --- | --- | --- |
-| `new org.forgerock.oauth2.core.UserInfoClaims(values, compositeScopes)` (`values` a Java map, `compositeScopes` a Java map or `null`) | 200, claims emitted | not tried |
-| `{ values: {…}, compositeScopes: {…} }`, `compositeScopes` optional | 500 `Error running OIDC claims plugin` | 200, claims emitted |
-| a `java.util.LinkedHashMap` | 500 `Cannot cast java.util.LinkedHashMap to org.forgerock.oauth2.core.UserInfoClaims` | not tried |
-| a plain object with no `values` | not tried | 200, no script claims |
-| `undefined` | 200, no script claims | 200, no script claims |
-| an uncaught `throw` (legacy: also `InvalidRequestException`) | 500 `Error running OIDC claims plugin` | 500, same |
+| Completion value                                                                                                                      | Legacy                                                                                | Next-gen              |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | --------------------- |
+| `new org.forgerock.oauth2.core.UserInfoClaims(values, compositeScopes)` (`values` a Java map, `compositeScopes` a Java map or `null`) | 200, claims emitted                                                                   | not tried             |
+| `{ values: {…}, compositeScopes: {…} }`, `compositeScopes` optional                                                                   | 500 `Error running OIDC claims plugin`                                                | 200, claims emitted   |
+| a `java.util.LinkedHashMap`                                                                                                           | 500 `Cannot cast java.util.LinkedHashMap to org.forgerock.oauth2.core.UserInfoClaims` | not tried             |
+| a plain object with no `values`                                                                                                       | not tried                                                                             | 200, no script claims |
+| `undefined`                                                                                                                           | 200, no script claims                                                                 | 200, no script claims |
+| an uncaught `throw` (legacy: also `InvalidRequestException`)                                                                          | 500 `Error running OIDC claims plugin`                                                | 500, same             |
 
 **Emission.**
 
@@ -2189,31 +2191,31 @@ On both engines `claims` is a copy of AM's `{sub, subname}`, both holding the
 user's id. Changing it (`put`, `remove`, assignment) changes nothing unless the
 script returns it.
 
-| Probe | Legacy | Next-gen |
-| --- | --- | --- |
-| class | `java.util.LinkedHashMap` (`{sub=…, subname=…}`) | script-friendly map (`{ "sub": …, "subname": … }`) |
-| `claims.sub === identity.getName()` / `==` | `false` / `true` (Java strings) | `true` / `true` |
-| `Object.keys`, `in`, `hasOwnProperty` | `sub,subname`, true, true | same |
-| `JSON.stringify(claims)` | `{"sub":…,"subname":…}` | `{"subname":…,"sub":…}` (note the order) |
-| `put(k, v)` returns / `get(missing)` | `null` / `null` | `null` / `null` |
-| `remove("sub")` | returns the value; key gone | same |
-| `delete claims.subname` | `false`, key kept | `false`, key kept |
+| Probe                                      | Legacy                                           | Next-gen                                           |
+| ------------------------------------------ | ------------------------------------------------ | -------------------------------------------------- |
+| class                                      | `java.util.LinkedHashMap` (`{sub=…, subname=…}`) | script-friendly map (`{ "sub": …, "subname": … }`) |
+| `claims.sub === identity.getName()` / `==` | `false` / `true` (Java strings)                  | `true` / `true`                                    |
+| `Object.keys`, `in`, `hasOwnProperty`      | `sub,subname`, true, true                        | same                                               |
+| `JSON.stringify(claims)`                   | `{"sub":…,"subname":…}`                          | `{"subname":…,"sub":…}` (note the order)           |
+| `put(k, v)` returns / `get(missing)`       | `null` / `null`                                  | `null` / `null`                                    |
+| `remove("sub")`                            | returns the value; key gone                      | same                                               |
+| `delete claims.subname`                    | `false`, key kept                                | `false`, key kept                                  |
 
 #### Top-level bindings
 
-| | Legacy | Next-gen |
-| --- | --- | --- |
-| bound | `claims`, `claimObjects`, `claimsLocales`, `requestedClaims`, `requestedTypedClaims`, `identity`, `scopes`, `session`, `requestProperties`, `clientProperties`, `realm`, `scriptName`, `logger`, `httpClient`, `systemEnv`, `JavaImporter` | `claims`, `claimsLocales`, `requestedClaims`, `identity`, `scopes`, `requestProperties`, `clientProperties`, `realm`, `scriptName`, `cookieName`, `logger`, `httpClient`, `openidm`, `utils`, `secrets`, `systemEnv`, `jwtAssertion`, `jwtValidator`, `policy`, `emailService`, `require`, `JavaImporter` |
-| unbound (`typeof` `undefined`) | `accessToken`, `openidm`, `utils`, `secrets`, `require`, `cookieName`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, every decision-node binding | `session`, `claimObjects`, `requestedTypedClaims`, `accessToken`, every decision-node binding |
-| `session` | bound, `null` on a password grant | unbound |
-| `logger` | Debug: `message`, `warning`, `error`, `messageEnabled`, `warningEnabled` (`true`), `errorEnabled`, `getName`; no `info` | slf4j: `info`, `warn`, `error`, `debug`, `trace`, `isDebugEnabled`, `getName`; no `message` |
-| `identity` | `AMIdentity`: `getName()`/`getUniversalId()` Java strings, `isExists()` `true`, `getAttribute(name)` a `HashSet` (empty for an absent name); no `exists`, no `getAttributeValues` | `getName()`/`getUniversalId()` JS strings, `exists()` `true`, `getAttributeValues(name)` a list of JS strings (empty for an absent name); no `getAttribute`, no `isExists` |
-| `scopes` | `HashSet`: `size()`, `contains()`, `toArray()`; `scopes[0]` is `InternalError` | list: `length`, `[i]`, `contains()`, `toArray()` |
-| `claimsLocales` | Java list; `claims_locales=fr-CA en` gives `[fr-CA, en]` at the token endpoint, empty at userinfo | same, JS strings |
-| `requestedClaims` | empty map, renders `{}`, `get(x)` `null` | empty map, renders `{  }`, `get(x)` `null` |
-| `requestedTypedClaims` / `claimObjects` | empty list (`toArray()` `[]`) / two `Claim`s, `sub -> {values: [<id>], essential: false}` and the same for `subname` | unbound |
-| `requestProperties` | `realm`, `requestHeaders`, `requestParams`, `requestUri`; `password` and `client_secret` filtered out of the params; params empty at userinfo | same |
-| `clientProperties` | five keys (`allowedGrantTypes`, `allowedResponseTypes`, `allowedScopes`, `clientId`, `customProperties`), the `allowed*` readable `HashSet`s | six keys (adds `redirectUris`, a list); every `allowed*` member is `Access to Java class "java.util.{HashSet,LinkedHashSet,TreeSet}" is prohibited`, as in access-token modification |
+|                                         | Legacy                                                                                                                                                                                                                                     | Next-gen                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| bound                                   | `claims`, `claimObjects`, `claimsLocales`, `requestedClaims`, `requestedTypedClaims`, `identity`, `scopes`, `session`, `requestProperties`, `clientProperties`, `realm`, `scriptName`, `logger`, `httpClient`, `systemEnv`, `JavaImporter` | `claims`, `claimsLocales`, `requestedClaims`, `identity`, `scopes`, `requestProperties`, `clientProperties`, `realm`, `scriptName`, `cookieName`, `logger`, `httpClient`, `openidm`, `utils`, `secrets`, `systemEnv`, `jwtAssertion`, `jwtValidator`, `policy`, `emailService`, `require`, `JavaImporter` |
+| unbound (`typeof` `undefined`)          | `accessToken`, `openidm`, `utils`, `secrets`, `require`, `cookieName`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, every decision-node binding                                                                               | `session`, `claimObjects`, `requestedTypedClaims`, `accessToken`, every decision-node binding                                                                                                                                                                                                             |
+| `session`                               | bound, `null` on a password grant                                                                                                                                                                                                          | unbound                                                                                                                                                                                                                                                                                                   |
+| `logger`                                | Debug: `message`, `warning`, `error`, `messageEnabled`, `warningEnabled` (`true`), `errorEnabled`, `getName`; no `info`                                                                                                                    | slf4j: `info`, `warn`, `error`, `debug`, `trace`, `isDebugEnabled`, `getName`; no `message`                                                                                                                                                                                                               |
+| `identity`                              | `AMIdentity`: `getName()`/`getUniversalId()` Java strings, `isExists()` `true`, `getAttribute(name)` a `HashSet` (empty for an absent name); no `exists`, no `getAttributeValues`                                                          | `getName()`/`getUniversalId()` JS strings, `exists()` `true`, `getAttributeValues(name)` a list of JS strings (empty for an absent name); no `getAttribute`, no `isExists`                                                                                                                                |
+| `scopes`                                | `HashSet`: `size()`, `contains()`, `toArray()`; `scopes[0]` is `InternalError`                                                                                                                                                             | list: `length`, `[i]`, `contains()`, `toArray()`                                                                                                                                                                                                                                                          |
+| `claimsLocales`                         | Java list; `claims_locales=fr-CA en` gives `[fr-CA, en]` at the token endpoint, empty at userinfo                                                                                                                                          | same, JS strings                                                                                                                                                                                                                                                                                          |
+| `requestedClaims`                       | empty map, renders `{}`, `get(x)` `null`                                                                                                                                                                                                   | empty map, renders `{  }`, `get(x)` `null`                                                                                                                                                                                                                                                                |
+| `requestedTypedClaims` / `claimObjects` | empty list (`toArray()` `[]`) / two `Claim`s, `sub -> {values: [<id>], essential: false}` and the same for `subname`                                                                                                                       | unbound                                                                                                                                                                                                                                                                                                   |
+| `requestProperties`                     | `realm`, `requestHeaders`, `requestParams`, `requestUri`; `password` and `client_secret` filtered out of the params; params empty at userinfo                                                                                              | same                                                                                                                                                                                                                                                                                                      |
+| `clientProperties`                      | five keys (`allowedGrantTypes`, `allowedResponseTypes`, `allowedScopes`, `clientId`, `customProperties`), the `allowed*` readable `HashSet`s                                                                                               | six keys (adds `redirectUris`, a list); every `allowed*` member is `Access to Java class "java.util.{HashSet,LinkedHashSet,TreeSet}" is prohibited`, as in access-token modification                                                                                                                      |
 
 `requestedClaims` and `requestedTypedClaims` could be measured only empty. The
 `claims` request parameter is ignored because the realm has
@@ -2230,13 +2232,13 @@ with `fixtures-atm/identity-getattribute-shape.script.js` on a
 `client_credentials` grant (so the identity is the throwaway client's own agent
 profile and no user data is in reach).
 
-| Member on `getAttribute(name)` | Result |
-| --- | --- |
-| `size()`, `toArray()`, `contains(v)`, `iterator()` | resolve |
-| `length` | `undefined` — the property is simply not there |
-| `get(0)`, `includes(v)`, `charAt(0)`, `substring(0,1)` | `TypeError: Cannot find function …` |
-| `v[0]` | `InternalError: Java class "java.util.HashSet" has no public instance field or method named "0"` |
-| `String(v)` | `[]` empty, `[Confidential]` populated — a collection's bracketed `toString` |
+| Member on `getAttribute(name)`                         | Result                                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `size()`, `toArray()`, `contains(v)`, `iterator()`     | resolve                                                                                          |
+| `length`                                               | `undefined` — the property is simply not there                                                   |
+| `get(0)`, `includes(v)`, `charAt(0)`, `substring(0,1)` | `TypeError: Cannot find function …`                                                              |
+| `v[0]`                                                 | `InternalError: Java class "java.util.HashSet" has no public instance field or method named "0"` |
+| `String(v)`                                            | `[]` empty, `[Confidential]` populated — a collection's bracketed `toString`                     |
 
 **AM names the class in its own error**, which is what makes this a measurement
 rather than an inference from a method signature. It is the same failure shape `scopes` gives in this context, and the
@@ -2323,12 +2325,12 @@ Its three `allowLists` entries are the same as `SOCIAL_PROVIDER_HANDLER_NODE`'s.
 The result is the script's **completion value**. It is the same on both
 engines except where noted.
 
-| Completion value | Outcome |
-| --- | --- |
-| a plain object (`{}` included) | accepted; the handler receives it |
-| legacy: `new org.forgerock.json.JsonValue(m)`, `m` a `java.util.LinkedHashMap` | accepted |
-| `undefined`, `null`, a string | journey fails, 401 `Login failure` |
-| an uncaught `throw` | journey fails, 401 |
+| Completion value                                                               | Outcome                            |
+| ------------------------------------------------------------------------------ | ---------------------------------- |
+| a plain object (`{}` included)                                                 | accepted; the handler receives it  |
+| legacy: `new org.forgerock.json.JsonValue(m)`, `m` a `java.util.LinkedHashMap` | accepted                           |
+| `undefined`, `null`, a string                                                  | journey fails, 401 `Login failure` |
+| an uncaught `throw`                                                            | journey fails, 401                 |
 
 - **Numbers become doubles**: `4` reaches the handler as `4.0`, and
   `[1, "b"]` as `[1.0, "b"]`.
@@ -2341,18 +2343,18 @@ engines except where noted.
 
 #### Bindings
 
-| Binding | Legacy | Next-gen |
-| --- | --- | --- |
-| `rawProfile` | a JsonValue (`[object JavaObject]`). `.sub` is `undefined`; `get("sub")` is a JsonValue printing `"…"` (quoted), whose `getObject()` is a Java string; `get(missing)` prints `null`; `isDefined()` a boolean; `getObject()` a `[object JavaMap]` printing `{k=v, …}`; `keys()` a `[object JavaObject]` printing `[k, …]`; `size()` a number. `for...in` lists the JsonValue's Java members. `JSON.stringify` gives its rendering as a JSON string | a Java map (`[object JavaMap]`). `.sub` and `get("sub")` are JS strings; `.missing` is `undefined`; `get(missing)` is `null`; `keys()` a `[object JavaList]`; `size()` a number; `for...in` lists the keys; `getObject` and `isDefined` are not functions. `JSON.stringify` gives the object, keys in hash order |
-| `selectedIdp` | JS string, `=== "<provider>"` true | same |
-| `nodeState` | `get("selectedIdp")` a JsonValue printing `"…"`; `putShared` works; `keys()` listed `expectProfileInformation,selectedIdp` and not a key the script had just put | `get` a JS string; `putShared` works; `keys()` throws `Access to Java class "java.util.HashSet" is prohibited` |
-| `sharedState`, `transientState`, `callbacks` | bound (`object`) | `undefined` |
-| `httpClient`, `openidm`, `secrets`, `utils`, `require`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `cookieName` | `undefined` | bound |
-| `existingSession` | `ReferenceError` | `ReferenceError`, although the descriptor lists it |
-| `requestHeaders`, `requestParameters` | bound (21 and 5 keys on this flow) | same |
-| `realm`, `scriptName`, `systemEnv`, `logger` | bound; `realm` is `/alpha` | same |
-| `logger.getName()` | a Java string, `scripts.SOCIAL_IDP_PROFILE_TRANSFORMATION.<script id>.(<script name>)` | a JS string, `scripts.SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN.<script id>.(<script name>)` |
-| `normalizedProfile`, `action`, `outcome`, `identity`, `session`, `callbacksBuilder`, `idRepository` | `undefined` | `undefined` |
+| Binding                                                                                                                        | Legacy                                                                                                                                                                                                                                                                                                                                                                                                                                            | Next-gen                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rawProfile`                                                                                                                   | a JsonValue (`[object JavaObject]`). `.sub` is `undefined`; `get("sub")` is a JsonValue printing `"…"` (quoted), whose `getObject()` is a Java string; `get(missing)` prints `null`; `isDefined()` a boolean; `getObject()` a `[object JavaMap]` printing `{k=v, …}`; `keys()` a `[object JavaObject]` printing `[k, …]`; `size()` a number. `for...in` lists the JsonValue's Java members. `JSON.stringify` gives its rendering as a JSON string | a Java map (`[object JavaMap]`). `.sub` and `get("sub")` are JS strings; `.missing` is `undefined`; `get(missing)` is `null`; `keys()` a `[object JavaList]`; `size()` a number; `for...in` lists the keys; `getObject` and `isDefined` are not functions. `JSON.stringify` gives the object, keys in hash order |
+| `selectedIdp`                                                                                                                  | JS string, `=== "<provider>"` true                                                                                                                                                                                                                                                                                                                                                                                                                | same                                                                                                                                                                                                                                                                                                             |
+| `nodeState`                                                                                                                    | `get("selectedIdp")` a JsonValue printing `"…"`; `putShared` works; `keys()` listed `expectProfileInformation,selectedIdp` and not a key the script had just put                                                                                                                                                                                                                                                                                  | `get` a JS string; `putShared` works; `keys()` throws `Access to Java class "java.util.HashSet" is prohibited`                                                                                                                                                                                                   |
+| `sharedState`, `transientState`, `callbacks`                                                                                   | bound (`object`)                                                                                                                                                                                                                                                                                                                                                                                                                                  | `undefined`                                                                                                                                                                                                                                                                                                      |
+| `httpClient`, `openidm`, `secrets`, `utils`, `require`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `cookieName` | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                       | bound                                                                                                                                                                                                                                                                                                            |
+| `existingSession`                                                                                                              | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                  | `ReferenceError`, although the descriptor lists it                                                                                                                                                                                                                                                               |
+| `requestHeaders`, `requestParameters`                                                                                          | bound (21 and 5 keys on this flow)                                                                                                                                                                                                                                                                                                                                                                                                                | same                                                                                                                                                                                                                                                                                                             |
+| `realm`, `scriptName`, `systemEnv`, `logger`                                                                                   | bound; `realm` is `/alpha`                                                                                                                                                                                                                                                                                                                                                                                                                        | same                                                                                                                                                                                                                                                                                                             |
+| `logger.getName()`                                                                                                             | a Java string, `scripts.SOCIAL_IDP_PROFILE_TRANSFORMATION.<script id>.(<script name>)`                                                                                                                                                                                                                                                                                                                                                            | a JS string, `scripts.SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN.<script id>.(<script name>)`                                                                                                                                                                                                                    |
+| `normalizedProfile`, `action`, `outcome`, `identity`, `session`, `callbacksBuilder`, `idRepository`                            | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                       | `undefined`                                                                                                                                                                                                                                                                                                      |
 
 **The handler node's own script (legacy).** It runs under the same legacy
 context id and binds `normalizedProfile`, a JsonValue holding the
@@ -2397,14 +2399,14 @@ wrapper classes; its `allowLists` are `PromiseImpl`, `Promises$*` and
 AM reads the script's **`config` global after the script ends**. It is the
 same on both engines except where noted.
 
-| `config` | Outcome |
-| --- | --- |
-| a plain object (`{}` included; `var config = …`, or assigned inside a function) | accepted; the wrapped node is configured from it. `{}` gives the MessageNode's defaults |
-| changed after assignment (`config.message.en = …`) | accepted; the final value is used |
-| legacy: a `java.util.HashMap` | accepted |
+| `config`                                                                                 | Outcome                                                                                  |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| a plain object (`{}` included; `var config = …`, or assigned inside a function)          | accepted; the wrapped node is configured from it. `{}` gives the MessageNode's defaults  |
+| changed after assignment (`config.message.en = …`)                                       | accepted; the final value is used                                                        |
+| legacy: a `java.util.HashMap`                                                            | accepted                                                                                 |
 | never assigned, `undefined`, `null`, a string, a number, a boolean, an array, a function | journey fails, HTTP 500 with an empty body; AM logs `Script must set 'config' to a Map.` |
-| not assigned, but the script evaluates to a plain object | journey fails, HTTP 500 |
-| an uncaught `throw` | journey fails, HTTP 500 |
+| not assigned, but the script evaluates to a plain object                                 | journey fails, HTTP 500                                                                  |
+| an uncaught `throw`                                                                      | journey fails, HTTP 500                                                                  |
 
 - **Values inside the map.** Unknown keys are accepted. Numbers become
   doubles: the MessageNode shows `42` as `42.0`. A nested object is shown as
@@ -2412,7 +2414,7 @@ same on both engines except where noted.
   (measured at depths one and two) arrives as `null`. An array of a number
   and a string is accepted.
 - **Next-gen `new java.util.HashMap()`** is `TypeError: [JavaPackage
-  java.util.HashMap] is not a function`.
+java.util.HashMap] is not a function`.
 - **The script runs on every request through the node.** Submitting the
   MessageNode's callbacks runs it again. In that run the previous request's
   transient values are gone (`null`), next-gen `callbacks.isEmpty()` is
@@ -2421,24 +2423,24 @@ same on both engines except where noted.
 
 #### Bindings
 
-| Binding | Legacy | Next-gen |
-| --- | --- | --- |
-| `config` before assignment | `ReferenceError` | `ReferenceError` |
-| `nodeState.get` | a JsonValue (`[object JavaObject]`): String gives `"hello"` (quoted, `=== "hello"` false), `42.0`, `{ "a": 1.0, "b": [ 1.0, 2.0 ], "c": { "d": "e" } }`, `true`; `.a` is `undefined`; `JSON.stringify` gives the rendering as a JSON string; transient values visible; absent key `null` | plain JS values: `=== "hello"` true, the number `42`, a plain object (`.a` is `1`), `true`; transient values visible; absent key `null` |
-| `nodeState.keys()` | a Java set, **live**: lists a key `putShared` added earlier in the script, transient keys, and AM's own (`authLevel`, `maxAuthenticationSessionDuration`, `realm`, `username`) | throws `Access to Java class "java.util.HashSet" is prohibited` |
-| `nodeState.isDefined`, `putShared`, `putTransient` | work; writes reach the next node | same |
-| `sharedState`, `transientState`, `outcome` | `undefined` | `undefined` |
-| `callbacks` | `undefined` | bound; `isEmpty()` is `true` on the first request |
-| `callbacksBuilder` | `undefined` | bound; `textOutputCallback(0, "…")` throws nothing and adds nothing to what the MessageNode shows |
-| `action` | `undefined` | bound; `goTo("false")` throws nothing |
-| `idRepository` | bound; `for...in` lists `addAttribute`, `getAttribute`, `setAttribute`, `getIdentity`, `createUser`, … | bound; `for...in` lists `createUser`, `getIdentity`, `identity`, … |
-| `requestHeaders`, `requestParameters` | bound; `get(name)` a `[object JavaList]` printing `[v1]`; `get(absent)` `null` | same |
-| `requestCookies`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `cookieName`, `journey`, `oauthApplication`, `samlApplication`, `locales`, `resumedFromSuspend`, `require` | `undefined` | bound (`requestCookies` empty, `resumedFromSuspend` `false`) |
-| `existingSession` | `ReferenceError` | `ReferenceError` on this flow (no session cookie), although the descriptor lists it |
-| `identity`, `session`, `auditEntryDetail`, `properties`, `cacheManager` | `undefined` | `undefined` |
-| `realm`, `scriptName`, `httpClient`, `secrets`, `systemEnv`, `logger` | bound; `realm` is `/alpha` | same |
-| `logger.getName()` | a Java string, `scripts.CONFIG_PROVIDER_NODE.<script id>.(<script name>)` | a JS string, `scripts.CONFIG_PROVIDER_NODE_NEXT_GEN.<script id>.(<script name>)` |
-| `context` | `Access to Java class "javax.script.SimpleScriptContext" is prohibited` | same |
+| Binding                                                                                                                                                                                                    | Legacy                                                                                                                                                                                                                                                                                   | Next-gen                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `config` before assignment                                                                                                                                                                                 | `ReferenceError`                                                                                                                                                                                                                                                                         | `ReferenceError`                                                                                                                        |
+| `nodeState.get`                                                                                                                                                                                            | a JsonValue (`[object JavaObject]`): String gives `"hello"` (quoted, `=== "hello"` false), `42.0`, `{ "a": 1.0, "b": [ 1.0, 2.0 ], "c": { "d": "e" } }`, `true`; `.a` is `undefined`; `JSON.stringify` gives the rendering as a JSON string; transient values visible; absent key `null` | plain JS values: `=== "hello"` true, the number `42`, a plain object (`.a` is `1`), `true`; transient values visible; absent key `null` |
+| `nodeState.keys()`                                                                                                                                                                                         | a Java set, **live**: lists a key `putShared` added earlier in the script, transient keys, and AM's own (`authLevel`, `maxAuthenticationSessionDuration`, `realm`, `username`)                                                                                                           | throws `Access to Java class "java.util.HashSet" is prohibited`                                                                         |
+| `nodeState.isDefined`, `putShared`, `putTransient`                                                                                                                                                         | work; writes reach the next node                                                                                                                                                                                                                                                         | same                                                                                                                                    |
+| `sharedState`, `transientState`, `outcome`                                                                                                                                                                 | `undefined`                                                                                                                                                                                                                                                                              | `undefined`                                                                                                                             |
+| `callbacks`                                                                                                                                                                                                | `undefined`                                                                                                                                                                                                                                                                              | bound; `isEmpty()` is `true` on the first request                                                                                       |
+| `callbacksBuilder`                                                                                                                                                                                         | `undefined`                                                                                                                                                                                                                                                                              | bound; `textOutputCallback(0, "…")` throws nothing and adds nothing to what the MessageNode shows                                       |
+| `action`                                                                                                                                                                                                   | `undefined`                                                                                                                                                                                                                                                                              | bound; `goTo("false")` throws nothing                                                                                                   |
+| `idRepository`                                                                                                                                                                                             | bound; `for...in` lists `addAttribute`, `getAttribute`, `setAttribute`, `getIdentity`, `createUser`, …                                                                                                                                                                                   | bound; `for...in` lists `createUser`, `getIdentity`, `identity`, …                                                                      |
+| `requestHeaders`, `requestParameters`                                                                                                                                                                      | bound; `get(name)` a `[object JavaList]` printing `[v1]`; `get(absent)` `null`                                                                                                                                                                                                           | same                                                                                                                                    |
+| `requestCookies`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `cookieName`, `journey`, `oauthApplication`, `samlApplication`, `locales`, `resumedFromSuspend`, `require` | `undefined`                                                                                                                                                                                                                                                                              | bound (`requestCookies` empty, `resumedFromSuspend` `false`)                                                                            |
+| `existingSession`                                                                                                                                                                                          | `ReferenceError`                                                                                                                                                                                                                                                                         | `ReferenceError` on this flow (no session cookie), although the descriptor lists it                                                     |
+| `identity`, `session`, `auditEntryDetail`, `properties`, `cacheManager`                                                                                                                                    | `undefined`                                                                                                                                                                                                                                                                              | `undefined`                                                                                                                             |
+| `realm`, `scriptName`, `httpClient`, `secrets`, `systemEnv`, `logger`                                                                                                                                      | bound; `realm` is `/alpha`                                                                                                                                                                                                                                                               | same                                                                                                                                    |
+| `logger.getName()`                                                                                                                                                                                         | a Java string, `scripts.CONFIG_PROVIDER_NODE.<script id>.(<script name>)`                                                                                                                                                                                                                | a JS string, `scripts.CONFIG_PROVIDER_NODE_NEXT_GEN.<script id>.(<script name>)`                                                        |
+| `context`                                                                                                                                                                                                  | `Access to Java class "javax.script.SimpleScriptContext" is prohibited`                                                                                                                                                                                                                  | same                                                                                                                                    |
 
 ### OAuth2 validate scope on both engines: the emulator's probes (verified 2026-11-10)
 
@@ -2471,45 +2473,45 @@ function …` works as well as a declaration; declaring
 `validateRefreshTokenScope` and `validateAuthorizationScope` beside it changes
 nothing on this grant). Same on both engines except where noted.
 
-| `validateAccessTokenScope()` returns or does | Token request |
-| --- | --- |
-| a JS array of scope strings | `200`; `scope` is **exactly** that list, duplicates removed |
-| a list wider than the request (`zzemuc5-c` added) | `200`, **widened**: `zzemuc5-a zzemuc5-b zzemuc5-c`; with only `zzemuc5-a` requested, `zzemuc5-a zzemuc5-c` |
-| a scope the client does not hold (`zzemuc5-nope`) | `200`, granted: `zzemuc5-a zzemuc5-nope` |
-| `requestedScopes` itself | `200`, the request |
-| `requestedScopes` after `requestedScopes.add("zzemuc5-c")` | `200`, `zzemuc5-a zzemuc5-b zzemuc5-c` |
-| `[]`, `null`, `undefined` | `403 authorization_declined`, "The user has declined authorization" |
-| the request unchanged when no `scope` parameter was sent | `403`: `requestedScopes` is empty; the client's default scope is not in it |
-| a string (one scope, or two joined by a space), a plain object | `500 server_error`, "Error while running validate scope script" |
-| a list holding a number | `500`, `class java.lang.Double cannot be cast to class java.lang.String …` |
-| no `validateAccessTokenScope` (a top-level body only, or one evaluating to a list) | `500`, "Error while running validate scope script" |
-| `throw new Error(…)`, at the top level or in the function | `500`, `class org.mozilla.javascript.NativeError cannot be cast to class org.mozilla.javascript.NativeJavaObject …` |
-| `throw "…"` | `500`, `class java.lang.String cannot be cast to class org.mozilla.javascript.NativeJavaObject …` |
-| next-gen: `scopeValidatorHelper.throwInvalidScope("zz denied")` | `400 invalid_scope`, `error_description` "zz denied" |
-| next-gen: `throwInvalidScope(7)` / `throwInvalidScope(null)` | `400`, "7" / "The requested scope is invalid, unknown, or malformed." |
-| next-gen: `throwInvalidScope()` | `500`, "Error while running validate scope script" |
-| next-gen: `throwInvalidScope` inside `try`, the `catch` returning a list | `200`, the `catch`'s list |
-| legacy: `throw new org.forgerock.oauth2.core.exceptions.InvalidScopeException("zz java")` | `400 invalid_scope`, "zz java" |
-| next-gen: the same `InvalidScopeException` | `500` (the class is not reachable) |
-| legacy: `scopeValidatorHelper.throwInvalidScope(…)` | `500`: `scopeValidatorHelper` is not bound |
+| `validateAccessTokenScope()` returns or does                                              | Token request                                                                                                       |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| a JS array of scope strings                                                               | `200`; `scope` is **exactly** that list, duplicates removed                                                         |
+| a list wider than the request (`zzemuc5-c` added)                                         | `200`, **widened**: `zzemuc5-a zzemuc5-b zzemuc5-c`; with only `zzemuc5-a` requested, `zzemuc5-a zzemuc5-c`         |
+| a scope the client does not hold (`zzemuc5-nope`)                                         | `200`, granted: `zzemuc5-a zzemuc5-nope`                                                                            |
+| `requestedScopes` itself                                                                  | `200`, the request                                                                                                  |
+| `requestedScopes` after `requestedScopes.add("zzemuc5-c")`                                | `200`, `zzemuc5-a zzemuc5-b zzemuc5-c`                                                                              |
+| `[]`, `null`, `undefined`                                                                 | `403 authorization_declined`, "The user has declined authorization"                                                 |
+| the request unchanged when no `scope` parameter was sent                                  | `403`: `requestedScopes` is empty; the client's default scope is not in it                                          |
+| a string (one scope, or two joined by a space), a plain object                            | `500 server_error`, "Error while running validate scope script"                                                     |
+| a list holding a number                                                                   | `500`, `class java.lang.Double cannot be cast to class java.lang.String …`                                          |
+| no `validateAccessTokenScope` (a top-level body only, or one evaluating to a list)        | `500`, "Error while running validate scope script"                                                                  |
+| `throw new Error(…)`, at the top level or in the function                                 | `500`, `class org.mozilla.javascript.NativeError cannot be cast to class org.mozilla.javascript.NativeJavaObject …` |
+| `throw "…"`                                                                               | `500`, `class java.lang.String cannot be cast to class org.mozilla.javascript.NativeJavaObject …`                   |
+| next-gen: `scopeValidatorHelper.throwInvalidScope("zz denied")`                           | `400 invalid_scope`, `error_description` "zz denied"                                                                |
+| next-gen: `throwInvalidScope(7)` / `throwInvalidScope(null)`                              | `400`, "7" / "The requested scope is invalid, unknown, or malformed."                                               |
+| next-gen: `throwInvalidScope()`                                                           | `500`, "Error while running validate scope script"                                                                  |
+| next-gen: `throwInvalidScope` inside `try`, the `catch` returning a list                  | `200`, the `catch`'s list                                                                                           |
+| legacy: `throw new org.forgerock.oauth2.core.exceptions.InvalidScopeException("zz java")` | `400 invalid_scope`, "zz java"                                                                                      |
+| next-gen: the same `InvalidScopeException`                                                | `500` (the class is not reachable)                                                                                  |
+| legacy: `scopeValidatorHelper.throwInvalidScope(…)`                                       | `500`: `scopeValidatorHelper` is not bound                                                                          |
 
 #### Bindings
 
-| Binding | Legacy | Next-gen |
-| --- | --- | --- |
-| `requestedScopes` | `java.util.HashSet` (`[object JavaObject]`); `size()`, `contains()`, `isEmpty()`, `String(v)` `[zzemuc5-a, zzemuc5-b]`; `toArray()` not a JS array, items Java strings (`typeof` `object`); `forEach` hands JS strings; `JSON.stringify` a JSON array; `[0]` is `Java class "java.util.HashSet" has no public instance field or method named "0"`; `add()` returns `true` and grows it; `iterator()` answers a Java iterator whose members were not read | `[object JavaList]` of JS strings; `length`, `size()`, `[i]`, `contains()`, `indexOf()`, `isEmpty()`, `forEach`, `toArray()` (not a JS array), `JSON.stringify`, `[].concat(v)`, `Array.prototype.slice.call(v)`; `add()` returns `true` and grows it (`String(v)` shows the addition); `iterator()` is `Access to Java class "java.util.ArrayList$Itr" is prohibited`; `join` is `Cannot find function join` |
-| `allowedScopes` | `java.util.TreeSet`, otherwise as `requestedScopes`; `iterator()` is `Access to Java class "java.util.TreeMap$KeyIterator" is prohibited` | as `requestedScopes`: the client's scopes |
-| `availableScopes` | `ReferenceError` | as `requestedScopes`, `add()` not called: the client's scopes |
-| `defaultScopes` | `java.util.TreeSet`: the client's default scopes | as `availableScopes` |
-| `scopeValidatorHelper` | `ReferenceError` | `[object JavaObject]`, `String` `…ScopeValidatorScriptHelper@<hash>`; `toString()` is `Cannot find function toString`; `inheritAccessTokenScopesOnRefresh()` returns `undefined` |
-| `identity` | `ReferenceError` | `…ScriptedIdentityScriptWrapper@<hash>`; on `client_credentials` `exists()` is `false`, `getName()` throws `Cannot invoke "com.sun.identity.idm.AMIdentity.getName()" because "this.amIdentity" is null` |
-| `requestProperties` | `ReferenceError` | `[object JavaMap]` of four keys, `realm`, `requestHeaders` (nineteen, case-insensitive `get`, values `[object JavaList]`), `requestParams` (`client_id`, `grant_type`, `scope`; `get("absent")` `null`, a missing key `undefined`) and `requestUri` (a string: the token endpoint) |
-| `clientProperties` | `ReferenceError` | `[object JavaMap]` of six keys: `clientId`, `customProperties` (an empty `[object JavaMap]`), `redirectUris` (an empty `[object JavaList]`); reading `allowedGrantTypes`, `allowedScopes` or `allowedResponseTypes` is `Access to Java class "java.util.HashSet"` / `"java.util.TreeSet"` / `"java.util.LinkedHashSet" is prohibited` |
-| `logger.getName()` | a Java string, `scripts.OAUTH2_VALIDATE_SCOPE.<script id>.(<script name>)` | a JS string, `scripts.OAUTH2_VALIDATE_SCOPE_NEXT_GEN.<script id>.(<script name>)` |
-| `realm`, `scriptName`, `systemEnv` | bound; `realm` is `/alpha` | same |
-| `cookieName`, `httpClient`, `secrets`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `require` | `undefined` | bound |
-| `requestHeaders`, `requestParameters`, `nodeState`, `sharedState`, `transientState`, `callbacks`, `action`, `outcome`, `idRepository`, `existingSession`, `session`, `accessToken`, `token`, `claims`, `scopes`, `cacheManager` | `undefined` | `undefined` |
-| `this` in the function | `object` | `object` |
+| Binding                                                                                                                                                                                                                         | Legacy                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Next-gen                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestedScopes`                                                                                                                                                                                                               | `java.util.HashSet` (`[object JavaObject]`); `size()`, `contains()`, `isEmpty()`, `String(v)` `[zzemuc5-a, zzemuc5-b]`; `toArray()` not a JS array, items Java strings (`typeof` `object`); `forEach` hands JS strings; `JSON.stringify` a JSON array; `[0]` is `Java class "java.util.HashSet" has no public instance field or method named "0"`; `add()` returns `true` and grows it; `iterator()` answers a Java iterator whose members were not read | `[object JavaList]` of JS strings; `length`, `size()`, `[i]`, `contains()`, `indexOf()`, `isEmpty()`, `forEach`, `toArray()` (not a JS array), `JSON.stringify`, `[].concat(v)`, `Array.prototype.slice.call(v)`; `add()` returns `true` and grows it (`String(v)` shows the addition); `iterator()` is `Access to Java class "java.util.ArrayList$Itr" is prohibited`; `join` is `Cannot find function join` |
+| `allowedScopes`                                                                                                                                                                                                                 | `java.util.TreeSet`, otherwise as `requestedScopes`; `iterator()` is `Access to Java class "java.util.TreeMap$KeyIterator" is prohibited`                                                                                                                                                                                                                                                                                                                | as `requestedScopes`: the client's scopes                                                                                                                                                                                                                                                                                                                                                                     |
+| `availableScopes`                                                                                                                                                                                                               | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                         | as `requestedScopes`, `add()` not called: the client's scopes                                                                                                                                                                                                                                                                                                                                                 |
+| `defaultScopes`                                                                                                                                                                                                                 | `java.util.TreeSet`: the client's default scopes                                                                                                                                                                                                                                                                                                                                                                                                         | as `availableScopes`                                                                                                                                                                                                                                                                                                                                                                                          |
+| `scopeValidatorHelper`                                                                                                                                                                                                          | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                         | `[object JavaObject]`, `String` `…ScopeValidatorScriptHelper@<hash>`; `toString()` is `Cannot find function toString`; `inheritAccessTokenScopesOnRefresh()` returns `undefined`                                                                                                                                                                                                                              |
+| `identity`                                                                                                                                                                                                                      | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                         | `…ScriptedIdentityScriptWrapper@<hash>`; on `client_credentials` `exists()` is `false`, `getName()` throws `Cannot invoke "com.sun.identity.idm.AMIdentity.getName()" because "this.amIdentity" is null`                                                                                                                                                                                                      |
+| `requestProperties`                                                                                                                                                                                                             | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                         | `[object JavaMap]` of four keys, `realm`, `requestHeaders` (nineteen, case-insensitive `get`, values `[object JavaList]`), `requestParams` (`client_id`, `grant_type`, `scope`; `get("absent")` `null`, a missing key `undefined`) and `requestUri` (a string: the token endpoint)                                                                                                                            |
+| `clientProperties`                                                                                                                                                                                                              | `ReferenceError`                                                                                                                                                                                                                                                                                                                                                                                                                                         | `[object JavaMap]` of six keys: `clientId`, `customProperties` (an empty `[object JavaMap]`), `redirectUris` (an empty `[object JavaList]`); reading `allowedGrantTypes`, `allowedScopes` or `allowedResponseTypes` is `Access to Java class "java.util.HashSet"` / `"java.util.TreeSet"` / `"java.util.LinkedHashSet" is prohibited`                                                                         |
+| `logger.getName()`                                                                                                                                                                                                              | a Java string, `scripts.OAUTH2_VALIDATE_SCOPE.<script id>.(<script name>)`                                                                                                                                                                                                                                                                                                                                                                               | a JS string, `scripts.OAUTH2_VALIDATE_SCOPE_NEXT_GEN.<script id>.(<script name>)`                                                                                                                                                                                                                                                                                                                             |
+| `realm`, `scriptName`, `systemEnv`                                                                                                                                                                                              | bound; `realm` is `/alpha`                                                                                                                                                                                                                                                                                                                                                                                                                               | same                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `cookieName`, `httpClient`, `secrets`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `require`                                                                                                  | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                              | bound                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `requestHeaders`, `requestParameters`, `nodeState`, `sharedState`, `transientState`, `callbacks`, `action`, `outcome`, `idRepository`, `existingSession`, `session`, `accessToken`, `token`, `claims`, `scopes`, `cacheManager` | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                              | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `this` in the function                                                                                                                                                                                                          | `object`                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `object`                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Two rows here overturn earlier text. The 2026-07-29 note in this file that a
 returned extra scope "did **not** widen the grant" does not hold on this
@@ -2548,46 +2550,46 @@ stamps `may_act` and `act` from the token and issues the access token. A
 throw is HTTP 500 and discards a claim set earlier in the same script. The
 generic refusal is `Error running may_act script`.
 
-| The script | Next-gen | Legacy |
-| --- | --- | --- |
-| does not call `setMayAct` | `200`; both claims `<absent>`; `scope` is the request (`zzemuc6-a`) | same |
-| `setMayAct({ client_id })` | `200`; `may_act` is that object, held by reference (a later write to the same object is in the claim) | `500`, the generic refusal: a plain object is not a `java.util.Map` |
-| `setMayAct(null)` | `200`; `may_act` is JSON null | `200`; `may_act` is `<absent>` (cleared, not JSON null) |
-| `setMayAct(new JsonValue(null))` | not this call | `200`; `may_act` is JSON null |
-| `setMayAct(new JsonValue("…"))` | not this call | `200`; `may_act` is that string |
-| `setMayAct(new JsonValue(linkedHashMap))` | not this call | `200`; `may_act` is the map, held by reference |
-| `setMayAct({})` | `200`; `may_act` is `{}` | `500`, as for any plain object |
-| `setMayAct("…")`, `setMayAct(7)`, `setMayAct([…])`, `setMayAct()` | `500`, the generic refusal | a string is the same `500`; the other three were not separate legacy cases |
-| `setMayAct` of a `java.util.HashMap` | `500`: constructing `java.util.HashMap` is the class shutter | `500`: `Can't find method setMayAct(java.util.HashMap)`, uncaught |
-| a `Date` as a direct property of the object | the script returns; the request is then `500`, `Failed to write json: … JsonMappingException: No Context associated with current Thread` through `may_act` → that `Date` | not measured |
-| `NaN` as a property | `200`; that property is the string `"NaN"` | not measured |
-| `undefined` as a property | `200`; that property is JSON null | not measured |
-| `throw`, including after `setMayAct` succeeded | `500`, the generic refusal; the earlier set is discarded | a top-level `throw` is the same |
-| two `setMayAct` calls | `200`, the last object | `200`, the last JsonValue |
-| `setAct({ sub })` | `200`; `act` is that object; `may_act` stays `<absent>` | a plain object throws, so it does not stamp `act`; `setAct(new JsonValue(…))` does |
-| `token.setScope(new java.util.HashSet(…))` | `setScope` is not a function | `200`; the issued `scope` is that set. The `scopes` binding keeps the request's scopes |
+| The script                                                        | Next-gen                                                                                                                                                                 | Legacy                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| does not call `setMayAct`                                         | `200`; both claims `<absent>`; `scope` is the request (`zzemuc6-a`)                                                                                                      | same                                                                                   |
+| `setMayAct({ client_id })`                                        | `200`; `may_act` is that object, held by reference (a later write to the same object is in the claim)                                                                    | `500`, the generic refusal: a plain object is not a `java.util.Map`                    |
+| `setMayAct(null)`                                                 | `200`; `may_act` is JSON null                                                                                                                                            | `200`; `may_act` is `<absent>` (cleared, not JSON null)                                |
+| `setMayAct(new JsonValue(null))`                                  | not this call                                                                                                                                                            | `200`; `may_act` is JSON null                                                          |
+| `setMayAct(new JsonValue("…"))`                                   | not this call                                                                                                                                                            | `200`; `may_act` is that string                                                        |
+| `setMayAct(new JsonValue(linkedHashMap))`                         | not this call                                                                                                                                                            | `200`; `may_act` is the map, held by reference                                         |
+| `setMayAct({})`                                                   | `200`; `may_act` is `{}`                                                                                                                                                 | `500`, as for any plain object                                                         |
+| `setMayAct("…")`, `setMayAct(7)`, `setMayAct([…])`, `setMayAct()` | `500`, the generic refusal                                                                                                                                               | a string is the same `500`; the other three were not separate legacy cases             |
+| `setMayAct` of a `java.util.HashMap`                              | `500`: constructing `java.util.HashMap` is the class shutter                                                                                                             | `500`: `Can't find method setMayAct(java.util.HashMap)`, uncaught                      |
+| a `Date` as a direct property of the object                       | the script returns; the request is then `500`, `Failed to write json: … JsonMappingException: No Context associated with current Thread` through `may_act` → that `Date` | not measured                                                                           |
+| `NaN` as a property                                               | `200`; that property is the string `"NaN"`                                                                                                                               | not measured                                                                           |
+| `undefined` as a property                                         | `200`; that property is JSON null                                                                                                                                        | not measured                                                                           |
+| `throw`, including after `setMayAct` succeeded                    | `500`, the generic refusal; the earlier set is discarded                                                                                                                 | a top-level `throw` is the same                                                        |
+| two `setMayAct` calls                                             | `200`, the last object                                                                                                                                                   | `200`, the last JsonValue                                                              |
+| `setAct({ sub })`                                                 | `200`; `act` is that object; `may_act` stays `<absent>`                                                                                                                  | a plain object throws, so it does not stamp `act`; `setAct(new JsonValue(…))` does     |
+| `token.setScope(new java.util.HashSet(…))`                        | `setScope` is not a function                                                                                                                                             | `200`; the issued `scope` is that set. The `scopes` binding keeps the request's scopes |
 
-A `Date`, a function or a `RegExp` passed *as* the `setMayAct` argument (not
+A `Date`, a function or a `RegExp` passed _as_ the `setMayAct` argument (not
 as a property) faults in the emulator: those shapes were not what the
 captures called. `Infinity` inside an object was not measured and faults.
 
 #### Bindings
 
-| Binding | Legacy | Next-gen |
-| --- | --- | --- |
-| `token` | `org.forgerock.oauth2.token.stateless.StatelessAccessToken`. `String(token)` is 1300 characters, prefix `eyJ`, two dots; `toString` is a function. `getMayAct()` / `getAct()` of an absent claim is a null JsonValue (`String` `null`, `size()` `0`), not JS `null`. `getField` of `client_id`, `sub`, `grant_type`, `expires_in`, `realm` answers; `getField("scope")` is a JsonValue of the live scope. `getField(null)` is `JavaException` `java.lang.NullPointerException`. `for...in` throws the class shutter for `org.forgerock.oauth2.core.ResourceOwner`. `setField` is a function whose call was not measured (it faults here). `removeField` is `undefined`. Other methods (`getClientId`, `addExtraData`, …) are functions whose calls fault | `org.forgerock.openam.oauth2.token.ExchangeableTokenScriptWrapper`. Five methods only: `getField`, `getAct`, `getMayAct`, `setAct`, `setMayAct`. `setField` and `toString` are absent (`Cannot find function`). `String(token)` is `class@<8 hex>`. `getMayAct()` of an absent claim and of JSON null are both JS `null`. `getField("scope")` is `Access to Java class "java.util.TreeSet" is prohibited`. `getField("client_id")` and `getField("sub")` are the client id; `grant_type` is `client_credentials`; `expires_in` is `3600`; `realm` is `/alpha`. `getField(null)` is `InternalError` whose message is `null`. `getField(7)`, `getField({})` and an absent key are JS `null`. `for...in` lists Java bean members; the emulator does not reproduce that list |
-| `scopes` | `java.util.HashSet`. `String` `[zzemuc6-a]` (no spaces). `[0]` is `Java class "java.util.HashSet" has no public instance field or method named "0"`. No `length`. `forEach` hands JS strings. `contains` wants a string. `toArray()` items are Java strings (`typeof` `object`). `iterator()` is a Java object, `String` `java.util.HashMap$KeyIterator@<hash>`. `JSON.stringify` is a JSON array. `setScope` replaces the token's scope, not this set | `[object JavaList]` of JS strings. `length`, `size()`, `[i]`, `contains(string)`, `forEach` of JS strings, `toArray()` (not a JS array), `JSON.stringify`, `String` `[zzemuc6-a]`. `iterator()` is `Access to Java class "java.util.ArrayList$Itr" is prohibited`. `add()` was not measured and faults |
-| `identity` | bound. `exists` is not a function (`Cannot call property exists`). `String(identity)` is the universal id `id=<clientId>,ou=agentonly,o=alpha,ou=services,ou=am-config` | `exists()` is `true`; `getName()` is the client id; the same universal id |
-| `requestProperties` | a Java map. `requestUri` and `grant_type[0]` are Java strings, so `===` against the literal is `false`. The default request's parameters are `client_id` and `grant_type` | a Java map. `requestUri` and `grant_type[0]` are JS strings (`===` the literal). Same default parameters |
-| `clientProperties` | a Java map of five keys: `redirectUris` is not one of them (reading it is `undefined`). `String` of an empty `customProperties` is `{}` | a Java map that includes `redirectUris`. `String` of an empty `customProperties` is `{  }`. Reading `allowedGrantTypes`, `allowedScopes` or `allowedResponseTypes` is the class shutter (`HashSet`, `TreeSet`, `LinkedHashSet`) |
-| `logger.getName()` | a Java string, `scripts.OAUTH2_MAY_ACT.<script id>.(<script name>)` | a JS string, `scripts.OAUTH2_MAY_ACT_NEXT_GEN.<script id>.(<script name>)` |
-| `realm`, `scriptName`, `systemEnv` | bound; `realm` is `/alpha` | same |
-| `session` | `typeof` `object`. The capture does not show `null` against some other object | `undefined` |
-| `cookieName` | `undefined` | `typeof` `string`. The value was not read |
-| `httpClient`, `secrets`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `require` | `undefined` | bound (the decision-node host set; their may-act behaviour was not re-measured here) |
-| `accessToken`, `nodeState`, `sharedState`, `callbacks`, `requestHeaders`, `requestParameters`, `existingSession` | `undefined` | `undefined` |
-| `context` | `Access to Java class "javax.script.SimpleScriptContext" is prohibited` | same |
-| `org.forgerock.json.JsonValue` | a constructor the overlay installs. `new` is required, with one argument: `null`, a string, or a `java.util.Map`. `size()` of null and of a string is `0`; of a list, its length. `get(string)` on a null value is JS `null`. `isString()` is `true` for a string. `getObject()` of a string is a Java string. `String` of a null value is `null`. `[0]` is the no-public-field error. `size()` of a map or a number was not measured and faults | not installed. `java.util` is behind the class shutter, so a script cannot construct one |
+| Binding                                                                                                          | Legacy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Next-gen                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `token`                                                                                                          | `org.forgerock.oauth2.token.stateless.StatelessAccessToken`. `String(token)` is 1300 characters, prefix `eyJ`, two dots; `toString` is a function. `getMayAct()` / `getAct()` of an absent claim is a null JsonValue (`String` `null`, `size()` `0`), not JS `null`. `getField` of `client_id`, `sub`, `grant_type`, `expires_in`, `realm` answers; `getField("scope")` is a JsonValue of the live scope. `getField(null)` is `JavaException` `java.lang.NullPointerException`. `for...in` throws the class shutter for `org.forgerock.oauth2.core.ResourceOwner`. `setField` is a function whose call was not measured (it faults here). `removeField` is `undefined`. Other methods (`getClientId`, `addExtraData`, …) are functions whose calls fault | `org.forgerock.openam.oauth2.token.ExchangeableTokenScriptWrapper`. Five methods only: `getField`, `getAct`, `getMayAct`, `setAct`, `setMayAct`. `setField` and `toString` are absent (`Cannot find function`). `String(token)` is `class@<8 hex>`. `getMayAct()` of an absent claim and of JSON null are both JS `null`. `getField("scope")` is `Access to Java class "java.util.TreeSet" is prohibited`. `getField("client_id")` and `getField("sub")` are the client id; `grant_type` is `client_credentials`; `expires_in` is `3600`; `realm` is `/alpha`. `getField(null)` is `InternalError` whose message is `null`. `getField(7)`, `getField({})` and an absent key are JS `null`. `for...in` lists Java bean members; the emulator does not reproduce that list |
+| `scopes`                                                                                                         | `java.util.HashSet`. `String` `[zzemuc6-a]` (no spaces). `[0]` is `Java class "java.util.HashSet" has no public instance field or method named "0"`. No `length`. `forEach` hands JS strings. `contains` wants a string. `toArray()` items are Java strings (`typeof` `object`). `iterator()` is a Java object, `String` `java.util.HashMap$KeyIterator@<hash>`. `JSON.stringify` is a JSON array. `setScope` replaces the token's scope, not this set                                                                                                                                                                                                                                                                                                   | `[object JavaList]` of JS strings. `length`, `size()`, `[i]`, `contains(string)`, `forEach` of JS strings, `toArray()` (not a JS array), `JSON.stringify`, `String` `[zzemuc6-a]`. `iterator()` is `Access to Java class "java.util.ArrayList$Itr" is prohibited`. `add()` was not measured and faults                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `identity`                                                                                                       | bound. `exists` is not a function (`Cannot call property exists`). `String(identity)` is the universal id `id=<clientId>,ou=agentonly,o=alpha,ou=services,ou=am-config`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `exists()` is `true`; `getName()` is the client id; the same universal id                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `requestProperties`                                                                                              | a Java map. `requestUri` and `grant_type[0]` are Java strings, so `===` against the literal is `false`. The default request's parameters are `client_id` and `grant_type`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | a Java map. `requestUri` and `grant_type[0]` are JS strings (`===` the literal). Same default parameters                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `clientProperties`                                                                                               | a Java map of five keys: `redirectUris` is not one of them (reading it is `undefined`). `String` of an empty `customProperties` is `{}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | a Java map that includes `redirectUris`. `String` of an empty `customProperties` is `{  }`. Reading `allowedGrantTypes`, `allowedScopes` or `allowedResponseTypes` is the class shutter (`HashSet`, `TreeSet`, `LinkedHashSet`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `logger.getName()`                                                                                               | a Java string, `scripts.OAUTH2_MAY_ACT.<script id>.(<script name>)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | a JS string, `scripts.OAUTH2_MAY_ACT_NEXT_GEN.<script id>.(<script name>)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `realm`, `scriptName`, `systemEnv`                                                                               | bound; `realm` is `/alpha`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | same                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `session`                                                                                                        | `typeof` `object`. The capture does not show `null` against some other object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `cookieName`                                                                                                     | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `typeof` `string`. The value was not read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `httpClient`, `secrets`, `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`, `require` | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | bound (the decision-node host set; their may-act behaviour was not re-measured here)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `accessToken`, `nodeState`, `sharedState`, `callbacks`, `requestHeaders`, `requestParameters`, `existingSession` | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `context`                                                                                                        | `Access to Java class "javax.script.SimpleScriptContext" is prohibited`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | same                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `org.forgerock.json.JsonValue`                                                                                   | a constructor the overlay installs. `new` is required, with one argument: `null`, a string, or a `java.util.Map`. `size()` of null and of a string is `0`; of a list, its length. `get(string)` on a null value is JS `null`. `isString()` is `true` for a string. `getObject()` of a string is a Java string. `String` of a null value is `null`. `[0]` is the no-public-field error. `size()` of a map or a number was not measured and faults                                                                                                                                                                                                                                                                                                         | not installed. `java.util` is behind the class shutter, so a script cannot construct one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Two rows here overturn earlier text. `docs/api/22-token-exchange.md` and
 `docs/api/04-scripts.md` say the same JS body on legacy `OAUTH2_MAY_ACT`
@@ -2747,8 +2749,6 @@ OIDC claims, the social IdP profile transformation and the config provider node
 were not used as callers. `OAUTH2_AUTHORIZE_ENDPOINT_DATA_PROVIDER` was not
 reached. `OAUTH2_SCRIPTED_JWT_ISSUER` still has no configuration hook.
 
-
-
 #### Rebinding `logger` around `require()` (verified 2026-11-14)
 
 Next-gen scripted decision, stored as `AUTHENTICATION_TREE_DECISION_NODE`
@@ -2762,7 +2762,7 @@ exports.load = function () {
   return {
     info: function (m) {
       logger.info(m);
-    }
+    },
   };
 };
 ```
@@ -2793,8 +2793,7 @@ The same rebinding was repeated on next-gen may-act
 (`OAUTH2_MAY_ACT_NEXT_GEN`, script `zzemuR3M-mayact`, fixture
 `fixtures-atm-ng/mayact-logger-shadow.mayact.js`), attached as
 `overrideOAuth2ClientConfig.accessTokenMayActScript` on client `zzemuR3M-atm`.
-The script has no `try`/`catch`. A `client_credentials` grant returned HTTP
-200. The message `zzemuR3M-mayact-shadow` was logged once, level INFO, logger
+The script has no `try`/`catch`. A `client_credentials` grant returned HTTP 200. The message `zzemuR3M-mayact-shadow` was logged once, level INFO, logger
 `scripts.OAUTH2_MAY_ACT_NEXT_GEN.<may-act script id>.(zzemuR3M-mayact)`. The
 `log` rename and the `nodeState` read were not repeated on may-act. The
 client's access-token modification script for that request was the audience
@@ -2910,7 +2909,7 @@ Two details that matter when writing the denial:
   `error_description`. Do not put internal detail in it.
 - `throw new Error(...)` does not merely produce a `500`: the log's root cause is
   `class org.mozilla.javascript.NativeError cannot be cast to class
-  org.mozilla.javascript.NativeJavaObject`, because AM expects a thrown Java
+org.mozilla.javascript.NativeJavaObject`, because AM expects a thrown Java
   object here, not a JavaScript one. So a plain `throw` is never the answer in
   this context.
 
@@ -3061,7 +3060,6 @@ the completed session with its current result dump; it marks this effect
 channel as an observation gap. A separate journey with the returned session
 cookie would measure the completed session (see `09-journeys.md`).
 
-
 **`nodeState`** (`binding-nodestate`):
 
 - `putShared` / `putTransient` / `mergeShared` / `mergeTransient` return
@@ -3127,18 +3125,18 @@ it reads the string `"scalar"`. The registered map does not come back.
 `live-java-map-enumeration.e2e.test.ts`, next-gen, both surfaces identical).**
 Each map held `plain`, `get` and `size`.
 
-| Expression                                      | Result                                                                        |
-| ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| `for (k in map)`, `Object.keys(map)`            | every key, method-named ones included: `get`, `plain`, `size`                 |
-| `map.get`, `map["get"]` with a `get` entry      | the entry's value (`"string"`): **an entry shadows the method of that name**  |
-| `map.get("plain")` with a `get` entry           | throws `TypeError` (`... It is not a function, it is "string".`)              |
-| `map.keySet()`                                  | throws `Access to Java class "java.util.LinkedHashMap$LinkedKeySet" is prohibited.` |
-| `map.entrySet().size()`                         | `3`; a **snapshot** (a later `put` leaves it at 3)                            |
-| `entrySet().iterator().hasNext()`, `toArray().length` | work                                                                    |
-| `entrySet().iterator().next()`, `toArray()[0]`  | throw `... "java.util.LinkedHashMap$Entry" is prohibited.`                    |
-| `map.values()`                                  | a snapshot list: `size()`, `get(i)` and `toArray()` work                      |
-| `map.values().iterator()`                       | throws `... "java.util.ArrayList$Itr" is prohibited.`                         |
-| `map.put(k, v)`                                 | the previous value, or `null` for a new key                                   |
+| Expression                                            | Result                                                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `for (k in map)`, `Object.keys(map)`                  | every key, method-named ones included: `get`, `plain`, `size`                       |
+| `map.get`, `map["get"]` with a `get` entry            | the entry's value (`"string"`): **an entry shadows the method of that name**        |
+| `map.get("plain")` with a `get` entry                 | throws `TypeError` (`... It is not a function, it is "string".`)                    |
+| `map.keySet()`                                        | throws `Access to Java class "java.util.LinkedHashMap$LinkedKeySet" is prohibited.` |
+| `map.entrySet().size()`                               | `3`; a **snapshot** (a later `put` leaves it at 3)                                  |
+| `entrySet().iterator().hasNext()`, `toArray().length` | work                                                                                |
+| `entrySet().iterator().next()`, `toArray()[0]`        | throw `... "java.util.LinkedHashMap$Entry" is prohibited.`                          |
+| `map.values()`                                        | a snapshot list: `size()`, `get(i)` and `toArray()` work                            |
+| `map.values().iterator()`                             | throws `... "java.util.ArrayList$Itr" is prohibited.`                               |
+| `map.put(k, v)`                                       | the previous value, or `null` for a new key                                         |
 
 So the only way to list a map's keys is `for…in` (or `Object.keys`), and the
 only way to its values is `values().toArray()` or `map[k]`. A key named `get`,
@@ -3209,7 +3207,7 @@ only way to its values is `values().toArray()` or `map[k]`. A key named `get`,
 - **An illegal filter assertion is a catchable `JavaException`, not IDM's
   `BadRequestException`** (verified 2026-11-06, E19 second probe, next-gen
   decision node). For `frIndexedInteger1 eq 7.5` (and `frIndexedDate1 eq
-  "notadate"`, same shape): `e.name` is `JavaException`; `e.message` is
+"notadate"`, same shape): `e.name` is `JavaException`; `e.message` is
   `org.forgerock.openam.scripting.wrappers.ResourceExceptionScriptAdapter: The request cannot be processed because it contained an illegal filter assertion value &#39;7.5&#39; for field &#39;/frIndexedInteger1&#39;`
   — **HTML-escaped as over REST** (`&#39;`; the message holds no raw `'`),
   where an IDM script's `e.message` is
@@ -3226,7 +3224,6 @@ only way to its values is `values().toArray()` or `map[k]`. A key named `get`,
   `InternalError` with `e.message`
   `Can't find method org.forgerock.openam.scripting.wrappers.IdmIntegrationServiceScriptWrapper.read(string,null,object,string). (<script name>#<line>)`,
   and `String(e)` is `InternalError: ` + that message.
-
 
 **`systemEnv.getProperty`**
 
@@ -3261,7 +3258,7 @@ only way to its values is `values().toArray()` or `map[k]`. A key named `get`,
   set is `Unable to retrieve application under realm /alpha.`; against
   `oauth2Scopes` both return `[{ resourceName, attributes, advices, actions }]`.
 - `idRepository.createUser` is refused on AIC: `User creation through identity
-  repository is not allowed in this environment`. Attribute values must be
+repository is not allowed in this environment`. Attribute values must be
   arrays — a string is a `ClassCastException` first.
 - `logger.getName()` is
   `scripts.AUTHENTICATION_TREE_DECISION_NODE.<scriptId>.(<script name>)`
@@ -3287,17 +3284,17 @@ next-gen scripted decision, described `openidm.query("managed/alpha_user",
 `result` of a query matching nothing, and the empty `roles` of a user read with
 `fields: ["roles"]`. All three answered alike, apart from their length:
 
-| Probe                                  | Result                                                         |
-| -------------------------------------- | -------------------------------------------------------------- |
-| `typeof v` / `Array.isArray(v)`        | `"object"` / `false`                                           |
-| `v.length`, `v.size()`                 | the element count                                              |
-| `typeof v[0]`, `typeof v.get(0)`       | `"object"` (two-record query); `v.get(0)` on an empty list throws `InternalError: Index 0 out of bounds for length 0` |
-| `typeof` `some` / `map` / `filter` / `join` | `"undefined"`; calling `v.some(fn)` throws `TypeError: Cannot find function some` |
-| `typeof v.forEach`                     | `"function"` (not called)                                      |
-| `[].concat(v)`                         | a JS array (`Array.isArray` true) holding every element        |
-| `Array.prototype.slice.call(v).length` | the element count                                              |
-| `for (k in v)`                         | one key per element                                            |
-| `v.getClass()`                         | the shutter's `Access to Java class "java.lang.Class" is prohibited.` |
+| Probe                                       | Result                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `typeof v` / `Array.isArray(v)`             | `"object"` / `false`                                                                                                  |
+| `v.length`, `v.size()`                      | the element count                                                                                                     |
+| `typeof v[0]`, `typeof v.get(0)`            | `"object"` (two-record query); `v.get(0)` on an empty list throws `InternalError: Index 0 out of bounds for length 0` |
+| `typeof` `some` / `map` / `filter` / `join` | `"undefined"`; calling `v.some(fn)` throws `TypeError: Cannot find function some`                                     |
+| `typeof v.forEach`                          | `"function"` (not called)                                                                                             |
+| `[].concat(v)`                              | a JS array (`Array.isArray` true) holding every element                                                               |
+| `Array.prototype.slice.call(v).length`      | the element count                                                                                                     |
+| `for (k in v)`                              | one key per element                                                                                                   |
+| `v.getClass()`                              | the shutter's `Access to Java class "java.lang.Class" is prohibited.`                                                 |
 
 So a query's `result`, and a has-many relationship array on a read, are Java
 lists, not JS arrays: array methods are absent, and `[].concat(v)` is the
@@ -3309,14 +3306,14 @@ A second probe, `fixtures/openidm-query-result-string.script.js` (sandbox,
 2026-11-08), read the same query `result` populated (two records, fields
 `["_id"]`) and empty:
 
-| Probe                                   | Populated (2 records)                                    | Empty                                          |
-| --------------------------------------- | -------------------------------------------------------- | ---------------------------------------------- |
-| `typeof v.toJSON`                       | `"undefined"`                                            | `"undefined"`                                  |
-| `String(v)`, `"" + v`                   | shape only (the probe never emits a populated list's contents): starts `[`, ends `]`, holds `{`, `=` and `_id`, no `":` | `[]` |
-| `JSON.stringify(v)`                     | a JSON array of 2 objects, keys `_id,_rev`               | `[]`                                           |
-| `v.get(2)` / `v.get(-1)`                | `InternalError: Index 2 out of bounds for length 2` / `InternalError: Index -1 out of bounds for length 2` | — |
-| `v.some(fn)` / `v.map(fn)`              | `TypeError: Cannot find function some`                   | `TypeError: Cannot find function some in object [].` / `… map in object [].` |
-| `JSON.stringify(response)`              | —                                                        | `{"totalPagedResults":-1,"result":[],"resultCount":0,"totalPagedResultsPolicy":"NONE","pagedResultsCookie":null}` (one call; see below — the order varies) |
+| Probe                      | Populated (2 records)                                                                                                   | Empty                                                                                                                                                      |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `typeof v.toJSON`          | `"undefined"`                                                                                                           | `"undefined"`                                                                                                                                              |
+| `String(v)`, `"" + v`      | shape only (the probe never emits a populated list's contents): starts `[`, ends `]`, holds `{`, `=` and `_id`, no `":` | `[]`                                                                                                                                                       |
+| `JSON.stringify(v)`        | a JSON array of 2 objects, keys `_id,_rev`                                                                              | `[]`                                                                                                                                                       |
+| `v.get(2)` / `v.get(-1)`   | `InternalError: Index 2 out of bounds for length 2` / `InternalError: Index -1 out of bounds for length 2`              | —                                                                                                                                                          |
+| `v.some(fn)` / `v.map(fn)` | `TypeError: Cannot find function some`                                                                                  | `TypeError: Cannot find function some in object [].` / `… map in object [].`                                                                               |
+| `JSON.stringify(response)` | —                                                                                                                       | `{"totalPagedResults":-1,"result":[],"resultCount":0,"totalPagedResultsPolicy":"NONE","pagedResultsCookie":null}` (one call; see below — the order varies) |
 
 So `JSON.stringify` serialises the list without any `toJSON` member, and the
 `String` form has the shape of Java's `AbstractCollection` / `AbstractMap`
@@ -3329,14 +3326,13 @@ A third probe, `fixtures/openidm-query-response-order.script.js` (sandbox,
 2026-11-09), read the key order of four responses (populated and empty, each
 with and without a field list) three ways:
 
-| Read                               | Order                                                                                   |
-| ---------------------------------- | --------------------------------------------------------------------------------------- |
-| `for (k in resp)`, `Object.keys`   | `pagedResultsCookie, totalPagedResultsPolicy, totalPagedResults, resultCount, result` on all four |
-| `JSON.stringify(resp)`             | different between calls: `result` came second, third or fourth, and `resultCount` second or third, with `totalPagedResults` first and `pagedResultsCookie` last each time |
+| Read                             | Order                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `for (k in resp)`, `Object.keys` | `pagedResultsCookie, totalPagedResultsPolicy, totalPagedResults, resultCount, result` on all four                                                                         |
+| `JSON.stringify(resp)`           | different between calls: `result` came second, third or fourth, and `resultCount` second or third, with `totalPagedResults` first and `pagedResultsCookie` last each time |
 
 So enumeration order is stable and serialisation order is not; a script or a
 test must not depend on the order of a serialised response.
-
 
 ### SAML2 NameID mapper — next-gen (measured 2026-11-14)
 
@@ -3356,12 +3352,12 @@ requested. `getNameIDValue()` had already returned the user's mail
 
 `nameIDScriptHelper` is an object. Each function has `.length === 0`:
 
-| Member | What the call did |
-| --- | --- |
-| `getNameIDValue()` | returned the mail string (the hosted IdP maps the email format to `mail`, one value) |
-| `getNameIDFromSession()` | returned `null` |
-| `shouldPersistNameIDFormat()` | returned `false` |
-| `createNameIdentifier` | present; not called |
+| Member                        | What the call did                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------ |
+| `getNameIDValue()`            | returned the mail string (the hosted IdP maps the email format to `mail`, one value) |
+| `getNameIDFromSession()`      | returned `null`                                                                      |
+| `shouldPersistNameIDFormat()` | returned `false`                                                                     |
+| `createNameIdentifier`        | present; not called                                                                  |
 
 A `for...in` also listed `class`, `equals`, `getClass`, `hashCode`, `notify`,
 `notifyAll`, `toString`, `wait`, `nameIDFromSession` and `nameIDValue`. A
@@ -3375,20 +3371,20 @@ object, `.length` is 1, and `[0]` is the mail string. `.size()` was not
 called. `store`, `setAttribute`, `addAttribute` and `getUniversalId` were not
 called.
 
-| Binding | Type | Value in this SSO |
-| --- | --- | --- |
-| `nameIDFormat` | string | the email format above |
-| `remoteEntityId` | string | the SP entity id, `http://localhost:18080/realms/zzemuR3S` |
+| Binding          | Type   | Value in this SSO                                            |
+| ---------------- | ------ | ------------------------------------------------------------ |
+| `nameIDFormat`   | string | the email format above                                       |
+| `remoteEntityId` | string | the SP entity id, `http://localhost:18080/realms/zzemuR3S`   |
 | `hostedEntityId` | string | the hosted IdP entity id, `https://zzemuR3S-idp.example.com` |
 
 `session` is bound (`typeof` `object`) even though the captured binding list
 does not name it. No member was read.
 
-| Script | What SSO did |
-| --- | --- |
-| completion `zzemuR3S-nameid-return` | assertion NameID text is that string; status Success |
-| no completion (INFO `zzemuR3S-ran-void` and `zzemuR3S-void-body` still logged) | HTTP 500, no assertion. `am-core` ERROR `Unable to do sso or federation.` The exception text includes `Could not generate NameID` |
-| INFO `zzemuR3S-ran-throw`, then `throw "zzemuR3S-boom"` | HTTP 500, no assertion. ERROR `Script 'zzemuR3S-nameid' with evaluatorVersion 2.0 in realm /alpha terminated with exception`. The exception text includes the thrown string. The same second also logs `Unable to do sso or federation.` |
+| Script                                                                         | What SSO did                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| completion `zzemuR3S-nameid-return`                                            | assertion NameID text is that string; status Success                                                                                                                                                                                     |
+| no completion (INFO `zzemuR3S-ran-void` and `zzemuR3S-void-body` still logged) | HTTP 500, no assertion. `am-core` ERROR `Unable to do sso or federation.` The exception text includes `Could not generate NameID`                                                                                                        |
+| INFO `zzemuR3S-ran-throw`, then `throw "zzemuR3S-boom"`                        | HTTP 500, no assertion. ERROR `Script 'zzemuR3S-nameid' with evaluatorVersion 2.0 in realm /alpha terminated with exception`. The exception text includes the thrown string. The same second also logs `Unable to do sso or federation.` |
 
 No helper setter was found. The NameID text is the completion value.
 
@@ -3406,16 +3402,16 @@ Probes: `scripts/rhino-script-tester/fixtures-saml/nameid-enumerate.script.js`,
 
 ### AM script families (folder slugs)
 
-| Family                                  | Slug                   | `evaluatorVersion` | Library support                               | Bindings overlay                                                                |
-| --------------------------------------- | ---------------------- | ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------- |
-| Scripted decision (next-gen)            | `decision-node`        | `2.0`              | yes                                           | decision-node-base + next-gen                                                   |
-| Scripted decision (legacy)              | `decision-node-legacy` | `1.0`              | no                                            | decision-node-base + legacy                                                     |
-| Library                                 | `lib`                  | (next-gen)         | yes (CommonJS)                                | library + library-args (caller argument types)                                  |
-| OIDC claims                             | `oidc-claims`          | mixed              | next-gen only                                 | oidc-claims                                                                     |
+| Family                                  | Slug                   | `evaluatorVersion` | Library support                               | Bindings overlay                                                                                                                                 |
+| --------------------------------------- | ---------------------- | ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scripted decision (next-gen)            | `decision-node`        | `2.0`              | yes                                           | decision-node-base + next-gen                                                                                                                    |
+| Scripted decision (legacy)              | `decision-node-legacy` | `1.0`              | no                                            | decision-node-base + legacy                                                                                                                      |
+| Library                                 | `lib`                  | (next-gen)         | yes (CommonJS)                                | library + library-args (caller argument types)                                                                                                   |
+| OIDC claims                             | `oidc-claims`          | mixed              | next-gen only                                 | oidc-claims                                                                                                                                      |
 | OAuth2 (token mod, scope, jwt, dcr, …)  | `oauth2-*`             | mixed              | next-gen only (token mod verified 2026-07-29) | all next-gen OAuth2 contexts typed (2026-07-29); legacy token mod names its bindings as `any` (2026-08-26), other legacy ids shared globals only |
-| SAML2 (idp/sp adapter, mappers)         | `saml-*`               | mixed              | next-gen only                                 | NameID mapper measured 2026-11-14; other SAML contexts still per-context (future) |
-| Social normalization/handler            | `social-*`             | mixed              | —                                             | per-context (future)                                                            |
-| Config provider / device match / policy | various                | mixed              | —                                             | shared globals only (today)                                                     |
+| SAML2 (idp/sp adapter, mappers)         | `saml-*`               | mixed              | next-gen only                                 | NameID mapper measured 2026-11-14; other SAML contexts still per-context (future)                                                                |
+| Social normalization/handler            | `social-*`             | mixed              | —                                             | per-context (future)                                                                                                                             |
+| Config provider / device match / policy | various                | mixed              | —                                             | shared globals only (today)                                                                                                                      |
 
 ## IDM binding matrix
 
@@ -3424,12 +3420,12 @@ IDM scripts are tenant-global (no realm). The IDM **endpoint**
 `docs/api/11`). The endpoint `request` is a discriminated union on `method`;
 `context.http` carries the HTTP request.
 
-| Binding          | Endpoint | Schedule | Status  | Notes                                                                                                                                                                                                                                                                                                                                               |
-| ---------------- | -------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `openidm`        | yes      | yes      | **I**   | CRUDPAQ + `update`. From `idmCommon.d.ts`.                                                                                                                                                                                                                                                                                                          |
-| `logger`         | yes      | yes      | **I**   | slf4j-style.                                                                                                                                                                                                                                                                                                                                        |
-| `identityServer` | yes      | yes      | **D/V** | `getProperty(name, defaultValue?, substitute?)`; a missing ESV/property returns `null` when no default is supplied, or the supplied default. Endpoint behavior verified 2026-07-22 below.                                                                                                                                                           |
-| `request`        | yes      | no       | **V**   | Discriminated union per CREST method (read/create/update/patch/delete/action/query). `docs/api/11`.                                                                                                                                                                                                                                                 |
+| Binding          | Endpoint | Schedule | Status  | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | -------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openidm`        | yes      | yes      | **I**   | CRUDPAQ + `update`. From `idmCommon.d.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `logger`         | yes      | yes      | **I**   | slf4j-style.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `identityServer` | yes      | yes      | **D/V** | `getProperty(name, defaultValue?, substitute?)`; a missing ESV/property returns `null` when no default is supplied, or the supplied default. Endpoint behavior verified 2026-07-22 below.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `request`        | yes      | no       | **V**   | Discriminated union per CREST method (read/create/update/patch/delete/action/query). `docs/api/11`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `context`        | yes      | no       | **V**   | `context.http` = {method,path,headers,parameters}; `context.security` = {authenticationId,authorization}; `context.oauth2` = {scopes (a `JavaSet` — use `.contains()`), rawInfo, token, expiresAt}, present only behind `rsFilter`; `rawInfo` is AM's 15-key introspection record (`client_id`, `user_id`, `exp`, …) — full table in `docs/api/11`. `context.http.headers` and `.parameters` are single-valued **strings**, unlike AM's lists — a duplicated query parameter is rejected with `400` before the script runs and a duplicated header is comma-joined (verified 2026-09-08; `docs/api/11`). |
 
 ### `openidm.query` result and has-many arrays — IDM (verified 2026-11-14)
@@ -3449,18 +3445,18 @@ throwaway `alpha_user` holding one `alpha_role` and of one holding none, and
 `members` from a read of that role (one). Those records were removed before
 the request returned; a following query and read found none of them.
 
-| Probe | Query `result` (2 and 0) and the relationship arrays (`roles` 1 and 0, `members` 1) | JS array literal (3 and 0) |
-| ----- | ------------------------------------------------------------------------------------ | --------------------------- |
-| `Array.isArray` / `instanceof Array` | `true` / `true` | `true` / `true` |
-| `Object.prototype.toString.call` | `[object Array]` | `[object Array]` |
-| `typeof map`, `typeof some` | `"function"`, `"function"` | `"function"`, `"function"` |
-| `map === Array.prototype.map` | `true` | `true` |
-| calling `map` | an array of the same length | an array of the same length |
-| `typeof length` | `"number"`, the element count | `"number"` |
-| `typeof size`, `typeof get` | `"undefined"`, `"undefined"` | `"undefined"`, `"undefined"` |
-| `[].concat(v)` | a real array of the same length, elements equal | a real array of the same length, elements equal |
-| `JSON.stringify(v)` first character | `{` | `[` |
-| `JSON.stringify([].concat(v))` first character | `[` | `[` |
+| Probe                                          | Query `result` (2 and 0) and the relationship arrays (`roles` 1 and 0, `members` 1) | JS array literal (3 and 0)                      |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `Array.isArray` / `instanceof Array`           | `true` / `true`                                                                     | `true` / `true`                                 |
+| `Object.prototype.toString.call`               | `[object Array]`                                                                    | `[object Array]`                                |
+| `typeof map`, `typeof some`                    | `"function"`, `"function"`                                                          | `"function"`, `"function"`                      |
+| `map === Array.prototype.map`                  | `true`                                                                              | `true`                                          |
+| calling `map`                                  | an array of the same length                                                         | an array of the same length                     |
+| `typeof length`                                | `"number"`, the element count                                                       | `"number"`                                      |
+| `typeof size`, `typeof get`                    | `"undefined"`, `"undefined"`                                                        | `"undefined"`, `"undefined"`                    |
+| `[].concat(v)`                                 | a real array of the same length, elements equal                                     | a real array of the same length, elements equal |
+| `JSON.stringify(v)` first character            | `{`                                                                                 | `[`                                             |
+| `JSON.stringify([].concat(v))` first character | `[`                                                                                 | `[`                                             |
 
 IDM answers these probes the way a JS array does: `.map()` and `.some()` are
 the ordinary array methods, and `size` / `get` are absent. The next-gen AM
@@ -3561,11 +3557,11 @@ Typed in `idm/types/java.d.ts` (all IDM families) and in the TypeScript
 endpoint project's `framework/java-globals.d.ts`. Every trap below is silent at
 runtime, and each is a compile error in both workspaces.
 
-| Trap                                             | What actually happens                                                                  |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| `rng.nextBytes(jsArray)`                         | **Fills nothing.** 20 runs, 20 unchanged; control on a real `byte[]` changed 20 of 20. |
-| `String(rng.getAlgorithm()) === alg`             | `getAlgorithm()` is a `java.lang.String`, so `alg === "NativePRNG"` is always false.   |
-| `rng.nextLong()`                                 | Lossy in 100 of 100 draws — every value exceeded `Number.MAX_SAFE_INTEGER`.            |
+| Trap                                 | What actually happens                                                                  |
+| ------------------------------------ | -------------------------------------------------------------------------------------- |
+| `rng.nextBytes(jsArray)`             | **Fills nothing.** 20 runs, 20 unchanged; control on a real `byte[]` changed 20 of 20. |
+| `String(rng.getAlgorithm()) === alg` | `getAlgorithm()` is a `java.lang.String`, so `alg === "NativePRNG"` is always false.   |
+| `rng.nextLong()`                     | Lossy in 100 of 100 draws — every value exceeded `Number.MAX_SAFE_INTEGER`.            |
 
 `nextBytes` is the one that matters most: Rhino converts a JS array to a fresh
 Java `byte[]`, fills that, and discards it. The only thing it fills is a real
@@ -3578,16 +3574,16 @@ new java.security.SecureRandom().nextBytes(bytes);
 
 Measured behaviour:
 
-| Call                                   | Result                                                          |
-| -------------------------------------- | ---------------------------------------------------------------- |
-| `new SecureRandom()`                   | algorithm `NativePRNG`, provider `SUN`                          |
-| `getInstance("SHA1PRNG" \| "NativePRNG" \| "DRBG")` | all three resolve                                  |
-| `getInstanceStrong()`                  | `NativePRNGBlocking` — reads `/dev/random` and **can block**     |
-| `nextInt()` / `nextInt(bound)`         | exact; `bound <= 0` throws `IllegalArgumentException`            |
-| `nextInt(origin, bound)`               | present (JDK 17+); measured 10..19 for `nextInt(10, 20)`         |
-| `nextDouble()` / `nextBoolean()` / `nextGaussian()` | exact                                               |
-| `nextBytes(byte[])` / `generateSeed(n)` / `getSeed(n)` | signed elements (`-128..127`)                |
-| `setSeed(long)` / `setSeed(byte[])`    | accepted; supplements the seed, does not replace it              |
+| Call                                                   | Result                                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| `new SecureRandom()`                                   | algorithm `NativePRNG`, provider `SUN`                       |
+| `getInstance("SHA1PRNG" \| "NativePRNG" \| "DRBG")`    | all three resolve                                            |
+| `getInstanceStrong()`                                  | `NativePRNGBlocking` — reads `/dev/random` and **can block** |
+| `nextInt()` / `nextInt(bound)`                         | exact; `bound <= 0` throws `IllegalArgumentException`        |
+| `nextInt(origin, bound)`                               | present (JDK 17+); measured 10..19 for `nextInt(10, 20)`     |
+| `nextDouble()` / `nextBoolean()` / `nextGaussian()`    | exact                                                        |
+| `nextBytes(byte[])` / `generateSeed(n)` / `getSeed(n)` | signed elements (`-128..127`)                                |
+| `setSeed(long)` / `setSeed(byte[])`                    | accepted; supplements the seed, does not replace it          |
 
 `getInstanceStrong()` is the one to avoid in a request path: it is a blocking
 entropy source with no timeout the script controls. `new SecureRandom()` is

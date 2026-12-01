@@ -6,6 +6,7 @@ in `PLAN.md` ("Schema-driven script types"). This file is the detailed plan for
 **Phase 1** (managed-hook object types).
 
 Live verification done during impl (the two flagged checks):
+
 - **RelationshipRef shape** — confirmed against a live `alpha_user` record
   (`authzRoles[]`) 2026-06-13: `_ref`, `_refResourceCollection`,
   `_refResourceId`, `_refProperties{_id,_rev,…}`. Matches the emitted interface.
@@ -28,7 +29,7 @@ which the `aic managed` tool already fetches.
 ## Phase 1 — managed-hook object types (the first codex task)
 
 Type the `object` / `oldObject` / `newObject` bindings in a managed-hook
-script as the interface for *that hook's* managed object. Example: editing
+script as the interface for _that hook's_ managed object. Example: editing
 `idm/managed/alpha_user/onCreate.cjs` → `object: AlphaUser` with all 70
 fields, not `Record<string, any>`.
 
@@ -41,17 +42,17 @@ Property `type` vocabulary observed live on the sandbox 2026-06-13:
 
 Mapping:
 
-| schema | TypeScript |
-|---|---|
-| `"string"` | `string` |
-| `"boolean"` | `boolean` |
-| `"number"` | `number` |
-| `"object"` | `Record<string, any>` |
-| `"array"`, `items.type == "string"` | `string[]` |
-| `"array"`, `items.type == "relationship"` | `RelationshipRef[]` |
-| `"array"`, `items.type` other/absent | `any[]` |
-| `"relationship"` | `RelationshipRef` |
-| `type` is an array containing `"null"` (e.g. `["string","null"]`) | base type `| null` |
+| schema                                                            | TypeScript            |
+| ----------------------------------------------------------------- | --------------------- |
+| `"string"`                                                        | `string`              |
+| `"boolean"`                                                       | `boolean`             |
+| `"number"`                                                        | `number`              |
+| `"object"`                                                        | `Record<string, any>` |
+| `"array"`, `items.type == "string"`                               | `string[]`            |
+| `"array"`, `items.type == "relationship"`                         | `RelationshipRef[]`   |
+| `"array"`, `items.type` other/absent                              | `any[]`               |
+| `"relationship"`                                                  | `RelationshipRef`     |
+| `type` is an array containing `"null"` (e.g. `["string","null"]`) | base type `           | null` |
 
 - **Optional vs required:** a property is `name?: T` unless it appears in the
   object's `schema.required` array (then `name: T`).
@@ -86,6 +87,7 @@ pub fn generate(schema: &serde_json::Value) -> Result<Vec<(PathBuf, String)>>;
 ```
 
 Emits:
+
 - `idm/types/managed/_shared.d.ts` — `RelationshipRef` + a header comment
   marking the whole dir as tool-generated.
 - `idm/types/managed/<object>.d.ts` per object — the `interface <Object> {…}`
@@ -150,7 +152,7 @@ templates only).
    tests pass.
 2. Live smoke (agent unlocked): `aic workspace update` writes
    `idm/types/managed/alpha_user.d.ts` etc.; `aic script pull
-   managed/alpha_user.onCreate` writes the per-object leaf tsconfig; opening
+managed/alpha_user.onCreate` writes the per-object leaf tsconfig; opening
    the `.cjs`, `object.` resolves the real fields (verify by running the
    workspace's `npm run type-check` / `tsc --noEmit` if node deps are
    installed, else inspect the generated `.d.ts` + tsconfig by hand).
@@ -178,7 +180,7 @@ AlphaUser`) with a generic `string` fallback returning `any`. Prototype the TS
 ergonomics before committing to a shape.
 
 **Scoping caveat (`openidm` is next-gen-only in AM).** The `openidm` binding is
-**not** present in *legacy* AM scripts — only next-gen contexts get it. The AM
+**not** present in _legacy_ AM scripts — only next-gen contexts get it. The AM
 overloads must therefore land **only** in `am/types/nextgen-common.d.ts` (which
 the `am::leaf_tsconfig` map already includes solely for next-gen slugs —
 `decision-node`, `*-ng`, `device-match`, `social-handler`, the SAML/OAuth2-DCR
@@ -196,7 +198,7 @@ with one limitation and one ordering rule, both proven against tsc:
 - **Narrows:** bare collection literal (`openidm.query("managed/alpha_user", …)`
   → `QueryResult<AlphaUser>`; `create("managed/alpha_user", …)` → `AlphaUser`),
   a full string literal, and a **template literal**
-  (`` openidm.read(`managed/alpha_user/${id}`) `` → `AlphaUser | null`).
+  (``openidm.read(`managed/alpha_user/${id}`)`` → `AlphaUser | null`).
 - **Does NOT narrow:** string **concatenation**
   (`openidm.read("managed/alpha_user/" + id)` widens to `string` → hits the
   `string` fallback → `any`). So the win on `read`/`update`/`patch`/`delete`
@@ -206,7 +208,7 @@ with one limitation and one ordering rule, both proven against tsc:
 - **Ordering rule (critical):** the generated overlay must be included **after**
   the base `common.d.ts`/`nextgen-common.d.ts` in every leaf tsconfig. In
   declaration merging the later interface's overloads are tried first; TS hoists
-  *string-literal* specialized overloads to the top regardless, but **template-
+  _string-literal_ specialized overloads to the top regardless, but **template-
   literal** overloads obey merge order — so base-before-generated is required or
   `read` silently stops narrowing. (Verified both orderings with tsc.)
 - Non-managed paths (`config/…`, `internal/role/…`, `system/…`) keep the
@@ -219,6 +221,7 @@ openidm-using leaf includes the whole `types/managed/*.d.ts` interface set. But
 Phase 1 currently bundles `declare let object: <Object>` into each
 `<object>.d.ts` — including them all would declare `object` N times (conflict).
 So Phase 2 splits the generator output:
+
 - `types/managed/<object>.d.ts` → **pure** `interface <Object> { … }` only.
 - `types/managed/hooks/<object>.d.ts` → the `declare let object`/`oldObject`/
   `newObject` bindings; included **only** by that object's managed-hook leaf
@@ -230,13 +233,14 @@ So Phase 2 splits the generator output:
 ### Per-engine differences (the generated overloads file is engine-specific)
 
 The base method signatures differ, so generate an IDM variant and an AM variant:
+
 - **IDM base** (`idm/types/common.d.ts`) today is a `declare const openidm:
-  {…}` with arrow-property types — **convert to `interface OpenIdm { … }` +
+{…}` with arrow-property types — **convert to `interface OpenIdm { … }` +
   `declare const openidm: OpenIdm`** (arrow props can't be overloaded). Methods:
   read/query/create/update/patch (no delete/action in the base).
 - **AM base** (`am/types/nextgen-common.d.ts`) is already `interface OpenIdm`
   with read/create/update/patch/delete/query/action; AM `update(id, rev,
-  value, …)` vs IDM `update(path, rev, content, …)`. Match each engine's arity.
+value, …)` vs IDM `update(path, rev, content, …)`. Match each engine's arity.
 
 ### Staging
 
@@ -252,8 +256,8 @@ The base method signatures differ, so generate an IDM variant and an AM variant:
   typed (varies by actionName). Live tsc-verified: returns narrow on
   template-literal managed paths; non-managed paths stay `any`.
 
-**Known limitation (overload resolution, verified with tsc).** Typed *return*
-narrowing is reliable, but typed *content input* does NOT hard-error on a typo:
+**Known limitation (overload resolution, verified with tsc).** Typed _return_
+narrowing is reliable, but typed _content input_ does NOT hard-error on a typo:
 `openidm.update(`managed/alpha_user/${id}`, rev, { bogusField: 1 })` does not
 flag `bogusField` — when the literal doesn't fit `Partial<Object>`, overload
 resolution silently falls through to the `string` fallback (`any`) instead of
@@ -282,54 +286,55 @@ From the [user identity properties & attributes reference][idmap]. Per
 CLAUDE.md §2/§4 this is a Ping docs claim and MUST be verified live (a
 `scripts/rhino-script-tester/` fixture calling `identity.getAttribute(...)` in
 a next-gen scripted decision) before it drives generated types — Ping docs have
-had errors before (Q1/Q2). The page says plainly: *"If you write scripts for AM
-that access user profiles, then use AM attribute names."*
+had errors before (Q1/Q2). The page says plainly: _"If you write scripts for AM
+that access user profiles, then use AM attribute names."_
 
 [idmap]: https://docs.pingidentity.com/pingoneaic/identities/user-identity-properties-attributes-reference.html
 
-| IDM property | AM attribute |
-|---|---|
-| `userName` | `uid` |
-| `cn` | `cn` |
-| `displayName` | `displayName` |
-| `password` | `userPassword` |
-| `accountStatus` | `inetUserStatus` |
-| `givenName` | `givenName` |
-| `sn` | `sn` |
-| `mail` | `mail` |
-| `description` | `description` |
-| `telephoneNumber` | `telephoneNumber` |
-| `postalAddress` | `street` |
-| `city` | `l` |
-| `stateProvince` | `st` |
-| `postalCode` | `postalCode` |
-| `country` | `co` |
-| `aliasList` | `iplanet-am-user-alias-list` |
-| `applications` | `fr-idm-managed-application-member` |
-| `ownerOfApp` | `fr-idm-managed-application-owner` |
-| `assignedDashboard` | `assignedDashboard` |
-| `assignments` | `fr-idm-managed-assignment-member` |
-| `consentedMappings` | `fr-idm-consentedMapping` |
-| `custom_<property>` | `fr-idm-custom-attrs` |
-| `reports` | `manager` |
-| `manager` | `fr-idm-managed-user-manager` |
-| `passwordLastChangedTime` | `pwdChangedTime` |
-| `passwordExpirationTime` | `pwdExpirationTime` |
-| `groups` | `fr-idm-managed-user-groups` |
-| `roles` | `fr-idm-managed-user-roles` |
-| `kbaInfo` | `fr-idm-kbaInfo` |
-| `preferences` | `fr-idm-preferences` |
-| `profileImage` | `labeledURI` |
-| `_id` | `fr-idm-uuid` |
-| `_rev` | `etag` |
-| `_meta` | `fr-idm-managed-user-meta` |
+| IDM property              | AM attribute                        |
+| ------------------------- | ----------------------------------- |
+| `userName`                | `uid`                               |
+| `cn`                      | `cn`                                |
+| `displayName`             | `displayName`                       |
+| `password`                | `userPassword`                      |
+| `accountStatus`           | `inetUserStatus`                    |
+| `givenName`               | `givenName`                         |
+| `sn`                      | `sn`                                |
+| `mail`                    | `mail`                              |
+| `description`             | `description`                       |
+| `telephoneNumber`         | `telephoneNumber`                   |
+| `postalAddress`           | `street`                            |
+| `city`                    | `l`                                 |
+| `stateProvince`           | `st`                                |
+| `postalCode`              | `postalCode`                        |
+| `country`                 | `co`                                |
+| `aliasList`               | `iplanet-am-user-alias-list`        |
+| `applications`            | `fr-idm-managed-application-member` |
+| `ownerOfApp`              | `fr-idm-managed-application-owner`  |
+| `assignedDashboard`       | `assignedDashboard`                 |
+| `assignments`             | `fr-idm-managed-assignment-member`  |
+| `consentedMappings`       | `fr-idm-consentedMapping`           |
+| `custom_<property>`       | `fr-idm-custom-attrs`               |
+| `reports`                 | `manager`                           |
+| `manager`                 | `fr-idm-managed-user-manager`       |
+| `passwordLastChangedTime` | `pwdChangedTime`                    |
+| `passwordExpirationTime`  | `pwdExpirationTime`                 |
+| `groups`                  | `fr-idm-managed-user-groups`        |
+| `roles`                   | `fr-idm-managed-user-roles`         |
+| `kbaInfo`                 | `fr-idm-kbaInfo`                    |
+| `preferences`             | `fr-idm-preferences`                |
+| `profileImage`            | `labeledURI`                        |
+| `_id`                     | `fr-idm-uuid`                       |
+| `_rev`                    | `etag`                              |
+| `_meta`                   | `fr-idm-managed-user-meta`          |
 
 Caveats to verify: the `reports` ↔ `manager` vs `manager` ↔
 `fr-idm-managed-user-manager` swap is surprising — confirm direction live.
 
 Scope (clarified by maintainer 2026-06-13):
+
 - **`fr-idm-custom-attrs` is still per-field typeable.** It's the single AM
-  attribute that holds *all* custom managed-user properties, but it's an object
+  attribute that holds _all_ custom managed-user properties, but it's an object
   — type it as an interface whose fields are the tenant's custom managed-user
   properties (from the Phase-1 schema, the non-OOTB props), so
   `identity.getAttribute("fr-idm-custom-attrs")` returns a typed object rather
@@ -342,6 +347,7 @@ Scope (clarified by maintainer 2026-06-13):
 **Verification done 2026-06-13 — see `docs/api/14-am-identity-attributes.md`.**
 Probed live via `scripts/rhino-script-tester/fixtures/identity-attr-mapping.script.js`
 in a next-gen scripted decision. Findings that change the plan:
+
 - `idRepository.getIdentity()` resolves by **managed-object UUID** (`fr-idm-uuid`),
   NOT `userName` — a `userName` returns a stub whose `amIdentity` is null.
 - AM names confirmed live where the field was populated: `uid`, `cn`,
@@ -371,7 +377,7 @@ user `interface Identity` that includes `nextgen-common`, so a typed
 `getAttributeValues(AmUserAttribute)` overload (before the `StringLike` one) was
 added directly. tsc-verified clean.
 
-Intentionally **not** typed: `oauth2-dcr`'s `ClientIdentity` (OAuth2 *client*
+Intentionally **not** typed: `oauth2-dcr`'s `ClientIdentity` (OAuth2 _client_
 attributes — a different namespace, not managed-user) and `device-match`'s
 `IdRepository.getIdentity` (returns untyped `object`, no typing point).
 
@@ -385,15 +391,15 @@ decision does not).
 
 ## Files in play (Phase 1)
 
-| File | Change |
-|---|---|
-| `src/scripts/managed_types.rs` | NEW — pure schema→`.d.ts` generator + tests |
-| `src/scripts/mod.rs` | `pub mod managed_types;` |
-| `src/scripts/managed_hooks.rs` | `extra_files` emits per-object leaf tsconfig |
-| `src/scripts/cli.rs` | `WorkspaceCommand::Init/Update` fetch schema + generate |
-| `src/scripts/templates/idm/types/managed-hook.d.ts` | drop `object`/`oldObject`/`newObject` decls |
-| `src/scripts/templates/idm/managed/tsconfig.json` | delete or demote to fallback |
-| `src/scripts/workspace.rs` | `TEMPLATES_VERSION` → 20; gitignore `idm/types/managed/` |
+| File                                                | Change                                                   |
+| --------------------------------------------------- | -------------------------------------------------------- |
+| `src/scripts/managed_types.rs`                      | NEW — pure schema→`.d.ts` generator + tests              |
+| `src/scripts/mod.rs`                                | `pub mod managed_types;`                                 |
+| `src/scripts/managed_hooks.rs`                      | `extra_files` emits per-object leaf tsconfig             |
+| `src/scripts/cli.rs`                                | `WorkspaceCommand::Init/Update` fetch schema + generate  |
+| `src/scripts/templates/idm/types/managed-hook.d.ts` | drop `object`/`oldObject`/`newObject` decls              |
+| `src/scripts/templates/idm/managed/tsconfig.json`   | delete or demote to fallback                             |
+| `src/scripts/workspace.rs`                          | `TEMPLATES_VERSION` → 20; gitignore `idm/types/managed/` |
 
 Behavior-preserving for all non-managed kinds. The generator is the only new
 surface; everything else is wiring.

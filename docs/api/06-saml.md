@@ -31,21 +31,21 @@ Replace `{realm-path}` with `/realms/root/realms/alpha` (or `bravo`). Send
 
 ### Entity providers
 
-| Op                   | Method   | Path                                                                   | Notes                                                                            |
-| -------------------- | -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| List                 | `GET`    | `/am/json{realm-path}/realm-config/saml2?_queryFilter=true`            | Stubs only — see shape below. The **only** list endpoint; see the row below.      |
-| List one location    | `GET`    | `/am/json{realm-path}/realm-config/saml2/{location}?_queryFilter=true` | **400 `Query not supported`.** Filter the parent collection on `location` instead. |
-| Filter by entityId   | `GET`    | `/am/json{realm-path}/realm-config/saml2?_queryFilter=entityId+eq+"…"` | 200, same stub shape. Works.                                                      |
-| Read full            | `GET`    | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | `location` ∈ `hosted` \| `remote`.                                                |
-| Schema               | `POST`   | `/am/json{realm-path}/realm-config/saml2/{location}?_action=schema`    | Draft-07 JSON Schema of the whole entity, ~100 KB. See "The schema endpoint".     |
-| Create hosted        | `POST`   | `/am/json{realm-path}/realm-config/saml2/hosted/?_action=create`       | 201. **Nothing is required** — see "Creating a hosted entity".                    |
-| Create remote        | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=create`       | **400 `Create not supported`.** Remote entities arrive only via `importEntity`.   |
-| Import remote        | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=importEntity` | 200. `{"standardMetadata":"<base64url>"}` — **url**-safe alphabet; see below. |
-| Update remote certs  | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=importEntity` | 200. Adds `"updateType":"UPDATE_CERTIFICATES"`: replaces every `KeyDescriptor` of each role named, adds a missing role whole. See "Updating a remote entity's certificates". |
-| Import hosted        | `POST`   | `/am/json{realm-path}/realm-config/saml2/hosted/?_action=importEntity` | **501 `importEntity not supported`.** Hosted entities are built from JSON only.   |
-| Update               | `PUT`    | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | 200. **Full replace**, no `If-Match`. 404 on an unknown id — no create-by-`PUT`.  |
-| Delete               | `DELETE` | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | 200, echoes the deleted document. **Cascades into every CoT that listed it.**     |
-| Export metadata XML  | `GET`    | `/am/saml2/jsp/exportmetadata.jsp?entityid={entityId}&realm=/{realm}`  | 200 `text/xml`. **No authentication.** Errors are also 200 — see below.           |
+| Op                  | Method   | Path                                                                   | Notes                                                                                                                                                                        |
+| ------------------- | -------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| List                | `GET`    | `/am/json{realm-path}/realm-config/saml2?_queryFilter=true`            | Stubs only — see shape below. The **only** list endpoint; see the row below.                                                                                                 |
+| List one location   | `GET`    | `/am/json{realm-path}/realm-config/saml2/{location}?_queryFilter=true` | **400 `Query not supported`.** Filter the parent collection on `location` instead.                                                                                           |
+| Filter by entityId  | `GET`    | `/am/json{realm-path}/realm-config/saml2?_queryFilter=entityId+eq+"…"` | 200, same stub shape. Works.                                                                                                                                                 |
+| Read full           | `GET`    | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | `location` ∈ `hosted` \| `remote`.                                                                                                                                           |
+| Schema              | `POST`   | `/am/json{realm-path}/realm-config/saml2/{location}?_action=schema`    | Draft-07 JSON Schema of the whole entity, ~100 KB. See "The schema endpoint".                                                                                                |
+| Create hosted       | `POST`   | `/am/json{realm-path}/realm-config/saml2/hosted/?_action=create`       | 201. **Nothing is required** — see "Creating a hosted entity".                                                                                                               |
+| Create remote       | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=create`       | **400 `Create not supported`.** Remote entities arrive only via `importEntity`.                                                                                              |
+| Import remote       | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=importEntity` | 200. `{"standardMetadata":"<base64url>"}` — **url**-safe alphabet; see below.                                                                                                |
+| Update remote certs | `POST`   | `/am/json{realm-path}/realm-config/saml2/remote/?_action=importEntity` | 200. Adds `"updateType":"UPDATE_CERTIFICATES"`: replaces every `KeyDescriptor` of each role named, adds a missing role whole. See "Updating a remote entity's certificates". |
+| Import hosted       | `POST`   | `/am/json{realm-path}/realm-config/saml2/hosted/?_action=importEntity` | **501 `importEntity not supported`.** Hosted entities are built from JSON only.                                                                                              |
+| Update              | `PUT`    | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | 200. **Full replace**, no `If-Match`. 404 on an unknown id — no create-by-`PUT`.                                                                                             |
+| Delete              | `DELETE` | `/am/json{realm-path}/realm-config/saml2/{location}/{entityId64}`      | 200, echoes the deleted document. **Cascades into every CoT that listed it.**                                                                                                |
+| Export metadata XML | `GET`    | `/am/saml2/jsp/exportmetadata.jsp?entityid={entityId}&realm=/{realm}`  | 200 `text/xml`. **No authentication.** Errors are also 200 — see below.                                                                                                      |
 
 An unsupported `_action` on these collections answers **`403 No privilege
 mapping for requested action`**, not 404 or 501. It looks like the
@@ -58,14 +58,14 @@ permissions problem.
 
 ### Circles of Trust
 
-| Op            | Method   | Path                                                                            | Notes                                                                    |
-| ------------- | -------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| List          | `GET`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust?_queryFilter=true` | Returns full documents, not stubs.                                       |
-| Read          | `GET`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | `{id}` is the plain CoT name, **not** base64.                            |
+| Op            | Method   | Path                                                                            | Notes                                                                                                                                                        |
+| ------------- | -------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| List          | `GET`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust?_queryFilter=true` | Returns full documents, not stubs.                                                                                                                           |
+| Read          | `GET`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | `{id}` is the plain CoT name, **not** base64.                                                                                                                |
 | Schema        | `POST`   | `/am/json{realm-path}/realm-config/federation/circlesoftrust?_action=schema`    | `status`, `description`, `trustedProviders`, `saml2{Reader,Writer}ServiceUrl`. No `required` list, and **no `_id`** — the id comes from the URL or the body. |
-| Create        | `POST`   | `/am/json{realm-path}/realm-config/federation/circlesoftrust/?_action=create`   | 201. `_id` in the body names it; omit `_id` and AM mints a **UUID**.     |
-| Create/Update | `PUT`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | 201 on a new id, 200 on an existing one. **Merges** — omitted keys survive. |
-| Delete        | `DELETE` | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | 200, echoes the deleted document.                                        |
+| Create        | `POST`   | `/am/json{realm-path}/realm-config/federation/circlesoftrust/?_action=create`   | 201. `_id` in the body names it; omit `_id` and AM mints a **UUID**.                                                                                         |
+| Create/Update | `PUT`    | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | 201 on a new id, 200 on an existing one. **Merges** — omitted keys survive.                                                                                  |
+| Delete        | `DELETE` | `/am/json{realm-path}/realm-config/federation/circlesoftrust/{id}`              | 200, echoes the deleted document.                                                                                                                            |
 
 The two families do **not** behave alike, and the differences are the ones a
 shared abstraction would paper over: entity `PUT` replaces and 404s on an
@@ -111,7 +111,7 @@ Consequences for this project:
   1. A `trustedProviders` entry that **names a real entity but an unresolvable
      protocol** (`https://idp-a.example.com|wsfed` against an entity with only
      SAML2 metadata) answers **`500 An error occurred while updating the COT
-     memberships`** — in both directions, adding it and later removing it. An
+memberships`** — in both directions, adding it and later removing it. An
      entry naming an entity that does not exist fails the same way on **add**
      and succeeds on **remove**. An entry with no `|protocol` suffix at all
      (`garbage-no-pipe`) is stored and removed with a cheerful 200, because
@@ -168,16 +168,16 @@ document — do not snapshot it. `GET` the entity afterwards.
 
 Field-level validation is thin and the failures are opaque. Measured:
 
-| Body                                                        | Result                                                            |
-| ----------------------------------------------------------- | ----------------------------------------------------------------- |
-| `{}`                                                        | **201**, UUID `entityId`, no roles                                |
-| `{"entityId":"https://sp.example.com"}`                     | **201**, roleless entity                                          |
-| `{"entityId":…,"serviceProvider":{}}`                       | **500 `Exception from invocation expected to be handled by promise`**, nothing created |
-| `{"entityId":…,"serviceProvider":{"services":{"metaAlias":"/bravo/x"}}}` | **201**, full SP role                                 |
+| Body                                                                     | Result                                                                                 |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `{}`                                                                     | **201**, UUID `entityId`, no roles                                                     |
+| `{"entityId":"https://sp.example.com"}`                                  | **201**, roleless entity                                                               |
+| `{"entityId":…,"serviceProvider":{}}`                                    | **500 `Exception from invocation expected to be handled by promise`**, nothing created |
+| `{"entityId":…,"serviceProvider":{"services":{"metaAlias":"/bravo/x"}}}` | **201**, full SP role                                                                  |
 
 So **`services.metaAlias` is the field that makes a role block legal** — the
 last two rows differ only in that key — and omitting it is a 500 with a message
-that names no field. (That pair shows `metaAlias` is *sufficient*; no probe
+that names no field. (That pair shows `metaAlias` is _sufficient_; no probe
 tried to find a second required field, so treat "the only one" as unproven.) A CLI has to validate
 `metaAlias` client-side; there is nothing in the response to translate. The
 alias must start with `/<realm>/` — every endpoint AM publishes for the entity
@@ -228,21 +228,22 @@ Content-Type: application/json
 - **JSON envelope, not multipart, not a raw XML body.** One field,
   `standardMetadata`.
 - **The value is base64url — the URL-safe alphabet is mandatory.** This is the
-  finding that will cost someone a day if it is not written down. The *same
-  bytes* encoded three ways:
+  finding that will cost someone a day if it is not written down. The _same
+  bytes_ encoded three ways:
 
-  | Encoding of the identical XML                         | Result                                                        |
-  | ----------------------------------------------------- | ------------------------------------------------------------- |
-  | standard base64 (`+` `/` `=`)                         | **400 `Invalid standard metadata value in request`**          |
-  | standard base64, padding stripped                     | **400** (same message)                                        |
-  | base64**url** (`-` `_`), no padding                   | **200**                                                       |
-  | base64**url**, padding kept                           | **200**                                                       |
+  | Encoding of the identical XML       | Result                                               |
+  | ----------------------------------- | ---------------------------------------------------- |
+  | standard base64 (`+` `/` `=`)       | **400 `Invalid standard metadata value in request`** |
+  | standard base64, padding stripped   | **400** (same message)                               |
+  | base64**url** (`-` `_`), no padding | **200**                                              |
+  | base64**url**, padding kept         | **200**                                              |
 
   Padding is optional; the alphabet is not. The test document happened to
   contain five `+` characters and no `/`. In Rust that is
   `base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(xml)`; in Node,
   `Buffer.from(xml).toString('base64url')`. The same encoding as `{entityId64}`,
   which is at least easy to remember.
+
 - **The 400 is indistinguishable from an empty body.** `{}` returns the exact
   same `Invalid standard metadata value in request`. A CLI cannot tell "you sent
   the wrong base64 alphabet" from "you sent nothing" from "that XML is not
@@ -254,21 +255,21 @@ Content-Type: application/json
   `aic saml import <file>` must handle 1..n created entities and report them
   all; one file is not one entity.
 - **Re-importing an entity that already exists is `500 Unable to import SAML2
-  entity provider`.** Without `updateType`, `importEntity` is create-only —
+entity provider`.** Without `updateType`, `importEntity` is create-only —
   there is no upsert. To re-import, `DELETE` first, which is exactly the
   `cotlist`-destroying hazard this file warns about. A CLI should refuse and say
   so rather than deleting. The one exception is `"updateType":
-  "UPDATE_CERTIFICATES"`, which updates an existing entity's certificates and
+"UPDATE_CERTIFICATES"`, which updates an existing entity's certificates and
   nothing else it already has — see the next section, including the two ways it
   writes more than that.
 - **`cot` at import time does nothing.** `{"standardMetadata": …, "cot":
-  "<name>"}` returns 200 and leaves the named CoT's `trustedProviders`
-  unchanged; a `cot` naming a CoT that does not exist is *also* accepted with
+"<name>"}` returns 200 and leaves the named CoT's `trustedProviders`
+  unchanged; a `cot` naming a CoT that does not exist is _also_ accepted with
   200 and creates nothing. Unknown body fields are simply discarded (contrast
   an unknown `_action`, which is a 403). **Do not offer `--cot` on import** —
   it would silently do nothing. Add membership with a separate CoT `PUT`.
 - `importEntity` on the **hosted** collection is `501 importEntity not
-  supported`. Metadata import builds remote entities only.
+supported`. Metadata import builds remote entities only.
 
 The imported entity's JSON carries the metadata's `singleSignOnService` /
 `singleLogoutService` endpoints and `nameIdFormatList`, but **not the signing
@@ -306,13 +307,13 @@ metadata REST never shows — the `am-core` debug log described under "The
 `updateType` is the Java enum
 `com.sun.identity.saml2.meta.SAML2MetaUtils.MetadataUpdateType`.
 
-| `updateType`                                  | Entity exists                                                   | Entity absent                                     |
-| --------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------- |
-| omitted                                       | **500** `Unable to import SAML2 entity provider`                | creates (today's `aic saml import`)               |
-| `""`                                          | **500**, same                                                   | not tried                                         |
-| `CREATE`                                      | **500**, same — `CREATE` is the default, not an upsert          | creates                                           |
-| `UPDATE_CERTIFICATES`                         | **200** — see below                                             | **500** `Unable to import…`; **nothing created**  |
-| any other string                              | **400** `No enum constant com.sun.identity.saml2.meta.SAML2MetaUtils.MetadataUpdateType.<value>` | not tried |
+| `updateType`          | Entity exists                                                                                    | Entity absent                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| omitted               | **500** `Unable to import SAML2 entity provider`                                                 | creates (today's `aic saml import`)              |
+| `""`                  | **500**, same                                                                                    | not tried                                        |
+| `CREATE`              | **500**, same — `CREATE` is the default, not an upsert                                           | creates                                          |
+| `UPDATE_CERTIFICATES` | **200** — see below                                                                              | **500** `Unable to import…`; **nothing created** |
+| any other string      | **400** `No enum constant com.sun.identity.saml2.meta.SAML2MetaUtils.MetadataUpdateType.<value>` | not tried                                        |
 
 - The 400 is **case-sensitive** (`update_certificates` is refused) and **does
   not list the legal values**. Twelve plausible names were tried and all
@@ -355,7 +356,7 @@ the document's, and nothing else in the role changes.**
   `<NameIDFormat>`, both returned 200 and changed nothing: the export was
   unchanged and the entity JSON identical (its `_rev` included). A document
   changing the certificate **and** the SSO `Location` applied the certificate
-  only. The control, on a second entity *created* with the changed `Location`
+  only. The control, on a second entity _created_ with the changed `Location`
   and a `NameIDFormat` (so the export demonstrably shows both): an
   `UPDATE_CERTIFICATES` document omitting the `NameIDFormat` and restoring the
   original `Location` swapped the certificate and left both in place. The
@@ -415,13 +416,13 @@ sun-fm-saml2-metadata=[<EntityDescriptor …>], sun-fm-saml2-entityconfig=[<Enti
 which carries both the standard metadata **and the extended entity config**,
 `cotlist` included. The sequence for the Entra-shaped test entity:
 
-| Write                                                      | `sun-fm-saml2-entityconfig` logged                     |
-| ---------------------------------------------------------- | ------------------------------------------------------ |
+| Write                                                       | `sun-fm-saml2-entityconfig` logged                     |
+| ----------------------------------------------------------- | ------------------------------------------------------ |
 | six `UPDATE_CERTIFICATES`, before any CoT existed           | `[]`                                                   |
 | CoT `?_action=create` with the entity in `trustedProviders` | `<IDPSSOConfig>` with `cotlist` = `aic-certprobe-cot`  |
-| `UPDATE_CERTIFICATES` (two certificates)                   | the same `cotlist`; metadata carries both certificates |
-| `UPDATE_CERTIFICATES` (back to one)                        | the same `cotlist`                                     |
-| CoT `PUT` `{"trustedProviders": []}`                       | `<IDPSSOConfig>` with an empty `cotlist`               |
+| `UPDATE_CERTIFICATES` (two certificates)                    | the same `cotlist`; metadata carries both certificates |
+| `UPDATE_CERTIFICATES` (back to one)                         | the same `cotlist`                                     |
+| CoT `PUT` `{"trustedProviders": []}`                        | `<IDPSSOConfig>` with an empty `cotlist`               |
 
 The falsifier: a first import (`CREATE`, on a second entity) logged
 `entityconfig=[]`, so an update that rebuilt extended metadata from the
@@ -493,7 +494,7 @@ GET /am/saml2/jsp/exportmetadata.jsp?entityid=<url-encoded entityId>&realm=/<rea
 - **Works for `remote` entities too**, and round-trips the imported signing
   certificate byte-for-byte (verified by comparing the exported
   `<ds:X509Certificate>` against the one in the imported document).
-- **Errors are HTTP 200.** An unknown entity id returns status **200**, *no*
+- **Errors are HTTP 200.** An unknown entity id returns status **200**, _no_
   `Content-Type` header, and a plain-text, HTML-escaped body:
 
   ```
@@ -502,14 +503,15 @@ GET /am/saml2/jsp/exportmetadata.jsp?entityid=<url-encoded entityId>&realm=/<rea
 
   **Never branch on the status code here.** Parse the body as XML, or test the
   `ERROR : ` prefix; a status check will report success for every failure.
+
 - Omitting `realm` defaults to the **root** realm, not the current one — so a
   forgotten `realm=/bravo` produces the `ERROR :` body above rather than the
   entity you meant.
 
 ## Where the signing certificate lives, and how to rotate it
 
-Short answer: **not in the SAML entity.** The entity holds only a *label
-identifier*; the key material lives in AM's secret store, is bound to a secret
+Short answer: **not in the SAML entity.** The entity holds only a _label
+identifier_; the key material lives in AM's secret store, is bound to a secret
 label, and on AIC that label is backed by an **ESV secret**. A SAML signing-key
 rotation is therefore an ESV + secret-mapping operation with one SAML field in
 front of it — measured end to end 2026-09-16 (see "Verified against").
@@ -553,9 +555,10 @@ is not readable at all and so is recorded locally at stage time
    — in the realm's secret-mapping schema enum, and nothing else. The exported
    metadata does **not** change: the new labels are unmapped, so resolution
    still falls through to the defaults. Remember `PUT` is a full replace.
+
 > **The identifier is alphanumeric, and nothing said so until it was tried.**
 > `-` and `_` come back as `400 Invalid character present in Secret ID
-> Identifier`, from the entity `PUT` itself, naming no field beyond that phrase.
+Identifier`, from the entity `PUT` itself, naming no field beyond that phrase.
 > Measured 2026-09-18: `sp-rotate-test` and `sp_rotate_test` were both refused;
 > `sprotatetest` and `SpRotate1` were both accepted, so digits and mixed case
 > are fine. This page previously said "any string", and the reason that survived
@@ -598,7 +601,7 @@ no such field anywhere in the entity schema.
   assertion signing is unmeasured and is assumed to behave the same. So treat
   adding a version as a signing **cutover**, not a window in which to prepare
   for one. The two-certificate export still earns its keep — it is
-  what lets a peer that refreshes metadata catch up *afterwards*, and what makes
+  what lets a peer that refreshes metadata catch up _afterwards_, and what makes
   a restoration readable — but the peer has to be given the new certificate
   **before** the version is added, not after.
 - Disable the old version (`aic esv secret disable <id> <v>`) and the export
@@ -649,7 +652,7 @@ changing back — and it destroys nothing. Two things about it are easy to miss:
   `aic esv secret disable <id> 2` and `aic esv secret disable <id> 1` — which
   leaves `v3 = A` alone and the role `settled` again. The measured restoration
   started from the completed state (`v2 = B` alone), so which certificate signs
-  *during* the three-version state was not observed; the newest ENABLED version
+  _during_ the three-version state was not observed; the newest ENABLED version
   is `v3 = A`, which is the one expected.
 
 `rotate stage` prints this whole path — restoration, the private-key
@@ -688,7 +691,7 @@ All three were measured, and all three matter to any `aic saml rotate`:
   the CLI validates the label against that enum and the label is no longer in
   it ("… is not a valid secret label"). `DELETE STORE/mappings/{label}` removes
   it (200, echoing the object). Deleting the mapping is a step the rotation
-  tooling has to take *before* the identifier changes or the entity goes.
+  tooling has to take _before_ the identifier changes or the entity goes.
 
 ### Uploading a certificate: there is no REST surface for it
 
@@ -719,7 +722,7 @@ per-entity slot for the peer's certificate.
 ## The schema endpoint
 
 `POST …/realm-config/saml2/{hosted,remote}?_action=schema` returns a ~100 KB
-draft-07 JSON Schema titled *SAML2 Hosted/Remote Entity Provider*. It is the
+draft-07 JSON Schema titled _SAML2 Hosted/Remote Entity Provider_. It is the
 authoritative field list — richer than anything in this file — and it carries
 the console's own titles, help text, enums (signing/digest/encryption
 algorithms) and `attributePath` mappers. Two practical uses:
@@ -735,10 +738,10 @@ algorithms) and `attributePath` mappers. Two practical uses:
 Top-level group names differ by role, which is worth knowing before writing a
 renderer:
 
-| Role                  | `assertionContent`                                                                       | `assertionProcessing`                                                                              | `services`                                                | `advanced`                                                                                                              |
-| --------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `identityProvider`    | `assertionCache`, `assertionTime`, `authenticationContext`, `basicAuthentication`, `nameIdFormat`, `signingAndEncryption` | `accountMapper`, `attributeMapper`, `localConfiguration`                                           | `assertionIdRequest`, `metaAlias`, `nameIdMapping`, `serviceAttributes` | `applicationContext`, `authnRequestStorage`, `ecpConfiguration`, `idpAdapter`, `idpFinderImplementation`, `relayStateUrlList`, `saeConfiguration`, `sessionSynchronization` |
-| `serviceProvider`     | `assertionTimeSkew`, `authenticationContext`, `basicAuthentication`, `clientAuthentication`, `nameIdFormat`, `signingAndEncryption` | `accountMapping`, `adapter`, `attributeMapper`, `autoFederation`, `defaultRelayState`, `redirectTreeConfiguration`, `responseArtifactMessageEncoding`, `url` | `metaAlias`, `serviceAttributes`                          | `ecpConfiguration`, `idpProxy`, `relayStateUrlList`, `saeConfiguration`, `spSessionSyncEnabled`                          |
+| Role               | `assertionContent`                                                                                                                  | `assertionProcessing`                                                                                                                                        | `services`                                                              | `advanced`                                                                                                                                                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `identityProvider` | `assertionCache`, `assertionTime`, `authenticationContext`, `basicAuthentication`, `nameIdFormat`, `signingAndEncryption`           | `accountMapper`, `attributeMapper`, `localConfiguration`                                                                                                     | `assertionIdRequest`, `metaAlias`, `nameIdMapping`, `serviceAttributes` | `applicationContext`, `authnRequestStorage`, `ecpConfiguration`, `idpAdapter`, `idpFinderImplementation`, `relayStateUrlList`, `saeConfiguration`, `sessionSynchronization` |
+| `serviceProvider`  | `assertionTimeSkew`, `authenticationContext`, `basicAuthentication`, `clientAuthentication`, `nameIdFormat`, `signingAndEncryption` | `accountMapping`, `adapter`, `attributeMapper`, `autoFederation`, `defaultRelayState`, `redirectTreeConfiguration`, `responseArtifactMessageEncoding`, `url` | `metaAlias`, `serviceAttributes`                                        | `ecpConfiguration`, `idpProxy`, `relayStateUrlList`, `saeConfiguration`, `spSessionSyncEnabled`                                                                             |
 
 ## Object shapes
 
@@ -843,18 +846,45 @@ An entity created by `importEntity` from minimal IdP metadata reads back as:
 
 ```json
 {
-  "_id": "<entityId64>", "_rev": "-695104615",
+  "_id": "<entityId64>",
+  "_rev": "-695104615",
   "entityId": "https://idp-a.example.com",
   "identityProvider": {
     "assertionContent": {
-      "signingAndEncryption": { "requestResponseSigning": { "authenticationRequest": false },
-                                "encryption": {}, "secretIdAndAlgorithms": {} },
-      "nameIdFormat": { "nameIdFormatList": ["urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"] },
-      "secrets": {}, "basicAuthentication": {}, "clientAuthentication": {} },
-    "services": { "serviceAttributes": {
-      "singleLogoutService": [ { "binding": "…HTTP-Redirect", "location": "https://idp-a.example.com/slo" } ],
-      "singleSignOnService": [ { "binding": "…HTTP-Redirect", "location": "https://idp-a.example.com/sso" },
-                               { "binding": "…HTTP-POST",     "location": "https://idp-a.example.com/sso" } ] } }
+      "signingAndEncryption": {
+        "requestResponseSigning": { "authenticationRequest": false },
+        "encryption": {},
+        "secretIdAndAlgorithms": {}
+      },
+      "nameIdFormat": {
+        "nameIdFormatList": [
+          "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"
+        ]
+      },
+      "secrets": {},
+      "basicAuthentication": {},
+      "clientAuthentication": {}
+    },
+    "services": {
+      "serviceAttributes": {
+        "singleLogoutService": [
+          {
+            "binding": "…HTTP-Redirect",
+            "location": "https://idp-a.example.com/slo"
+          }
+        ],
+        "singleSignOnService": [
+          {
+            "binding": "…HTTP-Redirect",
+            "location": "https://idp-a.example.com/sso"
+          },
+          {
+            "binding": "…HTTP-POST",
+            "location": "https://idp-a.example.com/sso"
+          }
+        ]
+      }
+    }
   }
 }
 ```
@@ -901,7 +931,7 @@ Three things to notice:
   no way to store an empty-string description, so `Some("")` and `None` are the
   same state and a type that distinguishes them will drift.
 - `_type` is server-supplied decoration (`{"_id":"circlesoftrust","name":"Circle
-  of Trust","collection":true}`), identical on every CoT. Strip it from write
+of Trust","collection":true}`), identical on every CoT. Strip it from write
   bodies.
 
 ## Diagnosing a rejected assertion
@@ -1141,7 +1171,7 @@ non-sandbox tenant, or you will send a UAT token to the sandbox host.
 - **A CoT `PUT` can return 500 and still have written the document.** See the
   CoT-membership section. Re-read after a failure; do not assume a rollback.
 - **An unknown `_action` is a 403, not a 404.** `No privilege mapping for
-  requested action`. Do not surface it as a permissions error.
+requested action`. Do not surface it as a permissions error.
 - **`exportmetadata.jsp` reports failure with HTTP 200** and no `Content-Type`.
   Detect the `ERROR : ` body, never the status.
 - **`exportmetadata.jsp` needs no bearer at all** — the response is identical
@@ -1225,66 +1255,66 @@ with; and the 2026-09-28 pass measured `importEntity`'s `updateType`.
 - Throwaway names used: hosted `https://sp-probe{,3}.example.com` plus one
   UUID-named entity AM minted from `{}`; remote `https://idp-{a,b,c}.example.com`
   imported from a self-signed descriptor generated locally with `openssl
-  req -x509`; CoTs `aic-probe-cot`, `aic-probe-cot-2`, and one UUID-named CoT.
+req -x509`; CoTs `aic-probe-cot`, `aic-probe-cot-2`, and one UUID-named CoT.
 
 Calls made, and what each one settles:
 
-| Call                                                                   | Result                                    | What it establishes                                          |
-| ---------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
-| `GET …/saml2?_queryFilter=entityId eq "…"`                             | 200, one stub                             | The filter row, previously unexercised                        |
-| `GET …/saml2/{hosted,remote}?_queryFilter=true`                        | 400 `Query not supported`                 | Listing exists only on the parent collection                  |
-| `POST …/saml2/hosted/?_action=create` `{}`                             | **201**, UUID `entityId`                  | Nothing is required — the CLI must impose `entityId` itself   |
-| … `{"entityId":…}`                                                     | 201, roleless                             | `roles` is absent, not `[]`                                   |
-| … `{"entityId":…,"serviceProvider":{}}`                                | **500**, nothing created                  | The missing-`metaAlias` failure, and that it names no field   |
-| … `{…,"serviceProvider":{"services":{"metaAlias":"/bravo/…"}}}`        | 201                                       | `metaAlias` is the discriminator — the control for the row above |
-| `POST …/saml2/remote/?_action=create`                                  | 400 `Create not supported`                | Remote is import-only                                         |
-| `POST …/saml2/{hosted,remote}?_action=schema`                          | 200, ~100 KB draft-07                     | `required: ["entityId"]`; the `secretIdIdentifier` semantics   |
-| `POST …?_action={template,getAllTypes}`                                | 501                                       | `schema` is the only introspection                            |
-| `POST …/saml2/remote/?_action=importEntity` `{}`                       | 400 `Invalid standard metadata value…`    | The field name is `standardMetadata`                          |
-| … raw XML string                                                       | 400 (same message)                        | Not a raw-XML envelope                                        |
-| … **standard base64**, padded                                          | 400 (same message)                        | ← the falsifier: identical bytes, wrong alphabet              |
-| … standard base64, unpadded                                            | 400 (same message)                        | Padding is not the variable                                   |
-| … **base64url**, unpadded                                              | **200** `{"importedEntities":[…]}`        | base64url is the requirement                                  |
-| … base64url, padded (on a clean realm)                                 | 200                                       | Padding is optional — retested after a `DELETE`, because the first attempt hit the duplicate-import 500 and would have read as a padding failure |
-| … repeat import of an existing entity                                  | **500 `Unable to import SAML2 entity provider`** | `importEntity` is create-only                          |
-| … `EntitiesDescriptor` wrapping two IdPs                               | 200, **two** ids in `importedEntities`    | One file can be n entities                                    |
-| … `{"standardMetadata":…,"cot":"aic-probe-cot"}`                       | 200, CoT `trustedProviders` **unchanged** | `cot` is ignored at import                                    |
-| … `{"standardMetadata":…,"cot":"no-such-cot-xyz"}`                     | 200, no CoT created                       | Control: the field is not validated either, so it is not read |
-| `POST …/saml2/hosted/?_action=importEntity`                            | 501                                       | Import is remote-only                                         |
-| `POST …?_action=bogus`                                                 | **403 `No privilege mapping…`**           | Unknown actions masquerade as permission errors               |
-| `PUT …/saml2/hosted/{id64}` full document                              | 200                                       | Update works, no `If-Match` needed                            |
-| … with a bogus `_rev` in the body                                      | 200                                       | `_rev` in the body is ignored                                 |
-| … with a stale `If-Match` header                                       | 200                                       | No optimistic concurrency — use content snapshots             |
-| … `{"entityId":"<same>"}` only                                         | 200, **`serviceProvider` gone**           | `PUT` is a full replace                                       |
-| … to an id that does not exist                                         | 404 `Cannot find SAML2 entity`            | No create-by-`PUT` for entities                               |
-| … both role blocks with two `metaAlias`es                              | 200, `roles: ["identityProvider","serviceProvider"]` | Dual-role shape, and the hosted-IdP group list      |
-| `PUT` with `secretIdIdentifier: "probe3key"`, then mappings `?_action=schema` | enum gains `…saml2.probe3key.{signing,encryption,mtls}` | Where the cert lives; the labels vanished again on entity delete |
-| `GET /am/saml2/jsp/exportmetadata.jsp` with a bearer                   | 200, `text/xml`, `<EntityDescriptor>`     | The export row, previously unexercised                        |
-| … **with no `Authorization` header**                                   | 200, **byte-identical body**              | The endpoint is unauthenticated                               |
-| … for an unknown entity                                                | **200**, no `Content-Type`, `ERROR : …`   | Status codes are useless here                                 |
-| … with `realm` omitted                                                 | `ERROR :` for realm `/`                   | `realm` is not defaulted to the current realm                 |
-| … for a `remote` entity                                                | 200; `<ds:X509Certificate>` byte-equal to the imported one | Peer certs are readable only this way        |
-| … for a roleless entity                                                | 200, `<EntityDescriptor/>` self-closing   | A roleless entity is inert, not broken                        |
-| `POST …/circlesoftrust/?_action=create` `{"status":"active"}`          | 201, UUID `_id`                           | `_id` is optional and AM mints one                            |
-| … with `_id` in the body                                               | 201, named                                | How to name a CoT on create                                   |
-| `PUT …/circlesoftrust/<new id>`                                        | **201**                                   | CoTs create by `PUT`; entities do not                         |
-| `PUT` omitting `description`                                           | 200, `description` **survives**           | CoT `PUT` merges                                              |
-| `PUT` `{"description":""}` / `{"description":null}`                    | 200, key absent on read                   | Empty string and absent are the same state                    |
-| `PUT` `["https://idp-c.example.com\|saml2"]` (entity exists)            | 200                                       | Positive control for the four rows below                      |
-| `PUT` `["https://idp-c.example.com\|wsfed"]` (entity exists, no wsfed)  | **500 `…updating the COT memberships`**, document **still written** | The REST write touches the entity side |
-| `PUT` `["https://nonexistent.example.com\|saml2"]` **as an addition**   | 500, document still written               | Same, for an unresolvable entity                              |
-| … the same entry **as a removal**                                      | 200                                       | Removing an unresolvable member has nothing to do             |
-| `PUT` `["garbage-no-pipe"]` add and remove                             | 200 both ways                             | An entry with no protocol is never resolved, so never fails — the discriminator that rules out "AM just validates strings" |
-| `DELETE …/saml2/remote/{id64}` of a CoT member                         | 200; the CoT's `trustedProviders` → `[]`  | Entity delete cascades into CoT documents                     |
-| `DELETE …/saml2/{location}/{id64}`, `DELETE …/circlesoftrust/{id}`     | 200, echoes the deleted document          | Delete semantics; also the cleanup                            |
-| `DELETE` of an id that does not exist                                  | 404 `Cannot find SAML2 entity`            | —                                                             |
-| `GET …/saml2?_queryFilter=true` with no `Accept-API-Version`           | 200                                       | The header is optional                                        |
-| … with `resource=2.0`                                                  | 404 `Resource '' not found`               | There is no v2 of this resource                               |
+| Call                                                                          | Result                                                              | What it establishes                                                                                                                              |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET …/saml2?_queryFilter=entityId eq "…"`                                    | 200, one stub                                                       | The filter row, previously unexercised                                                                                                           |
+| `GET …/saml2/{hosted,remote}?_queryFilter=true`                               | 400 `Query not supported`                                           | Listing exists only on the parent collection                                                                                                     |
+| `POST …/saml2/hosted/?_action=create` `{}`                                    | **201**, UUID `entityId`                                            | Nothing is required — the CLI must impose `entityId` itself                                                                                      |
+| … `{"entityId":…}`                                                            | 201, roleless                                                       | `roles` is absent, not `[]`                                                                                                                      |
+| … `{"entityId":…,"serviceProvider":{}}`                                       | **500**, nothing created                                            | The missing-`metaAlias` failure, and that it names no field                                                                                      |
+| … `{…,"serviceProvider":{"services":{"metaAlias":"/bravo/…"}}}`               | 201                                                                 | `metaAlias` is the discriminator — the control for the row above                                                                                 |
+| `POST …/saml2/remote/?_action=create`                                         | 400 `Create not supported`                                          | Remote is import-only                                                                                                                            |
+| `POST …/saml2/{hosted,remote}?_action=schema`                                 | 200, ~100 KB draft-07                                               | `required: ["entityId"]`; the `secretIdIdentifier` semantics                                                                                     |
+| `POST …?_action={template,getAllTypes}`                                       | 501                                                                 | `schema` is the only introspection                                                                                                               |
+| `POST …/saml2/remote/?_action=importEntity` `{}`                              | 400 `Invalid standard metadata value…`                              | The field name is `standardMetadata`                                                                                                             |
+| … raw XML string                                                              | 400 (same message)                                                  | Not a raw-XML envelope                                                                                                                           |
+| … **standard base64**, padded                                                 | 400 (same message)                                                  | ← the falsifier: identical bytes, wrong alphabet                                                                                                 |
+| … standard base64, unpadded                                                   | 400 (same message)                                                  | Padding is not the variable                                                                                                                      |
+| … **base64url**, unpadded                                                     | **200** `{"importedEntities":[…]}`                                  | base64url is the requirement                                                                                                                     |
+| … base64url, padded (on a clean realm)                                        | 200                                                                 | Padding is optional — retested after a `DELETE`, because the first attempt hit the duplicate-import 500 and would have read as a padding failure |
+| … repeat import of an existing entity                                         | **500 `Unable to import SAML2 entity provider`**                    | `importEntity` is create-only                                                                                                                    |
+| … `EntitiesDescriptor` wrapping two IdPs                                      | 200, **two** ids in `importedEntities`                              | One file can be n entities                                                                                                                       |
+| … `{"standardMetadata":…,"cot":"aic-probe-cot"}`                              | 200, CoT `trustedProviders` **unchanged**                           | `cot` is ignored at import                                                                                                                       |
+| … `{"standardMetadata":…,"cot":"no-such-cot-xyz"}`                            | 200, no CoT created                                                 | Control: the field is not validated either, so it is not read                                                                                    |
+| `POST …/saml2/hosted/?_action=importEntity`                                   | 501                                                                 | Import is remote-only                                                                                                                            |
+| `POST …?_action=bogus`                                                        | **403 `No privilege mapping…`**                                     | Unknown actions masquerade as permission errors                                                                                                  |
+| `PUT …/saml2/hosted/{id64}` full document                                     | 200                                                                 | Update works, no `If-Match` needed                                                                                                               |
+| … with a bogus `_rev` in the body                                             | 200                                                                 | `_rev` in the body is ignored                                                                                                                    |
+| … with a stale `If-Match` header                                              | 200                                                                 | No optimistic concurrency — use content snapshots                                                                                                |
+| … `{"entityId":"<same>"}` only                                                | 200, **`serviceProvider` gone**                                     | `PUT` is a full replace                                                                                                                          |
+| … to an id that does not exist                                                | 404 `Cannot find SAML2 entity`                                      | No create-by-`PUT` for entities                                                                                                                  |
+| … both role blocks with two `metaAlias`es                                     | 200, `roles: ["identityProvider","serviceProvider"]`                | Dual-role shape, and the hosted-IdP group list                                                                                                   |
+| `PUT` with `secretIdIdentifier: "probe3key"`, then mappings `?_action=schema` | enum gains `…saml2.probe3key.{signing,encryption,mtls}`             | Where the cert lives; the labels vanished again on entity delete                                                                                 |
+| `GET /am/saml2/jsp/exportmetadata.jsp` with a bearer                          | 200, `text/xml`, `<EntityDescriptor>`                               | The export row, previously unexercised                                                                                                           |
+| … **with no `Authorization` header**                                          | 200, **byte-identical body**                                        | The endpoint is unauthenticated                                                                                                                  |
+| … for an unknown entity                                                       | **200**, no `Content-Type`, `ERROR : …`                             | Status codes are useless here                                                                                                                    |
+| … with `realm` omitted                                                        | `ERROR :` for realm `/`                                             | `realm` is not defaulted to the current realm                                                                                                    |
+| … for a `remote` entity                                                       | 200; `<ds:X509Certificate>` byte-equal to the imported one          | Peer certs are readable only this way                                                                                                            |
+| … for a roleless entity                                                       | 200, `<EntityDescriptor/>` self-closing                             | A roleless entity is inert, not broken                                                                                                           |
+| `POST …/circlesoftrust/?_action=create` `{"status":"active"}`                 | 201, UUID `_id`                                                     | `_id` is optional and AM mints one                                                                                                               |
+| … with `_id` in the body                                                      | 201, named                                                          | How to name a CoT on create                                                                                                                      |
+| `PUT …/circlesoftrust/<new id>`                                               | **201**                                                             | CoTs create by `PUT`; entities do not                                                                                                            |
+| `PUT` omitting `description`                                                  | 200, `description` **survives**                                     | CoT `PUT` merges                                                                                                                                 |
+| `PUT` `{"description":""}` / `{"description":null}`                           | 200, key absent on read                                             | Empty string and absent are the same state                                                                                                       |
+| `PUT` `["https://idp-c.example.com\|saml2"]` (entity exists)                  | 200                                                                 | Positive control for the four rows below                                                                                                         |
+| `PUT` `["https://idp-c.example.com\|wsfed"]` (entity exists, no wsfed)        | **500 `…updating the COT memberships`**, document **still written** | The REST write touches the entity side                                                                                                           |
+| `PUT` `["https://nonexistent.example.com\|saml2"]` **as an addition**         | 500, document still written                                         | Same, for an unresolvable entity                                                                                                                 |
+| … the same entry **as a removal**                                             | 200                                                                 | Removing an unresolvable member has nothing to do                                                                                                |
+| `PUT` `["garbage-no-pipe"]` add and remove                                    | 200 both ways                                                       | An entry with no protocol is never resolved, so never fails — the discriminator that rules out "AM just validates strings"                       |
+| `DELETE …/saml2/remote/{id64}` of a CoT member                                | 200; the CoT's `trustedProviders` → `[]`                            | Entity delete cascades into CoT documents                                                                                                        |
+| `DELETE …/saml2/{location}/{id64}`, `DELETE …/circlesoftrust/{id}`            | 200, echoes the deleted document                                    | Delete semantics; also the cleanup                                                                                                               |
+| `DELETE` of an id that does not exist                                         | 404 `Cannot find SAML2 entity`                                      | —                                                                                                                                                |
+| `GET …/saml2?_queryFilter=true` with no `Accept-API-Version`                  | 200                                                                 | The header is optional                                                                                                                           |
+| … with `resource=2.0`                                                         | 404 `Resource '' not found`                                         | There is no v2 of this resource                                                                                                                  |
 
 - **Not established**, and stated as such above: whether a real assertion
   verifies after a REST-only CoT membership change. Nothing here reads a
-  `cotlist`; the evidence is that REST CoT writes *fail in the places a
-  cotlist-updating write would fail* and that entity deletes cascade. A
+  `cotlist`; the evidence is that REST CoT writes _fail in the places a
+  cotlist-updating write would fail_ and that entity deletes cascade. A
   federation test is still the only proof.
 - **Superseded:** this session left "a signing-key rotation end to end" as not
   established. The session below carried one through; only "which key signs"
@@ -1311,34 +1341,34 @@ behind.
   `CN=test` for encryption. A procedure that could not see a change would have
   had to show that same pair after the mapping, and it did not.
 
-| Step (in order)                                                      | Result                                                             |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `POST …/saml2/hosted/?_action=create`                                | 201; `secretIdAndAlgorithms: {}`                                   |
-| `GET exportmetadata.jsp` (baseline)                                  | 1 signing `KeyDescriptor` = `CN=rsajwtsigningkey`; 1 encryption = `CN=test` |
-| `PUT` entity with `secretIdIdentifier: "aicrot1"`                    | 200; 3 labels `…saml2.aicrot1.{signing,encryption,mtls}` appear in `aic secretmap list-labels --realm bravo` |
-| `GET exportmetadata.jsp` (control)                                   | **both fingerprints unchanged** — the identifier alone rotates nothing |
-| `aic esv secret create … --encoding pem --no-placeholders` (key + cert A) | created; `loaded: true`, `loadedVersion: "1"` immediately          |
-| `aic secretmap set …aicrot1.signing esv-…` (12:23:13Z)               | 200                                                                |
-| `GET exportmetadata.jsp` (12:23:25Z)                                 | **1** signing `KeyDescriptor`, fingerprint = certificate A; encryption still `CN=test` |
-| `aic esv secret add-version` (key + cert B), export ~10 s later      | **2** signing `KeyDescriptor`s: B (active, v2) first, A (v1) second |
-| `aic esv secret disable … 1`, then export                           | back to **1** (B), within 5 s                                      |
-| `aic esv secret enable … 1`, then export                            | back to **2**, within 4 s                                          |
-| `PUT` entity with `secretIdIdentifier: "aicrot2"`, then export      | back to `CN=rsajwtsigningkey`; `…aicrot1.*` gone from the label enum, **the `…aicrot1.signing` mapping still listed** |
-| `PUT` entity back to `aicrot1`, then export                         | both probe certificates again                                      |
-| `PUT` mapping with `aliases: [esv-…-signing2, esv-…-signing]`       | **400** `Invalid config: Only a single alias per mapping is allowed for this secret store type` |
-| `DELETE` the entity                                                 | 200; labels gone from the enum, **mapping still listed** (orphan)  |
-| `aic secretmap remove …aicrot1.signing --realm bravo --force`        | refused: `"…" is not a valid secret label` — the CLI validates against the enum the delete just emptied |
-| `DELETE STORE/mappings/…aicrot1.signing`                            | 200, echoes the object                                             |
-| `GET /environment/startup`, sampled throughout                      | `restartStatus: ready` every time; `?_action=restart` **never called** |
-| Placeholder control: `aic esv secret create` with placeholders on   | `loaded: false`, `loadedVersion: ""` — the class that does need a restart; deleted again |
-| `POST …/saml2/{hosted,remote}?_action=schema`, scanned for key material | hosted: only `…clientAuthentication.excludeClientCertificate` (boolean); remote: `assertionContent.secrets` = `{secretIdIdentifier}` only |
+| Step (in order)                                                           | Result                                                                                                                                    |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST …/saml2/hosted/?_action=create`                                     | 201; `secretIdAndAlgorithms: {}`                                                                                                          |
+| `GET exportmetadata.jsp` (baseline)                                       | 1 signing `KeyDescriptor` = `CN=rsajwtsigningkey`; 1 encryption = `CN=test`                                                               |
+| `PUT` entity with `secretIdIdentifier: "aicrot1"`                         | 200; 3 labels `…saml2.aicrot1.{signing,encryption,mtls}` appear in `aic secretmap list-labels --realm bravo`                              |
+| `GET exportmetadata.jsp` (control)                                        | **both fingerprints unchanged** — the identifier alone rotates nothing                                                                    |
+| `aic esv secret create … --encoding pem --no-placeholders` (key + cert A) | created; `loaded: true`, `loadedVersion: "1"` immediately                                                                                 |
+| `aic secretmap set …aicrot1.signing esv-…` (12:23:13Z)                    | 200                                                                                                                                       |
+| `GET exportmetadata.jsp` (12:23:25Z)                                      | **1** signing `KeyDescriptor`, fingerprint = certificate A; encryption still `CN=test`                                                    |
+| `aic esv secret add-version` (key + cert B), export ~10 s later           | **2** signing `KeyDescriptor`s: B (active, v2) first, A (v1) second                                                                       |
+| `aic esv secret disable … 1`, then export                                 | back to **1** (B), within 5 s                                                                                                             |
+| `aic esv secret enable … 1`, then export                                  | back to **2**, within 4 s                                                                                                                 |
+| `PUT` entity with `secretIdIdentifier: "aicrot2"`, then export            | back to `CN=rsajwtsigningkey`; `…aicrot1.*` gone from the label enum, **the `…aicrot1.signing` mapping still listed**                     |
+| `PUT` entity back to `aicrot1`, then export                               | both probe certificates again                                                                                                             |
+| `PUT` mapping with `aliases: [esv-…-signing2, esv-…-signing]`             | **400** `Invalid config: Only a single alias per mapping is allowed for this secret store type`                                           |
+| `DELETE` the entity                                                       | 200; labels gone from the enum, **mapping still listed** (orphan)                                                                         |
+| `aic secretmap remove …aicrot1.signing --realm bravo --force`             | refused: `"…" is not a valid secret label` — the CLI validates against the enum the delete just emptied                                   |
+| `DELETE STORE/mappings/…aicrot1.signing`                                  | 200, echoes the object                                                                                                                    |
+| `GET /environment/startup`, sampled throughout                            | `restartStatus: ready` every time; `?_action=restart` **never called**                                                                    |
+| Placeholder control: `aic esv secret create` with placeholders on         | `loaded: false`, `loadedVersion: ""` — the class that does need a restart; deleted again                                                  |
+| `POST …/saml2/{hosted,remote}?_action=schema`, scanned for key material   | hosted: only `…clientAuthentication.excludeClientCertificate` (boolean); remote: `assertionContent.secrets` = `{secretIdIdentifier}` only |
 
 - **Cleanup confirmed.** Entity list and secret-mapping list were captured before
   and after and `diff`ed: 10 entities and 6 mappings, identical both times. Both
   throwaway ESV secrets deleted; `aic esv secret list` shows none matching
   `aic-rotate-probe`. `restartStatus` still `ready`. No pre-existing entity,
   mapping, ESV secret or CoT was written to.
-- **Not established by this pass:** *which* of the two published certificates AM
+- **Not established by this pass:** _which_ of the two published certificates AM
   actually signs with during a rollover. The metadata order (active version
   first) is the only evidence here, and ordering is not proof. Settling it needs
   a live federation: sign an AuthnRequest or an assertion and read the
@@ -1353,7 +1383,7 @@ behind.
 - Tenant: `<your-tenant>.forgeblocks.com` (**sandbox**), realm `alpha`. Realm
   `bravo` was never read or written.
 - **The question.** The second 2026-09-16 pass established what a rollover
-  *publishes* and left open which of the two published certificates AM *signs*
+  _publishes_ and left open which of the two published certificates AM _signs_
   with. Ordering was the only evidence, and ordering is not proof.
 - **Method.** A throwaway federation, built and torn down inside fifteen
   minutes: a hosted SP `https://sp-sigprobe.example.com` (metaAlias
@@ -1368,6 +1398,7 @@ behind.
     with `openssl dgst -verify` against **all three** candidate public keys.
 
   Both readings were taken every round and agreed 5/5.
+
 - **What would have come out differently had the conclusion been false.** The
   redirect verifier is not a rubber stamp: exactly one of the three candidate
   keys verified in each round and the other two failed, so a round in which the
@@ -1376,40 +1407,40 @@ behind.
   reads the signer at all, and the rollback round is the discriminator between
   "the newest version wins" and "that particular certificate wins".
 
-| Round                                     | ENABLED versions | Export order | Signs with |
-| ----------------------------------------- | ---------------- | ------------ | ---------- |
-| control, before any rollover              | v1 = A           | A            | **A**      |
-| ~12 s after `rotate stage`                | v1 = A, v2 = B   | B, A         | **B**      |
-| +3 min 51 s later, nothing touched        | v1 = A, v2 = B   | B, A         | **B**      |
-| after `rotate complete --force`           | v2 = B           | B            | **B**      |
-| rollback probe: cert A re-added as v3     | v2 = B, v3 = A   | A, B         | **A**      |
+| Round                                 | ENABLED versions | Export order | Signs with |
+| ------------------------------------- | ---------------- | ------------ | ---------- |
+| control, before any rollover          | v1 = A           | A            | **A**      |
+| ~12 s after `rotate stage`            | v1 = A, v2 = B   | B, A         | **B**      |
+| +3 min 51 s later, nothing touched    | v1 = A, v2 = B   | B, A         | **B**      |
+| after `rotate complete --force`       | v2 = B           | B            | **B**      |
+| rollback probe: cert A re-added as v3 | v2 = B, v3 = A   | A, B         | **A**      |
 
 - **On this path AM signed with the newest ENABLED ESV secret version**, and
   the change was in effect by the first observation: the first post-stage
   reading was ~12 s after `add-version` returned, so the bound is **≤12 s** —
   nothing sampled the interval before it — and the reading 3 min 51 s later was
-  identical. The cutover was prompt *and* stable, neither transient nor
+  identical. The cutover was prompt _and_ stable, neither transient nor
   delayed. (Wording narrowed 2026-09-24 to what the rounds show — it used to
   say "by the next request", which nothing measured. No new calls.)
 - **So `stage` is the breaking moment, not `complete`.** A peer that does not
   already trust the new certificate fails within seconds of the version
   existing — before it could possibly have loaded a certificate that did not
-  exist until then. The pre-trust step belongs *before* `stage`, which is why
+  exist until then. The pre-trust step belongs _before_ `stage`, which is why
   `rotate stage --key-file` takes the operator's own key pair.
 - **The rollback round is what makes this a rule about versions.** Certificate A
-  is the *older* certificate by `notBefore`, and it won again when re-added as
+  is the _older_ certificate by `notBefore`, and it won again when re-added as
   v3. The signer is not a property of the certificate.
 - **The measured `complete` did not change the signer.** It retired the
   certificate that was not signing (v1 = A, keeping B); the cutover had already
-  happened at `stage`. A `complete` that keeps the *older* certificate disables
-  the signing version instead — not exercised here, and so only *treated as*
+  happened at `stage`. A `complete` that keeps the _older_ certificate disables
+  the signing version instead — not exercised here, and so only _treated as_
   a signer cutover back, which is how `rotate complete`'s plan puts it when it
   would.
 - **The export order is a true indicator.** The first-listed (newest ENABLED)
   certificate was the signer in all five rounds. `aic saml rotate status`
   still does **not** name the active certificate from it — pointing at one
   fingerprint would mean reading the export's order — and states the rule
-  instead (`SIGNER_RULE`). Nor does it say which *version* holds which
+  instead (`SIGNER_RULE`). Nor does it say which _version_ holds which
   certificate, which remains unreadable. (Corrected 2026-09-24: this line used
   to say `status` names the active certificate, which it never has.)
 - **You cannot un-stage by disabling.** `aic esv secret disable <id> <latest>`
@@ -1420,12 +1451,12 @@ behind.
   "There is no un-stage" above).
 - `aic esv secret versions` reported `LOADED false` for the very versions that
   were demonstrably signing, so that column does not mean "in use".
-- **What five rounds do not separate.** The newest ENABLED version is *also*
+- **What five rounds do not separate.** The newest ENABLED version is _also_
   always the first `KeyDescriptor` in the export, in every round including the
   rollback — they co-vary, and nothing here distinguishes "AM signs with the
   newest ENABLED version" from "AM signs with whatever is listed first". AM
   builds the export from the same ordering, so they may well be one fact; the
-  operational consequence is identical either way. What *is* ruled out is any
+  operational consequence is identical either way. What _is_ ruled out is any
   property of the certificate, which is what the rollback round buys.
   `docs/saml-test-harness.md` raised this limitation first, and its independent
   experiment shares it.
@@ -1463,33 +1494,33 @@ behind.
   CoT `aic-certprobe-cot`. Test documents were generated locally with
   self-signed certificates.
 
-| Call (`POST …/saml2/remote?_action=importEntity` unless stated)             | Result                                                            | What it establishes                                          |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------ |
-| existing entity, `updateType: "NOPE"`                                       | **400** `No enum constant …MetadataUpdateType.NOPE`               | The enum's name; values not listed                           |
-| … `update_certificates`                                                     | 400, same form                                                    | Case-sensitive                                               |
-| … `UPDATE`, `UPDATE_ALL`, `UPDATE_METADATA`, `UPDATE_ENTITY`, `REPLACE`, `OVERWRITE`, `MERGE`, `UPDATE_CERTIFICATE`, `ADD_CERTIFICATES`, `NONE`, `IMPORT`, `UPSERT` | 400 each | No other guessed value exists |
-| … `updateType` omitted / `""` / `CREATE`                                    | **500** `Unable to import SAML2 entity provider` each             | The default is create; still no upsert                       |
-| `POST …/saml2/remote?_action=schema`, searched for `updateType`             | absent                                                            | The schema does not document it                              |
-| `UPDATE_CERTIFICATES`, cert 1 + cert 2 (entity held cert 2)                 | 200; export: cert 1, cert 2                                       | Several certificates kept                                    |
-| … cert 2 + cert 1                                                           | 200; export: cert 2, cert 1                                       | Document order is kept — the discriminator for the row above |
-| … cert 2 only                                                               | 200; export: cert 2                                               | Replace, not merge                                           |
-| … cert 2 only, SSO `Location` → `https://idp-changed.example.com/saml2`     | 200; export and JSON (`_rev` too) unchanged                       | Non-cert content ignored                                     |
-| … cert 2 only, `<NameIDFormat>` added                                       | 200; unchanged                                                    | Same                                                         |
-| … cert 1, SSO `Location` changed                                            | 200; export: cert 1, SSO unchanged                                | The document was read — only its certificates were applied   |
-| `UPDATE_CERTIFICATES` for `https://idp-certprobe-absent.example.com`         | **500** `Unable to import…`; list and export: no such entity      | Does not create                                              |
-| `CREATE` `https://idp-certprobe.example.com` with changed SSO + `NameIDFormat` | 200; export shows both                                         | Control: the export does show these fields                   |
-| … then `UPDATE_CERTIFICATES` with original SSO, no `NameIDFormat`, other cert | 200; cert swapped, SSO and `NameIDFormat` kept                  | Non-cert content ignored in the other direction too          |
-| … signing + no-`use` + encryption `KeyDescriptor`s                          | 200; exported as `signing`, no `use`, `encryption`, in that order | How each `use` comes back                                    |
-| … no `KeyDescriptor`                                                        | **200**; export has none                                          | AM accepts zero certificates; encryption replaced too        |
-| … encryption only                                                           | 200; export: encryption only                                      | An IdP with no signing certificate is accepted               |
-| … `skipMetadataSignatureVerification` omitted / `true` / `false` (unsigned) | 200 each, certificate applied each time                           | Irrelevant for unsigned metadata                             |
-| … an `SPSSODescriptor` document to the remote IdP                           | 200; roles → `identityProvider,serviceProvider`; ACS exported     | A missing role is **added whole**                            |
-| … same SP role again, ACS `Location` changed, other cert                    | 200; cert changed, ACS unchanged                                  | Once the role exists, certificates only                      |
-| CoT `?_action=create` with the Entra entity, then `UPDATE_CERTIFICATES` ×2   | 200; CoT `trustedProviders` unchanged (`_rev` too, checked after the first) and entity JSON unchanged; `am-core` `setConfiguration` logs `cotlist` = the CoT on both updates | The `cotlist` is written back unchanged |
-| earlier updates (no CoT); `CREATE` of the second entity                     | `am-core` logs `sun-fm-saml2-entityconfig=[]`                     | Falsifier for the row above                                  |
-| CoT `PUT` `{"trustedProviders": []}`                                        | 200; `am-core` logs an empty `cotlist`                            | The log shows a `cotlist` change when there is one           |
-| `aic saml create-hosted https://sp-certprobe.example.com --role sp`, then `UPDATE_CERTIFICATES` with an SP-role document | 200; still one entity, `location: hosted` | Not refused; no remote duplicate |
-| … with an IdP-role document                                                 | 200; hosted entity roles → `serviceProvider,identityProvider`     | The remote collection **writes to a hosted entity**          |
+| Call (`POST …/saml2/remote?_action=importEntity` unless stated)                                                                                                     | Result                                                                                                                                                                       | What it establishes                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| existing entity, `updateType: "NOPE"`                                                                                                                               | **400** `No enum constant …MetadataUpdateType.NOPE`                                                                                                                          | The enum's name; values not listed                           |
+| … `update_certificates`                                                                                                                                             | 400, same form                                                                                                                                                               | Case-sensitive                                               |
+| … `UPDATE`, `UPDATE_ALL`, `UPDATE_METADATA`, `UPDATE_ENTITY`, `REPLACE`, `OVERWRITE`, `MERGE`, `UPDATE_CERTIFICATE`, `ADD_CERTIFICATES`, `NONE`, `IMPORT`, `UPSERT` | 400 each                                                                                                                                                                     | No other guessed value exists                                |
+| … `updateType` omitted / `""` / `CREATE`                                                                                                                            | **500** `Unable to import SAML2 entity provider` each                                                                                                                        | The default is create; still no upsert                       |
+| `POST …/saml2/remote?_action=schema`, searched for `updateType`                                                                                                     | absent                                                                                                                                                                       | The schema does not document it                              |
+| `UPDATE_CERTIFICATES`, cert 1 + cert 2 (entity held cert 2)                                                                                                         | 200; export: cert 1, cert 2                                                                                                                                                  | Several certificates kept                                    |
+| … cert 2 + cert 1                                                                                                                                                   | 200; export: cert 2, cert 1                                                                                                                                                  | Document order is kept — the discriminator for the row above |
+| … cert 2 only                                                                                                                                                       | 200; export: cert 2                                                                                                                                                          | Replace, not merge                                           |
+| … cert 2 only, SSO `Location` → `https://idp-changed.example.com/saml2`                                                                                             | 200; export and JSON (`_rev` too) unchanged                                                                                                                                  | Non-cert content ignored                                     |
+| … cert 2 only, `<NameIDFormat>` added                                                                                                                               | 200; unchanged                                                                                                                                                               | Same                                                         |
+| … cert 1, SSO `Location` changed                                                                                                                                    | 200; export: cert 1, SSO unchanged                                                                                                                                           | The document was read — only its certificates were applied   |
+| `UPDATE_CERTIFICATES` for `https://idp-certprobe-absent.example.com`                                                                                                | **500** `Unable to import…`; list and export: no such entity                                                                                                                 | Does not create                                              |
+| `CREATE` `https://idp-certprobe.example.com` with changed SSO + `NameIDFormat`                                                                                      | 200; export shows both                                                                                                                                                       | Control: the export does show these fields                   |
+| … then `UPDATE_CERTIFICATES` with original SSO, no `NameIDFormat`, other cert                                                                                       | 200; cert swapped, SSO and `NameIDFormat` kept                                                                                                                               | Non-cert content ignored in the other direction too          |
+| … signing + no-`use` + encryption `KeyDescriptor`s                                                                                                                  | 200; exported as `signing`, no `use`, `encryption`, in that order                                                                                                            | How each `use` comes back                                    |
+| … no `KeyDescriptor`                                                                                                                                                | **200**; export has none                                                                                                                                                     | AM accepts zero certificates; encryption replaced too        |
+| … encryption only                                                                                                                                                   | 200; export: encryption only                                                                                                                                                 | An IdP with no signing certificate is accepted               |
+| … `skipMetadataSignatureVerification` omitted / `true` / `false` (unsigned)                                                                                         | 200 each, certificate applied each time                                                                                                                                      | Irrelevant for unsigned metadata                             |
+| … an `SPSSODescriptor` document to the remote IdP                                                                                                                   | 200; roles → `identityProvider,serviceProvider`; ACS exported                                                                                                                | A missing role is **added whole**                            |
+| … same SP role again, ACS `Location` changed, other cert                                                                                                            | 200; cert changed, ACS unchanged                                                                                                                                             | Once the role exists, certificates only                      |
+| CoT `?_action=create` with the Entra entity, then `UPDATE_CERTIFICATES` ×2                                                                                          | 200; CoT `trustedProviders` unchanged (`_rev` too, checked after the first) and entity JSON unchanged; `am-core` `setConfiguration` logs `cotlist` = the CoT on both updates | The `cotlist` is written back unchanged                      |
+| earlier updates (no CoT); `CREATE` of the second entity                                                                                                             | `am-core` logs `sun-fm-saml2-entityconfig=[]`                                                                                                                                | Falsifier for the row above                                  |
+| CoT `PUT` `{"trustedProviders": []}`                                                                                                                                | 200; `am-core` logs an empty `cotlist`                                                                                                                                       | The log shows a `cotlist` change when there is one           |
+| `aic saml create-hosted https://sp-certprobe.example.com --role sp`, then `UPDATE_CERTIFICATES` with an SP-role document                                            | 200; still one entity, `location: hosted`                                                                                                                                    | Not refused; no remote duplicate                             |
+| … with an IdP-role document                                                                                                                                         | 200; hosted entity roles → `serviceProvider,identityProvider`                                                                                                                | The remote collection **writes to a hosted entity**          |
 
 - **Not established:** that an assertion verifies after an update (no
   federation run); whether the SP-role document stored the sent certificate in
@@ -1558,23 +1589,23 @@ from exactly this reading and was wrong.
   identifiers, and two of these findings only appear when something else
   chooses them.
 
-| Step (in order)                                                        | Result                                                                 |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `create-hosted https://sp-a.example.com --role sp --meta-alias /alpha/rotate-test` | 201                                                        |
-| `rotate status` (baseline)                                             | `unconfigured`; 1 signing certificate, the realm-wide default          |
-| `rotate init --identifier sp-rotate-test`                              | **400** `Invalid character present in Secret ID Identifier`, from the entity `PUT` |
-| `rotate init --identifier sp_rotate_test`                              | **400**, same message — so `_` is refused too                          |
-| `rotate init --identifier sprotatetest`                                | 200; entity read back and compared whole; ESV secret created; label mapped |
-| `rotate init --identifier SpRotate1` (second entity)                   | 200 — digits and mixed case are accepted                               |
-| `metadata export` after init                                           | signing = certificate A; encryption unchanged; **no restart**          |
-| `rotate stage` (certificate B)                                         | `version 2 added`; export shows **both**, B first                      |
-| `rotate status` while staged                                           | B attributed to version 2 from the local record; A reported as unattributed |
-| `rotate complete` without `--force`                                    | refused — retiring a published certificate needs confirmation          |
-| `rotate complete --force`                                              | version 1 `DISABLED`; export shows **only** B, ~6 s end to end         |
-| `import` of Entra metadata, entity id ending `/`                       | `importedEntities` echoes the id **byte-identically**, trailing slash kept |
-| `delete` the entity, then `secretmap list` / `esv secret list`         | both the mapping and the ESV secret survive — the orphan trap, again   |
-| `secretmap remove …sprotatetest.signing --force`                       | **200** — the defect the 2026-09-16 pass hit here is fixed             |
-| `esv secret delete`, then relist                                       | clean; realm `alpha` empty again                                       |
+| Step (in order)                                                                    | Result                                                                             |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `create-hosted https://sp-a.example.com --role sp --meta-alias /alpha/rotate-test` | 201                                                                                |
+| `rotate status` (baseline)                                                         | `unconfigured`; 1 signing certificate, the realm-wide default                      |
+| `rotate init --identifier sp-rotate-test`                                          | **400** `Invalid character present in Secret ID Identifier`, from the entity `PUT` |
+| `rotate init --identifier sp_rotate_test`                                          | **400**, same message — so `_` is refused too                                      |
+| `rotate init --identifier sprotatetest`                                            | 200; entity read back and compared whole; ESV secret created; label mapped         |
+| `rotate init --identifier SpRotate1` (second entity)                               | 200 — digits and mixed case are accepted                                           |
+| `metadata export` after init                                                       | signing = certificate A; encryption unchanged; **no restart**                      |
+| `rotate stage` (certificate B)                                                     | `version 2 added`; export shows **both**, B first                                  |
+| `rotate status` while staged                                                       | B attributed to version 2 from the local record; A reported as unattributed        |
+| `rotate complete` without `--force`                                                | refused — retiring a published certificate needs confirmation                      |
+| `rotate complete --force`                                                          | version 1 `DISABLED`; export shows **only** B, ~6 s end to end                     |
+| `import` of Entra metadata, entity id ending `/`                                   | `importedEntities` echoes the id **byte-identically**, trailing slash kept         |
+| `delete` the entity, then `secretmap list` / `esv secret list`                     | both the mapping and the ESV secret survive — the orphan trap, again               |
+| `secretmap remove …sprotatetest.signing --force`                                   | **200** — the defect the 2026-09-16 pass hit here is fixed                         |
+| `esv secret delete`, then relist                                                   | clean; realm `alpha` empty again                                                   |
 
 - **What the trailing slash settles.** `compare_imported` is an exact set
   comparison, and the open worry was that AM might normalise an Entra id (they
