@@ -7,7 +7,7 @@
  *                     [--port N] [--host H] [--seed S] [--scale X] [--concurrency N]
  *                     [--retention-days N] [--requests-per-minute N|off]
  *
- * Keys: API_KEY_ID and API_KEY_SECRET. Clock: KIKORI_CLOCK (a virtual-clock
+ * Keys: API_KEY_ID and API_KEY_SECRET. Clock: KIKORI_CLOCK (a live virtual-clock
  * file), else real time. See the README's "Demo driver" section for the file
  * formats. Runs until SIGINT or SIGTERM, then prints the run's report and exits 1 if any
  * journey the engine answered 400 or 501 (behaviour the emulator does not model), else 0.
