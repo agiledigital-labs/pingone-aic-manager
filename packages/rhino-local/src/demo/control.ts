@@ -80,6 +80,8 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
         states: p.states,
         current: p.current,
         changedAt: p.changedAt === undefined ? null : formatRfc3339Ns(p.changedAt),
+        deploy: p.deploy,
+        deploying: p.deploying === undefined ? null : { to: p.deploying.to, stage: p.deploying.stage, since: formatRfc3339Ns(p.deploying.since) },
       };
     }
     const issues: Record<string, unknown> = {};
@@ -137,10 +139,16 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
   const putProject = (name: string, body: Record<string, unknown>): unknown => {
     if (body["state"] === undefined) throw new HttpError(400, 'send {"state": <index or id>}');
     try {
-      const { from, to, changes } = driver.deploy(name, body["state"]);
-      return { project: name, from, to, changed: changes.length };
+      const { from, to, changes, promotion } = driver.deploy(name, body["state"]);
+      return {
+        project: name,
+        from,
+        to,
+        changed: changes.length,
+        ...(promotion === undefined ? {} : { promotion: { switchesAt: formatRfc3339Ns(promotion.switchNs), endsAt: formatRfc3339Ns(promotion.endNs) } }),
+      };
     } catch (error) {
-      if (error instanceof DeployError) throw new HttpError(error.kind === "unknown" ? 404 : 422, error.message);
+      if (error instanceof DeployError) throw new HttpError(error.kind === "unknown" ? 404 : error.kind === "busy" ? 409 : 422, error.message);
       throw error;
     }
   };

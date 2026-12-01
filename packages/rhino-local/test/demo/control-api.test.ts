@@ -31,10 +31,10 @@ const issues = JSON.stringify({
   "check-down": { label: "Check failing", description: "the second check fails", kind: "node-fails", node: "check", share: 1 },
 });
 
-function build(opts: { pacer?: ReturnType<typeof manualPacer> | ReturnType<typeof clockPacer>; sink?: Recording; mix?: unknown } = {}) {
+function build(opts: { pacer?: ReturnType<typeof manualPacer> | ReturnType<typeof clockPacer>; sink?: Recording; mix?: unknown; projects?: string } = {}) {
   const config = new JourneyConfig(configInput());
   const mixRaw = opts.mix ?? mixJson({ perHour: 3600, abandon: 0, requests: [] });
-  const deployments = new Deployments({ config, engine: {}, mix: mixRaw }, parseProjects(projects));
+  const deployments = new Deployments({ config, engine: {}, mix: mixRaw }, parseProjects(opts.projects ?? projects));
   return new Driver({
     mix: deployments.current().mix,
     config,
@@ -83,6 +83,8 @@ describe("GET /control/state and the PUT routes", () => {
         states: [{ id: "state-0", label: "Baseline" }, { id: "broken", label: "Check broken" }],
         current: 0,
         changedAt: null,
+        deploy: "rest",
+        deploying: null,
       });
       expect(s0.issues["check-down"]).toEqual({ label: "Check failing", description: "the second check fails", kind: "node-fails", on: false });
       expect(s0.driver).toMatchObject({ started: 0, finished: { succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0 }, errored: 0, recordsPerMinute: 0 });
@@ -163,6 +165,34 @@ describe("GET /control/state and the PUT routes", () => {
       await server.close();
     }
   });
+});
+
+describe("deploying by promotion", () => {
+  const promoted = JSON.stringify({
+    $defaults: { deploy: "promotion" },
+    login: { label: "Login", states: [{ label: "Baseline" }, { id: "broken", label: "Check broken", scripts: { pass: scriptDoc("action.goTo('false');") } }] },
+  });
+
+  it("shows the deploy in progress in the state, and refuses a second request with a 409 that says why", async () => {
+    const driver = build({ projects: promoted });
+    const server = await startControlServer({ driver, clock: fileClock(clockFile(60)), port: 0 });
+    try {
+      const login = async () => (await call(server, "GET", "/control/state")).body.projects.login;
+      expect(await login()).toMatchObject({ deploy: "promotion", deploying: null, current: 0 });
+      const put = await call(server, "PUT", "/control/projects/login", { state: "broken" });
+      expect(put.status).toBe(200);
+      expect(put.body).toMatchObject({ project: "login", from: 0, to: 1, changed: 1 });
+      expect(parseRfc3339Ns(put.body.promotion.switchesAt)).toBeLessThan(parseRfc3339Ns(put.body.promotion.endsAt));
+      // Not live yet: the promotion has only been started.
+      expect(await login()).toMatchObject({ current: 0, changedAt: null, deploying: { to: 1, stage: "locking" } });
+      expect(typeof (await login()).deploying.since).toBe("string");
+      const again = await call(server, "PUT", "/control/projects/login", { state: 0 });
+      expect(again.status).toBe(409);
+      expect(again.body.error).toMatch(/promotion of project "login" to state "broken" is in progress \(locking\)/);
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
 });
 
 describe("loopback only", () => {

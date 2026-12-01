@@ -11,7 +11,7 @@ export { loadJourneys, parseJourneys, JourneysError } from "./load.ts";
 export type { EngineSettings, LoadedJourneys } from "./load.ts";
 export { Issues, parseIssues, IssuesError } from "./issues.ts";
 export type { IssueDef } from "./issues.ts";
-export { Deployments, parseProjects, ProjectsError, DeployError } from "./projects.ts";
+export { Deployments, parseProjects, ProjectsError, DeployError, type DeployMode } from "./projects.ts";
 export type { ProjectDef } from "./projects.ts";
 export { startControlServer } from "./control.ts";
 export type { ControlServer } from "./control.ts";

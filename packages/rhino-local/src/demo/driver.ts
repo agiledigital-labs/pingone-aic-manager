@@ -30,6 +30,7 @@ import type { Clock } from "../logs/clock.ts";
 import type { LogRecord, LogSink } from "../logs/record.ts";
 import { address } from "./cidr.ts";
 import { deployRecords, type Change } from "./deploy-records.ts";
+import { promotionPlan, type PromotionStep } from "./promotion-records.ts";
 import { type Issues, type IssueWindow } from "./issues.ts";
 import { DeployError, type Deployed, type Deployments } from "./projects.ts";
 import { endpointEffect, fill, inWindow, nodeFails, templateVoice, type Break } from "./breaks.ts";
@@ -529,14 +530,43 @@ export class Driver {
   }
 
   /**
-   * Makes `state` of `project` live at the virtual now and writes the config-change records the
-   * tenant would (`deploy-records.ts`). Journeys that start after it use the new definitions;
-   * those in flight finish on the ones they began with. Throws `DeployError`.
+   * Deploys `state` of `project` at the virtual now. In `rest` mode it is live at once and the
+   * config-change records the tenant would write are stamped from now (`deploy-records.ts`). In
+   * `promotion` mode (unless the state is already current) it starts a promotion
+   * (`promotion-records.ts`): its records are scheduled over the next virtual minutes, the new
+   * state goes live at `promotion.switchNs`, and until `promotion.endNs` any other deploy is
+   * refused. Journeys that start after the state is live use the new definitions; those in flight
+   * finish on the ones they began with. Throws `DeployError` ("busy" while a promotion runs).
    */
-  deploy(project: string, state: unknown): { from: number; to: number; changes: Change[] } {
+  deploy(project: string, state: unknown): { from: number; to: number; changes: Change[]; promotion?: { switchNs: bigint; endNs: bigint } } {
     const deployments = this.#o.deployments;
     if (deployments === undefined) throw new DeployError("unknown", "no projects are loaded");
     const now = this.#o.pacer.nowNs();
+    if (deployments.modeOf(project) === "promotion") {
+      const plan = promotionPlan({ ns: now, seed: this.#seed, deployNo: this.#deploys, origin: this.#origin });
+      const first = plan.steps[0] as PromotionStep;
+      const result = deployments.beginPromotion(project, state, now, first.stage);
+      if (!deployments.promoting) return result;
+      this.#deploys++;
+      const stream = this.#nextStream++;
+      for (const [i, step] of plan.steps.entries()) {
+        this.#push({
+          t: step.ns,
+          k1: stream,
+          k2: i,
+          k3: 0,
+          tag: "promotion",
+          run: () => {
+            deployments.setStage(step.stage);
+            for (const r of step.records) this.#sink.emit(r);
+            if (step.effect === "switch") deployments.switchLive(step.ns);
+            if (step.effect === "done") deployments.finishPromotion();
+          },
+        });
+      }
+      this.#poke();
+      return { ...result, promotion: { switchNs: plan.switchNs, endNs: plan.endNs } };
+    }
     const result = deployments.deploy(project, state, now);
     if (result.changes.length > 0) {
       const records = deployRecords(result.changes, {

@@ -15,6 +15,14 @@
  * seeded people are fixed at start) of that tree's entry in the `--mix` file. A fragment is relative
  * to the base files, not to the state before it, so any state can be deployed from any other.
  *
+ * How a deploy is written to the logs is a mode, `"deploy": "promotion" | "rest"`, set per project
+ * and, for all of them, in a reserved top-level `"$defaults": {"deploy": ...}` (it cannot clash with
+ * a project name, which starts with a letter or digit). `rest`, the default when neither says, is
+ * the config writes of a REST change, one set per object, at the instant of the deploy. `promotion`
+ * is what a deploy between environments logs (`promotion-records.ts`): promotion-API calls and
+ * rolling restarts, over some virtual minutes, the new state going live partway through. The
+ * default is `rest` so a projects file written before the mode existed behaves as it did.
+ *
  * Two projects may not touch the same thing (a tree, a node, a script, an ESV, a mix tree): the
  * start is refused, naming both. Every state of every project is built and validated at start with
  * the validation the driver uses; a deploy is validated again against what is live (the other
@@ -36,7 +44,14 @@ export type Fragment = {
 };
 
 export type ProjectState = { readonly id: string; readonly label: string; readonly description?: string; readonly fragment: Fragment };
-export type ProjectDef = { readonly name: string; readonly label: string; readonly description?: string; readonly states: readonly ProjectState[] };
+export type DeployMode = "promotion" | "rest";
+export type ProjectDef = {
+  readonly name: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly deploy: DeployMode;
+  readonly states: readonly ProjectState[];
+};
 
 export class ProjectsError extends Error {
   readonly problems: readonly string[];
@@ -49,8 +64,8 @@ export class ProjectsError extends Error {
 
 /** A refused deploy: nothing changed. */
 export class DeployError extends Error {
-  readonly kind: "unknown" | "invalid";
-  constructor(kind: "unknown" | "invalid", message: string) {
+  readonly kind: "unknown" | "invalid" | "busy";
+  constructor(kind: "unknown" | "invalid" | "busy", message: string) {
     super(message);
     this.name = "DeployError";
     this.kind = kind;
@@ -73,13 +88,20 @@ export function parseProjects(text: string): ProjectDef[] {
   const top = c.object(value, "projects", Object.keys((value ?? {}) as object));
   if (top === undefined) throw new ProjectsError(c.problems);
   const out: ProjectDef[] = [];
+  let defaultMode: DeployMode = "rest";
+  if (top["$defaults"] !== undefined) {
+    const d = c.object(top["$defaults"], "projects.$defaults", ["deploy"]);
+    if (d?.["deploy"] !== undefined) defaultMode = deployMode(c, d["deploy"], "projects.$defaults.deploy") ?? defaultMode;
+  }
   for (const [name, raw] of Object.entries(top)) {
+    if (name === "$defaults") continue;
     const at = `projects[${JSON.stringify(name)}]`;
     if (!NAME.test(name)) c.bad(at, "the name must be letters, digits, '.', '_' or '-' (it is a URL path segment)");
-    const p = c.object(raw, at, ["label", "description", "states"]);
+    const p = c.object(raw, at, ["label", "description", "deploy", "states"]);
     if (p === undefined) continue;
     const label = c.string(p["label"], `${at}.label`);
     if (p["description"] !== undefined && typeof p["description"] !== "string") c.bad(`${at}.description`, "must be a string");
+    const mode = p["deploy"] === undefined ? defaultMode : (deployMode(c, p["deploy"], `${at}.deploy`) ?? defaultMode);
     const rawStates = c.array(p["states"], `${at}.states`, 1) ?? [];
     const states: ProjectState[] = [];
     const ids = new Set<string>();
@@ -105,12 +127,18 @@ export function parseProjects(text: string): ProjectDef[] {
       }
     }
     if (label !== undefined) {
-      out.push({ name, label, ...(typeof p["description"] === "string" ? { description: p["description"] } : {}), states });
+      out.push({ name, label, ...(typeof p["description"] === "string" ? { description: p["description"] } : {}), deploy: mode, states });
     }
   }
   if (out.length === 0 && c.problems.length === 0) c.bad("projects", "has no projects");
   if (c.problems.length > 0) throw new ProjectsError(c.problems);
   return out;
+}
+
+function deployMode(c: Check, v: unknown, at: string): DeployMode | undefined {
+  if (v === "promotion" || v === "rest") return v;
+  c.bad(at, 'must be "promotion" or "rest"');
+  return undefined;
 }
 
 function parseFragment(c: Check, s: Record<string, unknown>, at: string): Fragment {
@@ -175,6 +203,9 @@ export type ProjectView = {
   readonly states: readonly { id: string; label: string; description?: string }[];
   readonly current: number;
   readonly changedAt: bigint | undefined;
+  readonly deploy: DeployMode;
+  /** Set while a promotion of this project runs. `to` is the state's index, `since` the click. */
+  readonly deploying: { readonly to: number; readonly stage: string; readonly since: bigint } | undefined;
 };
 
 const canon = (v: unknown): string =>
@@ -201,6 +232,8 @@ export class Deployments {
   readonly #current: number[];
   readonly #changedAt: (bigint | undefined)[];
   #live: Deployed;
+  /** The one promotion in flight (the environment is locked: no other deploy runs meanwhile). */
+  #promoting: { project: number; to: number; stage: string; since: bigint; next: Deployed; switched: boolean } | undefined;
 
   /**
    * `base` is the `--journeys` and `--mix` files as the driver would run them with no projects.
@@ -294,6 +327,9 @@ export class Deployments {
       states: p.states.map((s) => ({ id: s.id, label: s.label, ...(s.description === undefined ? {} : { description: s.description }) })),
       current: this.#current[i] as number,
       changedAt: this.#changedAt[i],
+      deploy: p.deploy,
+      deploying:
+        this.#promoting?.project === i ? { to: this.#promoting.to, stage: this.#promoting.stage, since: this.#promoting.since } : undefined,
     }));
   }
 
@@ -322,6 +358,59 @@ export class Deployments {
    * only the mix or an ESV changed). Throws `DeployError`, leaving everything as it was.
    */
   deploy(name: string, state: unknown, now: bigint): { from: number; to: number; changes: Change[] } {
+    const { from, to, changes, next, project } = this.#prepare(name, state);
+    this.#commit(project, to, next, from === to ? undefined : now);
+    return { from, to, changes };
+  }
+
+  /** The deploy mode of project `name`. Throws `DeployError("unknown")`. */
+  modeOf(name: string): DeployMode {
+    return (this.projects[this.resolve(name, 0).project] as ProjectDef).deploy;
+  }
+
+  /** Whether a promotion is running. */
+  get promoting(): boolean {
+    return this.#promoting !== undefined;
+  }
+
+  /**
+   * Starts a promotion of `state` of project `name` at virtual time `now`: validates it as `deploy`
+   * does, refuses (`DeployError("busy")`) while another is running, and records it as in progress at
+   * stage `stage` (unless the state is already current: then nothing starts); what is live does not change until `switchLive`. The caller (the driver) writes the
+   * promotion's records, moves `stage` along with `setStage`, and ends it with `finishPromotion`.
+   * Returns the objects that will change.
+   */
+  beginPromotion(name: string, state: unknown, now: bigint, stage: string): { from: number; to: number; changes: Change[] } {
+    const { from, to, changes, next, project } = this.#prepare(name, state);
+    if (from !== to) this.#promoting = { project, to, stage, since: now, next, switched: false };
+    return { from, to, changes };
+  }
+
+  setStage(stage: string): void {
+    if (this.#promoting !== undefined) this.#promoting.stage = stage;
+  }
+
+  /** The promoted state starts serving, at virtual time `now`. */
+  switchLive(now: bigint): void {
+    const p = this.#promoting;
+    if (p === undefined || p.switched) return;
+    this.#commit(p.project, p.to, p.next, now);
+    p.switched = true;
+  }
+
+  /** The promotion has ended (and, if it was not switched, is abandoned: nothing went live). */
+  finishPromotion(): void {
+    this.#promoting = undefined;
+  }
+
+  #prepare(name: string, state: unknown): { project: number; from: number; to: number; changes: Change[]; next: Deployed } {
+    if (this.#promoting !== undefined) {
+      const p = this.projects[this.#promoting.project] as ProjectDef;
+      throw new DeployError(
+        "busy",
+        `refused: a promotion of project ${JSON.stringify(p.name)} to state ${JSON.stringify((p.states[this.#promoting.to] as ProjectState).id)} is in progress (${this.#promoting.stage}); the environment is locked until it ends`,
+      );
+    }
     const { project, state: to } = this.resolve(name, state);
     const from = this.#current[project] as number;
     const selection = this.#current.slice();
@@ -333,10 +422,13 @@ export class Deployments {
       throw new DeployError("invalid", `refused: ${error instanceof Error ? error.message : String(error)}`);
     }
     const changes = from === to ? [] : diff(this.#live.config, next.config);
+    return { project, from, to, changes, next };
+  }
+
+  #commit(project: number, to: number, next: Deployed, changedAt: bigint | undefined): void {
     this.#live = next;
     this.#current[project] = to;
-    if (from !== to) this.#changedAt[project] = now;
-    return { from, to, changes };
+    if (changedAt !== undefined) this.#changedAt[project] = changedAt;
   }
 }
 
