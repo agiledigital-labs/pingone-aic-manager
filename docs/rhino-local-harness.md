@@ -238,7 +238,11 @@ run build`, then `npm pack`) published as `@agiledigital/pingone-aic-script-test
 on npm. Pushing a `script-tester-v*` tag stages the version
 (`.github/workflows/release-script-tester.yml`), and it goes public only when a
 maintainer approves it with 2FA (`npm stage list`, then `npm stage approve
-<stage-id>`). What a consumer needs:
+<stage-id>`). To release a prerelease, run `scripts/release-script-tester.sh`
+(optionally with a version; `--dry-run` shows what it would do). It checks main
+and CI, bumps and tags, waits for the workflow, signs in to npm if needed, asks
+before approving, and confirms the dist-tag. It is safe to rerun after a
+failure. What a consumer needs:
 
 - **Node 24 and a Java 25 runtime** — `java` only. The package ships runner
   classes compiled at build time (`dist/classes/`, with a SHA-256 manifest keyed

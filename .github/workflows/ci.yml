@@ -110,6 +110,11 @@ jobs:
           shellcheck --version
           scripts/shellcheck-all.sh
 
+      # Drives the release command against a local bare origin and stub gh and
+      # npm. No network, no credentials.
+      - name: Release command test
+        run: scripts/release-script-tester-test.sh
+
   # Known-vulnerable dependencies in Cargo.lock. It reads the lockfile and the
   # RustSec database only, so it needs no build. A pinned release binary, for
   # the reason the gitleaks step gives. Ignores live in .cargo/audit.toml, each
