@@ -5,6 +5,7 @@
 # history, so a --no-verify commit fails the pull request instead.
 set -e
 scripts/check-sensitive-metadata.sh --staged
+scripts/markdown-format.sh --staged
 
 # gitleaks is fetched on first use. With no network and no cached binary the
 # commit goes ahead with a warning — pre-push, which needs the network anyway,

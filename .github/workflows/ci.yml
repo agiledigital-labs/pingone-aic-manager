@@ -110,6 +110,14 @@ jobs:
           shellcheck --version
           scripts/shellcheck-all.sh
 
+      # Pinned for the same reason: prettier releases change Markdown output.
+      # scripts/markdown-format.sh reads this version, and so the pre-commit
+      # hook and release-check format exactly as this step checks.
+      - name: Markdown format (prettier)
+        env:
+          PRETTIER_VERSION: 3.10.1
+        run: scripts/markdown-format.sh --check
+
       # Drives the release command against a local bare origin and stub gh and
       # npm. No network, no credentials.
       - name: Release command test
