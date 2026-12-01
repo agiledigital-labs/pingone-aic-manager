@@ -235,14 +235,20 @@ command -v gh >/dev/null 2>&1 || die "gh is not installed"
 gh auth status >/dev/null 2>&1 || die "gh is not signed in; run: gh auth login"
 
 # CI is judged on the commit origin/main is at: a release commit of ours that is
-# not pushed yet cannot have a run, and it changes only the version.
-ci="$(gh run list --workflow ci.yml --branch main --event push --commit "$origin_sha" --limit 1 \
+# not pushed yet cannot have a run, and it changes only the version. When HEAD
+# is that release commit, already pushed, judge the commit before it, so a rerun
+# soon after the push isn't held up by CI still running on the bump.
+ci_sha="$origin_sha"
+if [ -n "$resume_version" ] && [ "$ahead" -eq 0 ]; then
+  ci_sha="$(git rev-parse HEAD^)"
+fi
+ci="$(gh run list --workflow ci.yml --branch main --event push --commit "$ci_sha" --limit 1 \
   --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)"
 case "$ci" in
-  "completed success") say "CI is green on $(echo "$origin_sha" | cut -c1-8)" ;;
-  "" | "null null") die "no CI run found for $(echo "$origin_sha" | cut -c1-8) on main; wait for it to start, or push it" ;;
-  completed*) die "latest CI run for $(echo "$origin_sha" | cut -c1-8) is not green ($ci); fix main first" ;;
-  *) die "latest CI run for $(echo "$origin_sha" | cut -c1-8) has not finished ($ci); try again when it has" ;;
+  "completed success") say "CI is green on $(echo "$ci_sha" | cut -c1-8)" ;;
+  "" | "null null") die "no CI run found for $(echo "$ci_sha" | cut -c1-8) on main; wait for it to start, or push it" ;;
+  completed*) die "latest CI run for $(echo "$ci_sha" | cut -c1-8) is not green ($ci); fix main first" ;;
+  *) die "latest CI run for $(echo "$ci_sha" | cut -c1-8) has not finished ($ci); try again when it has" ;;
 esac
 
 # present iff the registry answers with exactly the version. A 404 means absent.
