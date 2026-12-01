@@ -131,6 +131,7 @@ CI_STEPS_REPRODUCED=(
   "npm audit (rhino-local lockfile)"
   "npm audit (shipped templates)"
   "Shellcheck (all scripts)"
+  "Release command test"
   "Format"
   "Clippy (default)"
   "Test (default)"
@@ -328,6 +329,10 @@ gate "shellcheck" \
   "shellcheck findings in a tracked script (see above), or an exemption in
   scripts/shellcheck-all.sh that is no longer needed" \
   scripts/shellcheck-all.sh
+
+gate "release command test" \
+  "scripts/release-script-tester-test.sh failed (see above)" \
+  scripts/release-script-tester-test.sh
 
 # --- cargo -------------------------------------------------------------------
 
