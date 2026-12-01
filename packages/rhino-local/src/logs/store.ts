@@ -20,10 +20,15 @@ import { parseRfc3339Ns } from "./time.ts";
 
 export const DEFAULT_RETENTION_NS = 30n * 24n * 3600n * 1_000_000_000n;
 
-/** Sources a tenant lists (docs/api/08-logs.md), besides the two aggregates. */
+/**
+ * Sources a tenant lists (docs/api/08-logs.md), besides the two aggregates. `environment-access`
+ * is on an upper tenant's list and not the sandbox's (it holds the promotion API's calls); it is in
+ * neither aggregate, which expand by the `am-` and `idm-` prefixes.
+ */
 export const KNOWN_SOURCES: readonly string[] = [
   "am-access", "am-activity", "am-authentication", "am-config", "am-core",
   "ctsstore", "ctsstore-access", "ctsstore-config-audit", "ctsstore-upgrade",
+  "environment-access",
   "idm-access", "idm-activity", "idm-authentication", "idm-config", "idm-core", "idm-sync",
   "userstore", "userstore-access", "userstore-config-audit", "userstore-ldif-importer", "userstore-upgrade",
 ];

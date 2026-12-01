@@ -13,6 +13,7 @@ export type LogSource =
   | "am-authentication"
   | "am-config"
   | "am-core"
+  | "environment-access"
   | "idm-access"
   | "idm-activity"
   | "idm-authentication"

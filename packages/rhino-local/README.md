@@ -3488,14 +3488,14 @@ files below and mean nothing without the port; the bin says so.
 **Control API.** JSON over HTTP. There is no event stream: a panel polls
 `GET /control/state` (about once a second is plenty) and uses the `PUT` routes.
 A refused request is `{"error": "..."}` with 400 (bad body), 404 (no such
-project, state or issue), 405, 409 (no clock file in use) or 422 (a deploy that
-does not validate).
+project, state or issue), 405, 409 (no clock file in use, or a promotion is in
+progress and no other deploy may start) or 422 (a deploy that does not validate).
 
 | Route                          | Body                                       | Effect                                                                                                                                                                                                                                                               |
 | ------------------------------ | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /control/state`           |                                            | everything below                                                                                                                                                                                                                                                     |
 | `PUT /control/clock`           | `{"rate": 60}` or `{"paused": true}`       | rewrites the `KIKORI_CLOCK` file (atomically, time continuous), so every process sharing it, Kikori included, follows; `rate` 0 pauses; `{"paused": false}` resumes at the last nonzero rate this process saw (1 if it saw none); 409 when `KIKORI_CLOCK` is not set |
-| `PUT /control/projects/<name>` | `{"state": 2}` or `{"state": "mfa-fixed"}` | deploys that state, forwards or back, any index                                                                                                                                                                                                                      |
+| `PUT /control/projects/<name>` | `{"state": 2}` or `{"state": "mfa-fixed"}` | deploys that state, forwards or back, any index; in `promotion` mode it starts a promotion and answers at once (see "Deploy by promotion")                                                                                                                           |
 | `PUT /control/issues/<name>`   | `{"on": true, "forMinutes": 10}`           | turns the issue on; with `forMinutes` (virtual minutes) it ends itself; `{"on": false}` ends it now                                                                                                                                                                  |
 
 ```sh
@@ -3522,8 +3522,14 @@ curl -s -X PUT localhost:9090/control/issues/sms-provider -d '{"on": true, "forM
         { "id": "baseline", "label": "Baseline" },
         { "id": "mfa", "label": "Adds MFA", "description": "..." }
       ],
-      "current": 1,
-      "changedAt": "2026-11-18T09:10:00.25Z"
+      "current": 0,
+      "changedAt": null,
+      "deploy": "promotion",
+      "deploying": {
+        "to": 1,
+        "stage": "restarting-workloads",
+        "since": "2026-11-18T09:10:00.25Z"
+      }
     }
   },
   "issues": {
@@ -3553,7 +3559,14 @@ curl -s -X PUT localhost:9090/control/issues/sms-provider -d '{"on": true, "forM
 
 Times are RFC 3339 virtual times. Without a clock file `clock` is
 `{"virtualNow": ..., "rate": 1, "paused": false, "file": null}`. `changedAt` is
-null until a project's first deploy. `since`/`until` are present while an issue is
+null until a project's first deploy (in `promotion` mode, until the new state
+goes live). `deploy` is the project's mode. `deploying` is null unless a
+promotion of that project is running: `to` is the target state's index, `stage`
+one of `locking`, `dry-run`, `unlocking`, `promoting` or `restarting-workloads`
+(a panel can show "promoting..." for any non-null value), and `since` is when
+the deploy was requested. The project's `current` and `changedAt` change when
+the state goes live, partway through, not at the request. `deploying` is always
+null in `rest` mode. `since`/`until` are present while an issue is
 on (`until` only when it has an end). `recordsPerMinute` is records per virtual
 minute over the last five virtual minutes (0 while paused), sampled once a
 real second. `lag.currentSeconds` is how late the last event ran; `maxSeconds` is
@@ -3576,10 +3589,15 @@ records span.
 **Projects file** (`--projects`): an object keyed by project name (letters,
 digits, `.`, `_`, `-`; it is a URL segment). A project is a named group of
 journeys that change together; its `states` are ordered, and a state is a
-fragment of the journeys and mix files:
+fragment of the journeys and mix files. Two optional keys choose how a deploy
+is written to the logs (see "Deploy by promotion"): `"deploy": "promotion" |
+"rest"` on a project, and a reserved top-level `"$defaults": {"deploy": ...}`
+for the whole file. With neither, a project deploys as `rest`, so a file written
+before the mode existed behaves as it always did:
 
 ```json
 {
+  "$defaults": { "deploy": "promotion" },
   "login": {
     "label": "Login",
     "description": "Password login, then MFA",
@@ -3670,7 +3688,7 @@ fragment of the journeys and mix files:
   earlier state's definitions. A deploy to the state already current does
   nothing.
 
-**Deploy records.** A deploy writes the log records AIC's AM writes when a
+**Deploy records (`rest` mode).** A deploy writes the log records AIC's AM writes when a
 journey, node or script is changed through its REST config API, one write per
 changed object (compared against what was live: a script, node or tree that
 differs, is new, or is gone), stamped at the virtual time of the deploy and
@@ -3714,12 +3732,76 @@ _Not measured_: the revision value, elapsed times, `changedFields` contents
 (the emulator's are placeholders), the principal and client address; the cascade's
 own per-node `am-config` records and the order a real tool deletes a tree and its
 nodes in (the emulator deletes in diff order). A promotion between tenants is
-not modelled: measured on real upper tenants, it writes no per-object record at
-all, only promotion-API calls on `environment-access` and rolling AM and IDM
-restarts (docs/api/08-logs.md, "Promotions"); the emulator's records model a
-REST deploy such as `aic journey push`. An ESV change writes nothing here (where the platform logs it is
+modelled by these records: measured on real upper tenants, it writes no per-object
+record at all (see "Deploy by promotion", the `promotion` mode); these records
+model a REST deploy such as `aic journey push`. An ESV change writes nothing here (where the platform logs it is
 not known). A change to the mix alone (a state with no journey changes) writes
 nothing.
+
+**Deploy by promotion** (`"deploy": "promotion"`). A real deploy between
+environments is a promotion, and it logs nothing like the REST writes above
+(docs/api/08-logs.md, "Promotions: what a deploy between environments logs";
+docs/api/23-promotion.md, "The write cycle"). In this mode a deploy request
+starts a promotion and returns at once; the records come over the next virtual
+minutes and the new state goes live partway through. The shape and timing live
+in one place, `src/demo/promotion-records.ts`. The sequence, from the request
+at virtual time T (the durations are the measured ones; the gaps are a person's
+clicks):
+
+| Virtual time from T | What is written                                                          | `deploying.stage`        |
+| ------------------- | ------------------------------------------------------------------------ | ------------------------ |
+| 0                   | `POST …/lock`; status polls until the lock settles (about 3 min 15 s)    | `locking`                |
+| about 4 min         | `POST …/promote` (a dry run; the body is not logged); polls, about 8 min | `dry-run`                |
+| about 12.5 min      | `DELETE …/lock/<promotionId>`; polls, about 3 min 15 s                   | `unlocking`              |
+| about 17 min        | `POST …/lock`; polls, about 3 min 15 s                                   | `locking`                |
+| about 21 min        | `POST …/promote` (the real one); polls for about 6 min                   | `promoting`              |
+| about 27 min        | "Restart workloads": six pod restarts about 2.5 min apart, see below     | `restarting-workloads`   |
+| about 42 min        | polls for about 1.5 min more, then `DELETE …/lock/<promotionId>`; polls  | `promoting`, `unlocking` |
+
+(The whole run is about 45 virtual minutes.) That is the console's usual run
+(lock, dry run, unlock, lock, promote) and then the unlock that releases the
+second lock; a real tenant's closing unlock is not verified.
+
+- **`environment-access`**: a new source, listed by the logs API's sources
+  endpoint and queryable by name (it is in neither `am-everything` nor
+  `idm-everything`, as the real tenant's is not). Each API call is one
+  `PROMOTION-ACCESS-OUTCOME`; select deploys with
+  `payload.http.request.path co "promotion"` and the `POST …/promote`, ignoring
+  every `GET`. The lock, promote and unlock are `202` / `SUCCESS`; between them
+  the console's polls of `GET …/promote` and `GET …/lock/state` land every 10 to
+  20 virtual seconds, `200`. `userId` is a bare uuid, `transactionId`
+  `<uuid>/0`, `request.detail.auth_type` `bearer_token`, the user agent a
+  browser's, the client `192.0.2.10`.
+- **The rolling restarts** begin about six minutes after the real promote, a
+  pod at a time, AM and IDM alternating, about 2.5 virtual minutes apart (3 AM
+  and 3 IDM pods; the count is a choice). Per AM pod: a burst of raw Tomcat
+  startup lines on `am-core` (a `text/plain` record, the logger
+  `org.apache.catalina.startup.VersionLoggerListener` in the line) and, some
+  seconds later, an `AM-BOOT-JSON-UPDATED` group on `am-config` (`component`
+  "Boot Json", `objectId` "boot.json", empty `runAs`, no `userId`). Per IDM pod: a
+  burst of raw `org.forgerock.openidm.config.installer.JSONConfigInstaller`
+  `setConfig` lines on `idm-core` (a `text/plain` record holding a JSON line).
+- **No per-object record**: no `am-access` write, no `AM-CONFIG-CHANGE` for the
+  promoted objects, nothing on `idm-access` or `idm-config`.
+- **The switch.** The promoted state starts serving when the last AM pod's
+  restart finishes (its `AM-BOOT-JSON-UPDATED`), about 38 virtual minutes after
+  the request, not at the click: journeys that start after that use the new
+  definitions, and ones in flight finish on the old, as for a `rest` deploy. The
+  IDM pods restart a little after it. `PUT` answers 200 with a `promotion`
+  object, `{"switchesAt": ..., "endsAt": ...}` (RFC 3339 virtual times).
+- **One at a time.** While a promotion runs (until its closing unlock settles) a
+  second deploy of any project is refused with 409 and a message naming the
+  promotion in progress, as the real environment is locked. A deploy to the
+  state already current starts nothing, in either mode. A deploy that changes
+  only the mix or an ESV does still run a promotion.
+- The journeys' own traffic is not dipped while a pod restarts.
+- The promotion's progress is driven by the demo's event queue: it runs while the
+  driver runs, and a run that ends first leaves it unfinished.
+- _Not measured_ (invented here): the pod counts and order, the gaps between a
+  person's clicks, the poll interval's spread, the text of the Tomcat and
+  `setConfig` lines, the size of an `AM-BOOT-JSON-UPDATED` group (two records),
+  how long a real promotion takes before its restarts (six minutes), whether
+  `statusCode` is a string here, and the client address.
 
 **Issues file** (`--issues`): an object keyed by issue name, each
 `{label, description?, kind, ...params}`:

@@ -228,6 +228,15 @@ describe("sources and transaction ids", () => {
     expect(await sourcesOf("am-access")).toEqual(["am-access"]);
   });
 
+  it("serves environment-access by name, and leaves it out of both aggregates", async () => {
+    const r = await rig();
+    const sources: LogSource[] = ["am-access", "environment-access", "idm-access"];
+    sources.forEach((s, i) => r.store.emit(record(s, T0 + SECOND * BigInt(i + 1))));
+    const sourcesOf = async (source: string) => (await get(r, window({ source }))).body.result.map((x) => x.source);
+    expect(await sourcesOf("environment-access")).toEqual(["environment-access"]);
+    expect(await sourcesOf("am-everything,idm-everything")).toEqual(["am-access", "idm-access"]);
+  });
+
   it("refuses an unknown source and a missing one", async () => {
     const r = await rig();
     expect((await get(r, window({ source: "nope" }))).status).toBe(400);

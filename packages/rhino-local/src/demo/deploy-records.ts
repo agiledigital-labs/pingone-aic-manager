@@ -24,8 +24,9 @@
  *
  * NOT measured: the revision value of a create, the elapsed times, `changedFields` contents (they
  * depend on what the write changed), and the principal and client. An ESV change is not modelled.
- * A promotion between tenants is not modelled: it writes no per-object record, only promotion-API
- * calls on `environment-access` and rolling AM/IDM restarts (docs/api/08-logs.md, "Promotions").
+ * A promotion between tenants is `promotion-records.ts`: it writes no per-object record, only
+ * promotion-API calls on `environment-access` and rolling AM/IDM restarts (docs/api/08-logs.md,
+ * "Promotions"). These records are the `rest` deploy mode.
  */
 import type { LogRecord } from "../logs/record.ts";
 import { envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
