@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { timingSafeEqual } from "node:crypto";
 import type { Clock } from "./clock.ts";
-import { expandSources, type LogStore, type Snapshot } from "./store.ts";
+import { AGGREGATES, KNOWN_SOURCES, expandSources, type LogStore, type Snapshot } from "./store.ts";
 import { formatRfc3339Ns, parseRfc3339Ns } from "./time.ts";
 
 const MAX_PAGE = 1000;
@@ -238,6 +238,11 @@ class Quota {
   }
 }
 
+/** What `GET /monitoring/logs/sources` lists: the known sources and the two aggregates, sorted. */
+function listedSources(): string[] {
+  return [...KNOWN_SOURCES, ...AGGREGATES].sort();
+}
+
 export async function startLogsServer(options: LogsServerOptions): Promise<LogsServer> {
   const { store, clock, keys } = options;
   const perMinute = options.requestsPerMinute === undefined ? 60 : options.requestsPerMinute;
@@ -262,7 +267,8 @@ export async function startLogsServer(options: LogsServerOptions): Promise<LogsS
 
   const handle = (req: IncomingMessage, res: ServerResponse): void => {
     const url = new URL(req.url ?? "/", "http://emulator.invalid");
-    if (url.pathname !== "/monitoring/logs") {
+    const listsSources = url.pathname === "/monitoring/logs/sources";
+    if (url.pathname !== "/monitoring/logs" && !listsSources) {
       throw new HttpError(404, "Not Found");
     }
     if (req.method !== "GET") {
@@ -274,6 +280,18 @@ export async function startLogsServer(options: LogsServerOptions): Promise<LogsS
     };
     if (!sameSecret(header("x-api-key"), keys.id) || !sameSecret(header("x-api-secret"), keys.secret)) {
       throw new HttpError(401, "Unauthorized");
+    }
+    if (listsSources) {
+      // The list a tenant answers `{"result": [...]}` (docs/api/08-logs.md records the ids, not the
+      // body; kikori-aic and the `aic` CLI both read this shape). One request against the quota.
+      if (quota !== undefined) {
+        const wait = quota.charge();
+        if (wait > 0) {
+          throw new HttpError(429, "Too Many Requests", { "retry-after": String(wait) });
+        }
+      }
+      send(res, 200, { result: listedSources() });
+      return;
     }
     const param = (name: string): string | undefined => url.searchParams.get(name) ?? undefined;
     const unknownParams = [...new Set(url.searchParams.keys())].filter(
