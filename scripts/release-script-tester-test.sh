@@ -89,13 +89,32 @@ case "$1" in
   stage)
     case "$2" in
       list)
+        # Real npm (11.19) refuses a version spec here, with EUSAGE.
+        case "$3" in *@*@* | [!@]*@*)
+          echo "npm error code EUSAGE" >&2
+          echo "npm error Version specifiers are not supported for listing staged packages" >&2
+          exit 1 ;;
+        esac
+        row() { printf '{"id":"%s","packageName":"%s","version":"%s","tag":"emulator","status":"validating"}' "$1" "$FAKE_NAME" "$FAKE_VERSION"; }
+        other='{"id":"stg-old","packageName":"'"$FAKE_NAME"'","version":"0.0.1-emulator.1","status":"validating"}'
         case "${FAKE_STAGE_COUNT:-1}" in
-          0) echo '[]' ;;
-          1) printf '[{"id":"stg-001","name":"%s","version":"%s"}]\n' "$FAKE_NAME" "$FAKE_VERSION" ;;
-          *) printf '[{"id":"stg-001","name":"%s","version":"%s"},{"id":"stg-002","name":"%s","version":"%s"}]\n' "$FAKE_NAME" "$FAKE_VERSION" "$FAKE_NAME" "$FAKE_VERSION" ;;
+          0) echo "[$other]" ;;
+          1) echo "[$other,$(row stg-001)]" ;;
+          *) echo "[$(row stg-001),$(row stg-002)]" ;;
         esac
         ;;
-      view) echo "staged: $3" ;;
+      view)
+        case "$*" in
+          *--json*)
+            # Validating for FAKE_VALIDATING_VIEWS views, then ready.
+            n="$(cat "$STATE/views" 2>/dev/null || echo 0)"
+            echo $((n + 1)) >"$STATE/views"
+            if [ "$n" -lt "${FAKE_VALIDATING_VIEWS:-0}" ]; then st=validating; else st=ready; fi
+            printf '{"id":"%s","packageName":"%s","version":"%s","status":"%s"}\n' "$3" "$FAKE_NAME" "$FAKE_VERSION" "$st"
+            ;;
+          *) echo "staged: $3" ;;
+        esac
+        ;;
       approve)
         [ -z "${FAKE_APPROVE_FAIL_NO_OTP:-}" ] || case "$*" in *--otp*) ;; *) exit 1 ;; esac
         echo "$FAKE_VERSION" >>"$STATE/published"
@@ -144,7 +163,7 @@ JSON
   )
   : >"$T/calls.log"
   echo 0.4.0-emulator.4 >"$STATE/published"
-  unset FAKE_CI FAKE_WATCH_RC FAKE_STAGE_COUNT FAKE_APPROVE_FAIL_NO_OTP FAKE_PUSH_AUTH_FAIL
+  unset FAKE_CI FAKE_WATCH_RC FAKE_STAGE_COUNT FAKE_APPROVE_FAIL_NO_OTP FAKE_PUSH_AUTH_FAIL FAKE_VALIDATING_VIEWS
   FAKE_NAME=$NAME FAKE_VERSION=0.4.0-emulator.5
   export FAKE_NAME FAKE_VERSION
 }
@@ -155,7 +174,7 @@ release() {
   shift
   RC=0
   OUT="$(cd "$T/repo" && printf '%s' "$input" |
-    PATH="$T/bin:$PATH" RELEASE_POLL_SECS=0 RELEASE_POLL_TRIES=2 \
+    PATH="$T/bin:$PATH" RELEASE_POLL_SECS=0 RELEASE_STAGE_POLL_SECS=0 RELEASE_POLL_TRIES=2 \
       sh scripts/release-script-tester.sh "$@" 2>&1)" || RC=$?
 }
 
@@ -199,7 +218,7 @@ expect_pkg_version 0.4.0-emulator.5
 expect_order 'git commit -m chore\(script-tester\): release 0.4.0-emulator.5' \
   'git push origin main' 'git tag -a script-tester-v0.4.0-emulator.5' \
   'git push origin refs/tags/script-tester-v0.4.0-emulator.5' \
-  'gh run watch 4242 --exit-status' 'npm whoami' 'npm stage list' \
+  'gh run watch 4242 --exit-status' 'npm whoami' "npm stage list $NAME --json" \
   'npm stage view stg-001' 'npm stage approve stg-001' \
   'npm view @agiledigital/pingone-aic-script-tester dist-tags.emulator'
 expect_out "npm install $NAME@emulator"
@@ -223,11 +242,35 @@ release "y
 "
 expect_rc 0
 expect_out "resuming release 0.4.0-emulator.5"
-expect_out "tag script-tester-v0.4.0-emulator.5 is already on origin"
+expect_out "tag script-tester-v0.4.0-emulator.5 is already on origin at"
 expect_not_called 'git (commit|tag -a)'
 expect_not_called 'git push'
 expect_pkg_version 0.4.0-emulator.5
 expect_called 'npm stage approve stg-001'
+
+CASE="explicit version finishes a tagged release after later commits on main"
+new_scenario later
+release "n
+"
+(cd "$T/repo" && echo fix >later.txt && git add later.txt && git commit -q -m "fix: later" && git push -q origin main)
+tagged_commit="$("$REAL_GIT" -C "$T/repo" rev-parse HEAD~1)"
+: >"$CALLS"
+release "y
+" 0.4.0-emulator.5
+expect_rc 0
+expect_out "already on origin at $(echo "$tagged_commit" | cut -c1-8), its release commit"
+expect_called "gh run list --workflow release-script-tester.yml --event push --commit $tagged_commit"
+expect_not_called 'git (commit|tag -a|push)'
+expect_called 'npm stage approve stg-001'
+CASE="a tag on some other commit still stops"
+new_scenario othertag
+(cd "$T/repo" && git tag -a script-tester-v0.4.0-emulator.5 -m x && git push -q origin refs/tags/script-tester-v0.4.0-emulator.5 && echo y >other.txt && git add other.txt && git commit -q -m "other" && git push -q origin main)
+: >"$CALLS"
+release "y
+" 0.4.0-emulator.5
+expect_rc 1
+expect_out "resolve by hand"
+expect_not_called 'npm stage approve'
 
 CASE="resume after a bump commit that was never pushed"
 new_scenario resume
@@ -315,6 +358,26 @@ expect_rc 1
 expect_out "2 staged entries"
 expect_not_called 'npm stage approve'
 unset FAKE_STAGE_COUNT
+
+CASE="waits while npm validates the staged version, then approves"
+new_scenario validating
+FAKE_VALIDATING_VIEWS=1 && export FAKE_VALIDATING_VIEWS
+release "y
+"
+expect_rc 0
+expect_out "still validating"
+expect_out "status: ready"
+if [ "$(grep -c '^npm stage view stg-001 --json' "$CALLS")" -eq 2 ]; then ok; else bad "status not polled twice"; fi
+expect_order 'npm stage view stg-001 --json' 'npm stage approve stg-001'
+CASE="gives up while still validating, without approving"
+new_scenario stillvalidating
+FAKE_VALIDATING_VIEWS=5 && export FAKE_VALIDATING_VIEWS
+release "y
+"
+expect_rc 1
+expect_out "still validating; rerun later"
+expect_not_called 'npm stage approve'
+unset FAKE_VALIDATING_VIEWS
 
 CASE="declining the prompt does not approve"
 new_scenario decline

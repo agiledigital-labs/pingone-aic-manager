@@ -31,11 +31,13 @@
 # rerun does not bump again. Once npm has the version, a rerun with no argument
 # starts the next one. To finish or re-check a specific version, pass it.
 #
-# --stage-id skips the `npm stage list` lookup, for when its output cannot be
-# parsed.
+# --stage-id skips the `npm stage list` lookup, for when more than one staged
+# entry matches.
 #
 # Environment: RELEASE_POLL_SECS (default 5) and RELEASE_POLL_TRIES (default 24
-# for the workflow run, 12 for the registry) set the waits; the tests shrink them.
+# for the workflow run, 12 for the registry, 120 for npm's validation of the
+# staged version, polled every RELEASE_STAGE_POLL_SECS, default 15) set the
+# waits; the tests shrink them.
 #
 # This script pushes to origin: main and the one tag, never --force, never
 # --tags. If a push fails for authentication it retries once over HTTPS with
@@ -152,55 +154,49 @@ fetch_origin() {
   net_git fetch --no-tags +refs/heads/main:refs/remotes/origin/main >/dev/null
 }
 
-# Print the one stage id for $NAME@$VERSION, or explain on stderr and fail.
-# The output formats of `npm stage list` were inferred from its --help (it has
-# a --json flag), not observed: this tries JSON first and walks it for objects
-# with an id, then falls back to the text lines that mention the spec.
-find_stage_id() {
-  spec="$NAME@$VERSION"
-  ids=""
-  if json="$(npm stage list "$spec" --json 2>/dev/null)" && [ -n "$json" ]; then
-    ids="$(printf '%s' "$json" | node -e '
-      let s = "";
-      process.stdin.on("data", (c) => (s += c)).on("end", () => {
-        const [name, version] = process.argv.slice(1);
-        let root;
-        try { root = JSON.parse(s); } catch { return; }
-        const found = new Set();
-        const idOf = (o) => [o.id, o.stageId, o.stage_id].find((v) => typeof v === "string");
-        const walk = (o) => {
-          if (Array.isArray(o)) return o.forEach(walk);
-          if (o === null || typeof o !== "object") return;
-          const id = idOf(o);
-          if (id !== undefined) {
-            const okName = typeof o.name !== "string" || o.name === name;
-            const okVersion = typeof o.version !== "string" || o.version === version;
-            if (okName && okVersion) found.add(id);
-            return;
-          }
-          Object.values(o).forEach(walk);
-        };
-        walk(root);
-        console.log([...found].join("\n"));
-      });
-    ' "$NAME" "$VERSION" 2>/dev/null || true)"
-  fi
-  if [ -z "$ids" ]; then
-    text="$(npm stage list "$spec" 2>&1 || true)"
-    lines="$(printf '%s\n' "$text" | grep -F "$spec" || true)"
-    ids="$(printf '%s\n' "$lines" | awk -v v="$VERSION" 'NF { for (i = 1; i <= NF; i++) if ($i !~ /@/ && $i != v) { print $i; break } }')"
-  fi
-  count="$(printf '%s\n' "$ids" | grep -c . || true)"
+# Print "<id> <status>" for the one staged $NAME@$VERSION, or explain on stderr
+# and fail. `npm stage list` takes only a package name (a name@version spec is
+# EUSAGE), and its --json is an array of
+# {id, packageName, version, tag, status, ...} (npm 11.19, 2026-12-01).
+find_stage() {
+  json="$(npm stage list "$NAME" --json 2>&1)" || {
+    echo "release-script-tester: npm stage list failed:" >&2
+    printf '%s\n' "$json" >&2
+    return 1
+  }
+  found="$(printf '%s' "$json" | node -e '
+    let s = "";
+    process.stdin.on("data", (c) => (s += c)).on("end", () => {
+      const [name, version] = process.argv.slice(1);
+      const rows = JSON.parse(s);
+      if (!Array.isArray(rows)) throw new Error("npm stage list --json did not return an array");
+      for (const r of rows)
+        if (r.packageName === name && r.version === version) console.log(r.id + " " + r.status);
+    });
+  ' "$NAME" "$VERSION")" || {
+    echo "release-script-tester: cannot read npm stage list output:" >&2
+    printf '%s\n' "$json" >&2
+    return 1
+  }
+  count="$(printf '%s\n' "$found" | grep -c . || true)"
   if [ "$count" -eq 0 ]; then
-    echo "release-script-tester: no staged $spec found by npm stage list; has the workflow staged it? Rerun, or pass --stage-id" >&2
+    echo "release-script-tester: no staged $NAME@$VERSION found by npm stage list; has the workflow staged it? Rerun, or pass --stage-id" >&2
     return 1
   elif [ "$count" -gt 1 ]; then
-    echo "release-script-tester: $count staged entries match $spec:" >&2
-    printf '%s\n' "$ids" >&2
+    echo "release-script-tester: $count staged entries match $NAME@$VERSION:" >&2
+    printf '%s\n' "$found" >&2
     echo "release-script-tester: pick one and pass --stage-id <id>" >&2
     return 1
   fi
-  printf '%s\n' "$ids"
+  printf '%s\n' "$found"
+}
+
+# The staged version's status, from `npm stage view <id> --json`.
+stage_status() {
+  npm stage view "$1" --json 2>/dev/null | node -e '
+    let s = "";
+    process.stdin.on("data", (c) => (s += c)).on("end", () => console.log(JSON.parse(s).status));
+  '
 }
 
 # ---- preflight ------------------------------------------------------------
@@ -361,9 +357,17 @@ if [ "$already_published" -eq 0 ]; then
     remote_commit="$(printf '%s\n' "$remote_tag" | awk -v t="refs/tags/$TAG" '$2 == t {print $1}')"
   target="$(git rev-parse HEAD)"
   if [ -n "$remote_commit" ]; then
-    [ "$remote_commit" = "$target" ] ||
-      die "tag $TAG is on origin at $remote_commit, not at $target; resolve by hand (a new version needs a new tag)"
-    say "tag $TAG is already on origin at the right commit"
+    if [ "$remote_commit" != "$target" ]; then
+      # Commits landed on main after the release commit was tagged (a fix to
+      # this script, say). Carry on from the tag if it is on this release's own
+      # commit and that commit is in main's history.
+      git cat-file -e "$remote_commit^{commit}" 2>/dev/null &&
+        git merge-base --is-ancestor "$remote_commit" HEAD &&
+        [ "$(git log -1 --format=%s "$remote_commit")" = "chore(script-tester): release $VERSION" ] ||
+        die "tag $TAG is on origin at $remote_commit, not at $target; resolve by hand (a new version needs a new tag)"
+      target="$remote_commit"
+    fi
+    say "tag $TAG is already on origin at $(echo "$target" | cut -c1-8), its release commit"
   else
     if git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
       [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$target" ] ||
@@ -421,15 +425,28 @@ if [ "$already_published" -eq 0 ]; then
   # ---- approve --------------------------------------------------------------
   say "looking for the staged $NAME@$VERSION"
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "would run: npm stage list $NAME@$VERSION --json"
-    echo "would run: npm stage view <stage-id>"
+    echo "would run: npm stage list $NAME --json"
+    echo "would run: npm stage view <stage-id> --json  (until it is no longer validating)"
     echo "would ask: Approve and publish $NAME@$VERSION? [y/N]"
     echo "would run: npm stage approve <stage-id>"
   else
     if [ -z "$STAGE_ID" ]; then
-      STAGE_ID="$(find_stage_id)" || exit 1
+      found="$(find_stage)" || exit 1
+      STAGE_ID="${found%% *}"
     fi
-    say "staged version $STAGE_ID:"
+    # npm validates a freshly staged version for some minutes before it can be
+    # approved; wait that out.
+    tries="${POLL_TRIES:-120}"
+    i=0
+    status="$(stage_status "$STAGE_ID")" || die "cannot read staged version $STAGE_ID"
+    while [ "$status" = validating ]; do
+      i=$((i + 1))
+      [ "$i" -lt "$tries" ] || die "staged version $STAGE_ID is still validating; rerun later"
+      [ "$i" -gt 1 ] || say "npm is still validating staged version $STAGE_ID; waiting"
+      sleep "${RELEASE_STAGE_POLL_SECS:-15}"
+      status="$(stage_status "$STAGE_ID")" || die "cannot read staged version $STAGE_ID"
+    done
+    say "staged version $STAGE_ID (status: $status):"
     npm stage view "$STAGE_ID" 2>&1 | head -n 25 || true
     printf 'Approve and publish %s@%s? [y/N] ' "$NAME" "$VERSION"
     answer=""
