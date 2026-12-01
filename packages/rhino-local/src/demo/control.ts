@@ -165,13 +165,18 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
     const parts = url.pathname.split("/").filter((x) => x !== "").map(decodeURIComponent);
     if (parts[0] !== "control") throw new HttpError(404, "not found");
     const method = req.method ?? "GET";
-    if (method === "GET" && parts.length === 2 && parts[1] === "state") return state();
-    if (method !== "PUT") throw new HttpError(parts.length === 2 || parts.length === 3 ? 405 : 404, `no ${method} ${url.pathname}`);
+    const known =
+      (parts.length === 2 && (parts[1] === "state" || parts[1] === "clock")) || (parts.length === 3 && (parts[1] === "projects" || parts[1] === "issues"));
+    if (!known) throw new HttpError(404, `no ${method} ${url.pathname}`);
+    if (parts[1] === "state") {
+      if (method !== "GET") throw new HttpError(405, "GET only");
+      return state();
+    }
+    if (method !== "PUT") throw new HttpError(405, "PUT only");
     const body = await readBody(req);
-    if (parts.length === 2 && parts[1] === "clock") return putClock(body);
-    if (parts.length === 3 && parts[1] === "projects") return putProject(parts[2] as string, body);
-    if (parts.length === 3 && parts[1] === "issues") return putIssue(parts[2] as string, body);
-    throw new HttpError(404, `no PUT ${url.pathname}`);
+    if (parts[1] === "clock") return putClock(body);
+    if (parts[1] === "projects") return putProject(parts[2] as string, body);
+    return putIssue(parts[2] as string, body);
   };
 
   const server: Server = createServer((req, res) => {
