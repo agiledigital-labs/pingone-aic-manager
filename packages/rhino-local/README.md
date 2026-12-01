@@ -2739,7 +2739,9 @@ rate}`; now is `virtual_origin + (real now - real_origin) * rate`. All three
   answer instead of the real reply. It runs after auth and the quota, so an
   injected 5xx still spends quota, as a real one does.
 
-Not served: `/monitoring/logs/sources`, `/monitoring/logs/tail`, and any `_queryFilter` but the ones above.
+`GET /monitoring/logs/sources` lists the known sources and the two aggregates as `{"result": [...]}`, sorted. It needs the same key pair and costs one request against the quota. The docs record the ids a tenant lists but not the body, so the envelope is the one `aic` and `kikori-aic` read (they also accept a bare array).
+
+Not served: `/monitoring/logs/tail`, and any `_queryFilter` but the ones above.
 
 ## Artefacts
 

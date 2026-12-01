@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { virtualClock, type Clock } from "../../src/logs/clock.ts";
 import type { LogRecord, LogSource } from "../../src/logs/record.ts";
 import { startLogsServer, type LogsServer, type LogsServerOptions } from "../../src/logs/server.ts";
-import { DEFAULT_RETENTION_NS, LogStore } from "../../src/logs/store.ts";
+import { AGGREGATES, DEFAULT_RETENTION_NS, KNOWN_SOURCES, LogStore } from "../../src/logs/store.ts";
 import { formatRfc3339Ns, parseRfc3339Ns } from "../../src/logs/time.ts";
 
 const KEY = { id: "key-id", secret: "key-secret" };
@@ -323,6 +323,43 @@ describe("authentication", () => {
       expect(res.body.result).toBeUndefined();
     }
     expect((await get(r, window())).status).toBe(200);
+  });
+});
+
+describe("sources list", () => {
+  const list = (r: Rig, headers: Record<string, string> = { "x-api-key": KEY.id, "x-api-secret": KEY.secret }) =>
+    fetch(new URL("/monitoring/logs/sources", r.server.url), { headers });
+
+  it("lists every known source and both aggregates, in a result envelope", async () => {
+    const r = await rig();
+    const res = await list(r);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { result: string[] };
+    expect(body.result).toEqual([...KNOWN_SOURCES, ...AGGREGATES].sort());
+    expect(body.result).toContain("environment-access");
+    expect(body.result).toContain("am-everything");
+  });
+
+  it("needs the key pair, and a POST is 405", async () => {
+    const r = await rig();
+    expect((await list(r, {})).status).toBe(401);
+    expect((await list(r, { "x-api-key": KEY.id, "x-api-secret": "wrong" })).status).toBe(401);
+    const post = await fetch(new URL("/monitoring/logs/sources", r.server.url), { method: "POST" });
+    expect(post.status).toBe(405);
+  });
+
+  it("is a request against the quota, and a 401 spends none", async () => {
+    const r = await rig({ requestsPerMinute: 2 });
+    await list(r, {});
+    expect((await list(r)).status).toBe(200);
+    expect((await get(r, window())).status).toBe(200);
+    expect((await list(r)).status).toBe(429);
+  });
+
+  it("is not a prefix match: other paths under /monitoring/logs stay 404", async () => {
+    const r = await rig();
+    const res = await fetch(new URL("/monitoring/logs/tail", r.server.url), { headers: { "x-api-key": KEY.id, "x-api-secret": KEY.secret } });
+    expect(res.status).toBe(404);
   });
 });
 
