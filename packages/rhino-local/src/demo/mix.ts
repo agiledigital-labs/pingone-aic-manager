@@ -342,36 +342,8 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
   const httpRaw = rec["http"] === undefined ? [] : (c.array(rec["http"], `${path}.http`) ?? []);
   const http: HttpRule[] = [];
   for (const [i, raw] of httpRaw.entries()) {
-    const p = `${path}.http[${i}]`;
-    const h = c.object(raw, p, ["match", "responses"]);
-    if (h === undefined) continue;
-    const source = c.string(h["match"], `${p}.match`);
-    let match: RegExp | undefined;
-    if (source !== undefined) {
-      try {
-        match = new RegExp(source);
-      } catch {
-        c.bad(`${p}.match`, `${JSON.stringify(source)} is not a regular expression`);
-      }
-    }
-    const respRaw = c.array(h["responses"], `${p}.responses`, 1) ?? [];
-    const responses: HttpResponseSpec[] = [];
-    for (const [j, rr] of respRaw.entries()) {
-      const rp = `${p}.responses[${j}]`;
-      const o = c.object(rr, rp, ["share", "status", "body"]);
-      if (o === undefined) continue;
-      const share = c.number(o["share"], `${rp}.share`, 0, 1e9);
-      const status = c.number(o["status"], `${rp}.status`, 100, 599);
-      if (share !== undefined && status !== undefined) {
-        responses.push({
-          share,
-          status: Math.floor(status),
-          ...(o["body"] === undefined ? {} : { body: o["body"] }),
-        });
-      }
-    }
-    shared(c, responses, `${p}.responses`);
-    if (match !== undefined && source !== undefined) http.push({ match, source, responses });
+    const rule = httpRule(c, raw, `${path}.http[${i}]`, []);
+    if (rule !== undefined) http.push(rule.rule);
   }
   if (r === undefined) return undefined;
   return {
@@ -458,6 +430,49 @@ function request(c: Check, value: unknown, path: string): RequestSpec | undefine
     status,
     core,
   };
+}
+
+/**
+ * One `{match, responses}` HTTP mock rule: `match` is a regular expression tried against the URL,
+ * `responses` are weighted answers. `extra` names fields the caller reads itself, which are
+ * returned in `fields` untouched.
+ */
+export function httpRule(
+  c: Check,
+  raw: unknown,
+  p: string,
+  extra: readonly string[],
+): { rule: HttpRule; fields: Record<string, unknown> } | undefined {
+  const h = c.object(raw, p, ["match", "responses", ...extra]);
+  if (h === undefined) return undefined;
+  const source = c.string(h["match"], `${p}.match`);
+  let match: RegExp | undefined;
+  if (source !== undefined) {
+    try {
+      match = new RegExp(source);
+    } catch {
+      c.bad(`${p}.match`, `${JSON.stringify(source)} is not a regular expression`);
+    }
+  }
+  const respRaw = c.array(h["responses"], `${p}.responses`, 1) ?? [];
+  const responses: HttpResponseSpec[] = [];
+  for (const [j, rr] of respRaw.entries()) {
+    const rp = `${p}.responses[${j}]`;
+    const o = c.object(rr, rp, ["share", "status", "body"]);
+    if (o === undefined) continue;
+    const share = c.number(o["share"], `${rp}.share`, 0, 1e9);
+    const status = c.number(o["status"], `${rp}.status`, 100, 599);
+    if (share !== undefined && status !== undefined) {
+      responses.push({
+        share,
+        status: Math.floor(status),
+        ...(o["body"] === undefined ? {} : { body: o["body"] }),
+      });
+    }
+  }
+  shared(c, responses, `${p}.responses`);
+  if (match === undefined || source === undefined) return undefined;
+  return { rule: { match, source, responses }, fields: h };
 }
 
 /** Parses and validates a mix. Throws `MixError` listing every problem found. */

@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { configInput, mixJson } from "./rig.ts";
+import { configInput, mixJson, scriptDoc } from "./rig.ts";
 
 const BIN = join(import.meta.dirname, "../../bin/emulator-demo.ts");
 const dir = mkdtempSync(join(tmpdir(), "emulator-demo-bin-"));
@@ -21,7 +21,19 @@ function withoutClock(): NodeJS.ProcessEnv {
   return env;
 }
 /** Runs the bin until it has driven journeys for `ms`, then SIGINTs it. */
-async function runBin(name: string, journeys: unknown, ms = 4000, mix?: unknown): Promise<{ code: number | null; stderr: string }> {
+async function runBin(
+  name: string,
+  journeys: unknown,
+  ms = 4000,
+  mix?: unknown,
+  extra: Record<string, unknown> = {},
+  during?: (stderr: () => string) => Promise<void>,
+): Promise<{ code: number | null; stderr: string }> {
+  const extraArgs = Object.entries(extra).flatMap(([flag, value]) => {
+    const path = join(dir, `${name}-${flag}.json`);
+    writeFileSync(path, JSON.stringify(value));
+    return [`--${flag}`, path];
+  });
   const journeysPath = join(dir, `${name}-journeys.json`);
   const mixPath = join(dir, `${name}-mix.json`);
   writeFileSync(journeysPath, JSON.stringify(journeys));
@@ -29,7 +41,7 @@ async function runBin(name: string, journeys: unknown, ms = 4000, mix?: unknown)
   writeFileSync(mixPath, JSON.stringify(mix ?? { ...(mixJson({ perHour: 36_000, abandon: 0 }) as object), requests: [] }));
   const child = spawn(
     process.execPath,
-    [BIN, "--journeys", journeysPath, "--mix", mixPath, "--port", "0", "--requests-per-minute", "off"],
+    [BIN, "--journeys", journeysPath, "--mix", mixPath, "--port", "0", "--requests-per-minute", "off", ...extraArgs, ...(during === undefined ? [] : ["--control-port", "0"])],
     {
       env: { ...withoutClock(), API_KEY_ID: "id", API_KEY_SECRET: "secret" },
       stdio: ["ignore", "ignore", "pipe"],
@@ -50,6 +62,7 @@ async function runBin(name: string, journeys: unknown, ms = 4000, mix?: unknown)
     });
   });
   await new Promise((resolve) => setTimeout(resolve, ms));
+  await during?.(() => stderr);
   child.kill("SIGINT");
   return { code: await exited, stderr };
 }
@@ -111,3 +124,41 @@ it.each(["0", "x", "1.5", "-2"])("refuses --concurrency %s with a named error", 
   expect(run.stderr).toContain("--concurrency must be a positive integer");
   expect(run.stderr).not.toContain("listening on");
 });
+
+// The bin wires the files and the control port together: an invalid state stops the start, and a
+// deploy through the API reaches the journeys the real bin runs.
+it("refuses to start when a project's state does not validate, naming it", async () => {
+  const input = configInput();
+  const projects = { login: { label: "Login", states: [{ label: "Baseline" }, { label: "Bad mix", mix: { journeys: { "tree-a": { abandon: 9 } } } }] } };
+  const mixPath = join(dir, "refuse-mix.json");
+  const journeysPath = join(dir, "refuse-journeys.json");
+  const projectsPath = join(dir, "refuse-projects.json");
+  writeFileSync(journeysPath, JSON.stringify(input));
+  writeFileSync(mixPath, JSON.stringify({ ...(mixJson({ perHour: 3600 }) as object), requests: [] }));
+  writeFileSync(projectsPath, JSON.stringify(projects));
+  const r = spawnSync(process.execPath, [BIN, "--journeys", journeysPath, "--mix", mixPath, "--projects", projectsPath, "--control-port", "0", "--port", "0"], {
+    env: { ...withoutClock(), API_KEY_ID: "id", API_KEY_SECRET: "secret" },
+    encoding: "utf8",
+  });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toMatch(/projects\["login"\]\.states\[1\] \(Bad mix\).*abandon/);
+}, 120_000);
+
+it("serves the control API and a deploy through it changes what the journeys do", async () => {
+  const projects = { login: { label: "Login", states: [{ label: "Baseline" }, { id: "broken", label: "Broken", scripts: { pass: scriptDoc("action.goTo('false');") } }] } };
+  // Everyone answers well, so a failure can only come from the deployed script.
+  const mix = mixJson({ perHour: 36_000, abandon: 0, requests: [] }) as { journeys: { "tree-a": { steps: { answers: unknown[] }[] } } };
+  mix.journeys["tree-a"].steps[0]!.answers = [{ label: "good", outcome: "success", share: 1, fill: { NameCallback: "{username}" } }];
+  let state: { projects: { login: { current: number } }; driver: { started: number } } | undefined;
+  const { stderr } = await runBin("control", configInput(), 3000, mix, { projects }, async (stderr) => {
+    const url = /control API on (http:\/\/127\.0\.0\.1:\d+)\//.exec(stderr())?.[1];
+    expect(url).toBeDefined();
+    const put = await fetch(`${url}/control/projects/login`, { method: "PUT", body: JSON.stringify({ state: "broken" }) });
+    expect(put.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    state = (await (await fetch(`${url}/control/state`)).json()) as typeof state;
+  });
+  expect(state?.projects.login.current).toBe(1);
+  // Journeys before the deploy succeeded and those after it failed: both appear in the final report.
+  expect(stderr).toMatch(/tree tree-a: started \d+, ok [1-9]\d*, failed [1-9]\d*/);
+}, 120_000);

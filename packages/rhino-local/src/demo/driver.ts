@@ -29,11 +29,14 @@ import type { RestRequest, RestResult } from "../idm/types.ts";
 import type { Clock } from "../logs/clock.ts";
 import type { LogRecord, LogSink } from "../logs/record.ts";
 import { address } from "./cidr.ts";
+import { deployRecords, type Change } from "./deploy-records.ts";
+import { type Issues, type IssueWindow } from "./issues.ts";
+import { DeployError, type Deployed, type Deployments } from "./projects.ts";
 import { endpointEffect, fill, inWindow, nodeFails, templateVoice, type Break } from "./breaks.ts";
 import type { EngineSettings } from "./load.ts";
 import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec } from "./mix.ts";
 import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
-import { Rng } from "./rng.ts";
+import { keyedUnit, Rng } from "./rng.ts";
 import { amAccessAttempt, amAccessOutcome, coreLine, idmAccess, type Where } from "./records.ts";
 
 const HOUR_NS = 3_600_000_000_000n;
@@ -216,16 +219,24 @@ export class Arrivals {
 function wakeup(
   signal: AbortSignal | undefined,
   inflight: ReadonlySet<Promise<unknown>>,
+  pokes: Set<() => void>,
 ): { promise: Promise<void>; dispose: () => void } {
   let wake!: () => void;
   const promise = new Promise<void>((resolve) => {
     wake = resolve;
   });
   const onAbort = (): void => wake();
+  pokes.add(wake);
   signal?.addEventListener("abort", onAbort, { once: true });
   if (signal?.aborted === true) wake();
   for (const task of inflight) task.then(onAbort, onAbort);
-  return { promise, dispose: () => signal?.removeEventListener("abort", onAbort) };
+  return {
+    promise,
+    dispose: () => {
+      pokes.delete(wake);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
 }
 
 type Ev = {
@@ -247,8 +258,11 @@ const before = (a: Ev, b: Ev): boolean =>
 export type DriverOptions = {
   readonly mix: Mix;
   readonly config: JourneyConfig;
-  /** Builds an engine with the options given. One is built per journey. */
-  readonly makeEngine: (options: JourneyOptions) => JourneyEmulator;
+  /**
+   * Builds an engine with the options given, on `config`: the journey definitions live when the
+   * journey starts (`options.config`, unless `deployments` has changed them). One per journey.
+   */
+  readonly makeEngine: (options: JourneyOptions, config: JourneyConfig) => JourneyEmulator;
   /** Tenant settings every engine is given (the journeys file's `engine`). */
   readonly engine?: EngineSettings;
   /**
@@ -261,6 +275,10 @@ export type DriverOptions = {
   readonly pacer: Pacer;
   readonly seed: string | number;
   readonly breaks?: readonly Break[];
+  /** Faults a presenter toggles live; see `issues.ts`. */
+  readonly issues?: Issues;
+  /** Journey definitions that change while running; see `projects.ts`. Without it `config`, `engine` and `mix` are fixed. */
+  readonly deployments?: Deployments;
   /** Multiplies every base rate (journeys and requests, not breaks). Default 1. */
   readonly scale?: number;
   /** Journeys in flight at once. Default 8. */
@@ -380,7 +398,7 @@ type Journey = {
   readonly rng: Rng;
   readonly engine: JourneyEmulator;
   /** What the engine's `now`, `latencyMs` and `failAt` read: the request being run. */
-  readonly run: { t0: bigint; k: number; elapsedMs: number };
+  readonly run: { t0: bigint; k: number; elapsedMs: number; extraMs: number };
   readonly uuid: string;
   readonly ip: string;
   readonly userAgent: string;
@@ -409,6 +427,14 @@ export class Driver {
   readonly #origin: string;
   readonly #trees: string[];
   readonly #inflight = new Set<Promise<void>>();
+  /** Wakes the run loop's wait, for an event pushed while it waits (an issue switched on). */
+  readonly #pokes = new Set<() => void>();
+  #merged: { readonly issues: readonly Break[]; readonly all: readonly Break[] } | undefined;
+  #nextStream = 2_000_000;
+  /** Windows whose arrival stream is still arming. */
+  readonly #streams = new Set<number>();
+  #deploys = 0;
+  #lastLagNs = 0n;
   #report: Report;
   #lag: { overall: LagReport; byTag: Map<string, LagReport> };
   #lastBehindCall = 0;
@@ -425,7 +451,8 @@ export class Driver {
     this.#realm = options.mix.tenant.realm ?? options.config.realm;
     this.#origin = options.mix.tenant.host === undefined ? "" : `https://${options.mix.tenant.host}`;
     this.#trees = Object.keys(options.mix.journeys);
-    const missing = this.#trees.filter((t) => options.config.tree(t) === undefined);
+    const initial = this.#deployed();
+    const missing = this.#trees.filter((t) => initial.config.tree(t) === undefined);
     if (missing.length > 0) {
       throw new Error(`the mix names journeys the journeys file does not define: ${missing.map((m) => JSON.stringify(m)).join(", ")}`);
     }
@@ -443,9 +470,86 @@ export class Driver {
     if (this.#seeds.length > 0 && options.idm === undefined) throw new Error("the mix seeds users, so the driver needs the IDM to write them to");
     // One engine with the settings alone, so a setting the engine refuses stops the start here
     // instead of failing every journey of the run as an engine error.
-    options.makeEngine({ ...options.engine });
+    options.makeEngine({ ...initial.engine }, initial.config);
     this.#report = this.#blank(0n);
     this.#lag = { overall: { maxNs: 0n, over: 0, events: 0 }, byTag: new Map() };
+  }
+
+  /** What is live: the deployed definitions, or the fixed ones. */
+  #deployed(): Deployed {
+    return this.#o.deployments?.current() ?? { config: this.#o.config, engine: this.#o.engine ?? {}, mix: this.#o.mix };
+  }
+
+  /** The static breaks and every window of every break-kind issue. */
+  #allBreaks(): readonly Break[] {
+    const dynamic = this.#o.issues?.breaks();
+    if (dynamic === undefined || dynamic.length === 0) return this.#breaks;
+    if (this.#merged?.issues !== dynamic) this.#merged = { issues: dynamic, all: [...this.#breaks, ...dynamic] };
+    return this.#merged.all;
+  }
+
+  #poke(): void {
+    for (const wake of [...this.#pokes]) wake();
+  }
+
+  /** The issues and deployments this driver carries, for the control server. */
+  get issues(): Issues | undefined {
+    return this.#o.issues;
+  }
+  get deployments(): Deployments | undefined {
+    return this.#o.deployments;
+  }
+
+  /** Records written so far (cheap; `report()` copies the whole report). */
+  get recordCount(): number {
+    return this.#sink.total;
+  }
+
+  /** How late the last event ran, in virtual nanoseconds (0 when on time). Unlike the report's max, it falls back. */
+  get currentLagNs(): bigint {
+    return this.#lastLagNs;
+  }
+
+  /** The pacer's virtual now. */
+  nowNs(): bigint {
+    return this.#o.pacer.nowNs();
+  }
+
+  /**
+   * Turns issue `name` on or off at the virtual now (`forNs`: on for that long). A surge or template
+   * issue starts its arrival stream now. Throws on an unknown name or when the driver has no issues.
+   */
+  setIssue(name: string, on: boolean, forNs?: bigint): void {
+    const issues = this.#o.issues;
+    if (issues === undefined || issues.def(name) === undefined) throw new Error(`no issue named ${JSON.stringify(name)}`);
+    const now = this.#o.pacer.nowNs();
+    const window = issues.set(name, on, now, forNs);
+    if (window !== undefined) this.#startIssueStream(window, now);
+    this.#poke();
+  }
+
+  /**
+   * Makes `state` of `project` live at the virtual now and writes the config-change records the
+   * tenant would (`deploy-records.ts`). Journeys that start after it use the new definitions;
+   * those in flight finish on the ones they began with. Throws `DeployError`.
+   */
+  deploy(project: string, state: unknown): { from: number; to: number; changes: Change[] } {
+    const deployments = this.#o.deployments;
+    if (deployments === undefined) throw new DeployError("unknown", "no projects are loaded");
+    const now = this.#o.pacer.nowNs();
+    const result = deployments.deploy(project, state, now);
+    if (result.changes.length > 0) {
+      const records = deployRecords(result.changes, {
+        ns: now,
+        seed: this.#seed,
+        deployNo: this.#deploys++,
+        realm: this.#realm,
+        origin: this.#origin,
+      });
+      for (const r of records) this.#sink.emit(r);
+    }
+    this.#poke();
+    return result;
   }
 
   #blank(from: bigint): Report {
@@ -504,7 +608,7 @@ export class Driver {
       }
       const now = this.#o.pacer.nowNs();
       if (head.t > now) {
-        const wake = wakeup(signal, this.#inflight);
+        const wake = wakeup(signal, this.#inflight, this.#pokes);
         try {
           await this.#o.pacer.waitUntil(head.t, wake.promise);
         } finally {
@@ -513,7 +617,7 @@ export class Driver {
         continue;
       }
       if (this.#inflight.size >= concurrency) {
-        const wake = wakeup(signal, this.#inflight);
+        const wake = wakeup(signal, this.#inflight, this.#pokes);
         try {
           await wake.promise;
         } finally {
@@ -582,6 +686,7 @@ export class Driver {
 
   #noteLag(lagNs: bigint, tag: string): void {
     const lag = lagNs > 0n ? lagNs : 0n;
+    this.#lastLagNs = lag;
     const warn = this.#o.lagWarnNs ?? 30n * SECOND_NS;
     for (const entry of [this.#lag.overall, this.#tagLag(tag)]) {
       entry.events += 1;
@@ -612,9 +717,13 @@ export class Driver {
     const mix = this.#o.mix;
     let stream = 0;
     for (const [treeIdx, tree] of this.#trees.entries()) {
-      const spec = mix.journeys[tree] as JourneySpec;
-      const arrivals = new Arrivals(Rng.derive(this.#seed, "arrivals", "journey", tree), (t) => ratePerHour(spec.rate, t) * this.#scale, start, until);
-      this.#stream(arrivals, stream++, tree, (idx, t) => this.#startJourney(treeIdx, spec, idx, t));
+      const arrivals = new Arrivals(
+        Rng.derive(this.#seed, "arrivals", "journey", tree),
+        (t) => ratePerHour((this.#deployed().mix.journeys[tree] as JourneySpec).rate, t) * this.#scale,
+        start,
+        until,
+      );
+      this.#stream(arrivals, stream++, tree, (idx, t) => this.#startJourney(treeIdx, tree, idx, t));
     }
     for (const [reqIdx, spec] of mix.requests.entries()) {
       const arrivals = new Arrivals(Rng.derive(this.#seed, "arrivals", "request", spec.name), (t) => ratePerHour(spec.rate, t) * this.#scale, start, until);
@@ -638,11 +747,15 @@ export class Driver {
    * Arms one arrival stream: each arrival's event arms the next before it fires. A lookahead resume
    * is an event that only arms again, keyed `k3: -1` so it can never tie with an arrival.
    */
-  #stream(arrivals: Arrivals, k1: number, tag: string, fire: (idx: number, t: bigint) => void | Promise<void>): void {
+  #stream(arrivals: Arrivals, k1: number, tag: string, fire: (idx: number, t: bigint) => void | Promise<void>, end?: { at: () => bigint; done: () => void }): void {
     let n = 0;
     const arm = (): void => {
       const next = arrivals.next();
-      if (next === undefined) return;
+      // A stream for an issue window ends when the window does (read now: it may have closed since).
+      if (next === undefined || (end !== undefined && (typeof next === "bigint" ? next : next.resumeAt) >= end.at())) {
+        end?.done();
+        return;
+      }
       if (typeof next !== "bigint") {
         this.#push({ t: next.resumeAt, k1, k2: n, k3: -1, tag, resume: true, run: arm });
         return;
@@ -663,9 +776,38 @@ export class Driver {
     arm();
   }
 
+  /**
+   * The arrival stream of a surge or template issue switched on at `now`: from `now` until its
+   * window closes (which may be later than now by the time an arrival is due).
+   */
+  #startIssueStream(window: IssueWindow, now: bigint): void {
+    const issues = this.#o.issues as Issues;
+    const b = issues.breakOf(window);
+    if (b === undefined || (b.kind !== "surge" && b.kind !== "template")) return;
+    if (this.#streams.has(window.seq)) return; // still arming: a longer window needs no second stream
+    this.#streams.add(window.seq);
+    const perHour = b.perHour;
+    const arrivals = new Arrivals(Rng.derive(this.#seed, "arrivals", "issue", window.seq), () => perHour, now);
+    this.#stream(
+      arrivals,
+      this.#nextStream++,
+      `issue ${window.seq} (${b.kind})`,
+      (idx, t) => {
+        // Only inside the window as it stands: it may have been closed early since this was queued.
+        if (t >= window.to) return;
+        if (b.kind === "surge") this.#surge(b, idx, t, b.network);
+        else this.#template(b, idx, t);
+      },
+      { at: () => window.to, done: () => this.#streams.delete(window.seq) },
+    );
+  }
+
   // ---- journeys ----------------------------------------------------------
 
-  #startJourney(treeIdx: number, spec: JourneySpec, idx: number, t: bigint): Promise<void> {
+  #startJourney(treeIdx: number, tree: string, idx: number, t: bigint): Promise<void> {
+    // The definitions live now: a deploy later does not reach this journey, which keeps these.
+    const live = this.#deployed();
+    const spec = live.mix.journeys[tree] as JourneySpec;
     const rng = Rng.derive(this.#seed, "journey", spec.tree, idx);
     const httpRng = Rng.derive(this.#seed, "http", spec.tree, idx);
     const uuid = rng.uuid();
@@ -674,7 +816,18 @@ export class Driver {
     const user = person(spec.users, rng.below(spec.users.count));
     const abandonAt = rng.unit() < spec.abandon && spec.steps.length > 0 ? rng.below(spec.steps.length) : -1;
     const key = `${spec.tree}.${idx}`;
+    const run = { t0: 0n, k: 0, elapsedMs: 0, extraMs: 0 };
+    let httpCalls = 0;
     const http: HttpMock = (url) => {
+      // An issue on this URL wins over the mix's rule while its window covers the request's time.
+      const issue = this.#o.issues?.httpEffect(url, run.t0);
+      if (issue !== undefined) {
+        const draw = keyedUnit(this.#seed, "issue-http", issue.seq, key, httpCalls++) * issue.rule.responses.reduce((a, x) => a + x.share, 0);
+        let acc = 0;
+        const r = issue.rule.responses.find((x) => (acc += x.share) > draw) ?? issue.rule.responses.at(-1);
+        run.extraMs += issue.addLatencyMs;
+        return r === undefined ? { status: 404, body: null } : { status: r.status, ...(r.body === undefined ? {} : { body: r.body as never }) };
+      }
       const rule = spec.http.find((r) => r.match.test(url));
       if (rule === undefined) {
         this.#report.unmockedHttp[url] = (this.#report.unmockedHttp[url] ?? 0) + 1;
@@ -683,19 +836,18 @@ export class Driver {
       const r = rule.responses[httpRng.weighted(rule.responses.map((x) => x.share))];
       return r === undefined ? { status: 404, body: null } : { status: r.status, ...(r.body === undefined ? {} : { body: r.body as never }) };
     };
-    const run = { t0: 0n, k: 0, elapsedMs: 0 };
     const engine = this.#o.makeEngine({
-      ...this.#o.engine,
+      ...live.engine,
       http,
       logSink: stableIds(this.#sink, uuid),
       // Records are stamped from the schedule: the request's time, a hundred microseconds apart.
       now: () => run.t0 + BigInt(run.k++) * 100_000n,
       ...(this.#origin === "" ? {} : { origin: this.#origin }),
-      latencyMs: () => run.elapsedMs,
-      failAt: ({ nodeId }) => nodeFails(this.#breaks, this.#seed, run.t0, nodeId, key),
+      latencyMs: () => run.elapsedMs + run.extraMs,
+      failAt: ({ nodeId }) => nodeFails(this.#allBreaks(), this.#seed, run.t0, nodeId, key),
       // Created users get ids from the journey's own stream, so they do not depend on concurrency.
       idmIds: ((ids) => () => ids.uuid())(Rng.derive(this.#seed, "idm-id", spec.tree, idx)),
-    });
+    }, live.config);
     const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
       Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, user)]));
     const extras: RequestExtras = { headers: own(spec.request.headers), query: own(spec.request.query), cookies: own(spec.request.cookies) };
@@ -711,7 +863,7 @@ export class Driver {
     const key = `${spec.tree}.${j.idx}.${j.round}`;
     const path = `${this.#origin}/am/json/realms/root/realms/${this.#realm}/authenticate`;
     const baseMs = rng.lognormal(spec.latency.medianMs, spec.latency.p95Ms);
-    const fault = endpointEffect(this.#breaks, this.#seed, t, path, key);
+    const fault = endpointEffect(this.#allBreaks(), this.#seed, t, path, key);
     const elapsedNs = BigInt(Math.max(1_000_000, Math.round(baseMs * (fault?.slower ?? 1) * 1e6)));
     const transactionId = rng.uuid();
     j.round += 1;
@@ -726,6 +878,7 @@ export class Driver {
     j.run.t0 = t;
     j.run.k = 0;
     j.run.elapsedMs = Number(elapsedNs) / 1e6;
+    j.run.extraMs = 0;
     const request: AuthenticateRequest = {
       method: "POST",
       path: `/am/json/realms/root/realms/${this.#realm}/authenticate`,
@@ -741,6 +894,9 @@ export class Driver {
       transactionId,
     };
     const result = await j.engine.request(request);
+    // Latency an issue added to the calls this request made: the access record said so, so the
+    // journey's next step comes that much later too.
+    const settledNs = elapsedNs + BigInt(Math.round(j.run.extraMs * 1e6));
     const reply = (result.body ?? {}) as { authId?: unknown; callbacks?: unknown; tokenId?: unknown };
     if (result.status === 200 && typeof reply.authId === "string" && Array.isArray(reply.callbacks)) {
       const at = j.received++;
@@ -771,7 +927,7 @@ export class Driver {
         }
         return copy;
       });
-      const next = t + elapsedNs + BigInt(Math.round(think * 1e9));
+      const next = t + settledNs + BigInt(Math.round(think * 1e9));
       this.#push({ t: next, k1: 1_000_000 + j.treeIdx, k2: j.idx, k3: j.round, tag: spec.tree, run: () => this.#journeyStep(j, next) });
       return;
     }
@@ -836,7 +992,7 @@ export class Driver {
     const path = spec.path.replaceAll("{userId}", p.userId);
     const where: Where = { origin: this.#origin, path, method: spec.method, query: spec.query, ip, userAgent: rng.pick(spec.userAgents) };
     const baseMs = rng.lognormal(spec.latency.medianMs, spec.latency.p95Ms);
-    const fault = endpointEffect(this.#breaks, this.#seed, t, `${this.#origin}${path}`, key);
+    const fault = endpointEffect(this.#allBreaks(), this.#seed, t, `${this.#origin}${path}`, key);
     const elapsedMs = baseMs * (fault?.slower ?? 1);
     const elapsedNs = BigInt(Math.max(1_000_000, Math.round(elapsedMs * 1e6)));
     const response = {
@@ -886,7 +1042,7 @@ export class Driver {
   /** One surge request: a request of a kind the hour already has, from the surge's network. */
   #surge(b: Break & { kind: "surge" }, k: number, t: bigint, network: { base: number; size: number; text: string }): void {
     const rng = Rng.derive(this.#seed, "surge", b.index, k);
-    const mix = this.#o.mix;
+    const mix = this.#deployed().mix;
     const kinds: { weight: number; spec: RequestSpec | JourneySpec }[] = [
       ...mix.requests.map((spec) => ({ weight: ratePerHour(spec.rate, t) * this.#scale, spec })),
       ...Object.values(mix.journeys).map((spec) => ({ weight: ratePerHour(spec.rate, t) * this.#scale, spec })),
@@ -903,7 +1059,7 @@ export class Driver {
     const uuid = rng.uuid();
     const tracking = `${uuid}-${1_000_000 + rng.below(1_000_000)}`;
     const elapsedMs = rng.lognormal(chosen.latency.medianMs, chosen.latency.p95Ms);
-    const fault = endpointEffect(this.#breaks, this.#seed, t, `${this.#origin}/am/json/realms/root/realms/${this.#realm}/authenticate`, `surge.${b.index}.${k}`);
+    const fault = endpointEffect(this.#allBreaks(), this.#seed, t, `${this.#origin}/am/json/realms/root/realms/${this.#realm}/authenticate`, `surge.${b.index}.${k}`);
     const ms = elapsedMs * (fault?.slower ?? 1);
     const where: Where = {
       origin: this.#origin,

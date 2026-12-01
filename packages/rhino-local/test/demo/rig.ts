@@ -13,7 +13,7 @@ export const T0 = parseRfc3339Ns("2026-11-18T00:00:00Z");
 export const HOUR = 3_600_000_000_000n;
 export const MINUTE = 60_000_000_000n;
 
-const script = (source: string) => ({
+export const scriptDoc = (source: string) => ({
   name: "demo-script",
   evaluatorVersion: "2.0",
   language: "JAVASCRIPT",
@@ -44,10 +44,10 @@ export function configInput(): JourneyConfigInput {
       },
     },
     scripts: {
-      ask: script(
+      ask: scriptDoc(
         "if(callbacks.isEmpty()){callbacksBuilder.nameCallback('Name');}else{var n=callbacks.getNameCallbacks().get(0);if(String(n).indexOf('user')===0){nodeState.putShared('username',String(n));action.goTo('true');}else{action.goTo('false');}}",
       ),
-      pass: script("action.goTo('true');"),
+      pass: scriptDoc("action.goTo('true');"),
     },
   };
 }
@@ -149,3 +149,31 @@ export const ts = (r: LogRecord): bigint => parseRfc3339Ns(r.timestamp);
 export const payload = (r: LogRecord): Record<string, any> => r.payload as Record<string, any>;
 /** A canonical form for comparing runs: arrival order of equal timestamps may differ. */
 export const canon = (records: readonly LogRecord[]): string[] => records.map((r) => JSON.stringify(r)).sort();
+
+/** An engine factory that builds on the config the driver hands it (the one live when a journey starts). */
+export function makeLiveEngine(runner: RhinoRunner): (options: JourneyOptions, cfg: JourneyConfig) => JourneyEmulator {
+  const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner);
+  return (options, cfg) => new JourneyEmulator(cfg, runner, idm, options);
+}
+
+/**
+ * A manual pacer that stops at each trigger's virtual time to run its action, as a presenter's
+ * click would arrive, then carries on. Every record up to the trigger has been written, none after.
+ */
+export function triggerPacer(start: bigint, triggers: readonly { at: bigint; run: () => void }[]): ReturnType<typeof manualPacer> {
+  const inner = manualPacer(start);
+  const pending = [...triggers].sort((a, b) => (a.at < b.at ? -1 : 1));
+  return {
+    ...inner,
+    waitUntil(t, wake) {
+      const next = pending[0];
+      if (next !== undefined && next.at <= t) {
+        pending.shift();
+        if (next.at > inner.nowNs()) inner.set(next.at);
+        next.run();
+        return Promise.resolve();
+      }
+      return inner.waitUntil(t, wake);
+    },
+  };
+}

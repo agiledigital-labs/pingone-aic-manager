@@ -2566,11 +2566,25 @@ Or run `aic-emulator-logs [--port N] [--seed records.jsonl] [--retention-days N]
 kikori-aic reads) in the environment.
 
 - **Clock.** `KIKORI_CLOCK` names a JSON file `{real_origin, virtual_origin,
-rate}`; now is `virtual_origin + (real now - real_origin) * rate`, read once at
-  start. All three fields are required, the origins RFC 3339, `rate` a positive
-  finite number; anything else is refused with a `clock file: ...` error. The
-  arithmetic is exact integer nanoseconds (not doubles), truncating toward zero.
-  The real-time source is injectable.
+rate}`; now is `virtual_origin + (real now - real_origin) * rate`. All three
+  fields are required, the origins RFC 3339, `rate` a finite number, 0 or more
+  (0 is a paused clock); anything else is refused with a `clock file: ...`
+  error. The arithmetic is exact integer nanoseconds (not doubles), truncating
+  toward zero. The real-time source is injectable. The file is live, under the
+  same contract as Kikori's: a writer replaces it atomically (a temp file in the
+  same directory, renamed over it) and keeps time continuous (the new
+  `real_origin` is the real instant of the change, the new `virtual_origin` is
+  what the old file said the virtual time was then; `changeClockFile` does
+  this); a reader re-reads it at most once per real second, keeps the last good
+  clock when the file turns unparseable or goes missing (warning once per
+  distinct problem, and again when it recovers), and a file that is bad at start
+  still fails the start. `now` never returns less than it returned before in the
+  process, so a file that would move time back is clamped. Every real wait
+  derived from a virtual span is capped (the driver's pacer sleeps at most 40
+  ms and recomputes), so a change reaches the driver within the recheck
+  interval plus 40 ms, and a paused clock neither divides by zero nor sleeps
+  for ever. The status line and the retention cutoff read `now` and wait on
+  nothing.
 - **Precision.** Timestamps are compared as nanosecond integers, so two records a
   microsecond apart either side of a bound are told apart. Records are served
   verbatim; the store parses only `timestamp` (and `payload.transactionId` for
@@ -3176,9 +3190,13 @@ mix refuses any email domain that is not reserved for documentation.
 ```sh
 API_KEY_ID=... API_KEY_SECRET=... KIKORI_CLOCK=clock.json \
   aic-emulator-demo --journeys journeys.json --mix mix.json \
-    [--breaks breaks.json] [--port 8080] [--seed demo] [--scale 1] \
+    [--breaks breaks.json] [--projects projects.json] [--issues issues.json] \
+    [--control-port N] [--port 8080] [--seed demo] [--scale 1] \
     [--concurrency 8] [--retention-days 30] [--requests-per-minute 60|off]
 ```
+
+`--projects`, `--issues` and `--control-port` are the live-control additions
+(see "Live control" below); without them the run is what it always was.
 
 It starts the logs server, then runs the driver on the shared clock until
 SIGINT. It runs journeys on Java 25 like the rest of the package; from a source
@@ -3345,6 +3363,213 @@ virtual time. Unknown fields are refused as the Rust parser does. Each break
 draws from its own random stream, so records outside its window are those of a
 run without it (tested for each kind, and for two breaks at once).
 
+**Live control** (opt-in). For a presenter's panel: change the clock's speed, pause it, move named groups of
+journeys ("projects") between ordered states, and switch faults ("issues") on and
+off, all while the demo runs. It is opt-in: `--control-port N` starts a second
+HTTP server, on 127.0.0.1 only and apart from the logs server (which stands in
+for the tenant and has no extra endpoints). `--projects` and `--issues` load the
+files below and mean nothing without the port; the bin says so.
+
+**Control API.** JSON over HTTP. There is no event stream: a panel polls
+`GET /control/state` (about once a second is plenty) and uses the `PUT` routes.
+A refused request is `{"error": "..."}` with 400 (bad body), 404 (no such
+project, state or issue), 405, 409 (no clock file in use) or 422 (a deploy that
+does not validate).
+
+| Route | Body | Effect |
+| --- | --- | --- |
+| `GET /control/state` | | everything below |
+| `PUT /control/clock` | `{"rate": 60}` or `{"paused": true}` | rewrites the `KIKORI_CLOCK` file (atomically, time continuous), so every process sharing it, Kikori included, follows; `rate` 0 pauses; `{"paused": false}` resumes at the last nonzero rate this process saw (1 if it saw none); 409 when `KIKORI_CLOCK` is not set |
+| `PUT /control/projects/<name>` | `{"state": 2}` or `{"state": "mfa-fixed"}` | deploys that state, forwards or back, any index |
+| `PUT /control/issues/<name>` | `{"on": true, "forMinutes": 10}` | turns the issue on; with `forMinutes` (virtual minutes) it ends itself; `{"on": false}` ends it now |
+
+```sh
+curl -s localhost:9090/control/state
+curl -s -X PUT localhost:9090/control/clock -d '{"rate": 120}'
+curl -s -X PUT localhost:9090/control/clock -d '{"paused": true}'
+curl -s -X PUT localhost:9090/control/projects/login -d '{"state": "mfa"}'
+curl -s -X PUT localhost:9090/control/issues/sms-provider -d '{"on": true, "forMinutes": 15}'
+```
+
+```json
+{
+  "clock": { "virtualNow": "2026-11-18T09:14:03.5Z", "rate": 120, "paused": false, "file": "/run/demo/clock.json" },
+  "projects": {
+    "login": {
+      "label": "Login", "description": "...",
+      "states": [{ "id": "baseline", "label": "Baseline" }, { "id": "mfa", "label": "Adds MFA", "description": "..." }],
+      "current": 1, "changedAt": "2026-11-18T09:10:00.25Z"
+    }
+  },
+  "issues": {
+    "sms-provider": { "label": "SMS provider failing", "kind": "http", "on": true,
+                      "since": "2026-11-18T09:12:00Z", "until": "2026-11-18T09:27:00Z" }
+  },
+  "driver": {
+    "started": 412, "finished": { "succeeded": 380, "failed": 21, "abandoned": 9, "brokenByEndpoint": 0 },
+    "errored": 0, "lag": { "currentSeconds": 0.2, "maxSeconds": 1.5 },
+    "records": 5120, "recordsPerMinute": 88.4
+  }
+}
+```
+
+Times are RFC 3339 virtual times. Without a clock file `clock` is
+`{"virtualNow": ..., "rate": 1, "paused": false, "file": null}`. `changedAt` is
+null until a project's first deploy. `since`/`until` are present while an issue is
+on (`until` only when it has an end). `recordsPerMinute` is records per virtual
+minute over the last five virtual minutes (0 while paused), sampled once a
+real second. `lag.currentSeconds` is how late the last event ran; `maxSeconds` is
+the run's worst.
+
+The server refuses a request whose `Host` is not a loopback name or whose
+`Origin` is not a loopback origin (403), and answers CORS preflights for loopback
+origins, so a page served from another localhost port can call it. There is no
+authentication: anything on the machine can drive the demo.
+
+**What a clock change costs.** The demo process refreshes its own clock when it
+writes the file, so its driver follows within the pacer's 40 ms. Another process
+on the file re-reads it at most once a real second, so a change reaches it within
+about 1 s plus its own wait cap. A driver that was behind the clock when it was
+paused still finishes events that were already due (it stamps them with their
+scheduled time, as ever) and then stops: nothing scheduled after the pause starts
+and no record is stamped after it, bar the fraction of a second one request's
+records span.
+
+**Projects file** (`--projects`): an object keyed by project name (letters,
+digits, `.`, `_`, `-`; it is a URL segment). A project is a named group of
+journeys that change together; its `states` are ordered, and a state is a
+fragment of the journeys and mix files:
+
+```json
+{
+  "login": {
+    "label": "Login",
+    "description": "Password login, then MFA",
+    "states": [
+      { "id": "baseline", "label": "Baseline" },
+      { "id": "mfa", "label": "Adds MFA", "description": "An SMS step after the password",
+        "trees": { "Login": { "entryNodeId": "...", "nodes": {} } },
+        "nodes": { "ScriptedDecisionNode": { "sms-code": { "script": "send-code", "outcomes": ["true", "false"] } } },
+        "scripts": { "send-code": { "name": "send-code", "script": "<base64>", "language": "JAVASCRIPT", "evaluatorVersion": "2.0" } },
+        "engine": { "esv": { "esv.sms.url": "https://sms-provider.example.com" } },
+        "mix": { "journeys": { "Login": { "steps": [], "http": [{ "match": "^https://sms-provider\\.example\\.com/", "responses": [{ "share": 1, "status": 200 }] }] } } } },
+      { "id": "mfa-broken", "label": "MFA script broken", "scripts": { "send-code": { "name": "send-code", "script": "<base64 of a broken version>", "language": "JAVASCRIPT", "evaluatorVersion": "2.0" } } }
+    ]
+  }
+}
+```
+
+- A state's `trees` (by name), `nodes` (by node type, then id) and `scripts` (by
+  id) replace the same-keyed entries of the `--journeys` file while that state
+  is current; `engine.esv` entries replace the same-named ones; `mix.journeys.<tree>`
+  replaces the fields it names (`rate`, `steps`, `http`, `abandon`, `networks`,
+  `latencyMs`, `userAgents`, `request`; not `users`, since the seeded people are
+  fixed at start) of that tree's entry in the `--mix` file, so a state can bring a
+  new step's answers or an extra `http` mock. A tree or node is replaced whole,
+  not merged. The mix fragment may only name trees the mix already has.
+- A fragment is relative to the base files, not to the state before it, so any
+  state can be deployed from any other. State 0 is current at start and is
+  normally empty; it writes no deploy records. There is no way to delete a
+  tree, node or script: a state that has it replaces it, one that does not
+  leaves the base's (the deploy records do write a DELETE when going from a
+  state that adds an object back to one that does not).
+- `id` is optional (default `state-<index>`) and must not be all digits; the API
+  takes an index or an id.
+- **Validation.** At start, every state of every project is built (with the other
+  projects at their first state) through the same validation the driver uses
+  (`JourneyConfig`, `parseMix`, the ESV names), and any that fails stops the
+  start, naming the project and state. A deploy validates what would be live
+  again, since the other projects may be in any state, and a refusal (422) leaves
+  everything as it was.
+- **Two projects may not touch the same thing**: the same tree, node (type and
+  id), script, ESV or mix journey in any of their states. The start is refused,
+  naming both projects. The check looks at what states mention, not at whether
+  the mentions are the same today.
+- **Deploying.** Journeys that start after the deploy use the new definitions (and
+  the new mix fragment: rate, answers, `http` mocks); a journey in flight
+  finishes on the definitions it started with, since an engine is built per
+  journey from the definitions live at its start. Sliding back restores the
+  earlier state's definitions. A deploy to the state already current does
+  nothing.
+
+**Deploy records.** A deploy writes the log records AIC's AM writes when a
+journey, node or script is changed through its REST config API, one write per
+changed object (compared against what was live: a script, node or tree that
+differs, is new, or is gone), stamped at the virtual time of the deploy and
+after it. The shape lives in one place, `src/demo/deploy-records.ts`. To select
+deploys in a log consumer:
+
+- stream `am-access`; `payload.eventName == "AM-ACCESS-OUTCOME"` and
+  `payload.response.status == "SUCCESSFUL"`;
+- `payload.request.operation` is `CREATE`, `UPDATE` or `DELETE` (with
+  `payload.http.request.method` `PUT`, `PUT`, `DELETE`);
+- the target is in `payload.http.request.path`, the absolute URL of the object in
+  the config API: `https://<host>/am/json/realms/root/realms/<realm>/scripts/<id>`,
+  `.../realm-config/authentication/authenticationtrees/trees/<name>` or
+  `.../realm-config/authentication/authenticationtrees/nodes/<NodeType>/<id>`;
+- the principal is `payload.userId`, `id=a0000001-0000-4000-8000-000000000001,ou=user,ou=am-config`
+  (the docs' placeholder admin), from `192.0.2.10`, user agent `deploy-tool/1.0`.
+
+Select by path and operation, not by `payload.component`.
+
+*Measured* (docs/api/04-scripts.md and 08-logs.md, 2026-08-10, scripts only): a
+script write is an `am-access` ATTEMPT then OUTCOME pair with
+`component: "Script"`, `request: {operation, protocol: "CREST"}`, the full-DN
+`userId`, and a successful write's `statusCode` empty; a `PUT` onto an existing
+script is logged as a phantom `CREATE` (FAILED, `statusCode` "412", reason
+`Script with UUID <id> already exist in realm /<realm>`) followed by the
+`UPDATE`, under one `transactionId`, and the emulator writes those four records
+for an updated script. A genuine create has a non-null `response.detail.revision`
+and an update's is null. There is no `am-config` or `idm-config` record for it
+(docs/api/08-logs.md).
+
+*Unmeasured* (what a sandbox capture would have to settle): that a tree or node
+write is logged the same way (assumed: the same `am-access` pair, one `UPDATE`
+with no phantom create, a `DELETE` with method `DELETE`); the `component` of
+those writes (guessed `Authentication Tree` and `Authentication Node`); the
+CREST path forms above for trees and nodes (they are the config API's, not
+observed in a log); the revision value, elapsed times, principal and client
+address. An ESV change writes nothing (where the platform logs it is not
+known). A change to the mix alone (a state with no journey changes) writes
+nothing.
+
+**Issues file** (`--issues`): an object keyed by issue name, each
+`{label, description?, kind, ...params}`:
+
+```json
+{
+  "sms-provider": { "label": "SMS provider failing", "kind": "http",
+                    "match": "^https://sms-provider\\.example\\.com/",
+                    "responses": [{ "share": 1, "status": 503 }], "addLatencyMs": 800 },
+  "partner-api": { "label": "Partner credentials rotated", "kind": "http",
+                   "match": "partner-api\\.example\\.com",
+                   "responses": [{ "share": 1, "status": 401, "body": { "error": "invalid_client" } }] },
+  "password-check": { "label": "Password check failing", "kind": "node-fails", "node": "check-password", "share": 1 },
+  "login-slow": { "label": "Login endpoint slow", "kind": "endpoint",
+                  "path": "https://tenant.example.com/am/json/realms/root/realms/alpha/authenticate", "share": 0.5, "slower": 4 },
+  "new-network": { "label": "Traffic surge from a new network", "kind": "surge", "network": "203.0.113.0/24", "per_hour": 600 },
+  "deploy-error": { "label": "Deploy error", "kind": "template", "stream": "am-core", "text": "deploy failed for <*>", "per_hour": 200 }
+}
+```
+
+The kinds `node-fails`, `endpoint`, `template` and `surge` are the break kinds
+above with the same parameters and refusals, without the window. `http` replaces
+the response of a journey's outbound call (`httpClient.send` in a script) whose
+URL matches `match`, a regular expression tried the way the mix's `http` rules
+are, with a weighted choice of `responses` (`share`, `status`, optional `body`),
+and adds `addLatencyMs` (default 0) to the request's `elapsedTime` and to the
+journey's next step. While an `http` issue is on it wins over the mix's rule for
+that URL. Unknown fields and names are refused with their path, all at once.
+
+An issue is a list of virtual-time windows, which is all a break is, so the
+faults are the same code as `--breaks`: turning an issue on opens a window at the
+virtual now, off closes it at the virtual now, and `forMinutes` opens it with its
+end known. An event is judged by its own scheduled time, so a driver running
+late applies the issue as it stood at the event's time. A `surge` or `template`
+issue starts its arrival stream when switched on and stops it with the window.
+Every window draws from its own random stream. `--breaks` is unchanged and
+still means fixed windows; both may be used together.
+
 **Behaviour.**
 
 - Arrivals are Poisson per journey and per request stream, redrawn at each
@@ -3412,5 +3637,6 @@ source. These are demo choices, not measurements of any tenant.
 - `AM-ACCESS-OUTCOME`'s stamp against its `elapsedTime`: the outcome is stamped
   at the end of the request's scheduled work and `elapsedTime` is drawn from the
   mix's latency, so they need not agree to the millisecond.
+- The shapes of the deploy records for trees and nodes (see "Deploy records").
 - Whether `http.request.path` is absolute (`https://host/...`) or stripped; the
   driver writes it absolute.

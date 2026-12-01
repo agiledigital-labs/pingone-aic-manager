@@ -100,7 +100,7 @@ function attributePolicies(c: Check, value: unknown, path: string): Record<strin
 }
 
 /** Validates the `engine` key. `nodeIds` are every node the journeys define, for `declaredOutcomes`. */
-function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<string>): EngineSettings {
+export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<string>): EngineSettings {
   const path = "engine";
   const rec = c.object(value, path, ["esv", "declaredOutcomes", "passwordPolicy", "cookieName", "termsAndConditions", "attributePolicies"]);
   if (rec === undefined) return {};
