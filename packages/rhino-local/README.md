@@ -3536,9 +3536,10 @@ on the `am-access` outcomes by path and operation, or on `am-config` by
 (the emulator's are placeholders), the principal and client address; the cascade's
 own per-node `am-config` records and the order a real tool deletes a tree and its
 nodes in (the emulator deletes in diff order). A promotion between tenants is
-not modelled: the ones measured carried only ESV mappings and managed objects
-and wrote no `am-access` config record on the target; a journey promotion has not
-been measured. An ESV change writes nothing here (where the platform logs it is
+not modelled: measured on real upper tenants, it writes no per-object record at
+all, only promotion-API calls on `environment-access` and rolling AM and IDM
+restarts (docs/api/08-logs.md, "Promotions"); the emulator's records model a
+REST deploy such as `aic journey push`. An ESV change writes nothing here (where the platform logs it is
 not known). A change to the mix alone (a state with no journey changes) writes
 nothing.
 

@@ -207,6 +207,14 @@ second.
   ending the wait, so that lock came within one read of giving up waiting —
   the lock itself settled normally. The limit is now six.
 
+## What a promotion logs
+
+The promotion API's calls are logged on the upper tenant's `environment-access`
+stream (`PROMOTION-ACCESS-OUTCOME`), and a real promotion's "Restart workloads"
+step shows as rolling AM and IDM restarts. No per-object config record is
+written. Details and selectors in [08-logs](08-logs.md), "Promotions: what a
+deploy between environments logs" (verified 2026-12-01).
+
 ## The provisional report is not a live diff
 
 Measured 2026-10-26 on a dev → UAT pair the console called in sync. The

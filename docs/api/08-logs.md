@@ -564,18 +564,71 @@ export writes every object again (each as phantom `CREATE`/412 plus `UPDATE`,
 (`404`s before a create) are `am-access` reads with `operation: READ` and their
 own transactions; filter them out by method.
 
-**A promotion is not a REST write on the target.** On a lower-to-upper
-promotion (read-only look at an upper tenant's last 30 days of `am-access`,
-`am-config`, `idm-access`), the ones inside retention carried only an ESV
-secret-store mapping and managed-object schema changes. They left no
-`am-access`/`idm-access` write on the target at all. The mapping promotion left a
-few `am-config` records `AM-BOOT-JSON-UPDATED` (`component: "Boot Json"`,
-`objectId: "boot.json"`, empty `runAs`, no `userId`, `transactionId` ending
-`-0`) and the others nothing. No journey, node or script promotion fell inside
-retention, so what one writes is **unmeasured**: do not assume it matches the
-REST shape above. The same 30-day sweep of that tenant found no
-`PUT`/`DELETE` on journeys or scripts at all, only hand edits through the admin
-console (`POST` actions, `component: "Config"`, a browser user agent).
+**A promotion is not a REST write on the target.** See the next section.
+
+## Promotions: what a deploy between environments logs (verified 2026-12-01)
+
+Read-only sweeps of three upper tenants' last 30 days (a UAT, a staging and a
+production tenant), daily windows, with `aic logs query|range`. Each held at
+least one promotion made from the admin console, and UAT also held promotions
+made with `aic promotion`. The promotion reports themselves were not readable
+there (the tokens lacked `fr:idc:promotion:*`, see
+[23-promotion](23-promotion.md)), so what each promotion carried is not known;
+the production one was a real release of journeys.
+
+**The deploy is on `environment-access`, and nowhere else.** That stream is not
+in the sandbox's source list below, but answers queries by name on these
+tenants. Each call to the promotion API (see "The write cycle" in
+23-promotion) is one `PROMOTION-ACCESS-OUTCOME`; select with
+`/payload/http/request/path co "promotion"`:
+
+| Call | Meaning | `statusCode` / `response.status` |
+| ---- | ------- | -------------------------------- |
+| `POST /environment/promotion/lock` | lock | `202` / `SUCCESS` |
+| `POST /environment/promotion/promote` | promote (dry run or real; the body is not logged) | `202` / `SUCCESS` |
+| `DELETE /environment/promotion/lock/<promotionId>` | unlock | `202` / `SUCCESS` |
+| `GET /environment/promotion/promote`, `/lock/state` | status polling, many per run | reads |
+| `GET /environment/promotion/report(s)`, `/info` | reads | reads |
+
+`userId` is a bare uuid (not a DN), `transactionId` `<uuid>/0`,
+`request.detail.auth_type` `bearer_token`, and the user agent is the caller's (a
+browser for the console, `aic/<version>` for the CLI). Select a deploy on the
+`POST …/promote`; ignore every `GET`. The console's usual run is lock, promote,
+unlock, lock, promote (a dry run, then the real one), so a dry run and a real
+promotion look alike here: tell them apart by what follows.
+
+**What a real promotion leaves on the target** is the "Restart workloads" step:
+rolling restarts, a few minutes apart, over about a quarter of an hour after the
+`promote`:
+
+- `am-core`: raw Tomcat startup banners
+  (`org.apache.catalina.startup.VersionLoggerListener`), one burst per AM pod;
+- `am-config`: `AM-BOOT-JSON-UPDATED` (`component: "Boot Json"`,
+  `objectId: "boot.json"`, empty `runAs`, no `userId`), one group per AM
+  restart;
+- `idm-core`: raw `org.forgerock.openidm.config.installer.JSONConfigInstaller`
+  `setConfig` bursts, one per IDM pod.
+
+**There is no per-object record.** No `am-access` `PUT`/`DELETE` on a tree, node
+or script, no `AM-CONFIG-CHANGE` for the promoted objects, nothing under
+`/openidm/config` in `idm-access`, and `idm-config` empty. A promotion does not
+say which journeys it changed; only its report does. This is unlike the REST
+shape above, where every object gets its own records.
+
+**`AM-BOOT-JSON-UPDATED` alone is not a deploy.** Staging and production both
+show the same groups on days with no promotion call at all (platform rollouts,
+by the look of them, on the same days on both tenants). Pair the restarts with
+an `environment-access` promote, never the other way round.
+
+Hand edits in the console are separate and look like REST writes: an OAuth2
+client edited after the production promotion was an `am-access` `Config`
+`UPDATE` `PUT` plus an `AM-CONFIG-CHANGE` with `changedFields`, by the human,
+with a browser user agent. Console journey-designer browsing is `am-access`
+`ACTION` `POST`s (schema, `getType`, template listings), not writes.
+
+Not verified: what a promotion carried (reports unreadable); the closing unlock
+of the production run (outside the window pulled); what caused the
+`AM-BOOT-JSON-UPDATED` groups before the lock on the production day.
 
 ## Source IDs (verified)
 
