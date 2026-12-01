@@ -61,9 +61,11 @@ describe("paths", () => {
   });
 
   it("uses the packed identity file when it is present, and never invents a commit", () => {
-    expect(packageVersion).toBe("0.4.0-emulator.4");
+    // Read from the manifest, not written in here, so a release bump doesn't break it.
+    const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
+    expect(packageVersion).toBe(version);
     if (!existsSync(buildIdentityPath)) {
-      expect(buildIdentity).toBe("0.4.0-emulator.4 (commit unknown)");
+      expect(buildIdentity).toBe(`${version} (commit unknown)`);
       return;
     }
     const parsed = JSON.parse(readFileSync(buildIdentityPath, "utf8")) as { commit: string; dirty: boolean };
