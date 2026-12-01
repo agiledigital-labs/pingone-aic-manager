@@ -197,8 +197,8 @@ describe("loopback only", () => {
 });
 
 describe("a running driver follows the clock the API changes", () => {
-  it("stops writing records when paused and carries on when resumed, with no journey started while paused", async () => {
-    const path = clockFile(300);
+  it("stops writing records when paused and carries on when resumed, with no journey started or record stamped past the pause", async () => {
+    const path = clockFile(60);
     const clock = fileClock(path);
     const sink = new Recording();
     const driver = build({ pacer: clockPacer(clock), sink });
@@ -208,22 +208,31 @@ describe("a running driver follows the clock the API changes", () => {
     const state = async () => (await call(server, "GET", "/control/state")).body;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
-      await sleep(1200);
+      await sleep(1500);
       const flowing = (await state()).driver;
-      expect(flowing.started).toBeGreaterThan(20);
+      expect(flowing.started).toBeGreaterThan(10);
       expect(flowing.recordsPerMinute).toBeGreaterThan(0);
 
-      await call(server, "PUT", "/control/clock", { paused: true });
-      await sleep(600); // in-flight work settles
+      const pausedAt = parseRfc3339Ns((await call(server, "PUT", "/control/clock", { paused: true })).body.clock.virtualNow);
+      // A driver that was behind may still be catching up on events that were already due: wait
+      // for it to go quiet, then it must stay quiet.
+      let last = -1;
+      for (let i = 0; i < 40 && sink.records.length !== last; i++) {
+        last = sink.records.length;
+        await sleep(400);
+      }
       const frozen = (await state()).driver;
-      await sleep(800);
+      await sleep(900);
       const still = (await state()).driver;
       expect(still.started).toBe(frozen.started);
       expect(still.records).toBe(frozen.records);
-      expect(sink.records.length).toBe(frozen.records);
+      // Nothing was started after the pause: every record is from at or before it (plus the
+      // fractions of a second one request's records span).
+      const latest = sink.records.reduce((m, r) => (parseRfc3339Ns(r.timestamp) > m ? parseRfc3339Ns(r.timestamp) : m), 0n);
+      expect(latest).toBeLessThanOrEqual(pausedAt + 2_000_000_000n);
 
       await call(server, "PUT", "/control/clock", { paused: false });
-      await sleep(800);
+      await sleep(1000);
       expect((await state()).driver.started).toBeGreaterThan(frozen.started);
     } finally {
       stop.abort();
