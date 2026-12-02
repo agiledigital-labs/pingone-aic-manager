@@ -191,7 +191,21 @@ the same window (which was stable across repeated calls).
   `beginTime`/`endTime`, and a filter applies to every source in its request;
   it cannot be limited to one source.
 - **Plain-text payloads** (`idm-core` lines are strings, not objects) match no
-  payload-field filter.
+  payload-field filter, and `!( … )` keeps them: `!(/payload/level eq "DEBUG")`
+  over plain-text records returns every record (measured on a sandbox tenant,
+  2026-12-02).
+- **A missing field** is false, so `!( … )` keeps the record:
+  `!(/payload/http/request/method eq "GET")` over records without that field
+  returns all of them, while `!(… eq "POST")` over records whose method is
+  `POST` returns none (measured on a sandbox tenant, 2026-12-02).
+- **A JSON `null` field** answers three ways (measured on a sandbox tenant,
+  2026-12-02):
+  - `pr` is true: null counts as present.
+  - `eq` and `co` are an SQL-style unknown. The leaf drops the record, so does
+    `!(leaf)`, and `leaf or true` keeps it.
+  - `sw` is plain false, so `!(… sw …)` keeps the record.
+- **Comparing with an empty string** (`eq ""`, `sw ""`, `co ""`) was not
+  measured.
 - **A filter is applied before paging.** Counted on a production tenant: a
   five-minute `am-core` window took five requests unfiltered and one request
   filtered to its `ERROR` lines, so a filter saves requests, not just bytes.
