@@ -1231,11 +1231,10 @@ Verified 2026-05-20: SA bearer minted from a Pattern-1-bootstrapped SA had
 
 - **2026-08-12** — Logs API `_queryFilter` is barely usable:
   `payload/message co "…"` and `payload/logger eq "…"` both return **500
-  Internal server error**, on a 20-second window as readily as a 6-hour one, so
-  it is the filter and not the range being rejected. Only
-  `payload/transactionId` is known to work. Any feature that selects log events
-  by logger, level or message content must fetch the window and filter
-  client-side. `08-logs.md` updated.
+  Internal server error**. **Overturned 2026-12-02:** the paths need a leading
+  slash (`/payload/logger eq "…"`), and with it level, logger, message, event
+  name and nested fields all filter on the server. See `08-logs.md`, "Filtering
+  logs on the server".
 
 - **2026-08-12 (later)** — Follow-up to the CoT finding above:
   `SAML2Utils.verifyResponse` checks **`InResponseTo` against the CTS before it

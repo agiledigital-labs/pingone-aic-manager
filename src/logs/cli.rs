@@ -72,7 +72,10 @@ pub enum LogsCommand {
         end: String,
         #[arg(long, value_name = "CSV", help = "Comma-separated log sources")]
         source: Option<String>,
-        #[arg(long, help = "Optional CREST _queryFilter")]
+        #[arg(
+            long,
+            help = "Optional CREST _queryFilter. Payload paths need a leading slash, e.g. '/payload/level eq \"ERROR\"'"
+        )]
         query: Option<String>,
         #[arg(long, value_name = "PATH", help = "Write the JSON result to a file")]
         output: Option<crate::config::UserPath>,

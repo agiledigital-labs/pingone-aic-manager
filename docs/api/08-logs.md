@@ -81,7 +81,7 @@ session (onboarding); otherwise paste console-created keys.
 | `beginTime`           | ISO 8601 (`2026-05-17T10:00:00Z`) | ≤24h before `endTime`; exclusive at an exact event timestamp.                                                                                                                                                                                                                                                                                 |
 | `endTime`             | ISO 8601                          | Required if `beginTime` set; inclusive at an exact event timestamp.                                                                                                                                                                                                                                                                           |
 | `transactionId`       | string                            | **Direct top-level param** — `&transactionId=<id>` filters to one transaction. This is the working path (verified via the `gt`-style call), not `_queryFilter`. Matches on a **prefix**, not an exact id — see below. The caller may also choose the id: send `x-forgerock-transactionid` on the AM request (`02-headers-and-versioning.md`). |
-| `_queryFilter`        | CREST filter                      | Barely usable — `payload/transactionId eq "abc"` works; most other `payload/*` fields return **500**. No array indexing. Prefer the `transactionId` param, then filter client-side. See Quirks.                                                                                                                                               |
+| `_queryFilter`        | CREST filter                      | Works on payload fields **only with a leading slash**: `/payload/level eq "ERROR"` filters, `payload/level eq "ERROR"` returns **500**. Matching is case-insensitive. Top-level `/source`, `/type` and `/timestamp` cannot be filtered. See "Filtering logs on the server" below.                                                             |
 | `_pageSize`           | int                               | Default 1000, max 1000.                                                                                                                                                                                                                                                                                                                       |
 | `_pagedResultsCookie` | opaque                            | From previous page.                                                                                                                                                                                                                                                                                                                           |
 
@@ -165,6 +165,44 @@ client sent it, and clients differ in which realm path form they use
 
 Subsequent GETs omit `api_key_secret`.
 
+## Filtering logs on the server (verified 2026-12-02)
+
+Measured on the sandbox with `aic logs range --source … --query …` against
+fixed past windows, comparing each filtered count with the unfiltered count of
+the same window (which was stable across repeated calls).
+
+- **Several sources in one request.** `source=am-access,am-core,idm-core`
+  returns all three, with cookie paging across them. Records are sorted within
+  each source but not across sources, as with `am-everything`. Counts match the
+  single-source requests exactly.
+- **`am-everything` and `idm-everything` are the union of their parts:**
+  `am-access`, `am-activity`, `am-authentication`, `am-config` and `am-core`;
+  `idm-access`, `idm-core` and the other `idm-*` sources. Pulling only the
+  sources a tool reads costs no more requests than the `*-everything` source.
+- **`_queryFilter` needs a leading slash on every path.** These filter on the
+  server: `eq`, `sw`, `co`, `pr`, `and`, `or`, `!( … )`, `true` and `false`,
+  on `/payload/level`, `/payload/logger`, `/payload/message`,
+  `/payload/eventName`, `/payload/component`, `/payload/exception` and nested
+  paths such as `/payload/http/request/method`. The same paths without the
+  slash return 500.
+- **Matching is case-insensitive:** `/payload/level eq "warn"` matches `WARN`.
+  The level strings are `DEBUG`, `INFO`, `WARN` and `ERROR`, not `WARNING`.
+- **`/source`, `/type` and `/timestamp` return 500.** Time stays in
+  `beginTime`/`endTime`, and a filter applies to every source in its request;
+  it cannot be limited to one source.
+- **Plain-text payloads** (`idm-core` lines are strings, not objects) match no
+  payload-field filter.
+- **A filter is applied before paging.** A window that took four pages
+  unfiltered came back in one request when filtered to a few records, so a
+  filter saves requests, not just bytes. (Inferred from records and time per
+  call; requests were not counted directly.)
+- **`/monitoring/logs/tail`** accepts several sources too. A `_queryFilter` on
+  tail was not tested.
+
+On the sandbox most `am-core` lines are `DEBUG`, so a pull that only needs
+`INFO` and above can drop most of that source on the server with
+`!(/payload/level eq "DEBUG")`.
+
 ## Rate limits
 
 - **60 requests/min per environment.**
@@ -215,16 +253,13 @@ curl -sS "$TENANT_BASE_URL/monitoring/logs/sources" \
   is the streaming pattern.
 - **Don't filter by array index** (`payload/things[0]/foo`) — server rejects.
   Filter by field equality only.
-- **`_queryFilter` on most `payload/*` fields returns
-  `500 Internal server error`**, not a 4xx. Verified 2026-08-12 on `am-core`:
-  both `payload/message co "…"` and `payload/logger eq "…"` 500, and the same
-  filter 500s on a 20-second window as on a 6-hour one — so it is the filter
-  that is rejected, not the range. Only `payload/transactionId` is known to
-  work, and the `transactionId` top-level param is the better route to it
-  anyway. **Plan for client-side filtering**: fetch the window, then match in
-  code. `am-core` is verbose enough (~1,000 events in 20s on UAT, with
-  `idm-core` adding ~8,400) that this matters for any feature that greps logs by
-  logger or message.
+- **`_queryFilter` paths need a leading slash** (corrected 2026-12-02; this
+  entry previously said most `payload/*` filters return 500 and that logs must
+  be filtered client-side). `payload/logger eq "…"` returns **500 Internal
+  server error**; `/payload/logger eq "…"` is applied on the server. The 500
+  was the missing slash all along, not the field: without the slash even
+  `payload/transactionId` returns 500 today. See "Filtering logs on the
+  server" below.
 - **`aic logs tx` matches on a PREFIX of the transaction id** — corrected
   2026-09-14; this entry previously claimed an exact match on the full id
   including the `-request-N/M` suffix, and that is wrong. AM stores the id
