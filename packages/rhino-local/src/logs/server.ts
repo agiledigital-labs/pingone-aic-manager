@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { timingSafeEqual } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import { AGGREGATES, KNOWN_SOURCES, expandSources, type LogStore, type Snapshot } from "./store.ts";
+import { classifyLogFilter, matchesLogFilter, type LogFilter } from "./filter.ts";
 import { formatRfc3339Ns, parseRfc3339Ns } from "./time.ts";
 
 const MAX_PAGE = 1000;
@@ -88,7 +89,7 @@ function encodeCookie(query: CookieQuery, snapshot: Snapshot): string {
   if (snapshot.after === null) throw new Error("a cookie names a position");
   return Buffer.from(
     JSON.stringify({
-      v: 2,
+      v: 3,
       q: query,
       e: snapshot.effectiveEndNs.toString(),
       h: snapshot.highSeq.toString(),
@@ -111,7 +112,8 @@ type CookieQuery = {
   begin: string;
   end: string;
   tx: string | null;
-  eq: string | null;
+  /** The `_queryFilter` text as given. */
+  filter: string | null;
 };
 /** The query parameters the tenant was seen to honour (docs/api/08-logs.md, "Query params"). */
 const KNOWN_PARAMS = [
@@ -123,52 +125,16 @@ const KNOWN_PARAMS = [
   "_pageSize",
   "_pagedResultsCookie",
 ];
-/** A CREST string literal, read the way JSON reads one; undefined when it is not one. */
-function literal(text: string | undefined): string | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "string" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-const STRING = '("(?:[^"\\\\]|\\\\.)*")';
-/** The one `_queryFilter` the tenant was seen to honour. */
-const TX_FILTER = new RegExp(`^payload/transactionId eq ${STRING}$`);
 /**
- * The filters doc 08 measured failing (2026-08-12, `am-core`, 20 s and 6 h windows alike):
- * `payload/logger eq "…"` and `payload/message co "…"` answer `500 Internal server error`. Only
- * the status is recorded; the body here is the emulator's CREST-style one. Measured standalone and
- * well formed, so a literal JSON cannot read, or either one beside a `transactionId`, is the 501.
+ * The filter a `_queryFilter` names, or the tenant's answer to it (src/logs/filter.ts): its
+ * measured 500 for a path doc 08 recorded failing, the emulator's own 501 for what nobody measured.
+ * Never answered unfiltered.
  */
-const MEASURED_500 = [
-  new RegExp(`^payload/logger eq ${STRING}$`),
-  new RegExp(`^payload/message co ${STRING}$`),
-];
-/**
- * The id a `_queryFilter` selects. doc 08 records `payload/transactionId eq "…"` working, and the
- * two `MEASURED_500` forms on `am-core` failing 500, which this answers too. Which other filters
- * fail is unrecorded, so every other filter, and those two on any other source, is refused as the
- * emulator's own 501, never answered unfiltered. Exact match is CREST `eq`; that the tenant does
- * not prefix-match here, as it does for the `transactionId` parameter, is unmeasured.
- */
-function filteredTransaction(filter: string, sources: readonly string[]): string {
-  const measured500 = MEASURED_500.map((r) => r.exec(filter)).find((m) => m !== null);
-  if (
-    measured500 &&
-    literal(measured500[1]) !== undefined &&
-    sources.length === 1 &&
-    sources[0] === "am-core"
-  )
-    throw new HttpError(500, "Internal server error");
-  const id = literal(TX_FILTER.exec(filter)?.[1]);
-  if (id === undefined)
-    throw new HttpError(
-      501,
-      `Not modelled by the emulator: _queryFilter ${filter} (only payload/transactionId eq "<id>" is)`,
-    );
-  return id;
+function queryFilter(text: string): LogFilter {
+  const classified = classifyLogFilter(text);
+  if ("filter" in classified) return classified.filter;
+  if (classified.status === 500) throw new HttpError(500, "Internal server error");
+  throw new HttpError(501, `Not modelled by the emulator: _queryFilter ${text}: ${classified.reason}`);
 }
 
 function decodeCookie(
@@ -186,13 +152,13 @@ function decodeCookie(
   const v = value as Record<string, unknown>;
   const q = v["q"] as Partial<CookieQuery> | undefined;
   if (
-    v["v"] !== 2 ||
+    v["v"] !== 3 ||
     q === undefined ||
     q.sources !== expected.sources ||
     q.beginGiven !== expected.beginGiven ||
     q.endGiven !== expected.endGiven ||
     q.tx !== expected.tx ||
-    (q.eq ?? null) !== expected.eq
+    (q.filter ?? null) !== expected.filter
   ) {
     throw new HttpError(400, "_pagedResultsCookie does not belong to this query");
   }
@@ -383,13 +349,13 @@ export async function startLogsServer(options: LogsServerOptions): Promise<LogsS
     if (filterText !== undefined && transactionId !== undefined) {
       throw new HttpError(501, "Not modelled by the emulator: transactionId together with _queryFilter");
     }
-    const equals = filterText === undefined ? undefined : filteredTransaction(filterText, requested);
+    const filter = filterText === undefined ? undefined : queryFilter(filterText);
     const asked = {
       sources: [...sources].sort().join(","),
       beginGiven: beginGiven === null ? null : beginGiven.toString(),
       endGiven: endGiven === null ? null : endGiven.toString(),
       tx: transactionId ?? null,
-      eq: equals ?? null,
+      filter: filterText ?? null,
     };
     let snapshot: Snapshot | undefined;
     if (cookie !== null) {
@@ -402,7 +368,17 @@ export async function startLogsServer(options: LogsServerOptions): Promise<LogsS
       beginNs,
       endNs,
       transactionIdPrefix: transactionId,
-      transactionIdEquals: equals,
+      matches:
+        filter === undefined
+          ? undefined
+          : (record) => {
+              const verdict = matchesLogFilter(filter, record);
+              if (typeof verdict === "boolean") return verdict;
+              throw new HttpError(
+                501,
+                `Not modelled by the emulator: _queryFilter ${filterText ?? ""}: a record's answer turns on ${verdict.unknown}`,
+              );
+            },
       pageSize,
       snapshot,
     });

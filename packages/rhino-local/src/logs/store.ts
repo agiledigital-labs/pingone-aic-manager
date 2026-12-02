@@ -57,8 +57,8 @@ export type Query = {
   /** Inclusive. */
   readonly endNs: bigint;
   readonly transactionIdPrefix?: string | undefined;
-  /** `_queryFilter=payload/transactionId eq "<id>"`: the whole id, not a prefix. */
-  readonly transactionIdEquals?: string | undefined;
+  /** The `_queryFilter`, applied before paging: a page holds `pageSize` records that pass it. */
+  readonly matches?: ((record: LogRecord) => boolean) | undefined;
   readonly pageSize: number;
   /** Absent on the first page. */
   readonly snapshot?: Snapshot | undefined;
@@ -175,7 +175,7 @@ export class LogStore implements LogSink {
     });
     const out: Entry[] = [];
     const prefix = query.transactionIdPrefix;
-    const equals = query.transactionIdEquals;
+    const matches = query.matches;
     let more = false;
     for (;;) {
       let best: (typeof heads)[number] | undefined;
@@ -188,12 +188,10 @@ export class LogStore implements LogSink {
             head.index = head.entries.length;
             break;
           }
-          const tx =
-            prefix === undefined && equals === undefined ? undefined : transactionIdOf(e.record);
           if (
             e.seq > snapshot.highSeq ||
-            (prefix !== undefined && !(tx?.startsWith(prefix) ?? false)) ||
-            (equals !== undefined && tx !== equals)
+            (prefix !== undefined && !(transactionIdOf(e.record)?.startsWith(prefix) ?? false)) ||
+            (matches !== undefined && !matches(e.record))
           ) {
             head.index++;
             continue;

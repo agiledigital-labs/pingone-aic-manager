@@ -72,8 +72,8 @@ describe("P2-4 _queryFilter and unknown parameters", () => {
     return r;
   }
   const ids = (body: Body) => body.result.map((r) => (r.payload as { transactionId: string }).transactionId);
-  it('payload/transactionId eq "<id>" selects that id exactly', async () => {
-    const res = await get(await seeded(), window({ _queryFilter: 'payload/transactionId eq "keep"' }));
+  it('/payload/transactionId eq "<id>" selects that id exactly', async () => {
+    const res = await get(await seeded(), window({ _queryFilter: '/payload/transactionId eq "keep"' }));
     expect(res.status).toBe(200);
     // Discriminating: the transactionId parameter would also return keep/0, a prefix match.
     expect(ids(res.body)).toEqual(["keep"]);
@@ -81,7 +81,7 @@ describe("P2-4 _queryFilter and unknown parameters", () => {
   it("pages a filtered query, and the cookie belongs to that filter", async () => {
     const r = await seeded();
     r.store.emit(record("am-access", T0 + 4n * SECOND, { transactionId: "keep" }));
-    const filter = { _queryFilter: 'payload/transactionId eq "keep"', _pageSize: "1" };
+    const filter = { _queryFilter: '/payload/transactionId eq "keep"', _pageSize: "1" };
     const first = await get(r, window(filter));
     expect(ids(first.body)).toEqual(["keep"]);
     const cookie = first.body.pagedResultsCookie;
@@ -101,7 +101,7 @@ describe("P2-4 _queryFilter and unknown parameters", () => {
     r.store.emit(record("am-access", now - 20n * SECOND, { transactionId: "match" }));
     r.store.emit(record("am-access", now - 15n * SECOND, { transactionId: "other" }));
     r.store.emit(record("am-access", now - 10n * SECOND, { transactionId: "match" }));
-    const query = { source: "am-access", _queryFilter: 'payload/transactionId eq "match"', _pageSize: "1" };
+    const query = { source: "am-access", _queryFilter: '/payload/transactionId eq "match"', _pageSize: "1" };
     const first = await get(r, query);
     expect(first.status).toBe(200);
     expect(first.body.result.map((x) => x.timestamp)).toEqual([formatRfc3339Ns(now - 20n * SECOND)]);
@@ -144,11 +144,12 @@ describe("P2-4 _queryFilter and unknown parameters", () => {
     expect(fresh.status).toBe(200);
     expect(fresh.body.result).toEqual([]);
   });
+  // doc 08 (2026-12-02) records eq, sw, co, pr, and, or, !( … ), true and false honoured on
+  // slash-prefixed payload paths; these are outside it.
   it.each([
-    ['payload/eventName eq "x"'],
-    ['payload/transactionId sw "keep"'],
-    ['payload/transactionId eq "keep" and payload/eventName eq "x"'],
-    ["true"],
+    ['/payload/eventName gt "x"'],
+    ['/payload/transactionId eq "keep" and /payload/eventName le "x"'],
+    ["/payload/eventName eq 1"],
   ])("refuses _queryFilter %s with a 501 naming it", async (filter) => {
     const res = await get(await seeded(), window({ _queryFilter: filter }));
     expect(res.status).toBe(501);
@@ -162,7 +163,7 @@ describe("P2-4 _queryFilter and unknown parameters", () => {
   it("refuses transactionId together with _queryFilter", async () => {
     const res = await get(
       await seeded(),
-      window({ transactionId: "keep", _queryFilter: 'payload/transactionId eq "keep"' }),
+      window({ transactionId: "keep", _queryFilter: '/payload/transactionId eq "keep"' }),
     );
     expect(res.status).toBe(501);
   });
@@ -200,9 +201,10 @@ describe("review round 1: repeated parameters and the measured am-core 500s", ()
       expect(res.status).toBe(500);
     },
   );
-  it("keeps the 501 for the same filter on a source it was not measured on", async () => {
+  // doc 08 (2026-12-02): the 500 was the missing slash, on any path and any source.
+  it("answers the same filter on another source with the 500 too", async () => {
     const res = await get(await seeded(), window({ source: "am-access", _queryFilter: 'payload/logger eq "x"' }));
-    expect(res.status).toBe(501);
+    expect(res.status).toBe(500);
   });
   // Review round 2 P2-2: the measured 500 is for the standalone, well-formed filter only.
   it("refuses a measured-500 filter beside a transactionId as the unmodelled combination", async () => {

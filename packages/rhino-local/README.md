@@ -2707,19 +2707,28 @@ rate}`; now is `virtual_origin + (real now - real_origin) * rate`. All three
   own stream in `source`. Other sources the tenant lists (`ctsstore`,
   `userstore*`) are accepted and empty; anything else is a 400.
 - **`transactionId`** is a prefix match on `payload.transactionId`, as measured.
-- **`_queryFilter`** serves one form, `payload/transactionId eq "<id>"`
-  (docs/api/08-logs.md records it working). The emulator matches it **exactly**,
-  as CREST `eq` reads; the doc has no exact-versus-prefix control for this filter
-  (the `transactionId` parameter is the measured prefix match), so treat exactness
-  as the emulator's choice. The two filters doc 08 measured failing on `am-core`,
-  `payload/logger eq "…"` and `payload/message co "…"`, answer the tenant's `500`
-  there (status measured, body not), standalone and with a string literal JSON
-  reads. Every other filter, those two on any other source or with a malformed
-  literal, any filter combined with `transactionId`, any parameter given more than
-  once, and any parameter the server does not know is a `501` naming it: the
-  emulator's own refusal for what was never measured, rather than a page that
-  silently ignores it. The paging cookie is bound to the filter like the rest of
-  the query.
+- **`_queryFilter`** is evaluated as docs/api/08-logs.md "Filtering logs on the
+  server" (verified 2026-12-02) records it, and no wider: `eq`, `sw`, `co`, `pr`,
+  `and`, `or`, `!( … )`, `true` and `false`, with string literals, on
+  slash-prefixed payload paths (`/payload/level`, `/payload/message`,
+  `/payload/http/request/method`, …). Matching ignores ASCII letter case; a
+  plain-text payload matches no field; the filter applies **before paging**, so a
+  page of N holds N matching records, across several sources alike. The grammar
+  is the shared CREST one (`src/bindings/rhino/crest-filter.cjs`); the evaluator
+  is the log store's own (`src/logs/filter.ts`), because the IDM evaluator carries
+  directory-server measurements. A payload path **without** the leading slash, and
+  `/source`, `/type` or `/timestamp`, answer the tenant's `500` (status measured,
+  body not). Anything else is a `501` naming it: other operators (`gt`, `ne`, …),
+  number or boolean literals, other paths, any `\` escape in a literal, input the
+  grammar does not read, and a page that reaches a record whose answer turns on
+  something nobody measured (a path through or onto an array, `pr` on an empty
+  value, a comparison with a non-string field, a letter-case fold beyond ASCII).
+  A leaf on a field the record lacks, or on a plain-text payload, is false, so
+  `!( … )` keeps that record: CREST's reading, not measured on the tenant. Any
+  filter combined with `transactionId`, any parameter given more than once, and
+  any parameter the server does not know is a `501` too: the emulator's own
+  refusal for what was never measured, rather than a page that silently ignores
+  it. The paging cookie is bound to the filter text like the rest of the query.
 - **Publication.** A record is visible once virtual now >= its timestamp (zero
   lag, which meets "published within two virtual minutes"). A record stamped in
   the future stays hidden until the clock reaches it.
