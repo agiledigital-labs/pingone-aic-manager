@@ -150,10 +150,11 @@ function decodeCookie(
   }
   if (typeof value !== "object" || value === null) throw bad;
   const v = value as Record<string, unknown>;
-  const q = v["q"] as Partial<CookieQuery> | undefined;
+  const q = v["q"] as Partial<CookieQuery> | null | undefined;
   if (
     v["v"] !== 3 ||
-    q === undefined ||
+    typeof q !== "object" ||
+    q === null ||
     q.sources !== expected.sources ||
     q.beginGiven !== expected.beginGiven ||
     q.endGiven !== expected.endGiven ||
@@ -368,20 +369,16 @@ export async function startLogsServer(options: LogsServerOptions): Promise<LogsS
       beginNs,
       endNs,
       transactionIdPrefix: transactionId,
-      matches:
-        filter === undefined
-          ? undefined
-          : (record) => {
-              const verdict = matchesLogFilter(filter, record);
-              if (typeof verdict === "boolean") return verdict;
-              throw new HttpError(
-                501,
-                `Not modelled by the emulator: _queryFilter ${filterText ?? ""}: a record's answer turns on ${verdict.unknown}`,
-              );
-            },
+      matches: filter === undefined ? undefined : (record) => matchesLogFilter(filter, record),
       pageSize,
       snapshot,
     });
+    if ("undecided" in page) {
+      throw new HttpError(
+        501,
+        `Not modelled by the emulator: _queryFilter ${filterText ?? ""}: a record's answer turns on ${page.undecided}`,
+      );
+    }
     send(res, 200, {
       result: page.records,
       resultCount: page.records.length,

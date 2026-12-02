@@ -88,11 +88,16 @@ describe("matching", () => {
     const r = await rig();
     r.emit("am-core", { message: "Unable to find the entry" });
     r.emit("am-core", { message: "Cache lookup: unable to find the entry" });
+    r.emit("am-core", { message: "Entry found" });
     // Discriminating: a `co` reading drops both.
     expect(await filtered(r, '!(/payload/message sw "Unable to find")')).toEqual([
       "Cache lookup: unable to find the entry",
+      "Entry found",
     ]);
-    expect(await filtered(r, '/payload/message co "UNABLE TO FIND"')).toHaveLength(2);
+    expect(await filtered(r, '/payload/message co "UNABLE TO FIND"')).toEqual([
+      "Unable to find the entry",
+      "Cache lookup: unable to find the entry",
+    ]);
   });
 
   it("reads nested paths, pr, true and false", async () => {
@@ -231,6 +236,8 @@ describe("what the tenant refuses, and what nobody measured", () => {
   ])("answers %s with the measured 500", async (filter) => {
     const res = await get(await seeded(), { _queryFilter: filter });
     expect(res.status).toBe(500);
+    // Discriminating: an unexpected throw in the server is a 500 too, with its own message.
+    expect(res.body.message).toBe("Internal server error");
   });
 
   it.each([
@@ -238,11 +245,20 @@ describe("what the tenant refuses, and what nobody measured", () => {
     ['/payload/level ne "INFO"', "operator ne"],
     ["/payload/status eq 200", "number literal"],
     ['/thread eq "x"', "path /thread"],
-    ['/payload/message eq "say \\"hi\\""', "escape"],
-    ['not (/payload/level eq "INFO")', "not"],
-    ['/payload/level eq "INFO" and', "_queryFilter"],
-    // An unmeasured part wins over a measured 500 beside it.
+    ['/payload/message eq "say \\"hi\\""', "escape sequence in a string literal"],
+    ['/payload/message eq "C:\\\\temp"', "escape sequence in a string literal"],
+    // A backslash outside a literal is not an escape: the parser's own reason is named.
+    ['/payload/message eq "unterminated\\', "an unterminated string"],
+    ['not (/payload/level eq "INFO")', "a ( where an operator belongs"],
+    ['/payload/level eq "INFO" and', "the filter ends where an expression belongs"],
+    // A payload path without the slash is the measured 500 only when it is well formed.
+    ['payload/ eq "x"', "the path payload/"],
+    ['payload//level eq "x"', "the path payload//level"],
+    ['payload/level/ eq "x"', "the path payload/level/"],
+    ['payload/a~0b eq "x"', "an escaped pointer payload/a~0b"],
+    // An unmeasured part wins over a measured 500 beside it, on either side.
     ['/payload/level gt "x" and payload/level eq "INFO"', "operator gt"],
+    ['payload/level eq "INFO" and /payload/level gt "x"', "operator gt"],
   ])("refuses %s with a 501 naming it", async (filter, named) => {
     const res = await get(await seeded(), { _queryFilter: filter });
     expect(res.status).toBe(501);
@@ -262,6 +278,209 @@ describe("what the tenant refuses, and what nobody measured", () => {
     // Discriminating: the same unknown leaf behind a decided `and` leaves nothing undecided.
     expect(await filtered(r, '/payload/level eq "DEBUG" and /payload/tags eq "a"')).toEqual([]);
     expect(await filtered(r, '/payload/message sw "ÉCHEC"')).toEqual(["ÉCHEC de connexion"]);
+  });
+});
+
+describe("and, or and ! over an undecided leaf (Kleene)", () => {
+  // One record: `/payload/tags eq "a"` is undecided on it (an array), `level` is INFO.
+  async function seeded() {
+    const r = await rig();
+    r.emit("am-core", { level: "INFO", message: "tagged", tags: ["a"] });
+    return r;
+  }
+  it.each([
+    // Discriminating: an `and` that answers undecided whenever its left is undecided, without
+    // reading a false right, gives 501.
+    ['/payload/tags eq "a" and /payload/level eq "DEBUG"', []],
+    ['/payload/level eq "DEBUG" and /payload/tags eq "a"', []],
+    // Discriminating: an `and` reading true and false as anything but false drops this under `!`.
+    ['!(/payload/tags eq "a" and /payload/level eq "DEBUG")', ["tagged"]],
+    // Discriminating: an `or` that answers its undecided left without reading a true right gives 501.
+    ['/payload/tags eq "a" or /payload/level eq "INFO"', ["tagged"]],
+    ['/payload/level eq "INFO" or /payload/tags eq "a"', ["tagged"]],
+  ])("decides %s", async (filter, expected) => {
+    expect(await filtered(await seeded(), filter)).toEqual(expected);
+  });
+  it.each([
+    // Discriminating: an `or` reading undecided as false keeps nothing, with a 200.
+    ['/payload/tags eq "a" or /payload/level eq "DEBUG"'],
+    ['/payload/level eq "DEBUG" or /payload/tags eq "a"'],
+    ['/payload/tags eq "a" and /payload/level eq "INFO"'],
+    // Discriminating: `!` coercing the undecided verdict (`!{…}` is false) keeps nothing, with a 200.
+    ['!(/payload/tags eq "a")'],
+  ])("leaves %s undecided: 501", async (filter) => {
+    const res = await get(await seeded(), { _queryFilter: filter });
+    expect(res.status).toBe(501);
+    expect(res.body.message).toContain("/payload/tags eq on an array");
+  });
+});
+
+describe("a leaf nobody measured is undecided", () => {
+  // Each wrong reading named beside its case answers 200; only the undecided one answers 501.
+  it.each<[string, Payload, string]>([
+    // Read as a missing field: 200 [].
+    ['/payload/items/kind eq "x"', { items: [{ kind: "x" }] }, "reaches through an array"],
+    // Read as present: 200 with the record.
+    ["/payload/detail pr", { detail: "" }, "pr on an empty value"],
+    ["/payload/detail pr", { detail: {} }, "pr on an empty value"],
+    // Read as the text "200": 200 with the record; read as no match: 200 [].
+    ['/payload/status eq "200"', { status: 200 }, "eq on a number"],
+    // `co ""` matching everything, or nothing, are both unrecorded.
+    ['/payload/message co ""', { message: "anything" }, "co with an empty literal"],
+    ['/payload/message eq ""', { message: "" }, "eq with an empty literal"],
+    ['/payload/message sw ""', { message: "anything" }, "sw with an empty literal"],
+  ])("%s on %j: 501", async (filter, payload, reason) => {
+    const r = await rig();
+    r.emit("am-core", payload);
+    const res = await get(r, { _queryFilter: filter });
+    expect(res.status, JSON.stringify(res.body)).toBe(501);
+    expect(res.body.message).toContain(reason);
+  });
+
+  it("an escaped pointer is refused, not read as its escaped text", async () => {
+    const r = await rig();
+    // Discriminating: splitting on `/` without decoding `~1` reads the key `a~1b` and keeps this.
+    r.emit("am-core", { "a~1b": "x", message: "literal key" });
+    r.emit("am-core", { "a/b": "x", message: "decoded key" });
+    const res = await get(r, { _queryFilter: '/payload/a~1b eq "x"' });
+    expect(res.status).toBe(501);
+    expect(res.body.message).toContain("an escaped pointer /payload/a~1b");
+  });
+
+  it("an empty field against a non-empty literal is false under any reading", async () => {
+    const r = await rig();
+    r.emit("am-core", { level: "INFO", message: "" });
+    r.emit("am-core", { level: "INFO", message: "Unable to find the entry" });
+    expect(await filtered(r, '!(/payload/message sw "Unable")')).toEqual([""]);
+  });
+
+  it("a backslash in a path is a key like any other, not an escape", async () => {
+    const r = await rig();
+    r.emit("am-core", { "a\\b": "x", message: "kept" });
+    r.emit("am-core", { message: "other" });
+    expect(await filtered(r, '/payload/a\\b eq "x"')).toEqual(["kept"]);
+  });
+
+  it.each([
+    ["straße", "strasse"],
+    ["STRASSE", "straße"],
+    ["İ", "i"],
+    ["ς", "σ"],
+    ["µ", "μ"],
+  ])("a case fold beyond ASCII, %s against %s: 501", async (stored, literal) => {
+    const r = await rig();
+    r.emit("am-core", { message: stored });
+    // Discriminating: comparing toLowerCase() alone against the ASCII fold sees no difference,
+    // and answers 200 [].
+    const res = await get(r, { _queryFilter: `/payload/message eq "${literal}"` });
+    expect(res.status, JSON.stringify(res.body)).toBe(501);
+    expect(res.body.message).toContain("a case fold beyond ASCII");
+  });
+});
+
+describe("a JSON null, as doc 08 measured it", () => {
+  // One record whose revision is null, and one control without the field (which every leaf
+  // reads as false, so `!( … )` keeps it).
+  async function seeded() {
+    const r = await rig();
+    r.emit("am-core", { message: "null revision", revision: null });
+    r.emit("am-core", { message: "no revision" });
+    return r;
+  }
+  it.each<[string, string[]]>([
+    // pr: present. Discriminating: reading null as missing keeps only the control under `!`.
+    ["/payload/revision pr", ["null revision"]],
+    ["!(/payload/revision pr)", ["no revision"]],
+    // eq and co: unknown, which drops the record under `!` too. Discriminating: reading null as
+    // false (as sw is) keeps it under `!`.
+    ['/payload/revision eq "x"', []],
+    ['!(/payload/revision eq "x")', ["no revision"]],
+    ['!(/payload/revision co "x")', ["no revision"]],
+    // Kleene: unknown or true is true; unknown and true is unknown.
+    ['/payload/revision eq "x" or true', ["null revision", "no revision"]],
+    ['/payload/revision co "x" or /payload/message eq "null revision"', ["null revision"]],
+    ['!(/payload/revision eq "x" and true)', ["no revision"]],
+    ['!(/payload/revision eq "x" and false)', ["null revision", "no revision"]],
+    // unknown or false is unknown. Discriminating: reading it as false keeps the record under `!`.
+    ['!(/payload/revision eq "x" or false)', ["no revision"]],
+    // sw: plain false. Discriminating: reading it as eq and co read drops the record under `!`.
+    ['/payload/revision sw "x"', []],
+    ['!(/payload/revision sw "x")', ["null revision", "no revision"]],
+  ])("%s", async (filter, expected) => {
+    expect(await filtered(await seeded(), filter)).toEqual(expected);
+  });
+
+  it("an unmeasured leaf beside the measured unknown still turns the answer", async () => {
+    const r = await rig();
+    r.emit("am-core", { message: "both", revision: null, tags: ["a"] });
+    // unknown or (true, false or unknown): the answer is keep or drop, so 501.
+    const res = await get(r, { _queryFilter: '/payload/revision eq "x" or /payload/tags eq "a"' });
+    expect(res.status).toBe(501);
+    expect(res.body.message).toContain("/payload/tags eq on an array");
+    // Discriminating: unknown and anything is never true, so the record is dropped either way.
+    expect(await filtered(r, '/payload/revision eq "x" and /payload/tags eq "a"')).toEqual([]);
+  });
+});
+
+describe("an undecided record fails only the page whose answer turns on it", () => {
+  const FILTER = '/payload/level eq "INFO" or /payload/tags eq "a"';
+
+  it("is evaluated only once it is the next record across every source", async () => {
+    const r = await rig();
+    r.emit("am-access", { level: "INFO", message: "a1" });
+    r.emit("am-access", { level: "INFO", message: "a2" });
+    r.emit("am-core", { level: "DEBUG", message: "undecided", tags: ["a"] });
+    const query = { source: "am-access,am-core", _queryFilter: FILTER, _pageSize: "1" };
+    // Discriminating: filtering each source's head before comparing across sources reaches the
+    // am-core record on page 1, and answers 501.
+    const first = await get(r, query);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(messages(first.body)).toEqual(["a1"]);
+    // Page 2 holds a2; whether a page follows it turns on the undecided record, and nothing
+    // after it passes.
+    const second = await get(r, { ...query, _pagedResultsCookie: String(first.body.pagedResultsCookie) });
+    expect(second.status).toBe(501);
+    expect(second.body.message).toContain("/payload/tags eq on an array");
+  });
+
+  it("a page whose lookahead passes an undecided record to a match is answered", async () => {
+    const r = await rig();
+    r.emit("am-core", { level: "INFO", message: "first" });
+    r.emit("am-core", { level: "DEBUG", message: "undecided", tags: ["a"] });
+    r.emit("am-core", { level: "INFO", message: "third" });
+    const query = { _queryFilter: FILTER, _pageSize: "1" };
+    // Discriminating: failing on the first undecided record in the lookahead answers 501 here,
+    // although `third` proves more records follow whatever `undecided` is.
+    const first = await get(r, query);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(messages(first.body)).toEqual(["first"]);
+    expect(first.body.pagedResultsCookie).not.toBeNull();
+    // Page 2 would hold `undecided` or not: that page turns on it.
+    const second = await get(r, { ...query, _pagedResultsCookie: String(first.body.pagedResultsCookie) });
+    expect(second.status).toBe(501);
+    expect(second.body.message).toContain("/payload/tags eq on an array");
+  });
+
+  it("a page whose cookie turns on an undecided record, with no match after it, is 501", async () => {
+    const r = await rig();
+    r.emit("am-core", { level: "INFO", message: "first" });
+    r.emit("am-core", { level: "DEBUG", message: "undecided", tags: ["a"] });
+    r.emit("am-core", { level: "DEBUG", message: "no match" });
+    // Discriminating: reading the undecided lookahead as "no more" answers 200 with a null cookie,
+    // and as "more" answers 200 with a cookie. Either is a guess.
+    const res = await get(r, { _queryFilter: FILTER, _pageSize: "1" });
+    expect(res.status).toBe(501);
+    expect(res.body.message).toContain("/payload/tags eq on an array");
+  });
+});
+
+describe("the paging cookie", () => {
+  it("a cookie whose query is null is a 400, not a crash", async () => {
+    const r = await rig();
+    r.emit("am-core", { level: "INFO", message: "a" });
+    const cookie = Buffer.from(JSON.stringify({ v: 3, q: null })).toString("base64url");
+    const res = await get(r, { _queryFilter: "true", _pagedResultsCookie: cookie });
+    expect(res.status).toBe(400);
   });
 });
 

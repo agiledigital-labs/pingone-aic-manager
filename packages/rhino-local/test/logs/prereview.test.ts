@@ -199,12 +199,14 @@ describe("review round 1: repeated parameters and the measured am-core 500s", ()
     async (filter) => {
       const res = await get(await seeded(), window({ source: "am-core", _queryFilter: filter }));
       expect(res.status).toBe(500);
+      expect(res.body.message).toBe("Internal server error");
     },
   );
   // doc 08 (2026-12-02): the 500 was the missing slash, on any path and any source.
   it("answers the same filter on another source with the 500 too", async () => {
     const res = await get(await seeded(), window({ source: "am-access", _queryFilter: 'payload/logger eq "x"' }));
     expect(res.status).toBe(500);
+    expect(res.body.message).toBe("Internal server error");
   });
   // Review round 2 P2-2: the measured 500 is for the standalone, well-formed filter only.
   it("refuses a measured-500 filter beside a transactionId as the unmodelled combination", async () => {

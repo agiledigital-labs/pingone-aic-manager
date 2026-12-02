@@ -2716,15 +2716,19 @@ rate}`; now is `virtual_origin + (real now - real_origin) * rate`. All three
   page of N holds N matching records, across several sources alike. The grammar
   is the shared CREST one (`src/bindings/rhino/crest-filter.cjs`); the evaluator
   is the log store's own (`src/logs/filter.ts`), because the IDM evaluator carries
-  directory-server measurements. A payload path **without** the leading slash, and
-  `/source`, `/type` or `/timestamp`, answer the tenant's `500` (status measured,
-  body not). Anything else is a `501` naming it: other operators (`gt`, `ne`, …),
+  directory-server measurements. A well-formed payload path **without** the
+  leading slash, and `/source`, `/type` or `/timestamp`, answer the tenant's `500`
+  (status measured, body not); one with an empty segment or a `~` escape is the
+  `501` it would be with the slash. Anything else is a `501` naming it: other operators (`gt`, `ne`, …),
   number or boolean literals, other paths, any `\` escape in a literal, input the
   grammar does not read, and a page that reaches a record whose answer turns on
   something nobody measured (a path through or onto an array, `pr` on an empty
-  value, a comparison with a non-string field, a letter-case fold beyond ASCII).
-  A leaf on a field the record lacks, or on a plain-text payload, is false, so
-  `!( … )` keeps that record: CREST's reading, not measured on the tenant. Any
+  value, a comparison with a non-string field, a comparison with an empty
+  string, a letter-case fold beyond ASCII). A page fails only when its records,
+  or whether a page follows, turn on such a record. As doc 08 measured: a leaf on
+  a field the record lacks, or on a plain-text payload, is false, so `!( … )`
+  keeps that record; on a JSON `null`, `pr` is true, `sw` is false, and `eq` and
+  `co` are an unknown that drops the record under `!( … )` too. Any
   filter combined with `transactionId`, any parameter given more than once, and
   any parameter the server does not know is a `501` too: the emulator's own
   refusal for what was never measured, rather than a page that silently ignores

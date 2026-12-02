@@ -15,6 +15,7 @@
  *   timestamp lands where its timestamp says.
  */
 import type { Clock } from "./clock.ts";
+import type { Verdict } from "./filter.ts";
 import type { LogRecord, LogSink, LogSource } from "./record.ts";
 import { parseRfc3339Ns } from "./time.ts";
 
@@ -57,18 +58,24 @@ export type Query = {
   /** Inclusive. */
   readonly endNs: bigint;
   readonly transactionIdPrefix?: string | undefined;
-  /** The `_queryFilter`, applied before paging: a page holds `pageSize` records that pass it. */
-  readonly matches?: ((record: LogRecord) => boolean) | undefined;
+  /**
+   * The `_queryFilter`, applied before paging: a page holds `pageSize` records that pass it. A
+   * record it leaves undecided fails the page only when the page's answer turns on it.
+   */
+  readonly matches?: ((record: LogRecord) => Verdict) | undefined;
   readonly pageSize: number;
   /** Absent on the first page. */
   readonly snapshot?: Snapshot | undefined;
 };
 
-export type Page = {
-  readonly records: readonly LogRecord[];
-  /** Absent when the window is exhausted. */
-  readonly next: Snapshot | null;
-};
+export type Page =
+  | {
+      readonly records: readonly LogRecord[];
+      /** Absent when the window is exhausted. */
+      readonly next: Snapshot | null;
+    }
+  /** The page's records, or whether more follow, turn on a record the filter left undecided. */
+  | { readonly undecided: string };
 
 function transactionIdOf(record: LogRecord): string | undefined {
   const payload = record.payload;
@@ -177,11 +184,15 @@ export class LogStore implements LogSink {
     const prefix = query.transactionIdPrefix;
     const matches = query.matches;
     let more = false;
+    // The first undecided record after a full page: it decides whether more follow unless a later
+    // record passes.
+    let undecided: string | undefined;
     for (;;) {
       let best: (typeof heads)[number] | undefined;
       let bestEntry: Entry | undefined;
       for (const head of heads) {
-        // Skip entries that are not part of this snapshot or filter.
+        // Skip entries that are not part of this snapshot. The filter is evaluated only on the
+        // record picked next across every source, so a later record never fails an earlier page.
         while (head.index < head.entries.length) {
           const e = head.entries[head.index] as Entry;
           if (e.ts > snapshot.effectiveEndNs) {
@@ -190,8 +201,7 @@ export class LogStore implements LogSink {
           }
           if (
             e.seq > snapshot.highSeq ||
-            (prefix !== undefined && !(transactionIdOf(e.record)?.startsWith(prefix) ?? false)) ||
-            (matches !== undefined && !matches(e.record))
+            (prefix !== undefined && !(transactionIdOf(e.record)?.startsWith(prefix) ?? false))
           ) {
             head.index++;
             continue;
@@ -205,13 +215,20 @@ export class LogStore implements LogSink {
         }
       }
       if (best === undefined || bestEntry === undefined) break;
-      if (out.length === query.pageSize) {
+      best.index++;
+      const verdict = matches === undefined ? true : matches(bestEntry.record);
+      if (verdict === false) continue;
+      if (out.length < query.pageSize) {
+        if (verdict !== true) return { undecided: verdict.unknown };
+        out.push(bestEntry);
+      } else if (verdict === true) {
         more = true;
         break;
+      } else {
+        undecided ??= verdict.unknown;
       }
-      out.push(bestEntry);
-      best.index++;
     }
+    if (!more && undecided !== undefined) return { undecided };
     const lastOut = out[out.length - 1];
     return {
       records: out.map((e) => e.record),
