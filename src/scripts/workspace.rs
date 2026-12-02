@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 /// Bump whenever an embedded template below changes. `workspace update`
 /// re-copies the managed files when this exceeds a tree's recorded version.
-pub const TEMPLATES_VERSION: u32 = 109;
+pub const TEMPLATES_VERSION: u32 = 110;
 
 /// Realms an AM tree is scaffolded for. AIC only has `alpha` + `bravo`.
 const REALMS: &[&str] = &["alpha", "bravo"];
@@ -1026,8 +1026,8 @@ mod tests {
     #[test]
     fn every_template_edit_is_covered_by_a_version_bump() {
         const TEMPLATE_RELEASE: (u32, &str) = (
-            109,
-            "8b3f076a83a8e28296d996a5dd69bfe907980e6288bb0cbe1deb53b14256742b",
+            110,
+            "f4d267248ed0a7758f99ddb6bd3f1c3b82f1dab048c9dc4a9261996b4e003dd0",
         );
         const LOCAL_ARTIFACTS: &[&str] = &[
             "node_modules",
