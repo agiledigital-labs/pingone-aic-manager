@@ -87,6 +87,8 @@ export function classifyLogFilter(text: string): Classified {
     }
     if (op !== "pr" && !COMPARISONS.has(op)) problem ??= `the operator ${op}`;
     else if (op !== "pr" && typeof value !== "string") problem ??= `a ${typeof value} literal`;
+    // Unrecorded on the tenant, which may refuse it before reading any record.
+    else if (op !== "pr" && value === "") problem ??= `${op} with an empty literal`;
     unmodelled ??= problem;
   };
   const walk = (node: Ast): void => {

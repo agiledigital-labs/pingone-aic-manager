@@ -116,6 +116,10 @@ describe("matching", () => {
     r.emit("idm-core", "level WARN text line");
     r.emit("idm-core", { level: "WARN", message: "structured" });
     expect(await filtered(r, '/payload/level eq "WARN"', { source: "idm-core" })).toEqual(["structured"]);
+    // Measured: false, not the null-like unknown, so negation keeps the line.
+    expect(await filtered(r, '!(/payload/level eq "WARN")', { source: "idm-core" })).toEqual([
+      "level WARN text line",
+    ]);
   });
 });
 
@@ -329,6 +333,8 @@ describe("a leaf nobody measured is undecided", () => {
     ['/payload/message co ""', { message: "anything" }, "co with an empty literal"],
     ['/payload/message eq ""', { message: "" }, "eq with an empty literal"],
     ['/payload/message sw ""', { message: "anything" }, "sw with an empty literal"],
+    // Refused before reading records, so a record without the field cannot answer it.
+    ['/payload/absent eq ""', { message: "anything" }, "eq with an empty literal"],
   ])("%s on %j: 501", async (filter, payload, reason) => {
     const r = await rig();
     r.emit("am-core", payload);
@@ -419,6 +425,11 @@ describe("a JSON null, as doc 08 measured it", () => {
     expect(res.body.message).toContain("/payload/tags eq on an array");
     // Discriminating: unknown and anything is never true, so the record is dropped either way.
     expect(await filtered(r, '/payload/revision eq "x" and /payload/tags eq "a"')).toEqual([]);
+    // Discriminating against a flat four-valued logic (N and U = N, N or U = U): negation flips
+    // which of these turns on the unmeasured leaf.
+    const negatedAnd = await get(r, { _queryFilter: '!(/payload/revision eq "x" and /payload/tags eq "a")' });
+    expect(negatedAnd.status).toBe(501);
+    expect(await filtered(r, '!(/payload/revision eq "x" or /payload/tags eq "a")')).toEqual([]);
   });
 });
 
