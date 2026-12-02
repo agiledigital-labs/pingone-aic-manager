@@ -192,10 +192,9 @@ the same window (which was stable across repeated calls).
   it cannot be limited to one source.
 - **Plain-text payloads** (`idm-core` lines are strings, not objects) match no
   payload-field filter.
-- **A filter is applied before paging.** A window that took four pages
-  unfiltered came back in one request when filtered to a few records, so a
-  filter saves requests, not just bytes. (Inferred from records and time per
-  call; requests were not counted directly.)
+- **A filter is applied before paging.** Counted on a production tenant: a
+  five-minute `am-core` window took five requests unfiltered and one request
+  filtered to its `ERROR` lines, so a filter saves requests, not just bytes.
 - **`/monitoring/logs/tail`** accepts several sources too. A `_queryFilter` on
   tail was not tested.
 
