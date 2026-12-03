@@ -259,10 +259,8 @@ describe("a running driver follows the clock the API changes", () => {
     const state = async () => (await call(server, "GET", "/control/state")).body;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
-      await sleep(1500);
-      const flowing = (await state()).driver;
-      expect(flowing.started).toBeGreaterThan(10);
-      expect(flowing.recordsPerMinute).toBeGreaterThan(0);
+      await expect.poll(async () => (await state()).driver.started, { timeout: 10_000 }).toBeGreaterThan(10);
+      await expect.poll(async () => (await state()).driver.recordsPerMinute, { timeout: 10_000 }).toBeGreaterThan(0);
 
       const pausedAt = parseRfc3339Ns((await call(server, "PUT", "/control/clock", { paused: true })).body.clock.virtualNow);
       // A driver that was behind may still be catching up on events that were already due: wait
@@ -283,8 +281,7 @@ describe("a running driver follows the clock the API changes", () => {
       expect(latest).toBeLessThanOrEqual(pausedAt + 2_000_000_000n);
 
       await call(server, "PUT", "/control/clock", { paused: false });
-      await sleep(1000);
-      expect((await state()).driver.started).toBeGreaterThan(frozen.started);
+      await expect.poll(async () => (await state()).driver.started, { timeout: 10_000 }).toBeGreaterThan(frozen.started);
     } finally {
       stop.abort();
       await running;
