@@ -9,7 +9,7 @@
  *
  * The kinds are those of `breaks.ts` (`node-fails`, `endpoint`, `template`, `surge`, with the same
  * parameters minus the time window) and `http`: a journey's outbound call whose URL matches (the
- * mix's `http` matching) gets the given responses instead of the mix's, plus optional added latency.
+ * mix's `http` matching) gets replacement responses or a failure-rate override, plus optional added latency.
  *
  * An issue is a list of windows `[from, to)` in virtual time, which is all a break is. Turning an
  * issue on opens a window at the virtual now; turning it off closes it at the virtual now;
@@ -19,11 +19,15 @@
  */
 import { BREAK_KINDS, BreakError, parseBreakKind, type Break, type BreakKind } from "./breaks.ts";
 import { Check } from "./check.ts";
-import { httpRule, type HttpRule } from "./mix.ts";
+import { httpMatch, httpRule, type HttpMatch, type HttpRule } from "./mix.ts";
 
-export type IssueKind =
-  | BreakKind
-  | { readonly kind: "http"; readonly rule: HttpRule; readonly addLatencyMs: number };
+type FailureResponse = { readonly status: number; readonly body?: unknown };
+type HttpIssue = { readonly kind: "http"; readonly addLatencyMs: number } & (
+  | { readonly rule: HttpRule; readonly rate?: never }
+  | { readonly rule: HttpMatch; readonly rate: FailureResponse & { readonly default: number } }
+);
+
+export type IssueKind = BreakKind | HttpIssue;
 
 export type IssueDef = {
   readonly name: string;
@@ -47,9 +51,28 @@ export const FOREVER = 1n << 62n;
 /** Break indexes of issue windows start here, clear of any `--breaks` file's positions. */
 const WINDOW_INDEX_BASE = 1_000_000;
 
-export type IssueWindow = { readonly seq: number; readonly from: bigint; to: bigint };
+export type IssueWindow = { readonly seq: number; readonly from: bigint; to: bigint; readonly rate?: number };
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function parseHttpIssue(c: Check, rec: Record<string, unknown>, at: string): HttpIssue | undefined {
+  const fields = ["kind", "label", "description", "addLatencyMs"];
+  const added = rec["addLatencyMs"] === undefined ? 0 : c.number(rec["addLatencyMs"], `${at}.addLatencyMs`, 0, 3_600_000);
+  if (rec["rate"] === undefined) {
+    const parsed = httpRule(c, rec, at, fields);
+    return parsed === undefined || added === undefined ? undefined : { kind: "http", rule: parsed.rule, addLatencyMs: added };
+  }
+  c.object(rec, at, [...fields, "match", "rate"]);
+  const rule = httpMatch(c, rec["match"], `${at}.match`);
+  const rate = c.object(rec["rate"], `${at}.rate`, ["status", "body", "default"]);
+  if (rate === undefined) return undefined;
+  const status = c.number(rate["status"], `${at}.rate.status`, 400, 599);
+  if (status !== undefined && !Number.isInteger(status)) c.bad(`${at}.rate.status`, "must be an integer");
+  const defaultRate = c.number(rate["default"], `${at}.rate.default`, 0, 1);
+  return rule === undefined || added === undefined || status === undefined || defaultRate === undefined
+    ? undefined
+    : { kind: "http", rule, addLatencyMs: added, rate: { status, body: rate["body"], default: defaultRate } };
+}
 
 export function parseIssues(text: string): IssueDef[] {
   let value: unknown;
@@ -77,9 +100,7 @@ export function parseIssues(text: string): IssueDef[] {
     }
     let spec: IssueKind | undefined;
     if (kind === "http") {
-      const parsed = httpRule(c, rec, at, ["kind", "label", "description", "addLatencyMs"]);
-      const added = rec["addLatencyMs"] === undefined ? 0 : c.number(rec["addLatencyMs"], `${at}.addLatencyMs`, 0, 3_600_000);
-      if (parsed !== undefined && added !== undefined) spec = { kind: "http", rule: parsed.rule, addLatencyMs: added };
+      spec = parseHttpIssue(c, rec, at);
     } else {
       try {
         spec = parseBreakKind(at, rec, kind, ["label", "description"]);
@@ -104,10 +125,15 @@ export type IssueView = {
   readonly on: boolean;
   readonly since?: bigint;
   readonly until?: bigint;
+  readonly rate?: number;
+  readonly defaultRate?: number;
 };
 
 /** What a matching `http` issue does to one outbound call. */
-export type HttpEffect = { readonly rule: HttpRule; readonly addLatencyMs: number; readonly seq: number };
+export type HttpEffect = { readonly addLatencyMs: number; readonly seq: number } & (
+  | { readonly responses: HttpRule["responses"]; readonly rate?: never }
+  | { readonly rate: number; readonly failure: FailureResponse }
+);
 
 export class Issues {
   readonly defs: readonly IssueDef[];
@@ -133,9 +159,10 @@ export class Issues {
    * Turns an issue on or off at virtual time `now`. `forNs` (on only) ends it that long after.
    * Returns the window the issue is now on in, or undefined when it is off. Throws on an unknown name.
    */
-  set(name: string, on: boolean, now: bigint, forNs?: bigint): IssueWindow | undefined {
+  set(name: string, on: boolean, now: bigint, forNs?: bigint, rate?: number): IssueWindow | undefined {
     const windows = this.#windows.get(name);
-    if (windows === undefined) throw new Error(`no issue named ${JSON.stringify(name)}`);
+    const spec = this.def(name)?.spec;
+    if (windows === undefined || spec === undefined) throw new Error(`no issue named ${JSON.stringify(name)}`);
     this.#cache = undefined;
     const open = this.#open(name, now);
     if (!on) {
@@ -145,11 +172,15 @@ export class Issues {
       return undefined;
     }
     const to = forNs === undefined ? FOREVER : now + forNs;
+    const currentRate = spec.kind === "http" && spec.rate !== undefined ? (rate ?? open?.rate ?? spec.rate.default) : undefined;
     if (open !== undefined) {
-      open.to = to;
-      return open;
+      if (currentRate === open.rate) {
+        open.to = to;
+        return open;
+      }
+      open.to = now;
     }
-    const window: IssueWindow = { seq: this.#seq++, from: now, to };
+    const window: IssueWindow = { seq: this.#seq++, from: now, to, ...(currentRate === undefined ? {} : { rate: currentRate }) };
     windows.push(window);
     return window;
   }
@@ -157,12 +188,14 @@ export class Issues {
   view(now: bigint): IssueView[] {
     return this.defs.map((d) => {
       const w = this.#open(d.name, now);
+      const defaultRate = d.spec.kind === "http" ? d.spec.rate?.default : undefined;
       return {
         name: d.name,
         label: d.label,
         ...(d.description === undefined ? {} : { description: d.description }),
         kind: d.spec.kind,
         on: w !== undefined,
+        ...(defaultRate === undefined ? {} : { rate: w?.rate ?? defaultRate, defaultRate }),
         ...(w === undefined ? {} : { since: w.from, ...(w.to === FOREVER ? {} : { until: w.to }) }),
       };
     });
@@ -193,7 +226,11 @@ export class Issues {
     for (const d of this.defs) {
       if (d.spec.kind !== "http" || !d.spec.rule.match.test(url)) continue;
       for (const w of this.#windows.get(d.name) ?? []) {
-        if (t >= w.from && t < w.to) return { rule: d.spec.rule, addLatencyMs: d.spec.addLatencyMs, seq: w.seq };
+        if (t < w.from || t >= w.to) continue;
+        const effect = { addLatencyMs: d.spec.addLatencyMs, seq: w.seq };
+        return d.spec.rate === undefined
+          ? { ...effect, responses: d.spec.rule.responses }
+          : { ...effect, rate: w.rate ?? d.spec.rate.default, failure: d.spec.rate };
       }
     }
     return undefined;

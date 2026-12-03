@@ -3876,6 +3876,21 @@ and adds `addLatencyMs` (default 0) to the request's `elapsedTime` and to the
 journey's next step. While an `http` issue is on it wins over the mix's rule for
 that URL. Unknown fields and names are refused with their path, all at once.
 
+An `http` issue can instead use `"rate": {"status": 503, "body": "", "default": 0.1}`.
+`status` (400–599) and optional `body` describe the injected failure, and
+`default` gives its starting probability from 0 to 1. While the issue is on,
+other calls use the first matching mix rule's responses with status below 400,
+keeping their relative weights. The mix needs a positive-weight response below
+400 for that choice. An absent eligible response is reported as unmocked HTTP.
+The mix runs as written when the issue is off.
+
+An issue with a failure rate accepts an optional `rate` from 0 to 1 in its
+`PUT /control/issues/<name>` body with `"on": true`. A new activation starts at
+the default if `rate` is omitted, and an active issue keeps its rate if omitted.
+Changing the rate starts a new window and uses the new `forMinutes`, if supplied.
+The control state shows `rate` and `defaultRate` for these issues. While off,
+`rate` shows the configured default.
+
 An issue is a list of virtual-time windows, which is all a break is, so the
 faults are the same code as `--breaks`: turning an issue on opens a window at the
 virtual now, off closes it at the virtual now, and `forMinutes` opens it with its

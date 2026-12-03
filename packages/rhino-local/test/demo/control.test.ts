@@ -225,7 +225,7 @@ describe("an issue toggled live", () => {
 });
 
 describe("an http issue", () => {
-  const smsInput = (): JourneyConfigInput => ({
+  const smsInput = (afterCall = ""): JourneyConfigInput => ({
     realm: "alpha",
     trees: {
       "tree-a": {
@@ -236,11 +236,11 @@ describe("an http issue", () => {
     nodes: { ScriptedDecisionNode: { call: { script: "sms", outcomes: ["true", "false"] } } },
     scripts: {
       sms: scriptDoc(
-        "nodeState.putShared('username','user1');var r=httpClient.send('https://sms-provider.example.com/send',{method:'POST'}).get();if(r.status===200){action.goTo('true');}else{action.goTo('false');}",
+        `nodeState.putShared('username','user1');var r=httpClient.send('https://sms-provider.example.com/send',{method:'POST'}).get();${afterCall}if(r.status===200){action.goTo('true');}else{action.goTo('false');}`,
       ),
     },
   });
-  const smsMix = (): Record<string, unknown> => ({
+  const smsMix = (responses: readonly unknown[] = [{ share: 1, status: 200 }]): Record<string, unknown> => ({
     version: 1,
     tenant: { host: "tenant.example.com" },
     journeys: {
@@ -249,7 +249,7 @@ describe("an http issue", () => {
         users: { count: 50, domain: "example.com" },
         networks: [{ cidr: "198.51.100.0/24", share: 1 }],
         latencyMs: { medianMs: 30, p95Ms: 90 },
-        http: [{ match: "^https://sms-provider\\.example\\.com/", responses: [{ share: 1, status: 200 }] }],
+        http: [{ match: "^https://sms-provider\\.example\\.com/", responses }],
       },
     },
     requests: [],
@@ -288,5 +288,42 @@ describe("an http issue", () => {
     expect(slow.length).toBe(b.failed - a.failed);
     for (const e of slow) expect(e.minute).toBeGreaterThan(2);
     for (const e of elapsed.filter((x) => x.minute > 4.1 || x.minute < 2)) expect(e.ms).toBeLessThan(800);
+  }, 120_000);
+
+  it("sets the whole failure rate and preserves the mix's relative weights for the two 200 responses", async () => {
+    const { records, final } = await run({
+      input: smsInput("logger.error('sample ' + (r.status === 200 ? r.json().answer : r.status));"),
+      mix: smsMix([
+        { share: 2, status: 200, body: { answer: "a" } },
+        { share: 6, status: 200, body: { answer: "b" } },
+        { share: 1, status: 503 },
+        { share: 1, status: 429 },
+      ]),
+      issues: JSON.stringify({ sms: { label: "SMS failure rate", kind: "http", match: "/send$", rate: { status: 503, body: "", default: 0.1 } } }),
+      minutes: 24,
+      at: {
+        "0": (d) => d.setIssue("sms", true, undefined, 0.3),
+        "12": (d) => d.setIssue("sms", true, 5n * MINUTE, 0),
+        "22": (d) => d.setIssue("sms", true, undefined, 1),
+      },
+    });
+    const samples = (from: number, to: number): string[] => records
+      .filter((r) => minuteOf(r) >= from && minuteOf(r) < to)
+      .map((r) => String(payload(r)["message"] ?? ""))
+      .filter((m) => m.startsWith("sample "));
+    const active = samples(0, 12);
+    const failures = active.filter((m) => m === "sample 503").length;
+    const a = active.filter((m) => m === "sample a").length;
+    const b = active.filter((m) => m === "sample b").length;
+    expect(active.length).toBeGreaterThan(600);
+    expect(active.length).toBe(a + b + failures);
+    expect(Math.abs(failures / active.length - 0.3)).toBeLessThan(0.05);
+    expect(Math.abs(a / (a + b) - 0.25)).toBeLessThan(0.06);
+    expect(samples(12, 17).length).toBeGreaterThan(200);
+    expect(new Set(samples(12, 17))).toEqual(new Set(["sample a", "sample b"]));
+    expect(new Set(samples(17, 22))).toEqual(new Set(["sample a", "sample b", "sample 503", "sample 429"]));
+    expect(samples(22, 24).length).toBeGreaterThan(80);
+    expect(new Set(samples(22, 24))).toEqual(new Set(["sample 503"]));
+    expect(final.succeeded + final.failed).toBe(final.started);
   }, 120_000);
 });

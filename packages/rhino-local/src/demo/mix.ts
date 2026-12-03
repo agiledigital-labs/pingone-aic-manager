@@ -62,7 +62,8 @@ export type HttpResponseSpec = {
   readonly status: number;
   readonly body?: unknown;
 };
-export type HttpRule = { readonly match: RegExp; readonly source: string; readonly responses: readonly HttpResponseSpec[] };
+export type HttpMatch = { readonly match: RegExp; readonly source: string };
+export type HttpRule = HttpMatch & { readonly responses: readonly HttpResponseSpec[] };
 
 export type JourneySpec = {
   readonly tree: string;
@@ -432,6 +433,17 @@ function request(c: Check, value: unknown, path: string): RequestSpec | undefine
   };
 }
 
+export function httpMatch(c: Check, raw: unknown, p: string): HttpMatch | undefined {
+  const source = c.string(raw, p);
+  if (source === undefined) return undefined;
+  try {
+    return { match: new RegExp(source), source };
+  } catch {
+    c.bad(p, `${JSON.stringify(source)} is not a regular expression`);
+    return undefined;
+  }
+}
+
 /**
  * One `{match, responses}` HTTP mock rule: `match` is a regular expression tried against the URL,
  * `responses` are weighted answers. `extra` names fields the caller reads itself, which are
@@ -445,15 +457,7 @@ export function httpRule(
 ): { rule: HttpRule; fields: Record<string, unknown> } | undefined {
   const h = c.object(raw, p, ["match", "responses", ...extra]);
   if (h === undefined) return undefined;
-  const source = c.string(h["match"], `${p}.match`);
-  let match: RegExp | undefined;
-  if (source !== undefined) {
-    try {
-      match = new RegExp(source);
-    } catch {
-      c.bad(`${p}.match`, `${JSON.stringify(source)} is not a regular expression`);
-    }
-  }
+  const match = httpMatch(c, h["match"], `${p}.match`);
   const respRaw = c.array(h["responses"], `${p}.responses`, 1) ?? [];
   const responses: HttpResponseSpec[] = [];
   for (const [j, rr] of respRaw.entries()) {
@@ -471,8 +475,8 @@ export function httpRule(
     }
   }
   shared(c, responses, `${p}.responses`);
-  if (match === undefined || source === undefined) return undefined;
-  return { rule: { match, source, responses }, fields: h };
+  if (match === undefined) return undefined;
+  return { rule: { ...match, responses }, fields: h };
 }
 
 /** Parses and validates a mix. Throws `MixError` listing every problem found. */

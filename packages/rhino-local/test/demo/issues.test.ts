@@ -31,6 +31,15 @@ describe("the issues file", () => {
     ]);
   });
 
+  it("validates the rate definition and accepts exactly one response mode", () => {
+    const def = { label: "Service failure rate", kind: "http", match: "/validate$" };
+    const rate = { status: 503, default: 0.1 };
+    expect(problems({ service: { ...def, rate } })).toBe("");
+    expect(problems({ service: { ...def, rate: { ...rate, default: 1.1 } } })).toContain('.rate.default: must be a number from 0 to 1');
+    expect(problems({ service: { ...def, rate: { ...rate, status: 200 } } })).toContain('.rate.status: must be a number from 400 to 599');
+    expect(problems({ service: { ...def, rate, responses: [{ share: 1, status: 503 }] } })).toContain('.responses: unknown field');
+  });
+
   it("refuses with each problem and its path: a window (the issue has none), unknown fields, a bad kind, name, share, regex, network, stream", () => {
     const text = problems({
       "bad name": { label: "x", kind: "node-fails", node: "n", share: 1 },
@@ -95,6 +104,19 @@ describe("Issues windows", () => {
     expect(i.httpEffect("https://sms.example.com/send", T0 + 1n)?.addLatencyMs).toBe(500);
     expect(i.httpEffect("https://other.example.com/", T0 + 1n)).toBeUndefined();
     expect(i.httpEffect("https://sms.example.com/send", T0 - 1n)).toBeUndefined();
+  });
+
+  it("keeps the rate an HTTP call had at its scheduled time across updates", () => {
+    const i = new Issues(parseIssues(JSON.stringify({
+      service: { label: "Service failure rate", kind: "http", match: "/validate$", rate: { status: 503, default: 0.1 } },
+    })));
+    const url = "https://service.example.com/validate";
+    i.set("service", true, T0, undefined, 0.3);
+    i.set("service", true, T0 + MINUTE, MINUTE, 0);
+    expect(i.httpEffect(url, T0 + MINUTE - 1n)?.rate).toBe(0.3);
+    expect(i.httpEffect(url, T0 + MINUTE)?.rate).toBe(0);
+    expect(i.httpEffect(url, T0 + 2n * MINUTE)).toBeUndefined();
+    expect(i.view(T0 + 2n * MINUTE)[0]).toMatchObject({ on: false, rate: 0.1, defaultRate: 0.1 });
   });
 
   it("refuses an unknown name", () => {

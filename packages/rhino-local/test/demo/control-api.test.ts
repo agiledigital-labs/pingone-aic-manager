@@ -29,6 +29,7 @@ const projects = JSON.stringify({
 });
 const issues = JSON.stringify({
   "check-down": { label: "Check failing", description: "the second check fails", kind: "node-fails", node: "check", share: 1 },
+  "service-rate": { label: "Service failure rate", kind: "http", match: "/validate$", rate: { status: 503, default: 0.1 } },
 });
 
 function build(opts: { pacer?: ReturnType<typeof manualPacer> | ReturnType<typeof clockPacer>; sink?: Recording; mix?: unknown; projects?: string } = {}) {
@@ -68,6 +69,26 @@ async function call(server: ControlServer, method: string, path: string, body?: 
 }
 
 describe("GET /control/state and the PUT routes", () => {
+  it("reports a rate and its default, and refuses invalid rate requests without changing state", async () => {
+    const clock = fileClock(clockFile(0));
+    const server = await startControlServer({ driver: build(), clock, port: 0 });
+    const path = "/control/issues/service-rate";
+    try {
+      expect((await call(server, "GET", "/control/state")).body.issues["service-rate"]).toMatchObject({ on: false, rate: 0.1, defaultRate: 0.1 });
+      expect((await call(server, "PUT", path, { on: true, rate: 0, forMinutes: 5 })).body.issue).toMatchObject({ on: true, rate: 0, defaultRate: 0.1, until: formatRfc3339Ns(T0 + 300_000_000_000n) });
+      for (const rate of [-0.1, 1.1, "0.3", null]) {
+        expect(await call(server, "PUT", path, { on: true, rate })).toMatchObject({ status: 400, body: { error: "rate must be a number from 0 to 1" } });
+      }
+      expect((await call(server, "PUT", path, { on: false, rate: 0.1 })).status).toBe(400);
+      expect((await call(server, "PUT", "/control/issues/check-down", { on: true, rate: 0.1 })).status).toBe(400);
+      expect((await call(server, "GET", "/control/state")).body.issues["service-rate"]).toMatchObject({ on: true, rate: 0 });
+      expect((await call(server, "PUT", path, { on: false })).body.issue).toMatchObject({ on: false, rate: 0.1 });
+      expect((await call(server, "PUT", path, { on: true })).body.issue).toMatchObject({ on: true, rate: 0.1 });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("reports the clock, projects, issues and driver, and applies each change", async () => {
     const path = clockFile(60);
     const clock = fileClock(path);

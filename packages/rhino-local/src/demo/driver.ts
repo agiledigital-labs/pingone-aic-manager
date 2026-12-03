@@ -520,11 +520,11 @@ export class Driver {
    * Turns issue `name` on or off at the virtual now (`forNs`: on for that long). A surge or template
    * issue starts its arrival stream now. Throws on an unknown name or when the driver has no issues.
    */
-  setIssue(name: string, on: boolean, forNs?: bigint): void {
+  setIssue(name: string, on: boolean, forNs?: bigint, rate?: number): void {
     const issues = this.#o.issues;
     if (issues === undefined || issues.def(name) === undefined) throw new Error(`no issue named ${JSON.stringify(name)}`);
     const now = this.#o.pacer.nowNs();
-    const window = issues.set(name, on, now, forNs);
+    const window = issues.set(name, on, now, forNs, rate);
     if (window !== undefined) this.#startIssueStream(window, now);
     this.#poke();
   }
@@ -852,18 +852,26 @@ export class Driver {
       // An issue on this URL wins over the mix's rule while its window covers the request's time.
       const issue = this.#o.issues?.httpEffect(url, run.t0);
       if (issue !== undefined) {
-        const draw = keyedUnit(this.#seed, "issue-http", issue.seq, key, httpCalls++) * issue.rule.responses.reduce((a, x) => a + x.share, 0);
-        let acc = 0;
-        const r = issue.rule.responses.find((x) => (acc += x.share) > draw) ?? issue.rule.responses.at(-1);
+        const draw = keyedUnit(this.#seed, "issue-http", issue.seq, key, httpCalls++);
         run.extraMs += issue.addLatencyMs;
-        return r === undefined ? { status: 404, body: null } : { status: r.status, ...(r.body === undefined ? {} : { body: r.body as never }) };
+        if (issue.rate === undefined) {
+          const target = draw * issue.responses.reduce((a, x) => a + x.share, 0);
+          let acc = 0;
+          const r = issue.responses.find((x) => (acc += x.share) > target) ?? issue.responses.at(-1);
+          return r === undefined ? { status: 404, body: null } : { status: r.status, ...(r.body === undefined ? {} : { body: r.body as never }) };
+        }
+        if (draw < issue.rate) {
+          const { status, body } = issue.failure;
+          return { status, ...(body === undefined ? {} : { body: body as never }) };
+        }
       }
-      const rule = spec.http.find((r) => r.match.test(url));
-      if (rule === undefined) {
+      const mixed = spec.http.find((r) => r.match.test(url))?.responses;
+      const responses = issue?.rate === undefined ? mixed : mixed?.filter((r) => r.status < 400 && r.share > 0);
+      if (responses === undefined || responses.length === 0) {
         this.#report.unmockedHttp[url] = (this.#report.unmockedHttp[url] ?? 0) + 1;
         return { status: 404, body: null };
       }
-      const r = rule.responses[httpRng.weighted(rule.responses.map((x) => x.share))];
+      const r = responses[httpRng.weighted(responses.map((x) => x.share))];
       return r === undefined ? { status: 404, body: null } : { status: r.status, ...(r.body === undefined ? {} : { body: r.body as never }) };
     };
     const engine = this.#o.makeEngine({
