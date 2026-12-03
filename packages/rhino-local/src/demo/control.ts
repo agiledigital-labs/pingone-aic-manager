@@ -85,13 +85,14 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
       };
     }
     const issues: Record<string, unknown> = {};
-    for (const i of driver.issues?.view(now) ?? []) {
+    for (const i of driver.issueView(now)) {
       issues[i.name] = {
         label: i.label,
         ...(i.description === undefined ? {} : { description: i.description }),
         kind: i.kind,
         on: i.on,
         ...(i.rate === undefined ? {} : { rate: i.rate, defaultRate: i.defaultRate }),
+        ...(i.baselineRate === undefined ? {} : { baselineRate: i.baselineRate }),
         ...(i.since === undefined ? {} : { since: formatRfc3339Ns(i.since) }),
         ...(i.until === undefined ? {} : { until: formatRfc3339Ns(i.until) }),
       };

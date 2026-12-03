@@ -19,12 +19,12 @@
  */
 import { BREAK_KINDS, BreakError, parseBreakKind, type Break, type BreakKind } from "./breaks.ts";
 import { Check } from "./check.ts";
-import { httpMatch, httpRule, type HttpMatch, type HttpRule } from "./mix.ts";
+import { httpMatch, httpRule, type HttpMatch, type HttpRule, type Mix } from "./mix.ts";
 
 type FailureResponse = { readonly status: number; readonly body?: unknown };
 type HttpIssue = { readonly kind: "http"; readonly addLatencyMs: number } & (
   | { readonly rule: HttpRule; readonly rate?: never }
-  | { readonly rule: HttpMatch; readonly rate: FailureResponse & { readonly default: number } }
+  | { readonly rule: HttpMatch; readonly rate: FailureResponse & { readonly default: number; readonly mixMatch: string } }
 );
 
 export type IssueKind = BreakKind | HttpIssue;
@@ -64,14 +64,15 @@ function parseHttpIssue(c: Check, rec: Record<string, unknown>, at: string): Htt
   }
   c.object(rec, at, [...fields, "match", "rate"]);
   const rule = httpMatch(c, rec["match"], `${at}.match`);
-  const rate = c.object(rec["rate"], `${at}.rate`, ["status", "body", "default"]);
+  const rate = c.object(rec["rate"], `${at}.rate`, ["status", "body", "default", "mixMatch"]);
   if (rate === undefined) return undefined;
   const status = c.number(rate["status"], `${at}.rate.status`, 400, 599);
   if (status !== undefined && !Number.isInteger(status)) c.bad(`${at}.rate.status`, "must be an integer");
   const defaultRate = c.number(rate["default"], `${at}.rate.default`, 0, 1);
-  return rule === undefined || added === undefined || status === undefined || defaultRate === undefined
+  const mixMatch = rate["mixMatch"] === undefined ? rule?.source : c.string(rate["mixMatch"], `${at}.rate.mixMatch`);
+  return rule === undefined || added === undefined || status === undefined || defaultRate === undefined || mixMatch === undefined
     ? undefined
-    : { kind: "http", rule, addLatencyMs: added, rate: { status, body: rate["body"], default: defaultRate } };
+    : { kind: "http", rule, addLatencyMs: added, rate: { status, body: rate["body"], default: defaultRate, mixMatch } };
 }
 
 export function parseIssues(text: string): IssueDef[] {
@@ -127,6 +128,7 @@ export type IssueView = {
   readonly until?: bigint;
   readonly rate?: number;
   readonly defaultRate?: number;
+  readonly baselineRate?: number | null;
 };
 
 /** What a matching `http` issue does to one outbound call. */
@@ -138,6 +140,7 @@ export type HttpEffect = { readonly addLatencyMs: number; readonly seq: number }
 export class Issues {
   readonly defs: readonly IssueDef[];
   readonly #windows = new Map<string, IssueWindow[]>();
+  readonly #baselines = new WeakMap<Mix, ReadonlyMap<string, number | null>>();
   #seq = 0;
   #cache: { readonly breaks: readonly Break[] } | undefined;
 
@@ -148,6 +151,36 @@ export class Issues {
 
   def(name: string): IssueDef | undefined {
     return this.defs.find((d) => d.name === name);
+  }
+
+  /** Preflight each rate issue against its named rule. Null means journeys have different baselines. */
+  baselines(mix: Mix): ReadonlyMap<string, number | null> {
+    const cached = this.#baselines.get(mix);
+    if (cached !== undefined) return cached;
+    const rates = new Map<string, number | null>();
+    const c = new Check();
+    for (const { name, spec } of this.defs) {
+      if (spec.kind !== "http" || spec.rate === undefined) continue;
+      const at = `issues[${JSON.stringify(name)}].rate`;
+      const { mixMatch } = spec.rate;
+      for (const [tree, journey] of Object.entries(mix.journeys)) {
+        const index = journey.http.findIndex((rule) => rule.source === mixMatch);
+        const rule = journey.http[index];
+        if (rule === undefined) continue;
+        const weight = rule.responses.reduce((sum, response) => sum + response.share, 0);
+        const failed = rule.responses.reduce((sum, response) => sum + (response.status >= 400 ? response.share : 0), 0);
+        if (!rule.responses.some((response) => response.status < 400 && response.share > 0)) {
+          c.bad(at, `mix.journeys[${JSON.stringify(tree)}].http[${index}] (${JSON.stringify(mixMatch)}) needs a positive-weight response below HTTP 400`);
+        }
+        const rate = failed / weight;
+        const previous = rates.get(name);
+        rates.set(name, previous === undefined || previous === rate ? rate : null);
+      }
+      if (!rates.has(name)) c.bad(at, `no mix HTTP rule has match ${JSON.stringify(mixMatch)}; set rate.mixMatch to identify a differently written rule`);
+    }
+    if (c.problems.length > 0) throw new IssuesError(c.problems);
+    this.#baselines.set(mix, rates);
+    return rates;
   }
 
   #open(name: string, now: bigint): IssueWindow | undefined {
@@ -185,10 +218,12 @@ export class Issues {
     return window;
   }
 
-  view(now: bigint): IssueView[] {
+  view(now: bigint, mix?: Mix): IssueView[] {
+    const baselines = mix === undefined ? undefined : this.baselines(mix);
     return this.defs.map((d) => {
       const w = this.#open(d.name, now);
       const defaultRate = d.spec.kind === "http" ? d.spec.rate?.default : undefined;
+      const baselineRate = baselines?.get(d.name);
       return {
         name: d.name,
         label: d.label,
@@ -196,6 +231,7 @@ export class Issues {
         kind: d.spec.kind,
         on: w !== undefined,
         ...(defaultRate === undefined ? {} : { rate: w?.rate ?? defaultRate, defaultRate }),
+        ...(baselineRate === undefined ? {} : { baselineRate }),
         ...(w === undefined ? {} : { since: w.from, ...(w.to === FOREVER ? {} : { until: w.to }) }),
       };
     });
@@ -222,9 +258,10 @@ export class Issues {
   }
 
   /** What an `http` issue does to a call to `url` made at `t`, or undefined when none covers it. */
-  httpEffect(url: string, t: bigint): HttpEffect | undefined {
+  httpEffect(url: string, t: bigint, mixRule?: HttpRule): HttpEffect | undefined {
     for (const d of this.defs) {
       if (d.spec.kind !== "http" || !d.spec.rule.match.test(url)) continue;
+      if (d.spec.rate !== undefined && d.spec.rate.mixMatch !== mixRule?.source) continue;
       for (const w of this.#windows.get(d.name) ?? []) {
         if (t < w.from || t >= w.to) continue;
         const effect = { addLatencyMs: d.spec.addLatencyMs, seq: w.seq };

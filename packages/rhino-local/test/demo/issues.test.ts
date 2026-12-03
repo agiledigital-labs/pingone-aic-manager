@@ -111,11 +111,12 @@ describe("Issues windows", () => {
       service: { label: "Service failure rate", kind: "http", match: "/validate$", rate: { status: 503, default: 0.1 } },
     })));
     const url = "https://service.example.com/validate";
+    const rule = { source: "/validate$", match: /\/validate$/, responses: [{ share: 1, status: 200 }] };
     i.set("service", true, T0, undefined, 0.3);
     i.set("service", true, T0 + MINUTE, MINUTE, 0);
-    expect(i.httpEffect(url, T0 + MINUTE - 1n)?.rate).toBe(0.3);
-    expect(i.httpEffect(url, T0 + MINUTE)?.rate).toBe(0);
-    expect(i.httpEffect(url, T0 + 2n * MINUTE)).toBeUndefined();
+    expect(i.httpEffect(url, T0 + MINUTE - 1n, rule)?.rate).toBe(0.3);
+    expect(i.httpEffect(url, T0 + MINUTE, rule)?.rate).toBe(0);
+    expect(i.httpEffect(url, T0 + 2n * MINUTE, rule)).toBeUndefined();
     expect(i.view(T0 + 2n * MINUTE)[0]).toMatchObject({ on: false, rate: 0.1, defaultRate: 0.1 });
   });
 

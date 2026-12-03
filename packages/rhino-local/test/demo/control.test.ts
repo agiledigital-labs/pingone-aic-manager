@@ -299,7 +299,7 @@ describe("an http issue", () => {
         { share: 1, status: 503 },
         { share: 1, status: 429 },
       ]),
-      issues: JSON.stringify({ sms: { label: "SMS failure rate", kind: "http", match: "/send$", rate: { status: 503, body: "", default: 0.1 } } }),
+      issues: JSON.stringify({ sms: { label: "SMS failure rate", kind: "http", match: "/send$", rate: { status: 503, body: "", default: 0.1, mixMatch: "^https://sms-provider\\.example\\.com/" } } }),
       minutes: 24,
       at: {
         "0": (d) => d.setIssue("sms", true, undefined, 0.3),

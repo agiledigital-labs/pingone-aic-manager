@@ -31,7 +31,7 @@ import type { LogRecord, LogSink } from "../logs/record.ts";
 import { address } from "./cidr.ts";
 import { deployRecords, type Change } from "./deploy-records.ts";
 import { promotionPlan, type PromotionStep } from "./promotion-records.ts";
-import { type Issues, type IssueWindow } from "./issues.ts";
+import { type Issues, type IssueView, type IssueWindow } from "./issues.ts";
 import { DeployError, type Deployed, type Deployments } from "./projects.ts";
 import { endpointEffect, fill, inWindow, nodeFails, templateVoice, type Break } from "./breaks.ts";
 import type { EngineSettings } from "./load.ts";
@@ -453,6 +453,7 @@ export class Driver {
     this.#origin = options.mix.tenant.host === undefined ? "" : `https://${options.mix.tenant.host}`;
     this.#trees = Object.keys(options.mix.journeys);
     const initial = this.#deployed();
+    options.issues?.baselines(initial.mix);
     const missing = this.#trees.filter((t) => initial.config.tree(t) === undefined);
     if (missing.length > 0) {
       throw new Error(`the mix names journeys the journeys file does not define: ${missing.map((m) => JSON.stringify(m)).join(", ")}`);
@@ -496,6 +497,10 @@ export class Driver {
   /** The issues and deployments this driver carries, for the control server. */
   get issues(): Issues | undefined {
     return this.#o.issues;
+  }
+
+  issueView(now: bigint): IssueView[] {
+    return this.#o.issues?.view(now, this.#deployed().mix) ?? [];
   }
   get deployments(): Deployments | undefined {
     return this.#o.deployments;
@@ -542,10 +547,11 @@ export class Driver {
     const deployments = this.#o.deployments;
     if (deployments === undefined) throw new DeployError("unknown", "no projects are loaded");
     const now = this.#o.pacer.nowNs();
+    const validateMix = (mix: Mix): void => { this.#o.issues?.baselines(mix); };
     if (deployments.modeOf(project) === "promotion") {
       const plan = promotionPlan({ ns: now, seed: this.#seed, deployNo: this.#deploys, origin: this.#origin });
       const first = plan.steps[0] as PromotionStep;
-      const result = deployments.beginPromotion(project, state, now, first.stage);
+      const result = deployments.beginPromotion(project, state, now, first.stage, validateMix);
       if (!deployments.promoting) return result;
       this.#deploys++;
       const stream = this.#nextStream++;
@@ -567,7 +573,7 @@ export class Driver {
       this.#poke();
       return { ...result, promotion: { switchNs: plan.switchNs, endNs: plan.endNs } };
     }
-    const result = deployments.deploy(project, state, now);
+    const result = deployments.deploy(project, state, now, validateMix);
     if (result.changes.length > 0) {
       const records = deployRecords(result.changes, {
         ns: now,
@@ -850,7 +856,8 @@ export class Driver {
     let httpCalls = 0;
     const http: HttpMock = (url) => {
       // An issue on this URL wins over the mix's rule while its window covers the request's time.
-      const issue = this.#o.issues?.httpEffect(url, run.t0);
+      const rule = spec.http.find((r) => r.match.test(url));
+      const issue = this.#o.issues?.httpEffect(url, run.t0, rule);
       if (issue !== undefined) {
         const draw = keyedUnit(this.#seed, "issue-http", issue.seq, key, httpCalls++);
         run.extraMs += issue.addLatencyMs;
@@ -865,7 +872,7 @@ export class Driver {
           return { status, ...(body === undefined ? {} : { body: body as never }) };
         }
       }
-      const mixed = spec.http.find((r) => r.match.test(url))?.responses;
+      const mixed = rule?.responses;
       const responses = issue?.rate === undefined ? mixed : mixed?.filter((r) => r.status < 400 && r.share > 0);
       if (responses === undefined || responses.length === 0) {
         this.#report.unmockedHttp[url] = (this.#report.unmockedHttp[url] ?? 0) + 1;
