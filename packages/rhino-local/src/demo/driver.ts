@@ -39,7 +39,7 @@ import type { EngineSettings } from "./load.ts";
 import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec, type RetryPolicy } from "./mix.ts";
 import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
 import { keyedUnit, Rng } from "./rng.ts";
-import { amAccessAttempt, amAccessOutcome, coreRecords, idmAccess, type Where } from "./records.ts";
+import { amAccessAttempt, amAccessOutcome, coreRecords, IdmCallClock, idmAccess, type Where } from "./records.ts";
 
 const HOUR_NS = 3_600_000_000_000n;
 const SECOND_NS = 1_000_000_000n;
@@ -444,6 +444,7 @@ type Journey = {
 export class Driver {
   readonly #o: DriverOptions;
   readonly #sink: CountingSink;
+  readonly #idmCalls = new IdmCallClock();
   readonly #breaks: readonly Break[];
   readonly #scale: number;
   readonly #queue: Heap<Ev> = new Heap<Ev>(before);
@@ -1147,7 +1148,7 @@ export class Driver {
         message: line.message,
         ...(line.stream === "am-core" ? { transactionId } : {}),
         thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-      })) {
+      }, this.#idmCalls)) {
         this.#sink.emit(record);
       }
     }
@@ -1220,7 +1221,7 @@ export class Driver {
         message,
         ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
         thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-      })) {
+      }, this.#idmCalls)) {
         this.#sink.emit(record);
       }
     } else {

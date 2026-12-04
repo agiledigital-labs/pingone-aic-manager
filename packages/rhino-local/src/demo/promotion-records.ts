@@ -30,7 +30,7 @@
  * and the client address.
  */
 import type { LogRecord } from "../logs/record.ts";
-import { coreRecords, envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
+import { coreRecords, IdmCallClock, envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
 import { Rng } from "./rng.ts";
 
 /** The stages a control panel sees while a promotion runs (`deploying.stage`). */
@@ -146,6 +146,7 @@ function tomcatTime(ns: bigint): string {
 export function promotionPlan(at: PromotionAt): PromotionPlan {
   const rng = Rng.derive(at.seed, "promotion", at.deployNo);
   const steps: PromotionStep[] = [];
+  const idmCalls = new IdmCallClock(true);
   const amPods = at.amPods ?? 3;
   const idmPods = at.idmPods ?? 3;
   if (amPods < 1 || idmPods < 1) throw new Error("a promotion restarts at least one AM and one IDM pod");
@@ -265,18 +266,21 @@ export function promotionPlan(at: PromotionAt): PromotionPlan {
       restartEnd = up > restartEnd ? up : restartEnd;
     } else {
       const n = 10 + rng.below(8);
-      const lines = Array.from({ length: n }, (_, i) => {
-        const ns = start + sec(i * rng.between(0.3, 0.9));
-        return coreRecords({
+      const planned = Array.from({ length: n }, (_, i) => ({
+        ns: start + sec(i * rng.between(0.3, 0.9)),
+        message: `setConfig ${IDM_CONFIGS[i % IDM_CONFIGS.length] as string}`,
+      })).sort((a, b) => a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : 0);
+      const lines = planned.flatMap(({ ns, message }) =>
+        coreRecords({
           source: "idm-core",
           ns,
           level: "INFO",
           logger: "org.forgerock.openidm.config.installer.JSONConfigInstaller",
           method: "setConfig",
-          message: `setConfig ${IDM_CONFIGS[i % IDM_CONFIGS.length] as string}`,
+          message,
           thread: "fileinstall-/opt/openidm/conf",
-        });
-      }).flat();
+        }, idmCalls),
+      );
       add(start, "restarting-workloads", lines);
       const done = start + sec(n);
       restartEnd = done > restartEnd ? done : restartEnd;

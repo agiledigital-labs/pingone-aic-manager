@@ -173,18 +173,42 @@ function julDate(ns: bigint): string {
   return `${parts["month"]} ${parts["day"]}, ${parts["year"]} ${parts["hour"]}:${parts["minute"]}:${parts["second"]}.${parts["fractionalSecond"]} ${parts["dayPeriod"]}`;
 }
 
+/**
+ * Allocates three microsecond slots per JUL call. Runtime traffic and planned
+ * promotions occupy alternating intervals because a pod's records can be
+ * queued before runtime traffic reaches their timestamps.
+ */
+export class IdmCallClock {
+  readonly #offset: bigint;
+  #next: bigint | undefined;
+
+  constructor(promotion = false) {
+    this.#offset = promotion ? 3_000n : 0n;
+  }
+
+  reserve(wanted: bigint): bigint {
+    const stride = 6_000n;
+    const remainder = ((wanted - this.#offset) % stride + stride) % stride;
+    const first = wanted + (stride - remainder) % stride;
+    const start = this.#next !== undefined && this.#next > first ? this.#next : first;
+    this.#next = start + stride;
+    return start;
+  }
+}
+
 /** Emits one AM JSON record or the JUL header, message and continuation records of an IDM call. */
-export function coreRecords(c: CoreLine & { readonly method?: string }): LogRecord[] {
+export function coreRecords(c: CoreLine & { readonly method?: string }, calls?: IdmCallClock): LogRecord[] {
   if (c.source === "idm-core") {
+    const ns = calls?.reserve(c.ns) ?? c.ns;
     const logger = c.logger ?? "example.runtime.Script";
     const method = c.method ?? "call";
     const level = ({ WARN: "WARNING", ERROR: "SEVERE", DEBUG: "FINE", TRACE: "FINER" } as Record<string, string>)[c.level ?? ""] ?? c.level ?? "INFO";
     const records = [
-      envelope(c.source, c.ns, `[${c.thread}] ${julDate(c.ns)} ${logger} ${method}`),
-      envelope(c.source, c.ns + 1_000n, `${level}: ${c.message}`),
+      envelope(c.source, ns, `[${c.thread}] ${julDate(ns)} ${logger} ${method}`),
+      envelope(c.source, ns + 1_000n, `${level}: ${c.message}`),
     ];
     if (level === "SEVERE") {
-      records.push(envelope(c.source, c.ns + 2_000n,
+      records.push(envelope(c.source, ns + 2_000n,
         `java.lang.IllegalStateException: Synthetic request failure\n\tat ${logger}.${method}(Script.java:42)`));
     }
     return records;

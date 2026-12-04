@@ -9,7 +9,7 @@ import { Driver } from "../../src/demo/driver.ts";
 import { Deployments, DeployError, parseProjects, ProjectsError } from "../../src/demo/projects.ts";
 import { promotionPlan, TIMING, type PromotionPlan } from "../../src/demo/promotion-records.ts";
 import { JourneyConfig } from "../../src/journey/index.ts";
-import { KNOWN_SOURCES, expandSources } from "../../src/logs/store.ts";
+import { KNOWN_SOURCES, LogStore, expandSources } from "../../src/logs/store.ts";
 import { parseRfc3339Ns } from "../../src/logs/time.ts";
 import type { LogRecord } from "../../src/logs/record.ts";
 import { configInput, makeLiveEngine, MINUTE, mixJson, payload, Recording, scriptDoc, T0, triggerPacer } from "./rig.ts";
@@ -26,6 +26,37 @@ const at = { ns: T0, seed: "p", deployNo: 0, origin: "https://tenant.example.com
 const records = (plan: PromotionPlan): LogRecord[] => plan.steps.flatMap((s) => s.records);
 const ns = (r: LogRecord): bigint => parseRfc3339Ns(r.timestamp);
 const secs = (a: bigint, b: bigint): number => Number(b - a) / 1e9;
+function installerPage(seed: number): readonly LogRecord[] {
+  const begin = 1793577600000000000n;
+  const plan = promotionPlan({ ...at, ns: begin, seed });
+  const store = new LogStore({ clock: { nowNs: () => plan.endNs } });
+  for (const record of records(plan)) store.emit(record);
+  const page = store.page({ sources: ["idm-core"], beginNs: begin, endNs: plan.endNs, pageSize: 1_000 });
+  if (!("records" in page)) throw new Error("expected an IDM page");
+  expect(page.next).toBeNull();
+  return page.records;
+}
+
+it("serves one installer call per header for promotion seed 15", () => {
+  const rows = installerPage(15);
+  expect(rows).toHaveLength(90);
+  for (let i = 0; i < rows.length; i += 2) {
+    const header = rows[i];
+    const level = rows[i + 1];
+    if (header === undefined || level === undefined) throw new Error("missing JUL record");
+    expect(header.payload).toMatch(/^\[fileinstall-.*\] .* setConfig$/);
+    expect(level.payload).toMatch(/^INFO: setConfig /);
+    expect(ns(level) - ns(header)).toBe(1_000n);
+  }
+});
+
+it("gives installer records distinct instants across promotion seeds", () => {
+  for (let seed = 0; seed < 256; seed++) {
+    const rows = installerPage(seed);
+    expect(new Set(rows.map(ns)).size, `seed ${seed}`).toBe(rows.length);
+  }
+});
+
 const apiPath = (r: LogRecord): string => new URL(payload(r)["http"].request.path).pathname;
 const call = (r: LogRecord): string => `${payload(r)["http"].request.method} ${apiPath(r).replace("/environment/promotion", "")}`;
 /** A Tomcat startup line: the only raw-string am-core record (the journeys write structured ones). */
