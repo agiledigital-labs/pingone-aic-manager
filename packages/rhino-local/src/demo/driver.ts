@@ -23,6 +23,7 @@
  * them. A failed write stops the start.
  */
 import type { JourneyConfig } from "../journey/config.ts";
+import type { WireCallback } from "../journey/callbacks.ts";
 import type { JourneyEmulator, JourneyOptions } from "../journey/engine.ts";
 import type { AuthenticateRequest, HttpMock } from "../journey/types.ts";
 import type { RestRequest, RestResult } from "../idm/types.ts";
@@ -399,7 +400,7 @@ type Visitor = {
   readonly user: Person;
   readonly ip: string;
   readonly userAgent: string;
-  /** The login handle supplied to the first NameCallback, including literal fills. */
+  /** The handle supplied to the configured login prompt, including literal fills. */
   submittedName?: string;
 };
 
@@ -1002,7 +1003,7 @@ export class Driver {
         (this.#report.answers[`${spec.tree}: ${answer.label} (${answer.outcome})`] ?? 0) + 1;
       tally.answers[answer.label] = (tally.answers[answer.label] ?? 0) + 1;
       j.authId = reply.authId;
-      const callbacks = reply.callbacks as { type?: string; input?: { name: string; value: unknown }[] }[];
+      const callbacks = reply.callbacks as WireCallback[];
       const fill = answer.fill;
       const positional = Array.isArray(fill);
       if (positional && fill.length !== callbacks.length) tally.fillMismatch[String(at)] = (tally.fillMismatch[String(at)] ?? 0) + 1;
@@ -1014,7 +1015,8 @@ export class Driver {
         if (value !== undefined && value !== null && first !== undefined) {
           first.value = typeof value === "string" ? personalise(value, j.visitor.user) : value;
         }
-        if (!j.submittedLogin && cb.type === "NameCallback" && first !== undefined) {
+        if (!j.submittedLogin && first !== undefined && cb.type === "NameCallback" &&
+            cb.output.some(({ name, value }) => name === "prompt" && value === spec.loginPrompt)) {
           j.submittedLogin = true;
           const submitted = j.visitor.submittedName;
           if (submitted !== undefined) first.value = submitted;

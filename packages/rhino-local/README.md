@@ -3429,9 +3429,11 @@ Set `weights` to `[1]` to disable retries. `delaySeconds` defaults to `[10, 120]
 The driver draws a uniform virtual delay from that range after each failure and
 draws the retry budget once per initial failure. Each retry starts a fresh
 journey and uses the same person, client IP and user agent with new transaction
-IDs. The first `NameCallback` with an input on each attempt carries the
-visitor's submitted login name, even when its position changes. Success,
-abandonment or running out of retries ends the sequence.
+IDs. The first `NameCallback` whose prompt matches the journey's `loginPrompt`
+carries the visitor's submitted login name, even when its position changes.
+`loginPrompt` defaults to `User Name`, the prompt emitted by the built-in
+username collector. Set it in the journey's mix entry for a different prompt.
+Success, abandonment or running out of retries ends the sequence.
 
 `fill` says what goes in each callback's first input, in one of two forms. An
 object maps a callback type to the value (every callback of that type gets it).

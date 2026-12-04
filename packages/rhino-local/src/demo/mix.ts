@@ -73,6 +73,8 @@ export type JourneySpec = {
   readonly userAgents: readonly string[];
   readonly latency: Latency;
   readonly steps: readonly Step[];
+  /** The NameCallback prompt that collects the login handle for retries. */
+  readonly loginPrompt: string;
   /** Share of journeys that stop part way and never return. */
   readonly abandon: number;
   readonly http: readonly HttpRule[];
@@ -307,7 +309,7 @@ function fillOf(c: Check, value: unknown, path: string): Answer["fill"] {
 }
 
 function journey(c: Check, tree: string, value: unknown, path: string): JourneySpec | undefined {
-  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "abandon", "http", "request"]);
+  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "loginPrompt", "abandon", "http", "request"]);
   if (rec === undefined) return undefined;
   const r = rate(c, rec["rate"], `${path}.rate`);
   const stepsRaw = rec["steps"] === undefined ? [] : (c.array(rec["steps"], `${path}.steps`) ?? []);
@@ -350,6 +352,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     steps.push({ thinkSeconds: think, answers });
   }
   const abandon = rec["abandon"] === undefined ? 0 : c.number(rec["abandon"], `${path}.abandon`, 0, 1);
+  const loginPrompt = rec["loginPrompt"] === undefined ? "User Name" : c.string(rec["loginPrompt"], `${path}.loginPrompt`);
   if ((abandon ?? 0) > 0 && steps.length === 0) c.bad(`${path}.abandon`, "a journey with no steps never stops part way; give it steps or set abandon to 0");
   const httpRaw = rec["http"] === undefined ? [] : (c.array(rec["http"], `${path}.http`) ?? []);
   const http: HttpRule[] = [];
@@ -357,7 +360,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     const rule = httpRule(c, raw, `${path}.http[${i}]`, []);
     if (rule !== undefined) http.push(rule.rule);
   }
-  if (r === undefined) return undefined;
+  if (r === undefined || loginPrompt === undefined) return undefined;
   return {
     tree,
     rate: r,
@@ -366,6 +369,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     userAgents: agents(c, rec["userAgents"], `${path}.userAgents`),
     latency: latency(c, rec["latencyMs"], `${path}.latencyMs`),
     steps,
+    loginPrompt,
     abandon: abandon ?? 0,
     http,
     request: extras(c, rec["request"], `${path}.request`),

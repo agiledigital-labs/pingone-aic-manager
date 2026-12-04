@@ -98,7 +98,10 @@ it("retries the same sign-in after a 503, starts a new transaction, and stops af
   for (const check of checks) expect(check.nodeExtraLogging).toEqual({ auditInfo: { userHandle: "user-literal" } });
 }, 30_000);
 
-it("keeps the submitted login name when a deployment moves the input to another round and index", async () => {
+it.each([
+  { page: "nickname before login", prompt: "User Name", registration: false },
+  { page: "name before login on a registration page", prompt: "Account handle", registration: true },
+])("keeps the login handle after deploying a $page", async ({ prompt, registration }) => {
   const input = recoveryConfig();
   const config = new JourneyConfig(input);
   const current = mixInput(REPEAT);
@@ -111,13 +114,36 @@ it("keeps the submitted login name when a deployment moves the input to another 
       } } },
       nodes: { ScriptedDecisionNode: { intro: { script: "intro", outcomes: ["continue"] } } },
       scripts: {
-        intro: scriptDoc("if(callbacks.isEmpty()){callbacksBuilder.textOutputCallback(0,'Welcome');}else{action.goTo('continue');}"),
-        ask: scriptDoc("if(callbacks.isEmpty()){callbacksBuilder.textOutputCallback(0,'Sign in');callbacksBuilder.nameCallback('Name');}else{nodeState.putShared('username',String(callbacks.getNameCallbacks().get(0)));action.goTo('true');}"),
+        intro: scriptDoc(`
+          if (callbacks.isEmpty()) {
+            callbacksBuilder.nameCallback('Preferred nickname');
+          } else {
+            auditEntryDetail = { nickname: String(callbacks.getNameCallbacks().get(0)) };
+            action.goTo('continue');
+          }
+        `),
+        ask: scriptDoc(`
+          if (callbacks.isEmpty()) {
+            ${registration ? "callbacksBuilder.nameCallback('Full name');" : "callbacksBuilder.textOutputCallback(0,'Sign in');"}
+            callbacksBuilder.nameCallback(${JSON.stringify(prompt)});
+          } else {
+            var names = callbacks.getNameCallbacks();
+            ${registration ? "auditEntryDetail = { fullName: String(names.get(0)) };" : ""}
+            nodeState.putShared('username', String(names.get(${registration ? 1 : 0})));
+            action.goTo('true');
+          }
+        `),
       },
-      mix: { journeys: { "tree-a": { steps: [{ thinkSeconds: [0, 0], answers: [
-        { share: 1, outcome: "success", fill: { NameCallback: "{username}" } },
-        { share: 1, outcome: "success", fill: { NameCallback: "user-alternative" } },
-      ] }] } } },
+      mix: { journeys: { "tree-a": {
+        ...(registration ? { loginPrompt: prompt } : {}),
+        steps: [
+          { thinkSeconds: [0, 0], answers: [{ share: 1, outcome: "success", fill: ["Preferred example"] }] },
+          { thinkSeconds: [0, 0], answers: [
+            { share: 1, outcome: "success", fill: [registration ? "Example Name" : null, "{username}"] },
+            { share: 1, outcome: "success", fill: [registration ? "Example Name" : null, "user-alternative"] },
+          ] },
+        ],
+      } } },
     }] },
   })));
   const sink = new Recording();
@@ -125,12 +151,15 @@ it("keeps the submitted login name when a deployment moves the input to another 
   const driver = new Driver({ mix: deployed.current().mix, config, deployments: deployed, makeEngine: makeLiveEngine(runner), sink, pacer, seed: SEED, issues: outage() });
   const report = await driver.run({ until: T0 + MINUTE });
   expect(report.journeys).toMatchObject({ started: 2, retries: 1, failed: 1, succeeded: 1 });
-  const checks = sink.records.filter((r) => {
-    const p = payload(r);
-    return p["eventName"] === "AM-NODE-LOGIN-COMPLETED" && p["entries"][0].info.nodeId === "check";
-  }).map((r) => payload(r)["entries"][0].info);
+  const nodes = sink.records.filter((r) => payload(r)["eventName"] === "AM-NODE-LOGIN-COMPLETED")
+    .map((r) => payload(r)["entries"][0].info);
+  const checks = nodes.filter((i) => i.nodeId === "check");
   expect(checks.map((i) => i.nodeOutcome)).toEqual(["false", "true"]);
   expect(checks.map((i) => i.nodeExtraLogging.auditInfo.userHandle)).toEqual(["user-literal", "user-literal"]);
+  expect(nodes.find((i) => i.nodeId === "intro").nodeExtraLogging.auditInfo).toEqual({ nickname: "Preferred example" });
+  if (registration) {
+    expect(nodes.filter((i) => i.nodeId === "login").at(-1).nodeExtraLogging.auditInfo).toEqual({ fullName: "Example Name" });
+  }
   const authenticate = access(sink.records).filter((r) => payload(r)["http"].request.path.endsWith("/authenticate"));
   expect(authenticate).toHaveLength(5);
 }, 30_000);

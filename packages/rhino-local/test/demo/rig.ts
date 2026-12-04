@@ -46,7 +46,7 @@ export function configInput(): JourneyConfigInput {
     },
     scripts: {
       ask: scriptDoc(
-        "if(callbacks.isEmpty()){callbacksBuilder.nameCallback('Name');}else{var n=callbacks.getNameCallbacks().get(0);if(String(n).indexOf('user')===0){nodeState.putShared('username',String(n));action.goTo('true');}else{action.goTo('false');}}",
+        "if(callbacks.isEmpty()){callbacksBuilder.nameCallback('User Name');}else{var n=callbacks.getNameCallbacks().get(0);if(String(n).indexOf('user')===0){nodeState.putShared('username',String(n));action.goTo('true');}else{action.goTo('false');}}",
       ),
       pass: scriptDoc("action.goTo('true');"),
     },
