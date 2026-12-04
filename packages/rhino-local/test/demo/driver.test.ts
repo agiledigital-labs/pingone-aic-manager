@@ -311,7 +311,8 @@ describe("breaks change records inside their window and nowhere else", () => {
   });
 
   it("node-fails: journeys at the node end there FAILED with the string \"false\"", async () => {
-    const mix = parseMix({ ...(mixJson() as object), requests: [] });
+    // Compare initial traffic only: retries can carry the effect of a break beyond its window.
+    const mix = parseMix({ ...(mixJson() as object), requests: [], retries: { weights: [1] } });
     const base = await runDriver(runner, { mix, duration: 2n * HOUR });
     const broken = await runDriver(runner, { mix, duration: 2n * HOUR, breaks: window({ kind: "node-fails", node: "check", share: 1 }) });
     const checks = (rs: readonly LogRecord[]) =>

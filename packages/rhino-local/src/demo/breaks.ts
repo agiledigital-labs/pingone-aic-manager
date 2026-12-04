@@ -14,8 +14,8 @@
  *
  * Randomness: a break never draws from a stream the base traffic uses. A
  * per-request decision is a keyed hash of (seed, break, request), and a break
- * that makes records has its own arrival stream, so the records outside a
- * break's window are those of a run without it.
+ * that makes records has its own arrival stream. A failed journey can trigger
+ * a retry beyond the break's window.
  */
 import { parseCidr, type Cidr } from "./cidr.ts";
 import { keyedUnit, Rng } from "./rng.ts";

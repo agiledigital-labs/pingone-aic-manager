@@ -272,22 +272,28 @@ describe("an http issue", () => {
       minutes: 6,
       at: { "2": (d) => d.setIssue("sms-provider", true), "4": (d) => d.setIssue("sms-provider", false) },
     });
-    const a = r.snaps.get("2") as Snap;
-    const b = r.snaps.get("4") as Snap;
-    expect(a.failed).toBe(0);
-    expect(a.succeeded).toBeGreaterThan(100);
-    expect(b.failed - a.failed).toBeGreaterThan(100);
-    expect(b.succeeded - a.succeeded).toBe(0);
-    expect(r.final.failed).toBe(b.failed);
-    expect(r.final.succeeded - b.succeeded).toBeGreaterThan(100);
-    // The access record says the call took 800 ms longer, and only in the window.
-    const elapsed = r.records
+    // Classify every outcome by its request's scheduled time. Some responses can still be
+    // in flight at a toggle, and a retry can start in a different window from its parent.
+    const attemptMinutes = new Map(r.records.filter((x) => payload(x)["eventName"] === "AM-ACCESS-ATTEMPT")
+      .map((x) => [payload(x)["transactionId"], minuteOf(x)]));
+    const outcomes = r.records
       .filter((x) => payload(x)["eventName"] === "AM-ACCESS-OUTCOME")
-      .map((x) => ({ minute: minuteOf(x), ms: Number(payload(x)["response"].elapsedTime) }));
-    const slow = elapsed.filter((e) => e.ms >= 800);
-    expect(slow.length).toBe(b.failed - a.failed);
-    for (const e of slow) expect(e.minute).toBeGreaterThan(2);
-    for (const e of elapsed.filter((x) => x.minute > 4.1 || x.minute < 2)) expect(e.ms).toBeLessThan(800);
+      .map((x) => ({ minute: attemptMinutes.get(payload(x)["transactionId"])!, ...payload(x)["response"] }));
+    const before = outcomes.filter((x) => x.minute < 2);
+    const during = outcomes.filter((x) => x.minute >= 2 && x.minute < 4);
+    const after = outcomes.filter((x) => x.minute >= 4);
+    expect(before.length).toBeGreaterThan(100);
+    expect(during.length).toBeGreaterThan(100);
+    expect(after.length).toBeGreaterThan(100);
+    expect(during).toHaveLength(r.final.failed);
+    for (const x of during) {
+      expect(x.status).toBe("FAILED");
+      expect(Number(x.elapsedTime)).toBeGreaterThanOrEqual(800);
+    }
+    for (const x of [...before, ...after]) {
+      expect(x.status).toBe("SUCCESSFUL");
+      expect(Number(x.elapsedTime)).toBeLessThan(800);
+    }
   }, 120_000);
 
   it("sets the whole failure rate and preserves the mix's relative weights for the two 200 responses", async () => {

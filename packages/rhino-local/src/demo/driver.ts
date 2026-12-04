@@ -693,8 +693,9 @@ export class Driver {
       }
       this.#queue.pop();
       if (head.resume !== true) this.#noteLag(now - head.t, head.tag);
-      const task = Promise.resolve()
-        .then(() => head.run())
+      // An arrival arms the next arrival before yielding. Do that before the pacer can
+      // advance to a later event (such as a retry already in the queue).
+      const task = (async () => head.run())()
         .catch((error: unknown) => {
           this.#o.onError?.(error, head.tag);
           this.#report.engineErrors[`task ${head.tag}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200)] =
@@ -885,7 +886,7 @@ export class Driver {
       names: new Map<string, string>(),
     };
     const abandonAt = rng.unit() < spec.abandon && spec.steps.length > 0 ? rng.below(spec.steps.length) : -1;
-    const key = labels.join(".");
+    const key = retry === undefined ? `${spec.tree}.${idx}` : JSON.stringify(labels);
     const run = { t0: 0n, k: 0, elapsedMs: 0, extraMs: 0 };
     let httpCalls = 0;
     const http: HttpMock = (url) => {

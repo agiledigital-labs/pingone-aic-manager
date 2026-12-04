@@ -137,7 +137,7 @@ describe("GET /control/state and the PUT routes", () => {
         deploying: null,
       });
       expect(s0.issues["check-down"]).toEqual({ label: "Check failing", description: "the second check fails", kind: "node-fails", on: false });
-      expect(s0.driver).toMatchObject({ started: 0, finished: { succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0 }, errored: 0, recordsPerMinute: 0 });
+      expect(s0.driver).toMatchObject({ started: 0, retries: 0, finished: { succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0 }, errored: 0, recordsPerMinute: 0 });
 
       // A state by index, then by id; refusals.
       expect((await call(server, "PUT", "/control/projects/login", { state: 1 })).body).toMatchObject({ project: "login", from: 0, to: 1, changed: 1 });

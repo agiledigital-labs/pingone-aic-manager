@@ -1,8 +1,8 @@
 /**
  * Seeded randomness for the demo driver. Every stream is derived from the run
  * seed and a list of labels, so a stream never depends on how many draws
- * another one made: that independence is what lets a break leave the records
- * outside its window unchanged.
+ * another one made. Retry streams preserve the arrival and random draws of
+ * unrelated traffic.
  */
 import { createHash } from "node:crypto";
 
