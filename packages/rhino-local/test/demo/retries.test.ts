@@ -37,7 +37,7 @@ function mix(retries?: unknown, many = false) {
         userAgents: ["Example Desktop", "Example Mobile"],
         request: { query: { visitor: "{username}" } },
         steps: [{ thinkSeconds: [0, 0], answers: [
-          { share: 1, outcome: "success", fill: { NameCallback: "{username}" } },
+          { share: 2, outcome: "success", fill: { NameCallback: "{username}" } },
           { share: 1, outcome: "success", fill: { NameCallback: "user-literal" } },
         ] }],
         http: [{ match: "/check$", responses: [{ share: 1, status: 200 }] }],
@@ -81,9 +81,9 @@ it("retries the same sign-in after a 503, starts a new transaction, and stops af
     return p["eventName"] === "AM-NODE-LOGIN-COMPLETED" && p["entries"][0].info.nodeId === "check";
   }).map((r) => payload(r)["entries"][0].info);
   expect(checks.map((i) => i.nodeOutcome)).toEqual(["false", "true"]);
-  const username = checks[0].nodeExtraLogging.userHandle;
-  expect(username).toMatch(/^user/);
-  for (const check of checks) expect(check.nodeExtraLogging).toEqual({ userHandle: username, auditInfo: { userHandle: username } });
+  // With this seed the initial answer supplies the literal and the retry draws the placeholder.
+  // A fresh answer draw must preserve the submitted name from the initial attempt.
+  for (const check of checks) expect(check.nodeExtraLogging).toEqual({ userHandle: "user-literal", auditInfo: { userHandle: "user-literal" } });
 }, 30_000);
 
 it("reproduces failed and retried records with the same seed at different concurrency", async () => {
