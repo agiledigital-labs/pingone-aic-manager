@@ -1130,7 +1130,7 @@ export class Driver {
           level: line.level,
           logger: line.logger,
           message: line.message,
-          transactionId,
+          ...(line.stream === "am-core" ? { transactionId } : {}),
           thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
         }),
       );
@@ -1203,7 +1203,7 @@ export class Driver {
           level: voice.level,
           logger: voice.logger,
           message,
-          transactionId: b.stream === "am-core" ? `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` : undefined as never,
+          ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
           thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
         }),
       );

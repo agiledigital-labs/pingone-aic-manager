@@ -382,6 +382,41 @@ describe("breaks change records inside their window and nowhere else", () => {
 });
 
 describe("records", () => {
+  it("writes request and template IDM core lines as text without transaction fields, keeping AM correlation", async () => {
+    const input = requestsOnly() as { requests: Record<string, unknown>[] };
+    for (const spec of input.requests) {
+      spec["core"] = [{
+        stream: spec["stream"] === "am-access" ? "am-core" : "idm-core",
+        chance: 1, level: "INFO", logger: "example.script", message: "Example request note",
+      }];
+    }
+    const breaks = parseBreaks(JSON.stringify([{
+      from: iso(T0), to: iso(T0 + MINUTE), kind: "template", stream: "idm-core", text: "Example template note", per_hour: 1000,
+    }]));
+    const { records } = await runDriver(runner, { mix: parseMix(input), breaks, duration: MINUTE });
+
+    const messages = records.filter((r) => r.source === "idm-core").map((r) => {
+      expect(r.type).toBe("text/plain");
+      expect(typeof r.payload).toBe("string");
+      const line = JSON.parse(r.payload as string) as Record<string, unknown>;
+      expect(line).not.toHaveProperty("transactionId");
+      expect(line).not.toHaveProperty("mdc");
+      return line["message"];
+    });
+    expect(messages).toContain("Example request note");
+    expect(messages).toContain("Example template note");
+
+    const transactions = new Set(records.filter((r) => r.source === "am-access").map((r) => payload(r)["transactionId"]));
+    const am = records.filter((r) => r.source === "am-core");
+    expect(am.length).toBeGreaterThan(0);
+    for (const r of am) {
+      expect(r.type).toBe("application/json");
+      const line = payload(r);
+      expect(transactions.has(line["transactionId"])).toBe(true);
+      expect(line["mdc"]).toEqual({ transactionId: line["transactionId"] });
+    }
+  });
+
   it("a journey's records share one tracking id across round trips, with string outcomes, tree last", async () => {
     const { records } = await runDriver(runner, { mix: parseMix({ ...(mixJson() as object), requests: [] }), duration: 10n * MINUTE });
     // An ATTEMPT carries no trackingIds (measured), so a journey is its tracking id plus
