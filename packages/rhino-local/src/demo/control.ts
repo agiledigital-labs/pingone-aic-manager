@@ -104,6 +104,7 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
       issues,
       driver: {
         started: j.started,
+        retries: j.retries,
         finished: { succeeded: j.succeeded, failed: j.failed, abandoned: j.abandoned, brokenByEndpoint: j.brokenByEndpoint },
         errored: j.errored,
         lag: { currentSeconds: Number(driver.currentLagNs / 1_000_000n) / 1000, maxSeconds: Number(report.lag.overall.maxNs / 1_000_000n) / 1000 },

@@ -35,7 +35,7 @@ import { type Issues, type IssueView, type IssueWindow } from "./issues.ts";
 import { DeployError, type Deployed, type Deployments } from "./projects.ts";
 import { endpointEffect, fill, inWindow, nodeFails, templateVoice, type Break } from "./breaks.ts";
 import type { EngineSettings } from "./load.ts";
-import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec } from "./mix.ts";
+import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec, type RetryPolicy } from "./mix.ts";
 import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
 import { keyedUnit, Rng } from "./rng.ts";
 import { amAccessAttempt, amAccessOutcome, coreLine, idmAccess, type Where } from "./records.ts";
@@ -297,6 +297,7 @@ export type LagReport = { maxNs: bigint; over: number; events: number };
 /** One tree's finished journeys and what its answers did. */
 export type TreeReport = {
   started: number;
+  retries: number;
   succeeded: number;
   failed: number;
   abandoned: number;
@@ -319,6 +320,8 @@ export type Report = {
   realMs: number;
   journeys: {
     started: number;
+    /** Retry attempts started, included in `started`. */
+    retries: number;
     succeeded: number;
     failed: number;
     abandoned: number;
@@ -367,7 +370,8 @@ const ENGINE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  * The engine numbers its record ids from a random instance uuid. Swap that
  * prefix for the journey's own, derived from the seed, so a seed fixes the
  * records. `_id`, `trackingIds` and a session record's `objectId` (which is
- * the tracking id) carry it.
+ * the tracking id) carry it. Demo imports also read `userHandle` directly
+ * under `nodeExtraLogging`; retain the original AIC `auditInfo` alongside it.
  */
 function stableIds(inner: LogSink, uuid: string): LogSink {
   const swap = (v: unknown): unknown => {
@@ -382,6 +386,16 @@ function stableIds(inner: LogSink, uuid: string): LogSink {
       if ("_id" in out) out["_id"] = swap(out["_id"]);
       if ("objectId" in out) out["objectId"] = swap(out["objectId"]);
       if (Array.isArray(out["trackingIds"])) out["trackingIds"] = out["trackingIds"].map(swap);
+      if (record.source === "am-authentication" && p["eventName"] === "AM-NODE-LOGIN-COMPLETED" && Array.isArray(p["entries"])) {
+        const entries = p["entries"] as { info: { nodeExtraLogging?: { auditInfo?: { userHandle?: unknown } } } }[];
+        out["entries"] = entries.map((entry) => {
+          const extra = entry.info.nodeExtraLogging;
+          const userHandle = extra?.auditInfo?.userHandle;
+          return typeof userHandle === "string"
+            ? { ...entry, info: { ...entry.info, nodeExtraLogging: { ...extra, userHandle } } }
+            : entry;
+        });
+      }
       inner.emit({ ...record, payload: out });
     },
   };
@@ -392,20 +406,36 @@ function networkPick(networks: readonly Network[], rng: Rng): string {
   return address(n.cidr, rng);
 }
 
+type Visitor = {
+  readonly user: Person;
+  readonly ip: string;
+  readonly userAgent: string;
+  /** Submitted NameCallback values, including mixes with literal usernames. */
+  readonly names: Map<string, string>;
+};
+
+type Retry = {
+  readonly visitor: Visitor;
+  readonly attempt: number;
+  readonly remaining: number;
+  readonly policy: RetryPolicy;
+};
+
 type Journey = {
   readonly treeIdx: number;
   readonly idx: number;
   readonly spec: JourneySpec;
+  readonly key: string;
+  readonly visitor: Visitor;
+  readonly policy: RetryPolicy;
+  readonly retry: Retry | undefined;
   readonly rng: Rng;
   readonly engine: JourneyEmulator;
   /** What the engine's `now`, `latencyMs` and `failAt` read: the request being run. */
   readonly run: { t0: bigint; k: number; elapsedMs: number; extraMs: number };
   readonly uuid: string;
-  readonly ip: string;
-  readonly userAgent: string;
   /** Counter for the ids of records the driver itself writes (an endpoint-failed request). */
   failId: number;
-  readonly user: Person;
   /** The mix's request extras with the user's placeholders filled: the same on every round. */
   readonly extras: RequestExtras;
   /** Index of the callback response the journey stops at, or -1. */
@@ -593,7 +623,7 @@ export class Driver {
       fromNs: from,
       toNs: from,
       realMs: 0,
-      journeys: { started: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {} },
+      journeys: { started: 0, retries: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {} },
       journeysByTree: {},
       byTree: {},
       seeded: this.#seeded ?? { users: 0, ms: 0 },
@@ -714,7 +744,7 @@ export class Driver {
   #tree(tree: string): TreeReport {
     let entry = this.#report.byTree[tree];
     if (entry === undefined) {
-      entry = { started: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {}, answers: {}, fillMismatch: {} };
+      entry = { started: 0, retries: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {}, answers: {}, fillMismatch: {} };
       this.#report.byTree[tree] = entry;
     }
     return entry;
@@ -840,18 +870,22 @@ export class Driver {
 
   // ---- journeys ----------------------------------------------------------
 
-  #startJourney(treeIdx: number, tree: string, idx: number, t: bigint): Promise<void> {
+  #startJourney(treeIdx: number, tree: string, idx: number, t: bigint, retry?: Retry): Promise<void> {
     // The definitions live now: a deploy later does not reach this journey, which keeps these.
     const live = this.#deployed();
     const spec = live.mix.journeys[tree] as JourneySpec;
-    const rng = Rng.derive(this.#seed, "journey", spec.tree, idx);
-    const httpRng = Rng.derive(this.#seed, "http", spec.tree, idx);
+    const labels = retry === undefined ? [spec.tree, idx] : [spec.tree, idx, "retry", retry.attempt];
+    const rng = Rng.derive(this.#seed, "journey", ...labels);
+    const httpRng = Rng.derive(this.#seed, "http", ...labels);
     const uuid = rng.uuid();
-    const ip = networkPick(spec.networks, rng);
-    const userAgent = rng.pick(spec.userAgents);
-    const user = person(spec.users, rng.below(spec.users.count));
+    const visitor = retry?.visitor ?? {
+      ip: networkPick(spec.networks, rng),
+      userAgent: rng.pick(spec.userAgents),
+      user: person(spec.users, rng.below(spec.users.count)),
+      names: new Map<string, string>(),
+    };
     const abandonAt = rng.unit() < spec.abandon && spec.steps.length > 0 ? rng.below(spec.steps.length) : -1;
-    const key = `${spec.tree}.${idx}`;
+    const key = labels.join(".");
     const run = { t0: 0n, k: 0, elapsedMs: 0, extraMs: 0 };
     let httpCalls = 0;
     const http: HttpMock = (url) => {
@@ -891,21 +925,40 @@ export class Driver {
       latencyMs: () => run.elapsedMs + run.extraMs,
       failAt: ({ nodeId }) => nodeFails(this.#allBreaks(), this.#seed, run.t0, nodeId, key),
       // Created users get ids from the journey's own stream, so they do not depend on concurrency.
-      idmIds: ((ids) => () => ids.uuid())(Rng.derive(this.#seed, "idm-id", spec.tree, idx)),
+      idmIds: ((ids) => () => ids.uuid())(Rng.derive(this.#seed, "idm-id", ...labels)),
     }, live.config);
     const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
-      Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, user)]));
+      Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, visitor.user)]));
     const extras: RequestExtras = { headers: own(spec.request.headers), query: own(spec.request.query), cookies: own(spec.request.cookies) };
-    const j: Journey = { treeIdx, idx, spec, rng, engine, run, uuid, ip, userAgent, failId: 5_000_000, user, extras, abandonAt, authId: undefined, callbacks: undefined, round: 0, received: 0 };
+    const j: Journey = { treeIdx, idx, spec, key, visitor, policy: retry?.policy ?? live.mix.retries, retry, rng, engine, run, uuid, failId: 5_000_000, extras, abandonAt, authId: undefined, callbacks: undefined, round: 0, received: 0 };
     this.#report.journeys.started += 1;
     this.#report.journeysByTree[spec.tree] = (this.#report.journeysByTree[spec.tree] ?? 0) + 1;
-    this.#tree(spec.tree).started += 1;
+    const tally = this.#tree(spec.tree);
+    tally.started += 1;
+    if (retry !== undefined) {
+      this.#report.journeys.retries += 1;
+      tally.retries += 1;
+    }
     return this.#journeyStep(j, t);
+  }
+
+  #retry(j: Journey, completedAt: bigint): void {
+    const attempt = (j.retry?.attempt ?? 0) + 1;
+    const rng = Rng.derive(this.#seed, "retry", j.spec.tree, j.idx, attempt);
+    const remaining = j.retry?.remaining ?? rng.weighted(j.policy.weights);
+    if (remaining === 0) return;
+    const delayNs = BigInt(Math.round(rng.between(...j.policy.delaySeconds) * 1e9));
+    const next = completedAt + delayNs;
+    const retry: Retry = { visitor: j.visitor, attempt, remaining: remaining - 1, policy: j.policy };
+    this.#push({
+      t: next, k1: 1_000_000 + j.treeIdx, k2: j.idx, k3: 0, tag: j.spec.tree,
+      run: () => this.#startJourney(j.treeIdx, j.spec.tree, j.idx, next, retry),
+    });
   }
 
   async #journeyStep(j: Journey, t: bigint): Promise<void> {
     const { spec, rng } = j;
-    const key = `${spec.tree}.${j.idx}.${j.round}`;
+    const key = `${j.key}.${j.round}`;
     const path = `${this.#origin}/am/json/realms/root/realms/${this.#realm}/authenticate`;
     const baseMs = rng.lognormal(spec.latency.medianMs, spec.latency.p95Ms);
     const fault = endpointEffect(this.#allBreaks(), this.#seed, t, path, key);
@@ -917,6 +970,7 @@ export class Driver {
       this.#failAuthenticate(j, t, elapsedNs, transactionId);
       this.#report.journeys.brokenByEndpoint += 1;
       tally.brokenByEndpoint += 1;
+      this.#retry(j, t + elapsedNs);
       return;
     }
     const extras = j.extras;
@@ -934,8 +988,8 @@ export class Driver {
         : { headers: Object.fromEntries(Object.entries(extras.headers).map(([k, v]) => [k, [v]])) }),
       ...(Object.keys(extras.cookies).length === 0 ? {} : { cookies: extras.cookies }),
       url: path,
-      clientIp: j.ip,
-      userAgent: j.userAgent,
+      clientIp: j.visitor.ip,
+      userAgent: j.visitor.userAgent,
       transactionId,
     };
     const result = await j.engine.request(request);
@@ -968,7 +1022,13 @@ export class Driver {
         const value = positional ? fill[n] : cb.type !== undefined && Object.hasOwn(byType, cb.type) ? byType[cb.type] : undefined;
         const first = copy.input?.[0];
         if (value !== undefined && value !== null && first !== undefined) {
-          first.value = typeof value === "string" ? personalise(value, j.user) : value;
+          first.value = typeof value === "string" ? personalise(value, j.visitor.user) : value;
+        }
+        if (cb.type === "NameCallback" && first !== undefined) {
+          const key = `${at}.${n}`;
+          const submitted = j.visitor.names.get(key);
+          if (submitted !== undefined) first.value = submitted;
+          else if (typeof first.value === "string") j.visitor.names.set(key, first.value);
         }
         return copy;
       });
@@ -979,7 +1039,9 @@ export class Driver {
     if (result.status === 200) {
       this.#report.journeys.succeeded += 1;
       tally.succeeded += 1;
-    } else if (result.status === 401) {
+      return;
+    }
+    if (result.status === 401) {
       this.#report.journeys.failed += 1;
       tally.failed += 1;
     } else {
@@ -990,6 +1052,7 @@ export class Driver {
       const message = String((result.body as { message?: unknown } | null)?.message ?? result.status).slice(0, 160);
       this.#report.engineErrors[message] = (this.#report.engineErrors[message] ?? 0) + 1;
     }
+    this.#retry(j, t + settledNs);
   }
 
   /** A request an endpoint break fails before the engine sees it: an access pair, FAILED, HTTP 500. */
@@ -999,8 +1062,8 @@ export class Driver {
       path: `/am/json/realms/root/realms/${this.#realm}/authenticate`,
       method: "POST",
       query: { ...j.extras.query, authIndexType: "service", authIndexValue: j.spec.tree },
-      ip: j.ip,
-      userAgent: j.userAgent,
+      ip: j.visitor.ip,
+      userAgent: j.visitor.userAgent,
     };
     const a = (ns: bigint) => ({
       ns,
