@@ -180,7 +180,8 @@ function julDate(ns: bigint): string {
  */
 export class IdmCallClock {
   readonly #offset: bigint;
-  #next: bigint | undefined;
+  readonly #reserved = new Set<bigint>();
+  #lastPrune: bigint | undefined;
 
   constructor(promotion = false) {
     this.#offset = promotion ? 3_000n : 0n;
@@ -189,10 +190,19 @@ export class IdmCallClock {
   reserve(wanted: bigint): bigint {
     const stride = 6_000n;
     const remainder = ((wanted - this.#offset) % stride + stride) % stride;
-    const first = wanted + (stride - remainder) % stride;
-    const start = this.#next !== undefined && this.#next > first ? this.#next : first;
-    this.#next = start + stride;
+    let start = wanted + (stride - remainder) % stride;
+    while (this.#reserved.has(start)) start += stride;
+    this.#reserved.add(start);
     return start;
+  }
+
+  /** Forgets slots earlier than any future request, sweeping at most once per virtual second. */
+  discardBefore(ns: bigint): void {
+    if (this.#lastPrune !== undefined && ns - this.#lastPrune < 1_000_000_000n) return;
+    for (const slot of this.#reserved) {
+      if (slot < ns) this.#reserved.delete(slot);
+    }
+    this.#lastPrune = ns;
   }
 }
 

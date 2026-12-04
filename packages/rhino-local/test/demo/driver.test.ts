@@ -424,6 +424,37 @@ describe("records", () => {
     }
   });
 
+  it("keeps fast IDM core calls within their request window during overlapping slow requests", async () => {
+    const input = requestsOnly() as { requests: Record<string, unknown>[] };
+    const requests = [60_000, 1].map((ms) => ({
+      ...input.requests[1],
+      name: ms === 1 ? "fast" : "slow",
+      rate: { perHour: 1800 },
+      latencyMs: { medianMs: ms, p95Ms: ms },
+      core: [{ stream: "idm-core", chance: 1, level: "INFO", logger: "example.Script", message: `${ms} ms` }],
+    }));
+    const { records } = await runDriver(runner, {
+      mix: parseMix({ ...input, requests }), duration: MINUTE, seed: "review",
+    });
+    let latestSlowHeader = 0n;
+    let overlappingFastRequests = 0;
+    for (let i = 0; i < records.length; i += 3) {
+      const [access, header, level] = records.slice(i, i + 3);
+      if (access === undefined || header === undefined || level === undefined) throw new Error("incomplete IDM request");
+      expect(access.source).toBe("idm-access");
+      expect(ts(header) % 6_000n).toBe(0n);
+      if (level.payload === "INFO: 60000 ms") {
+        if (ts(header) > latestSlowHeader) latestSlowHeader = ts(header);
+      } else {
+        expect(level.payload).toBe("INFO: 1 ms");
+        if (ts(access) < latestSlowHeader) overlappingFastRequests++;
+        expect(ts(header)).toBeGreaterThanOrEqual(ts(access) - 1_000_000n);
+        expect(ts(header)).toBeLessThan(ts(access) + 6_000n);
+      }
+    }
+    expect(overlappingFastRequests).toBeGreaterThan(0);
+  });
+
   it("a journey's records share one tracking id across round trips, with string outcomes, tree last", async () => {
     const { records } = await runDriver(runner, { mix: parseMix({ ...(mixJson() as object), requests: [] }), duration: 10n * MINUTE });
     // An ATTEMPT carries no trackingIds (measured), so a journey is its tracking id plus

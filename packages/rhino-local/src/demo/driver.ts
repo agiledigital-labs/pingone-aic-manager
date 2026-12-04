@@ -687,6 +687,8 @@ export class Driver {
         continue;
       }
       this.#queue.pop();
+      // Runtime JUL calls reserve synchronously at or after the scheduled event time.
+      this.#idmCalls.discardBefore(head.t);
       if (head.resume !== true) this.#noteLag(now - head.t, head.tag);
       // An arrival arms the next arrival before yielding. Do that before the pacer can
       // advance to a later event (such as a retry already in the queue).
