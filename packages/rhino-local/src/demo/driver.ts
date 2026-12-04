@@ -399,8 +399,8 @@ type Visitor = {
   readonly user: Person;
   readonly ip: string;
   readonly userAgent: string;
-  /** Submitted NameCallback values, including mixes with literal usernames. */
-  readonly names: Map<string, string>;
+  /** The login handle supplied to the first NameCallback, including literal fills. */
+  submittedName?: string;
 };
 
 type Retry = {
@@ -430,6 +430,7 @@ type Journey = {
   /** Index of the callback response the journey stops at, or -1. */
   readonly abandonAt: number;
   authId: string | undefined;
+  submittedLogin: boolean;
   callbacks: unknown;
   round: number;
   /** Callback responses received so far. */
@@ -872,7 +873,6 @@ export class Driver {
       ip: networkPick(spec.networks, rng),
       userAgent: rng.pick(spec.userAgents),
       user: person(spec.users, rng.below(spec.users.count)),
-      names: new Map<string, string>(),
     };
     const abandonAt = rng.unit() < spec.abandon && spec.steps.length > 0 ? rng.below(spec.steps.length) : -1;
     const key = retry === undefined ? `${spec.tree}.${idx}` : JSON.stringify(labels);
@@ -920,7 +920,7 @@ export class Driver {
     const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
       Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, visitor.user)]));
     const extras: RequestExtras = { headers: own(spec.request.headers), query: own(spec.request.query), cookies: own(spec.request.cookies) };
-    const j: Journey = { treeIdx, idx, spec, key, visitor, policy: retry?.policy ?? live.mix.retries, retry, rng, engine, run, uuid, failId: 5_000_000, extras, abandonAt, authId: undefined, callbacks: undefined, round: 0, received: 0 };
+    const j: Journey = { treeIdx, idx, spec, key, visitor, policy: retry?.policy ?? live.mix.retries, retry, rng, engine, run, uuid, failId: 5_000_000, extras, abandonAt, authId: undefined, submittedLogin: false, callbacks: undefined, round: 0, received: 0 };
     this.#report.journeys.started += 1;
     this.#report.journeysByTree[spec.tree] = (this.#report.journeysByTree[spec.tree] ?? 0) + 1;
     const tally = this.#tree(spec.tree);
@@ -1014,11 +1014,11 @@ export class Driver {
         if (value !== undefined && value !== null && first !== undefined) {
           first.value = typeof value === "string" ? personalise(value, j.visitor.user) : value;
         }
-        if (cb.type === "NameCallback" && first !== undefined) {
-          const key = `${at}.${n}`;
-          const submitted = j.visitor.names.get(key);
+        if (!j.submittedLogin && cb.type === "NameCallback" && first !== undefined) {
+          j.submittedLogin = true;
+          const submitted = j.visitor.submittedName;
           if (submitted !== undefined) first.value = submitted;
-          else if (typeof first.value === "string") j.visitor.names.set(key, first.value);
+          else if (typeof first.value === "string") j.visitor.submittedName = first.value;
         }
         return copy;
       });

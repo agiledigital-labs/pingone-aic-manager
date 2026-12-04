@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAILURE_NODE_ID } from "../../src/aic/constants.ts";
 import { parseBreaks } from "../../src/demo/breaks.ts";
+import { Driver } from "../../src/demo/driver.ts";
 import { Issues, parseIssues } from "../../src/demo/issues.ts";
 import { hourOfWeek, parseMix } from "../../src/demo/mix.ts";
+import { Deployments, parseProjects } from "../../src/demo/projects.ts";
 import { JourneyConfig } from "../../src/journey/index.ts";
 import type { LogRecord } from "../../src/logs/record.ts";
 import { formatRfc3339Ns } from "../../src/logs/time.ts";
 import { RhinoRunner } from "../../src/runner.ts";
-import { canon, configInput, HOUR, MINUTE, payload, runDriver, scriptDoc, T0, ts } from "./rig.ts";
+import { canon, configInput, HOUR, makeLiveEngine, MINUTE, payload, Recording, runDriver, scriptDoc, T0, triggerPacer, ts } from "./rig.ts";
 
 let runner: RhinoRunner;
 beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);
@@ -22,10 +24,10 @@ const failures = new JourneyConfig({
 });
 const access = (records: LogRecord[]) => records.filter((r) => payload(r)["eventName"] === "AM-ACCESS-ATTEMPT");
 
-function mix(retries?: unknown, many = false) {
+function mixInput(retries?: unknown, many = false) {
   const hours = Array<number>(168).fill(0);
   hours[hourOfWeek(T0).week] = 1800;
-  return parseMix({
+  return {
     version: 1,
     retries,
     journeys: {
@@ -43,20 +45,30 @@ function mix(retries?: unknown, many = false) {
         http: [{ match: "/check$", responses: [{ share: 1, status: 200 }] }],
       },
     },
-  });
+  };
 }
+const mix = (retries?: unknown, many = false) => parseMix(mixInput(retries, many));
 
-async function recover(concurrency = 8) {
+function recoveryConfig() {
   const input = configInput();
-  const config = new JourneyConfig({ ...input, scripts: { ...input.scripts, pass: scriptDoc(`
+  return { ...input, scripts: { ...input.scripts, pass: scriptDoc(`
     auditEntryDetail = { userHandle: nodeState.get('username') };
     var reply = httpClient.send('https://service.example.com/check').get();
     action.goTo(reply.ok ? 'true' : 'false');
-  `) } });
+  `) } };
+}
+
+function outage() {
   const issues = new Issues(parseIssues(JSON.stringify({
     "check-down": { kind: "http", label: "Service unavailable", match: "/check$", rate: { status: 503, default: 1 } },
   })));
   issues.set("check-down", true, T0, 20n * SECOND);
+  return issues;
+}
+
+async function recover(concurrency = 8) {
+  const config = new JourneyConfig(recoveryConfig());
+  const issues = outage();
   return runDriver(runner, { mix: mix(REPEAT), config, issues, seed: SEED, duration: MINUTE, concurrency });
 }
 
@@ -84,6 +96,43 @@ it("retries the same sign-in after a 503, starts a new transaction, and stops af
   // With this seed the initial answer supplies the literal and the retry draws the placeholder.
   // A fresh answer draw must preserve the submitted name from the initial attempt.
   for (const check of checks) expect(check.nodeExtraLogging).toEqual({ auditInfo: { userHandle: "user-literal" } });
+}, 30_000);
+
+it("keeps the submitted login name when a deployment moves the input to another round and index", async () => {
+  const input = recoveryConfig();
+  const config = new JourneyConfig(input);
+  const current = mixInput(REPEAT);
+  const tree = input.trees["tree-a"]!;
+  const deployed = new Deployments({ config, engine: {}, mix: current }, parseProjects(JSON.stringify({
+    login: { label: "Login", states: [{ label: "Baseline" }, {
+      label: "Move login",
+      trees: { "tree-a": { ...tree, entryNodeId: "intro", nodes: { ...tree.nodes,
+        intro: { nodeType: "ScriptedDecisionNode", connections: { continue: "login" } },
+      } } },
+      nodes: { ScriptedDecisionNode: { intro: { script: "intro", outcomes: ["continue"] } } },
+      scripts: {
+        intro: scriptDoc("if(callbacks.isEmpty()){callbacksBuilder.textOutputCallback(0,'Welcome');}else{action.goTo('continue');}"),
+        ask: scriptDoc("if(callbacks.isEmpty()){callbacksBuilder.textOutputCallback(0,'Sign in');callbacksBuilder.nameCallback('Name');}else{nodeState.putShared('username',String(callbacks.getNameCallbacks().get(0)));action.goTo('true');}"),
+      },
+      mix: { journeys: { "tree-a": { steps: [{ thinkSeconds: [0, 0], answers: [
+        { share: 1, outcome: "success", fill: { NameCallback: "{username}" } },
+        { share: 1, outcome: "success", fill: { NameCallback: "user-alternative" } },
+      ] }] } } },
+    }] },
+  })));
+  const sink = new Recording();
+  const pacer = triggerPacer(T0, [{ at: T0 + 20n * SECOND, run: () => { driver.deploy("login", 1); } }]);
+  const driver = new Driver({ mix: deployed.current().mix, config, deployments: deployed, makeEngine: makeLiveEngine(runner), sink, pacer, seed: SEED, issues: outage() });
+  const report = await driver.run({ until: T0 + MINUTE });
+  expect(report.journeys).toMatchObject({ started: 2, retries: 1, failed: 1, succeeded: 1 });
+  const checks = sink.records.filter((r) => {
+    const p = payload(r);
+    return p["eventName"] === "AM-NODE-LOGIN-COMPLETED" && p["entries"][0].info.nodeId === "check";
+  }).map((r) => payload(r)["entries"][0].info);
+  expect(checks.map((i) => i.nodeOutcome)).toEqual(["false", "true"]);
+  expect(checks.map((i) => i.nodeExtraLogging.auditInfo.userHandle)).toEqual(["user-literal", "user-literal"]);
+  const authenticate = access(sink.records).filter((r) => payload(r)["http"].request.path.endsWith("/authenticate"));
+  expect(authenticate).toHaveLength(5);
 }, 30_000);
 
 it("reproduces failed and retried records with the same seed at different concurrency", async () => {
