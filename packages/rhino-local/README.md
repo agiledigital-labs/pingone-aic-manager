@@ -3298,7 +3298,8 @@ pull from. **Everything it writes is synthetic.** Journey records come from the
 real engine running the journeys you give it; the non-journey OAuth2 token and
 IDM read traffic is invented from the mix file and writes only `am-access` /
 `idm-access` records and the `am-core` / `idm-core` lines the mix lists.
-Synthetic IDM core lines use `text/plain` with no transaction ID. Users
+Synthetic IDM core lines use `text/plain` in the form `SEVERE: Example message`
+with the configured level and message. Users
 are `user0001@example.com` style, networks are the CIDRs you name, and the
 mix refuses any email domain that is not reserved for documentation.
 

@@ -387,7 +387,7 @@ describe("records", () => {
     for (const spec of input.requests) {
       spec["core"] = [{
         stream: spec["stream"] === "am-access" ? "am-core" : "idm-core",
-        chance: 1, level: "INFO", logger: "example.script", message: "Example request note",
+        chance: 1, level: spec["stream"] === "am-access" ? "INFO" : "SEVERE", logger: "example.script", message: "Example request note",
       }];
     }
     const breaks = parseBreaks(JSON.stringify([{
@@ -397,14 +397,9 @@ describe("records", () => {
 
     const messages = records.filter((r) => r.source === "idm-core").map((r) => {
       expect(r.type).toBe("text/plain");
-      expect(typeof r.payload).toBe("string");
-      const line = JSON.parse(r.payload as string) as Record<string, unknown>;
-      expect(line).not.toHaveProperty("transactionId");
-      expect(line).not.toHaveProperty("mdc");
-      return line["message"];
+      return r.payload;
     });
-    expect(messages).toContain("Example request note");
-    expect(messages).toContain("Example template note");
+    expect(new Set(messages)).toEqual(new Set(["SEVERE: Example request note", "SEVERE: Example template note"]));
 
     const transactions = new Set(records.filter((r) => r.source === "am-access").map((r) => payload(r)["transactionId"]));
     const am = records.filter((r) => r.source === "am-core");
