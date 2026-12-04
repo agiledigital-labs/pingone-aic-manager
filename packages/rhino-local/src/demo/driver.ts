@@ -39,7 +39,7 @@ import type { EngineSettings } from "./load.ts";
 import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec, type RetryPolicy } from "./mix.ts";
 import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
 import { keyedUnit, Rng } from "./rng.ts";
-import { amAccessAttempt, amAccessOutcome, coreLine, idmAccess, type Where } from "./records.ts";
+import { amAccessAttempt, amAccessOutcome, coreRecords, idmAccess, type Where } from "./records.ts";
 
 const HOUR_NS = 3_600_000_000_000n;
 const SECOND_NS = 1_000_000_000n;
@@ -1139,17 +1139,17 @@ export class Driver {
     }
     for (const line of spec.core) {
       if (rng.unit() >= line.chance) continue;
-      this.#sink.emit(
-        coreLine({
-          source: line.stream,
-          ns: t + BigInt(rng.below(Number(elapsedNs))),
-          level: line.level,
-          logger: line.logger,
-          message: line.message,
-          ...(line.stream === "am-core" ? { transactionId } : {}),
-          thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-        }),
-      );
+      for (const record of coreRecords({
+        source: line.stream,
+        ns: t + BigInt(rng.below(Number(elapsedNs))),
+        level: line.level,
+        logger: line.logger,
+        message: line.message,
+        ...(line.stream === "am-core" ? { transactionId } : {}),
+        thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
+      })) {
+        this.#sink.emit(record);
+      }
     }
   }
 
@@ -1212,17 +1212,17 @@ export class Driver {
     const voice = templateVoice(b);
     const message = fill(b.text, rng);
     if (b.stream === "am-core" || b.stream === "idm-core") {
-      this.#sink.emit(
-        coreLine({
-          source: b.stream,
-          ns: t,
-          level: voice.level,
-          logger: voice.logger,
-          message,
-          ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
-          thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-        }),
-      );
+      for (const record of coreRecords({
+        source: b.stream,
+        ns: t,
+        level: voice.level,
+        logger: voice.logger,
+        message,
+        ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
+        thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
+      })) {
+        this.#sink.emit(record);
+      }
     } else {
       this.#sink.emit({ source: b.stream, timestamp: new Date(Number(t / 1_000_000n)).toISOString(), type: "application/json", payload: { message } });
     }

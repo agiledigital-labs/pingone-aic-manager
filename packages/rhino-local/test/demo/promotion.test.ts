@@ -132,10 +132,13 @@ describe("the promotion's records", () => {
     const amBursts = bursts(banners);
     expect(amBursts).toHaveLength(3);
     const idmLines = all.filter((r) => r.source === "idm-core");
-    for (const r of idmLines) {
-      expect(r.type).toBe("text/plain");
-      expect(JSON.parse(r.payload as string)).toMatchObject({ logger: "org.forgerock.openidm.config.installer.JSONConfigInstaller", level: "INFO" });
-      expect(JSON.parse(r.payload as string).message).toMatch(/^setConfig /);
+    expect(idmLines.length % 2).toBe(0);
+    for (let i = 0; i < idmLines.length; i += 2) {
+      const [header, level] = idmLines.slice(i, i + 2);
+      expect(header?.type).toBe("text/plain");
+      expect(header?.payload).toMatch(/^\[fileinstall-.*\] .* org\.forgerock\.openidm\.config\.installer\.JSONConfigInstaller setConfig$/);
+      expect(level?.type).toBe("text/plain");
+      expect(level?.payload).toMatch(/^INFO: setConfig /);
     }
     const idmBursts = bursts(idmLines);
     expect(idmBursts).toHaveLength(3);

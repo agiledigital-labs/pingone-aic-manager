@@ -30,7 +30,7 @@
  * and the client address.
  */
 import type { LogRecord } from "../logs/record.ts";
-import { envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
+import { coreRecords, envelope, httpRequest, isoMillis, type Payload } from "./records.ts";
 import { Rng } from "./rng.ts";
 
 /** The stages a control panel sees while a promotion runs (`deploying.stage`). */
@@ -265,20 +265,18 @@ export function promotionPlan(at: PromotionAt): PromotionPlan {
       restartEnd = up > restartEnd ? up : restartEnd;
     } else {
       const n = 10 + rng.below(8);
-      const lines = Array.from({ length: n }, (_, i): LogRecord => {
+      const lines = Array.from({ length: n }, (_, i) => {
         const ns = start + sec(i * rng.between(0.3, 0.9));
-        return envelope(
-          "idm-core",
+        return coreRecords({
+          source: "idm-core",
           ns,
-          JSON.stringify({
-            timestamp: isoMillis(ns),
-            level: "INFO",
-            logger: "org.forgerock.openidm.config.installer.JSONConfigInstaller",
-            message: `setConfig ${IDM_CONFIGS[i % IDM_CONFIGS.length] as string}`,
-            thread: "fileinstall-/opt/openidm/conf",
-          }),
-        );
-      });
+          level: "INFO",
+          logger: "org.forgerock.openidm.config.installer.JSONConfigInstaller",
+          method: "setConfig",
+          message: `setConfig ${IDM_CONFIGS[i % IDM_CONFIGS.length] as string}`,
+          thread: "fileinstall-/opt/openidm/conf",
+        });
+      }).flat();
       add(start, "restarting-workloads", lines);
       const done = start + sec(n);
       restartEnd = done > restartEnd ? done : restartEnd;

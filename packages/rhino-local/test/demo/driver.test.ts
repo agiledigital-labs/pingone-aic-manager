@@ -382,7 +382,7 @@ describe("breaks change records inside their window and nowhere else", () => {
 });
 
 describe("records", () => {
-  it("writes request and template IDM core lines as text without transaction fields, keeping AM correlation", async () => {
+  it("emits JUL headers, SEVERE lines and stack traces for IDM while keeping AM correlation", async () => {
     const input = requestsOnly() as { requests: Record<string, unknown>[] };
     for (const spec of input.requests) {
       spec["core"] = [{
@@ -395,11 +395,23 @@ describe("records", () => {
     }]));
     const { records } = await runDriver(runner, { mix: parseMix(input), breaks, duration: MINUTE });
 
-    const messages = records.filter((r) => r.source === "idm-core").map((r) => {
-      expect(r.type).toBe("text/plain");
-      return r.payload;
-    });
-    expect(new Set(messages)).toEqual(new Set(["SEVERE: Example request note", "SEVERE: Example template note"]));
+    const idm = records.filter((r) => r.source === "idm-core");
+    expect(idm.length).toBeGreaterThan(0);
+    expect(idm.length % 3).toBe(0);
+    const messages = new Set();
+    for (let i = 0; i < idm.length; i += 3) {
+      const [header, level, exception] = idm.slice(i, i + 3);
+      if (header === undefined || level === undefined || exception === undefined) throw new Error("missing JUL record");
+      expect(header.type).toBe("text/plain");
+      expect(header.payload).toMatch(/^\[http-nio-\d+\] \w{3} \d{2}, 20\d{2} \d+:\d{2}:\d{2}\.\d{3} (AM|PM) [\w.$]+ call$/);
+      expect(level.type).toBe("text/plain");
+      messages.add(level.payload);
+      expect(exception.type).toBe("text/plain");
+      expect(exception.payload).toMatch(/^java\.lang\.IllegalStateException: Synthetic request failure\n\tat /);
+      expect(ts(level) - ts(header)).toBe(1_000n);
+      expect(ts(exception) - ts(level)).toBe(1_000n);
+    }
+    expect(messages).toEqual(new Set(["SEVERE: Example request note", "SEVERE: Example template note"]));
 
     const transactions = new Set(records.filter((r) => r.source === "am-access").map((r) => payload(r)["transactionId"]));
     const am = records.filter((r) => r.source === "am-core");

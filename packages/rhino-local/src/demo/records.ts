@@ -161,12 +161,35 @@ export type CoreLine = {
   readonly thread: string;
 };
 
-/** AM uses a JSON record. IDM emits the line as text with no transaction fields (docs/api/08-logs.md). */
-export function coreLine(c: CoreLine): LogRecord {
+const JUL_DATE = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC", month: "short", day: "2-digit", year: "numeric",
+  hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: true,
+});
+
+function julDate(ns: bigint): string {
+  const parts = Object.fromEntries(
+    JUL_DATE.formatToParts(new Date(Number(ns / 1_000_000n))).map(({ type, value }) => [type, value]),
+  );
+  return `${parts["month"]} ${parts["day"]}, ${parts["year"]} ${parts["hour"]}:${parts["minute"]}:${parts["second"]}.${parts["fractionalSecond"]} ${parts["dayPeriod"]}`;
+}
+
+/** Emits one AM JSON record or the JUL header, message and continuation records of an IDM call. */
+export function coreRecords(c: CoreLine & { readonly method?: string }): LogRecord[] {
   if (c.source === "idm-core") {
-    return envelope(c.source, c.ns, c.level === undefined ? c.message : `${c.level}: ${c.message}`);
+    const logger = c.logger ?? "example.runtime.Script";
+    const method = c.method ?? "call";
+    const level = ({ WARN: "WARNING", ERROR: "SEVERE", DEBUG: "FINE", TRACE: "FINER" } as Record<string, string>)[c.level ?? ""] ?? c.level ?? "INFO";
+    const records = [
+      envelope(c.source, c.ns, `[${c.thread}] ${julDate(c.ns)} ${logger} ${method}`),
+      envelope(c.source, c.ns + 1_000n, `${level}: ${c.message}`),
+    ];
+    if (level === "SEVERE") {
+      records.push(envelope(c.source, c.ns + 2_000n,
+        `java.lang.IllegalStateException: Synthetic request failure\n\tat ${logger}.${method}(Script.java:42)`));
+    }
+    return records;
   }
-  return envelope(c.source, c.ns, {
+  return [envelope(c.source, c.ns, {
     context: "default",
     ...(c.level === undefined ? {} : { level: c.level }),
     ...(c.logger === undefined ? {} : { logger: c.logger }),
@@ -175,5 +198,5 @@ export function coreLine(c: CoreLine): LogRecord {
     thread: c.thread,
     timestamp: isoMillis(c.ns),
     ...(c.transactionId === undefined ? {} : { transactionId: c.transactionId }),
-  });
+  })];
 }
