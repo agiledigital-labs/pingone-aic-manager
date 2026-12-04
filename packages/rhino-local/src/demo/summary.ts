@@ -39,6 +39,8 @@ export function finalReport(report: Report): string {
     if (answers.length > 0) lines.push(`  answers: ${answers.map(([label, n]) => `${label} ${n}`).join(", ")}`);
     for (const [round, n] of Object.entries(t.fillMismatch).sort(([a], [b]) => Number(a) - Number(b)))
       lines.push(`  positional fill length differed from the callbacks at round ${round}: ${n}`);
+    if (t.retryLoginPromptMisses > 0)
+      lines.push(`  finished retries without a matching login prompt ${t.retryLoginPromptMisses}`);
   }
   for (const [status, count] of Object.entries(j.erroredByStatus).sort())
     lines.push(`errored with HTTP ${status}: ${count}`);

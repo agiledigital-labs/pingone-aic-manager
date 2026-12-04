@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FAILURE_NODE_ID } from "../../src/aic/constants.ts";
 import { parseBreaks } from "../../src/demo/breaks.ts";
+import { startControlServer } from "../../src/demo/control.ts";
 import { Driver } from "../../src/demo/driver.ts";
 import { Issues, parseIssues } from "../../src/demo/issues.ts";
 import { hourOfWeek, parseMix } from "../../src/demo/mix.ts";
 import { Deployments, parseProjects } from "../../src/demo/projects.ts";
+import { finalReport } from "../../src/demo/summary.ts";
 import { JourneyConfig } from "../../src/journey/index.ts";
 import type { LogRecord } from "../../src/logs/record.ts";
 import { formatRfc3339Ns } from "../../src/logs/time.ts";
@@ -49,8 +51,8 @@ function mixInput(retries?: unknown, many = false) {
 }
 const mix = (retries?: unknown, many = false) => parseMix(mixInput(retries, many));
 
-function recoveryConfig() {
-  const input = configInput();
+function recoveryConfig(loginPrompt?: string) {
+  const input = configInput(loginPrompt);
   return { ...input, scripts: { ...input.scripts, pass: scriptDoc(`
     auditEntryDetail = { userHandle: nodeState.get('username') };
     var reply = httpClient.send('https://service.example.com/check').get();
@@ -99,12 +101,15 @@ it("retries the same sign-in after a 503, starts a new transaction, and stops af
 }, 30_000);
 
 it.each([
-  { page: "nickname before login", prompt: "User Name", registration: false },
-  { page: "name before login on a registration page", prompt: "Account handle", registration: true },
-])("keeps the login handle after deploying a $page", async ({ prompt, registration }) => {
-  const input = recoveryConfig();
+  { name: "the default login prompt after a nickname page", initialPrompt: "User Name", prompt: "  uSeR NaMe  " },
+  { name: "a configured login after a registration name", initialPrompt: "User Name", prompt: "  ACCOUNT Handle  ", deployedPrompt: " Account handle ", registration: true },
+  { name: "Name without a mix setting after a nickname page", initialPrompt: "Name", prompt: "Name", misses: 1 },
+  { name: "Name with a mix setting after a nickname page", initialPrompt: "Name", prompt: "Name", loginPrompt: "Name" },
+])("reports retry login handling for $name", async ({ initialPrompt, prompt, loginPrompt, deployedPrompt, registration, misses = 0 }) => {
+  const input = recoveryConfig(initialPrompt);
   const config = new JourneyConfig(input);
-  const current = mixInput(REPEAT);
+  const base = mixInput(REPEAT);
+  const current = { ...base, journeys: { "tree-a": { ...base.journeys["tree-a"], ...(loginPrompt === undefined ? {} : { loginPrompt }) } } };
   const tree = input.trees["tree-a"]!;
   const deployed = new Deployments({ config, engine: {}, mix: current }, parseProjects(JSON.stringify({
     login: { label: "Login", states: [{ label: "Baseline" }, {
@@ -135,7 +140,7 @@ it.each([
         `),
       },
       mix: { journeys: { "tree-a": {
-        ...(registration ? { loginPrompt: prompt } : {}),
+        ...(deployedPrompt === undefined ? {} : { loginPrompt: deployedPrompt }),
         steps: [
           { thinkSeconds: [0, 0], answers: [{ share: 1, outcome: "success", fill: ["Preferred example"] }] },
           { thinkSeconds: [0, 0], answers: [
@@ -150,18 +155,30 @@ it.each([
   const pacer = triggerPacer(T0, [{ at: T0 + 20n * SECOND, run: () => { driver.deploy("login", 1); } }]);
   const driver = new Driver({ mix: deployed.current().mix, config, deployments: deployed, makeEngine: makeLiveEngine(runner), sink, pacer, seed: SEED, issues: outage() });
   const report = await driver.run({ until: T0 + MINUTE });
-  expect(report.journeys).toMatchObject({ started: 2, retries: 1, failed: 1, succeeded: 1 });
+  expect(report.journeys).toMatchObject({ started: 2, retries: 1, retryLoginPromptMisses: misses, failed: 1, succeeded: 1 });
+  expect(report.byTree["tree-a"]?.retryLoginPromptMisses).toBe(misses);
   const nodes = sink.records.filter((r) => payload(r)["eventName"] === "AM-NODE-LOGIN-COMPLETED")
     .map((r) => payload(r)["entries"][0].info);
   const checks = nodes.filter((i) => i.nodeId === "check");
   expect(checks.map((i) => i.nodeOutcome)).toEqual(["false", "true"]);
-  expect(checks.map((i) => i.nodeExtraLogging.auditInfo.userHandle)).toEqual(["user-literal", "user-literal"]);
+  expect(checks.map((i) => i.nodeExtraLogging.auditInfo.userHandle)).toEqual(["user-literal", misses === 0 ? "user-literal" : "user-alternative"]);
   expect(nodes.find((i) => i.nodeId === "intro").nodeExtraLogging.auditInfo).toEqual({ nickname: "Preferred example" });
   if (registration) {
     expect(nodes.filter((i) => i.nodeId === "login").at(-1).nodeExtraLogging.auditInfo).toEqual({ fullName: "Example Name" });
   }
   const authenticate = access(sink.records).filter((r) => payload(r)["http"].request.path.endsWith("/authenticate"));
   expect(authenticate).toHaveLength(5);
+  if (misses > 0) {
+    expect(finalReport(report)).toContain("finished retries without a matching login prompt 1");
+    const server = await startControlServer({ driver, clock: pacer, port: 0 });
+    try {
+      const response = await fetch(`${server.url}/control/state`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ driver: { retries: 1, retryLoginPromptMisses: 1 } });
+    } finally {
+      await server.close();
+    }
+  }
 }, 30_000);
 
 it("reproduces failed and retried records with the same seed at different concurrency", async () => {

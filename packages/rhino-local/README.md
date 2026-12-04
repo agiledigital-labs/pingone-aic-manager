@@ -3435,6 +3435,7 @@ IDs. The first `NameCallback` whose prompt matches the journey's `loginPrompt`
 carries the visitor's submitted login name, even when its position changes.
 `loginPrompt` defaults to `User Name`, the prompt emitted by the built-in
 username collector. Set it in the journey's mix entry for a different prompt.
+Matching ignores case and leading or trailing whitespace.
 Success, abandonment or running out of retries ends the sequence.
 
 `fill` says what goes in each callback's first input, in one of two forms. An
@@ -3949,7 +3950,9 @@ still means fixed windows; both may be used together.
   started, retried, succeeded, failed, abandoned, broken by an endpoint break and errored
   (with status), the answer labels drawn and the positional-fill mismatches. Lag is only meaningful against a real pacer; a flat-out run
   (tests) has none. `driver.retries` in control state counts started retry
-  attempts, also included in `driver.started`.
+  attempts, also included in `driver.started`. The per-tree report and
+  `driver.retryLoginPromptMisses` in control state count finished retries that
+  never received a callback matching the login prompt.
 
 **Throughput** (this machine, 22 cores, host JVM, flat out, a two-node tree with
 two round trips per journey): about 350-450 finished journeys per real second

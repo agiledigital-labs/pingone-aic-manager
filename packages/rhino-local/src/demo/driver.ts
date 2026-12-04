@@ -312,6 +312,8 @@ export type TreeReport = {
    * is the first callback response, as `steps[0]`). Not an error: a page can change shape.
    */
   fillMismatch: Record<string, number>;
+  /** Finished retry attempts that never received a NameCallback matching the login prompt. */
+  retryLoginPromptMisses: number;
 };
 
 export type Report = {
@@ -323,6 +325,7 @@ export type Report = {
     started: number;
     /** Retry attempts started, included in `started`. */
     retries: number;
+    retryLoginPromptMisses: number;
     succeeded: number;
     failed: number;
     abandoned: number;
@@ -334,7 +337,7 @@ export type Report = {
     erroredByStatus: Record<string, number>;
   };
   journeysByTree: Record<string, number>;
-  /** Started and finished journeys, answers and fill mismatches, by tree. */
+  /** Started and finished journeys, answers and callback diagnostics, by tree. */
   byTree: Record<string, TreeReport>;
   /** Users written to IDM before the run, and how long it took (real time). */
   seeded: { users: number; ms: number };
@@ -431,7 +434,7 @@ type Journey = {
   /** Index of the callback response the journey stops at, or -1. */
   readonly abandonAt: number;
   authId: string | undefined;
-  submittedLogin: boolean;
+  sawLoginPrompt: boolean;
   callbacks: unknown;
   round: number;
   /** Callback responses received so far. */
@@ -614,7 +617,7 @@ export class Driver {
       fromNs: from,
       toNs: from,
       realMs: 0,
-      journeys: { started: 0, retries: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {} },
+      journeys: { started: 0, retries: 0, retryLoginPromptMisses: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {} },
       journeysByTree: {},
       byTree: {},
       seeded: this.#seeded ?? { users: 0, ms: 0 },
@@ -736,7 +739,7 @@ export class Driver {
   #tree(tree: string): TreeReport {
     let entry = this.#report.byTree[tree];
     if (entry === undefined) {
-      entry = { started: 0, retries: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {}, answers: {}, fillMismatch: {} };
+      entry = { started: 0, retries: 0, succeeded: 0, failed: 0, abandoned: 0, brokenByEndpoint: 0, errored: 0, erroredByStatus: {}, answers: {}, fillMismatch: {}, retryLoginPromptMisses: 0 };
       this.#report.byTree[tree] = entry;
     }
     return entry;
@@ -921,7 +924,7 @@ export class Driver {
     const own = (m: Readonly<Record<string, string>>): Record<string, string> =>
       Object.fromEntries(Object.entries(m).map(([k, v]) => [k, personalise(v, visitor.user)]));
     const extras: RequestExtras = { headers: own(spec.request.headers), query: own(spec.request.query), cookies: own(spec.request.cookies) };
-    const j: Journey = { treeIdx, idx, spec, key, visitor, policy: retry?.policy ?? live.mix.retries, retry, rng, engine, run, uuid, failId: 5_000_000, extras, abandonAt, authId: undefined, submittedLogin: false, callbacks: undefined, round: 0, received: 0 };
+    const j: Journey = { treeIdx, idx, spec, key, visitor, policy: retry?.policy ?? live.mix.retries, retry, rng, engine, run, uuid, failId: 5_000_000, extras, abandonAt, authId: undefined, sawLoginPrompt: false, callbacks: undefined, round: 0, received: 0 };
     this.#report.journeys.started += 1;
     this.#report.journeysByTree[spec.tree] = (this.#report.journeysByTree[spec.tree] ?? 0) + 1;
     const tally = this.#tree(spec.tree);
@@ -947,6 +950,13 @@ export class Driver {
     });
   }
 
+  #noteRetryLoginPrompt(j: Journey, tally: TreeReport): void {
+    if (j.retry !== undefined && !j.sawLoginPrompt) {
+      tally.retryLoginPromptMisses += 1;
+      this.#report.journeys.retryLoginPromptMisses += 1;
+    }
+  }
+
   async #journeyStep(j: Journey, t: bigint): Promise<void> {
     const { spec, rng } = j;
     const key = `${j.key}.${j.round}`;
@@ -961,6 +971,7 @@ export class Driver {
       this.#failAuthenticate(j, t, elapsedNs, transactionId);
       this.#report.journeys.brokenByEndpoint += 1;
       tally.brokenByEndpoint += 1;
+      this.#noteRetryLoginPrompt(j, tally);
       this.#retry(j, t + elapsedNs);
       return;
     }
@@ -989,6 +1000,12 @@ export class Driver {
     const settledNs = elapsedNs + BigInt(Math.round(j.run.extraMs * 1e6));
     const reply = (result.body ?? {}) as { authId?: unknown; callbacks?: unknown; tokenId?: unknown };
     if (result.status === 200 && typeof reply.authId === "string" && Array.isArray(reply.callbacks)) {
+      const callbacks = reply.callbacks as WireCallback[];
+      const loginPrompt = spec.loginPrompt.trim().toLowerCase();
+      const loginIndex = j.sawLoginPrompt ? -1 : callbacks.findIndex((cb) =>
+        cb.type === "NameCallback" && cb.output.some(({ name, value }) =>
+          name === "prompt" && typeof value === "string" && value.trim().toLowerCase() === loginPrompt));
+      j.sawLoginPrompt ||= loginIndex !== -1;
       const at = j.received++;
       const step = spec.steps[Math.min(at, spec.steps.length - 1)];
       // Draw before deciding anything, so the draws do not depend on the decision.
@@ -997,13 +1014,13 @@ export class Driver {
       if (step === undefined || answer === undefined || j.abandonAt === at || j.round >= (this.#o.maxRoundTrips ?? 12)) {
         this.#report.journeys.abandoned += 1;
         tally.abandoned += 1;
+        this.#noteRetryLoginPrompt(j, tally);
         return;
       }
       this.#report.answers[`${spec.tree}: ${answer.label} (${answer.outcome})`] =
         (this.#report.answers[`${spec.tree}: ${answer.label} (${answer.outcome})`] ?? 0) + 1;
       tally.answers[answer.label] = (tally.answers[answer.label] ?? 0) + 1;
       j.authId = reply.authId;
-      const callbacks = reply.callbacks as WireCallback[];
       const fill = answer.fill;
       const positional = Array.isArray(fill);
       if (positional && fill.length !== callbacks.length) tally.fillMismatch[String(at)] = (tally.fillMismatch[String(at)] ?? 0) + 1;
@@ -1015,9 +1032,7 @@ export class Driver {
         if (value !== undefined && value !== null && first !== undefined) {
           first.value = typeof value === "string" ? personalise(value, j.visitor.user) : value;
         }
-        if (!j.submittedLogin && first !== undefined && cb.type === "NameCallback" &&
-            cb.output.some(({ name, value }) => name === "prompt" && value === spec.loginPrompt)) {
-          j.submittedLogin = true;
+        if (n === loginIndex && first !== undefined) {
           const submitted = j.visitor.submittedName;
           if (submitted !== undefined) first.value = submitted;
           else if (typeof first.value === "string") j.visitor.submittedName = first.value;
@@ -1028,6 +1043,7 @@ export class Driver {
       this.#push({ t: next, k1: 1_000_000 + j.treeIdx, k2: j.idx, k3: j.round, tag: spec.tree, run: () => this.#journeyStep(j, next) });
       return;
     }
+    this.#noteRetryLoginPrompt(j, tally);
     if (result.status === 200) {
       this.#report.journeys.succeeded += 1;
       tally.succeeded += 1;
