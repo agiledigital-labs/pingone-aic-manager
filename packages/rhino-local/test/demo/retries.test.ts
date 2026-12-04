@@ -83,7 +83,7 @@ it("retries the same sign-in after a 503, starts a new transaction, and stops af
   expect(checks.map((i) => i.nodeOutcome)).toEqual(["false", "true"]);
   // With this seed the initial answer supplies the literal and the retry draws the placeholder.
   // A fresh answer draw must preserve the submitted name from the initial attempt.
-  for (const check of checks) expect(check.nodeExtraLogging).toEqual({ userHandle: "user-literal", auditInfo: { userHandle: "user-literal" } });
+  for (const check of checks) expect(check.nodeExtraLogging).toEqual({ auditInfo: { userHandle: "user-literal" } });
 }, 30_000);
 
 it("reproduces failed and retried records with the same seed at different concurrency", async () => {

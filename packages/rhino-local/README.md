@@ -3432,10 +3432,6 @@ journey and uses the same person, submitted name, client IP and user agent with
 new transaction IDs. Success, abandonment or running out of retries ends the
 sequence.
 
-When a Scripted Decision node's `auditEntryDetail` object contains a string
-`userHandle`, demo traffic records copy it to `nodeExtraLogging.userHandle`
-for import and retain the original field under `nodeExtraLogging.auditInfo`.
-
 `fill` says what goes in each callback's first input, in one of two forms. An
 object maps a callback type to the value (every callback of that type gets it).
 An array answers by position: element `n` is for the `n`th callback of the

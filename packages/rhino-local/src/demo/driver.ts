@@ -370,8 +370,7 @@ const ENGINE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  * The engine numbers its record ids from a random instance uuid. Swap that
  * prefix for the journey's own, derived from the seed, so a seed fixes the
  * records. `_id`, `trackingIds` and a session record's `objectId` (which is
- * the tracking id) carry it. Demo imports also read `userHandle` directly
- * under `nodeExtraLogging`; retain the original AIC `auditInfo` alongside it.
+ * the tracking id) carry it.
  */
 function stableIds(inner: LogSink, uuid: string): LogSink {
   const swap = (v: unknown): unknown => {
@@ -386,16 +385,6 @@ function stableIds(inner: LogSink, uuid: string): LogSink {
       if ("_id" in out) out["_id"] = swap(out["_id"]);
       if ("objectId" in out) out["objectId"] = swap(out["objectId"]);
       if (Array.isArray(out["trackingIds"])) out["trackingIds"] = out["trackingIds"].map(swap);
-      if (record.source === "am-authentication" && p["eventName"] === "AM-NODE-LOGIN-COMPLETED" && Array.isArray(p["entries"])) {
-        const entries = p["entries"] as { info: { nodeExtraLogging?: { auditInfo?: { userHandle?: unknown } } } }[];
-        out["entries"] = entries.map((entry) => {
-          const extra = entry.info.nodeExtraLogging;
-          const userHandle = extra?.auditInfo?.userHandle;
-          return typeof userHandle === "string"
-            ? { ...entry, info: { ...entry.info, nodeExtraLogging: { ...extra, userHandle } } }
-            : entry;
-        });
-      }
       inner.emit({ ...record, payload: out });
     },
   };
