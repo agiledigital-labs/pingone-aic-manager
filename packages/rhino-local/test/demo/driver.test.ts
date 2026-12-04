@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RhinoRunner } from "../../src/runner.ts";
 import { parseBreaks } from "../../src/demo/breaks.ts";
@@ -24,6 +25,35 @@ const requestsOnly = (perHour = 600): unknown => {
   const m = mixJson({ perHour }) as { journeys: unknown };
   return { ...m, journeys: {} };
 };
+
+it("keeps the scheduling context the same size across journeys", async () => {
+  const cfg = config();
+  const makeEngine = makeEngineFor(runner, cfg);
+  const sizes: number[] = [];
+  // Node 24 captures the current frame on an AsyncResource. Inspect it
+  // here so the test measures growth without depending on CPU timings.
+  const key = Object.getOwnPropertySymbols(new AsyncResource("demo-driver-frame"))
+    .find((symbol) => symbol.description === "context_frame");
+  if (key === undefined) throw new Error("Node did not expose the async resource's context frame");
+  const driver = new Driver({
+    mix: parseMix(mixJson({ perHour: 400, requests: [] })),
+    config: cfg,
+    makeEngine(options) {
+      const resource = new AsyncResource("demo-driver-frame");
+      const frame = Object.getOwnPropertyDescriptor(resource, key)?.value as ReadonlyMap<unknown, unknown> | undefined;
+      sizes.push(frame?.size ?? 0);
+      return makeEngine(options);
+    },
+    sink: new Recording(),
+    pacer: manualPacer(T0),
+    seed: "flat frames",
+    concurrency: 8,
+  });
+  const report = await driver.run({ until: T0 + HOUR });
+  expect(report.journeys.started).toBeGreaterThan(300);
+  const duringRun = sizes.slice(1); // The constructor also validates the engine once.
+  expect(Math.max(...duringRun)).toBe(Math.min(...duringRun));
+}, 60_000);
 
 describe("determinism", () => {
   it("same seed, same records; another seed, different ones", async () => {

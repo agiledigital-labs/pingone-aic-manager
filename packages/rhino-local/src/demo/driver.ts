@@ -22,6 +22,7 @@
  * `PUT managed/<object>/<userId>`, once per person however many journeys name
  * them. A failed write stops the start.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { JourneyConfig } from "../journey/config.ts";
 import type { WireCallback } from "../journey/callbacks.ts";
 import type { JourneyEmulator, JourneyOptions } from "../journey/engine.ts";
@@ -660,6 +661,9 @@ export class Driver {
     const real0 = performance.now();
     const concurrency = this.#concurrency;
     const signal = options.signal;
+    // A journey can add async-local keys before its first await. Restore the
+    // driver's frame after dispatch so later events never inherit those keys.
+    const dispatch = AsyncLocalStorage.snapshot();
     while (options.signal?.aborted !== true) {
       const head = this.#queue.peek();
       if (head === undefined || (options.until !== undefined && head.t >= options.until)) {
@@ -692,7 +696,7 @@ export class Driver {
       if (head.resume !== true) this.#noteLag(now - head.t, head.tag);
       // An arrival arms the next arrival before yielding. Do that before the pacer can
       // advance to a later event (such as a retry already in the queue).
-      const task = (async () => head.run())()
+      const task = dispatch(async () => head.run())
         .catch((error: unknown) => {
           this.#o.onError?.(error, head.tag);
           this.#report.engineErrors[`task ${head.tag}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200)] =
