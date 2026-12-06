@@ -73,6 +73,8 @@ export type JourneySpec = {
   readonly userAgents: readonly string[];
   readonly latency: Latency;
   readonly steps: readonly Step[];
+  /** The NameCallback prompt that collects the login handle for retries. */
+  readonly loginPrompt: string;
   /** Share of journeys that stop part way and never return. */
   readonly abandon: number;
   readonly http: readonly HttpRule[];
@@ -114,8 +116,19 @@ export type Mix = {
   readonly tenant: { readonly host: string | undefined; readonly realm: string | undefined };
   readonly journeys: Readonly<Record<string, JourneySpec>>;
   readonly requests: readonly RequestSpec[];
+  readonly retries: RetryPolicy;
 };
 
+export type RetryPolicy = {
+  /** The relative weight of drawing each retry count, starting at zero. */
+  readonly weights: readonly number[];
+  readonly delaySeconds: readonly [number, number];
+};
+
+const DEFAULT_RETRIES: RetryPolicy = {
+  weights: [0.08, 0.10, 0.17, 0.25, 0.15, 0.10, 0.06, 0.04, 0.025, 0.015, 0.01],
+  delaySeconds: [10, 120],
+};
 const DEFAULT_LATENCY: Latency = { medianMs: 40, p95Ms: 160 };
 const DEFAULT_AGENT = "Mozilla/5.0 (X11; Linux x86_64) demo-client/1.0";
 const SYNTHETIC_DOMAIN = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|[a-z0-9-]+\.(?:example|test|invalid))$/;
@@ -296,7 +309,7 @@ function fillOf(c: Check, value: unknown, path: string): Answer["fill"] {
 }
 
 function journey(c: Check, tree: string, value: unknown, path: string): JourneySpec | undefined {
-  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "abandon", "http", "request"]);
+  const rec = c.object(value, path, ["rate", "users", "networks", "userAgents", "latencyMs", "steps", "loginPrompt", "abandon", "http", "request"]);
   if (rec === undefined) return undefined;
   const r = rate(c, rec["rate"], `${path}.rate`);
   const stepsRaw = rec["steps"] === undefined ? [] : (c.array(rec["steps"], `${path}.steps`) ?? []);
@@ -339,6 +352,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     steps.push({ thinkSeconds: think, answers });
   }
   const abandon = rec["abandon"] === undefined ? 0 : c.number(rec["abandon"], `${path}.abandon`, 0, 1);
+  const loginPrompt = rec["loginPrompt"] === undefined ? "User Name" : c.string(rec["loginPrompt"], `${path}.loginPrompt`);
   if ((abandon ?? 0) > 0 && steps.length === 0) c.bad(`${path}.abandon`, "a journey with no steps never stops part way; give it steps or set abandon to 0");
   const httpRaw = rec["http"] === undefined ? [] : (c.array(rec["http"], `${path}.http`) ?? []);
   const http: HttpRule[] = [];
@@ -346,7 +360,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     const rule = httpRule(c, raw, `${path}.http[${i}]`, []);
     if (rule !== undefined) http.push(rule.rule);
   }
-  if (r === undefined) return undefined;
+  if (r === undefined || loginPrompt === undefined) return undefined;
   return {
     tree,
     rate: r,
@@ -355,6 +369,7 @@ function journey(c: Check, tree: string, value: unknown, path: string): JourneyS
     userAgents: agents(c, rec["userAgents"], `${path}.userAgents`),
     latency: latency(c, rec["latencyMs"], `${path}.latencyMs`),
     steps,
+    loginPrompt,
     abandon: abandon ?? 0,
     http,
     request: extras(c, rec["request"], `${path}.request`),
@@ -479,6 +494,39 @@ export function httpRule(
   return { rule: { ...match, responses }, fields: h };
 }
 
+function retries(c: Check, value: unknown): RetryPolicy {
+  if (value === undefined) return DEFAULT_RETRIES;
+  const fields = c.object(value, "mix.retries", ["weights", "delaySeconds"]);
+  if (fields === undefined) return DEFAULT_RETRIES;
+  let weights = DEFAULT_RETRIES.weights;
+  let delaySeconds = DEFAULT_RETRIES.delaySeconds;
+  if (fields["weights"] !== undefined) {
+    const path = "mix.retries.weights";
+    const raw = c.array(fields["weights"], path, 1);
+    if (raw !== undefined) {
+      if (raw.length > 11) c.bad(path, "must have at most 11 weights (retry counts 0 through 10)");
+      weights = raw.map((weight, i) => c.number(weight, `${path}[${i}]`, 0, 1e9) ?? 0);
+      if (!weights.some((weight) => weight > 0)) c.bad(path, "must have a positive weight");
+    }
+  }
+  if (fields["delaySeconds"] !== undefined) {
+    const path = "mix.retries.delaySeconds";
+    const raw = c.array(fields["delaySeconds"], path);
+    if (raw !== undefined) {
+      if (raw.length !== 2) c.bad(path, "must be [min, max]");
+      else {
+        const lo = c.number(raw[0], `${path}[0]`, 0, 86400);
+        const hi = c.number(raw[1], `${path}[1]`, 0, 86400);
+        if (lo !== undefined && hi !== undefined) {
+          if (hi < lo) c.bad(path, "max is below min");
+          delaySeconds = [lo, hi];
+        }
+      }
+    }
+  }
+  return { weights, delaySeconds };
+}
+
 /** Parses and validates a mix. Throws `MixError` listing every problem found. */
 export function parseMix(input: string | unknown): Mix {
   const c = new Check();
@@ -490,9 +538,10 @@ export function parseMix(input: string | unknown): Mix {
       throw new MixError([`not JSON: ${error instanceof Error ? error.message : String(error)}`]);
     }
   }
-  const top = c.object(value, "mix", ["version", "tenant", "journeys", "requests"]);
+  const top = c.object(value, "mix", ["version", "tenant", "journeys", "requests", "retries"]);
   if (top === undefined) throw new MixError(c.problems);
   if (top["version"] !== 1) c.bad("mix.version", "must be 1");
+  const retryPolicy = retries(c, top["retries"]);
   let host: string | undefined;
   let realm: string | undefined;
   if (top["tenant"] !== undefined) {
@@ -539,7 +588,7 @@ export function parseMix(input: string | unknown): Mix {
     c.bad("mix", "has no journeys and no requests, so there would be no traffic");
   }
   if (c.problems.length > 0) throw new MixError(c.problems);
-  return { tenant: { host, realm }, journeys, requests };
+  return { tenant: { host, realm }, journeys, requests, retries: retryPolicy };
 }
 
 const WEEK_HOURS = 168;

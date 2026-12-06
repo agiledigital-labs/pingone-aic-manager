@@ -5,6 +5,7 @@ import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../../src/aic/constants.ts";
 import { Driver, manualPacer, type Report } from "../../src/demo/driver.ts";
 import { parseMix, type Mix } from "../../src/demo/mix.ts";
 import type { Break } from "../../src/demo/breaks.ts";
+import type { Issues } from "../../src/demo/issues.ts";
 import type { LogRecord, LogSink } from "../../src/logs/record.ts";
 import { parseRfc3339Ns } from "../../src/logs/time.ts";
 import type { RhinoRunner } from "../../src/runner.ts";
@@ -25,7 +26,7 @@ export function config(): JourneyConfig {
   return new JourneyConfig(configInput());
 }
 /** `config()`'s input, as a journeys file holds it. */
-export function configInput(): JourneyConfigInput {
+export function configInput(loginPrompt = "User Name"): JourneyConfigInput {
   return {
     realm: "alpha",
     trees: {
@@ -45,7 +46,7 @@ export function configInput(): JourneyConfigInput {
     },
     scripts: {
       ask: scriptDoc(
-        "if(callbacks.isEmpty()){callbacksBuilder.nameCallback('Name');}else{var n=callbacks.getNameCallbacks().get(0);if(String(n).indexOf('user')===0){nodeState.putShared('username',String(n));action.goTo('true');}else{action.goTo('false');}}",
+        `if(callbacks.isEmpty()){callbacksBuilder.nameCallback(${JSON.stringify(loginPrompt)});}else{var n=callbacks.getNameCallbacks().get(0);if(String(n).indexOf('user')===0){nodeState.putShared('username',String(n));action.goTo('true');}else{action.goTo('false');}}`,
       ),
       pass: scriptDoc("action.goTo('true');"),
     },
@@ -116,6 +117,7 @@ export function mixJson(overrides: { perHour?: number; abandon?: number; request
 export type RunOptions = {
   mix?: Mix;
   breaks?: readonly Break[];
+  issues?: Issues;
   seed?: string;
   duration?: bigint;
   start?: bigint;
@@ -137,6 +139,7 @@ export async function runDriver(runner: RhinoRunner, o: RunOptions = {}): Promis
     pacer: manualPacer(start),
     seed: o.seed ?? "test",
     breaks: o.breaks ?? [],
+    ...(o.issues === undefined ? {} : { issues: o.issues }),
     concurrency: o.concurrency ?? 8,
     ...(o.scale === undefined ? {} : { scale: o.scale }),
   });

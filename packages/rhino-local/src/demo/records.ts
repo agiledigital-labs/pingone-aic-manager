@@ -161,8 +161,11 @@ export type CoreLine = {
   readonly thread: string;
 };
 
-/** A framework or script log line. Shape measured for `am-core` (docs/api/08-logs.md, "Script logger lines"). */
+/** AM uses a JSON record. IDM emits the line as text with no transaction fields (docs/api/08-logs.md). */
 export function coreLine(c: CoreLine): LogRecord {
+  if (c.source === "idm-core") {
+    return envelope(c.source, c.ns, c.level === undefined ? c.message : `${c.level}: ${c.message}`);
+  }
   return envelope(c.source, c.ns, {
     context: "default",
     ...(c.level === undefined ? {} : { level: c.level }),

@@ -17,6 +17,10 @@ describe("mix validation", () => {
   });
 
   const cases: [string, (m: any) => void, RegExp][] = [
+    ["too many retry weights", (m) => (m.retries = { weights: Array(12).fill(1) }), /retries.weights: must have at most 11/],
+    ["all-zero retry weights", (m) => (m.retries = { weights: [0, 0] }), /retries.weights: must have a positive weight/],
+    ["negative retry weight", (m) => (m.retries = { weights: [1, -1] }), /retries.weights\[1\]: must be a number/],
+    ["inverted retry delay", (m) => (m.retries = { delaySeconds: [20, 10] }), /retries.delaySeconds: max is below min/],
     ["a real-looking email domain", (m) => (m.journeys["tree-a"].users.domain = "corp.com"), /synthetic people only/],
     ["a subdomain of a non-reserved domain", (m) => (m.journeys["tree-a"].users.domain = "example.com.evil.io"), /synthetic people only/],
     ["an IPv6 network", (m) => (m.journeys["tree-a"].networks[0].cidr = "2001:db8::/32"), /not an IPv4 CIDR/],

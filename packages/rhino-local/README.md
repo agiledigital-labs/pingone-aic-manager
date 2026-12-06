@@ -3297,7 +3297,9 @@ emulator into the monitoring logs server, so a log-anomaly demo has a tenant to
 pull from. **Everything it writes is synthetic.** Journey records come from the
 real engine running the journeys you give it; the non-journey OAuth2 token and
 IDM read traffic is invented from the mix file and writes only `am-access` /
-`idm-access` records and the `am-core` / `idm-core` lines the mix lists. Users
+`idm-access` records and the `am-core` / `idm-core` lines the mix lists.
+Synthetic IDM core lines use `text/plain` in the form `SEVERE: Example message`
+with the configured level and message. Users
 are `user0001@example.com` style, networks are the CIDRs you name, and the
 mix refuses any email domain that is not reserved for documentation.
 
@@ -3421,6 +3423,21 @@ and a weekly multiplier) or `{byHourOfWeek: [168 numbers]}`, hour 0 being Monday
 00:00 UTC. Shares need not sum to 1; they are weights. `outcome` is the author's
 intent and only labels the driver's tallies.
 
+The optional top-level `retries` object applies to all journeys in the mix.
+`weights` gives the relative chances for 0 through 10 retries in order, with
+omitted trailing counts at zero. The defaults are
+`[0.08, 0.10, 0.17, 0.25, 0.15, 0.10, 0.06, 0.04, 0.025, 0.015, 0.01]`.
+Set `weights` to `[1]` to disable retries. `delaySeconds` defaults to `[10, 120]`.
+The driver draws a uniform virtual delay from that range after each failure and
+draws the retry budget once per initial failure. Each retry starts a fresh
+journey and uses the same person, client IP and user agent with new transaction
+IDs. The first `NameCallback` whose prompt matches the journey's `loginPrompt`
+carries the visitor's submitted login name, even when its position changes.
+`loginPrompt` defaults to `User Name`, the prompt emitted by the built-in
+username collector. Set it in the journey's mix entry for a different prompt.
+Matching ignores case and leading or trailing whitespace.
+Success, abandonment or running out of retries ends the sequence.
+
 `fill` says what goes in each callback's first input, in one of two forms. An
 object maps a callback type to the value (every callback of that type gets it).
 An array answers by position: element `n` is for the `n`th callback of the
@@ -3490,8 +3507,8 @@ matches nothing), `node-fails` (a share of
 journeys at a node end there), `template` (a new message at a rate in a stream)
 and `surge` (extra requests from one network). A window is `[from, to)` in
 virtual time. Unknown fields are refused as the Rust parser does. Each break
-draws from its own random stream, so records outside its window are those of a
-run without it (tested for each kind, and for two breaks at once).
+draws from its own random stream. An injected failure can create retry traffic
+after its window closes.
 
 **Live control** (opt-in). For a presenter's panel: change the clock's speed, pause it, move named groups of
 journeys ("projects") between ordered states, and switch faults ("issues") on and
@@ -3930,9 +3947,12 @@ still means fixed windows; both may be used together.
   in flight; waiting for a slot delays a journey but never changes what it does.
 - The report carries lag (virtual time behind the clock, which journeys),
   throughput, the seeding count and time, and `byTree`: per tree, journeys
-  started, succeeded, failed, abandoned, broken by an endpoint break and errored
+  started, retried, succeeded, failed, abandoned, broken by an endpoint break and errored
   (with status), the answer labels drawn and the positional-fill mismatches. Lag is only meaningful against a real pacer; a flat-out run
-  (tests) has none.
+  (tests) has none. `driver.retries` in control state counts started retry
+  attempts, also included in `driver.started`. The per-tree report and
+  `driver.retryLoginPromptMisses` in control state count finished retries that
+  never received a callback matching the login prompt.
 
 **Throughput** (this machine, 22 cores, host JVM, flat out, a two-node tree with
 two round trips per journey): about 350-450 finished journeys per real second
