@@ -64,7 +64,7 @@ export class Recording implements LogSink {
   }
 }
 
-export function mixJson(overrides: { perHour?: number; abandon?: number; requests?: unknown[] } = {}): unknown {
+export function mixJson(overrides: { perHour?: number; abandon?: number; requests?: unknown[]; http?: unknown[] } = {}): unknown {
   return {
     version: 1,
     tenant: { host: "tenant.example.com" },
@@ -75,6 +75,7 @@ export function mixJson(overrides: { perHour?: number; abandon?: number; request
         networks: [{ cidr: "198.51.100.0/24", share: 1 }],
         latencyMs: { medianMs: 30, p95Ms: 90 },
         abandon: overrides.abandon ?? 0.1,
+        ...(overrides.http === undefined ? {} : { http: overrides.http }),
         steps: [
           {
             thinkSeconds: [1, 5],

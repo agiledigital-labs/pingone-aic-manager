@@ -29,11 +29,15 @@ const projects = JSON.stringify({
 });
 const issues = JSON.stringify({
   "check-down": { label: "Check failing", description: "the second check fails", kind: "node-fails", node: "check", share: 1 },
+  "service-rate": { label: "Service failure rate", kind: "http", match: "/validate$", rate: { status: 503, default: 0.1 } },
 });
+
+const serviceMix = (responses = [{ status: 200, share: 2 }, { status: 503, share: 0.002 }]): unknown =>
+  mixJson({ perHour: 3600, abandon: 0, requests: [], http: [{ match: "/validate$", responses }] });
 
 function build(opts: { pacer?: ReturnType<typeof manualPacer> | ReturnType<typeof clockPacer>; sink?: Recording; mix?: unknown; projects?: string } = {}) {
   const config = new JourneyConfig(configInput());
-  const mixRaw = opts.mix ?? mixJson({ perHour: 3600, abandon: 0, requests: [] });
+  const mixRaw = opts.mix ?? serviceMix();
   const deployments = new Deployments({ config, engine: {}, mix: mixRaw }, parseProjects(opts.projects ?? projects));
   return new Driver({
     mix: deployments.current().mix,
@@ -68,6 +72,52 @@ async function call(server: ControlServer, method: string, path: string, body?: 
 }
 
 describe("GET /control/state and the PUT routes", () => {
+  it("refuses a startup mix with no positive-weight non-failure response", () => {
+    expect(() => build({ mix: serviceMix([{ status: 200, share: 0 }, { status: 503, share: 1 }]) }))
+      .toThrow('issues["service-rate"].rate: mix.journeys["tree-a"].http[0] ("/validate$") needs a positive-weight response below HTTP 400');
+  });
+
+  it("reports the live mix baseline and refuses a deploy that would leave no eligible responses", async () => {
+    const projectFile = JSON.stringify({ login: { label: "Login", states: [
+      { label: "Baseline" },
+      { label: "Flaky", mix: { journeys: { "tree-a": { http: [{ match: "/validate$", responses: [{ status: 200, share: 9 }, { status: 503, share: 1 }] }] } } } },
+      { label: "Down", mix: { journeys: { "tree-a": { http: [{ match: "/validate$", responses: [{ status: 503, share: 1 }] }] } } } },
+    ] } });
+    const server = await startControlServer({ driver: build({ projects: projectFile }), clock: fileClock(clockFile(0)), port: 0 });
+    try {
+      const get = async (): Promise<Json> => (await call(server, "GET", "/control/state")).body;
+      expect((await get()).issues["service-rate"].baselineRate).toBeCloseTo(0.002 / 2.002);
+      expect((await call(server, "PUT", "/control/projects/login", { state: 1 })).status).toBe(200);
+      expect((await get()).issues["service-rate"].baselineRate).toBe(0.1);
+      const refused = await call(server, "PUT", "/control/projects/login", { state: 2 });
+      expect(refused.status).toBe(422);
+      expect(refused.body.error).toContain('issues["service-rate"].rate: mix.journeys["tree-a"].http[0]');
+      expect((await get()).projects.login.current).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reports a rate and its default, and refuses invalid rate requests without changing state", async () => {
+    const clock = fileClock(clockFile(0));
+    const server = await startControlServer({ driver: build(), clock, port: 0 });
+    const path = "/control/issues/service-rate";
+    try {
+      expect((await call(server, "GET", "/control/state")).body.issues["service-rate"]).toMatchObject({ on: false, rate: 0.1, defaultRate: 0.1 });
+      expect((await call(server, "PUT", path, { on: true, rate: 0, forMinutes: 5 })).body.issue).toMatchObject({ on: true, rate: 0, defaultRate: 0.1, until: formatRfc3339Ns(T0 + 300_000_000_000n) });
+      for (const rate of [-0.1, 1.1, "0.3", null]) {
+        expect(await call(server, "PUT", path, { on: true, rate })).toMatchObject({ status: 400, body: { error: "rate must be a number from 0 to 1" } });
+      }
+      expect((await call(server, "PUT", path, { on: false, rate: 0.1 })).status).toBe(400);
+      expect((await call(server, "PUT", "/control/issues/check-down", { on: true, rate: 0.1 })).status).toBe(400);
+      expect((await call(server, "GET", "/control/state")).body.issues["service-rate"]).toMatchObject({ on: true, rate: 0 });
+      expect((await call(server, "PUT", path, { on: false })).body.issue).toMatchObject({ on: false, rate: 0.1 });
+      expect((await call(server, "PUT", path, { on: true })).body.issue).toMatchObject({ on: true, rate: 0.1 });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("reports the clock, projects, issues and driver, and applies each change", async () => {
     const path = clockFile(60);
     const clock = fileClock(path);
@@ -238,10 +288,8 @@ describe("a running driver follows the clock the API changes", () => {
     const state = async () => (await call(server, "GET", "/control/state")).body;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
-      await sleep(1500);
-      const flowing = (await state()).driver;
-      expect(flowing.started).toBeGreaterThan(10);
-      expect(flowing.recordsPerMinute).toBeGreaterThan(0);
+      await expect.poll(async () => (await state()).driver.started, { timeout: 10_000 }).toBeGreaterThan(10);
+      await expect.poll(async () => (await state()).driver.recordsPerMinute, { timeout: 10_000 }).toBeGreaterThan(0);
 
       const pausedAt = parseRfc3339Ns((await call(server, "PUT", "/control/clock", { paused: true })).body.clock.virtualNow);
       // A driver that was behind may still be catching up on events that were already due: wait
@@ -262,8 +310,7 @@ describe("a running driver follows the clock the API changes", () => {
       expect(latest).toBeLessThanOrEqual(pausedAt + 2_000_000_000n);
 
       await call(server, "PUT", "/control/clock", { paused: false });
-      await sleep(1000);
-      expect((await state()).driver.started).toBeGreaterThan(frozen.started);
+      await expect.poll(async () => (await state()).driver.started, { timeout: 10_000 }).toBeGreaterThan(frozen.started);
     } finally {
       stop.abort();
       await running;

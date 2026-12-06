@@ -74,6 +74,7 @@ try {
     values.projects === undefined ? undefined : new Deployments({ config, engine, mix: mixRaw }, parseProjectsFile(values.projects));
   const issues = values.issues === undefined ? undefined : new Issues(parseIssuesFile(values.issues));
   const mix = deployments?.current().mix ?? baseMix;
+  issues?.baselines(mix);
   const clock = clockFromEnv();
   const store = new LogStore({ clock, retentionNs: BigInt(days) * 24n * 3600n * 1_000_000_000n });
   const server = await startLogsServer({ store, clock, keys: { id, secret }, port, host: values.host, requestsPerMinute: rpm });

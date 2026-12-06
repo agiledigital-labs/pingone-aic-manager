@@ -357,8 +357,8 @@ export class Deployments {
    * definitions changed against what was live (empty when the state is already current, or when
    * only the mix or an ESV changed). Throws `DeployError`, leaving everything as it was.
    */
-  deploy(name: string, state: unknown, now: bigint): { from: number; to: number; changes: Change[] } {
-    const { from, to, changes, next, project } = this.#prepare(name, state);
+  deploy(name: string, state: unknown, now: bigint, validateMix?: (mix: Mix) => void): { from: number; to: number; changes: Change[] } {
+    const { from, to, changes, next, project } = this.#prepare(name, state, validateMix);
     this.#commit(project, to, next, from === to ? undefined : now);
     return { from, to, changes };
   }
@@ -380,8 +380,8 @@ export class Deployments {
    * promotion's records, moves `stage` along with `setStage`, and ends it with `finishPromotion`.
    * Returns the objects that will change.
    */
-  beginPromotion(name: string, state: unknown, now: bigint, stage: string): { from: number; to: number; changes: Change[] } {
-    const { from, to, changes, next, project } = this.#prepare(name, state);
+  beginPromotion(name: string, state: unknown, now: bigint, stage: string, validateMix?: (mix: Mix) => void): { from: number; to: number; changes: Change[] } {
+    const { from, to, changes, next, project } = this.#prepare(name, state, validateMix);
     if (from !== to) this.#promoting = { project, to, stage, since: now, next, switched: false };
     return { from, to, changes };
   }
@@ -403,7 +403,7 @@ export class Deployments {
     this.#promoting = undefined;
   }
 
-  #prepare(name: string, state: unknown): { project: number; from: number; to: number; changes: Change[]; next: Deployed } {
+  #prepare(name: string, state: unknown, validateMix?: (mix: Mix) => void): { project: number; from: number; to: number; changes: Change[]; next: Deployed } {
     if (this.#promoting !== undefined) {
       const p = this.projects[this.#promoting.project] as ProjectDef;
       throw new DeployError(
@@ -418,6 +418,7 @@ export class Deployments {
     let next: Deployed;
     try {
       next = this.#build(selection);
+      validateMix?.(next.mix);
     } catch (error) {
       throw new DeployError("invalid", `refused: ${error instanceof Error ? error.message : String(error)}`);
     }

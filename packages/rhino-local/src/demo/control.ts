@@ -85,12 +85,14 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
       };
     }
     const issues: Record<string, unknown> = {};
-    for (const i of driver.issues?.view(now) ?? []) {
+    for (const i of driver.issueView(now)) {
       issues[i.name] = {
         label: i.label,
         ...(i.description === undefined ? {} : { description: i.description }),
         kind: i.kind,
         on: i.on,
+        ...(i.rate === undefined ? {} : { rate: i.rate, defaultRate: i.defaultRate }),
+        ...(i.baselineRate === undefined ? {} : { baselineRate: i.baselineRate }),
         ...(i.since === undefined ? {} : { since: formatRfc3339Ns(i.since) }),
         ...(i.until === undefined ? {} : { until: formatRfc3339Ns(i.until) }),
       };
@@ -155,8 +157,15 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
 
   const putIssue = (name: string, body: Record<string, unknown>): unknown => {
     const issues = driver.issues;
-    if (issues?.def(name) === undefined) throw new HttpError(404, `no issue named ${JSON.stringify(name)}`);
-    if (typeof body["on"] !== "boolean") throw new HttpError(400, 'send {"on": true|false, "forMinutes": <virtual minutes>?}');
+    const spec = issues?.def(name)?.spec;
+    if (spec === undefined) throw new HttpError(404, `no issue named ${JSON.stringify(name)}`);
+    if (typeof body["on"] !== "boolean") throw new HttpError(400, 'send {"on": true|false, "forMinutes": <virtual minutes>?, "rate": <number 0 to 1>?}');
+    const rate = body["rate"];
+    if (rate !== undefined) {
+      if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) throw new HttpError(400, "rate must be a number from 0 to 1");
+      if (!body["on"]) throw new HttpError(400, "rate only goes with on: true");
+      if (spec.kind !== "http" || spec.rate === undefined) throw new HttpError(400, "this issue does not support a rate");
+    }
     let forNs: bigint | undefined;
     if (body["forMinutes"] !== undefined) {
       const m = body["forMinutes"];
@@ -164,7 +173,7 @@ export async function startControlServer(options: ControlOptions): Promise<Contr
       if (body["on"] === false) throw new HttpError(400, "forMinutes only goes with on: true");
       forNs = BigInt(Math.round(m * 60_000)) * 1_000_000n;
     }
-    driver.setIssue(name, body["on"], forNs);
+    driver.setIssue(name, body["on"], forNs, rate);
     return { issue: (state()["issues"] as Record<string, unknown>)[name] };
   };
 
