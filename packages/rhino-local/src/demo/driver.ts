@@ -22,6 +22,7 @@
  * `PUT managed/<object>/<userId>`, once per person however many journeys name
  * them. A failed write stops the start.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { JourneyConfig } from "../journey/config.ts";
 import type { WireCallback } from "../journey/callbacks.ts";
 import type { JourneyEmulator, JourneyOptions } from "../journey/engine.ts";
@@ -39,7 +40,7 @@ import type { EngineSettings } from "./load.ts";
 import { ratePerHour, type RequestExtras, type JourneySpec, type Mix, type Network, type RequestSpec, type RetryPolicy } from "./mix.ts";
 import { person, personalise, seedPlan, type Person, type SeedEntry } from "./seed.ts";
 import { keyedUnit, Rng } from "./rng.ts";
-import { amAccessAttempt, amAccessOutcome, coreLine, idmAccess, type Where } from "./records.ts";
+import { amAccessAttempt, amAccessOutcome, coreRecords, IdmCallClock, idmAccess, type Where } from "./records.ts";
 
 const HOUR_NS = 3_600_000_000_000n;
 const SECOND_NS = 1_000_000_000n;
@@ -444,6 +445,7 @@ type Journey = {
 export class Driver {
   readonly #o: DriverOptions;
   readonly #sink: CountingSink;
+  readonly #idmCalls = new IdmCallClock();
   readonly #breaks: readonly Break[];
   readonly #scale: number;
   readonly #queue: Heap<Ev> = new Heap<Ev>(before);
@@ -659,6 +661,9 @@ export class Driver {
     const real0 = performance.now();
     const concurrency = this.#concurrency;
     const signal = options.signal;
+    // A journey can add async-local keys before its first await. Restore the
+    // driver's frame after dispatch so later events never inherit those keys.
+    const dispatch = AsyncLocalStorage.snapshot();
     while (options.signal?.aborted !== true) {
       const head = this.#queue.peek();
       if (head === undefined || (options.until !== undefined && head.t >= options.until)) {
@@ -686,10 +691,12 @@ export class Driver {
         continue;
       }
       this.#queue.pop();
+      // Runtime JUL calls reserve synchronously at or after the scheduled event time.
+      this.#idmCalls.discardBefore(head.t);
       if (head.resume !== true) this.#noteLag(now - head.t, head.tag);
       // An arrival arms the next arrival before yielding. Do that before the pacer can
       // advance to a later event (such as a retry already in the queue).
-      const task = (async () => head.run())()
+      const task = dispatch(async () => head.run())
         .catch((error: unknown) => {
           this.#o.onError?.(error, head.tag);
           this.#report.engineErrors[`task ${head.tag}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200)] =
@@ -1139,17 +1146,17 @@ export class Driver {
     }
     for (const line of spec.core) {
       if (rng.unit() >= line.chance) continue;
-      this.#sink.emit(
-        coreLine({
-          source: line.stream,
-          ns: t + BigInt(rng.below(Number(elapsedNs))),
-          level: line.level,
-          logger: line.logger,
-          message: line.message,
-          ...(line.stream === "am-core" ? { transactionId } : {}),
-          thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-        }),
-      );
+      for (const record of coreRecords({
+        source: line.stream,
+        ns: t + BigInt(rng.below(Number(elapsedNs))),
+        level: line.level,
+        logger: line.logger,
+        message: line.message,
+        ...(line.stream === "am-core" ? { transactionId } : {}),
+        thread: line.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
+      }, this.#idmCalls)) {
+        this.#sink.emit(record);
+      }
     }
   }
 
@@ -1212,17 +1219,17 @@ export class Driver {
     const voice = templateVoice(b);
     const message = fill(b.text, rng);
     if (b.stream === "am-core" || b.stream === "idm-core") {
-      this.#sink.emit(
-        coreLine({
-          source: b.stream,
-          ns: t,
-          level: voice.level,
-          logger: voice.logger,
-          message,
-          ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
-          thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
-        }),
-      );
+      for (const record of coreRecords({
+        source: b.stream,
+        ns: t,
+        level: voice.level,
+        logger: voice.logger,
+        message,
+        ...(b.stream === "am-core" ? { transactionId: `${rng.uuid()}-${1_000_000 + rng.below(1_000_000)}/0` } : {}),
+        thread: b.stream === "am-core" ? `http-8080-${1 + rng.below(40)}` : `http-nio-${1 + rng.below(40)}`,
+      }, this.#idmCalls)) {
+        this.#sink.emit(record);
+      }
     } else {
       this.#sink.emit({ source: b.stream, timestamp: new Date(Number(t / 1_000_000n)).toISOString(), type: "application/json", payload: { message } });
     }

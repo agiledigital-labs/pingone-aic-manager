@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RhinoRunner } from "../../src/runner.ts";
 import { parseBreaks } from "../../src/demo/breaks.ts";
@@ -24,6 +25,35 @@ const requestsOnly = (perHour = 600): unknown => {
   const m = mixJson({ perHour }) as { journeys: unknown };
   return { ...m, journeys: {} };
 };
+
+it("keeps the scheduling context the same size across journeys", async () => {
+  const cfg = config();
+  const makeEngine = makeEngineFor(runner, cfg);
+  const sizes: number[] = [];
+  // Node 24 captures the current frame on an AsyncResource. Inspect it
+  // here so the test measures growth without depending on CPU timings.
+  const key = Object.getOwnPropertySymbols(new AsyncResource("demo-driver-frame"))
+    .find((symbol) => symbol.description === "context_frame");
+  if (key === undefined) throw new Error("Node did not expose the async resource's context frame");
+  const driver = new Driver({
+    mix: parseMix(mixJson({ perHour: 400, requests: [] })),
+    config: cfg,
+    makeEngine(options) {
+      const resource = new AsyncResource("demo-driver-frame");
+      const frame = Object.getOwnPropertyDescriptor(resource, key)?.value as ReadonlyMap<unknown, unknown> | undefined;
+      sizes.push(frame?.size ?? 0);
+      return makeEngine(options);
+    },
+    sink: new Recording(),
+    pacer: manualPacer(T0),
+    seed: "flat frames",
+    concurrency: 8,
+  });
+  const report = await driver.run({ until: T0 + HOUR });
+  expect(report.journeys.started).toBeGreaterThan(300);
+  const duringRun = sizes.slice(1); // The constructor also validates the engine once.
+  expect(Math.max(...duringRun)).toBe(Math.min(...duringRun));
+}, 60_000);
 
 describe("determinism", () => {
   it("same seed, same records; another seed, different ones", async () => {
@@ -382,7 +412,7 @@ describe("breaks change records inside their window and nowhere else", () => {
 });
 
 describe("records", () => {
-  it("writes request and template IDM core lines as text without transaction fields, keeping AM correlation", async () => {
+  it("emits JUL headers, SEVERE lines and stack traces for IDM while keeping AM correlation", async () => {
     const input = requestsOnly() as { requests: Record<string, unknown>[] };
     for (const spec of input.requests) {
       spec["core"] = [{
@@ -395,11 +425,23 @@ describe("records", () => {
     }]));
     const { records } = await runDriver(runner, { mix: parseMix(input), breaks, duration: MINUTE });
 
-    const messages = records.filter((r) => r.source === "idm-core").map((r) => {
-      expect(r.type).toBe("text/plain");
-      return r.payload;
-    });
-    expect(new Set(messages)).toEqual(new Set(["SEVERE: Example request note", "SEVERE: Example template note"]));
+    const idm = records.filter((r) => r.source === "idm-core");
+    expect(idm.length).toBeGreaterThan(0);
+    expect(idm.length % 3).toBe(0);
+    const messages = new Set();
+    for (let i = 0; i < idm.length; i += 3) {
+      const [header, level, exception] = idm.slice(i, i + 3);
+      if (header === undefined || level === undefined || exception === undefined) throw new Error("missing JUL record");
+      expect(header.type).toBe("text/plain");
+      expect(header.payload).toMatch(/^\[http-nio-\d+\] \w{3} \d{2}, 20\d{2} \d+:\d{2}:\d{2}\.\d{3} (AM|PM) [\w.$]+ call$/);
+      expect(level.type).toBe("text/plain");
+      messages.add(level.payload);
+      expect(exception.type).toBe("text/plain");
+      expect(exception.payload).toMatch(/^java\.lang\.IllegalStateException: Synthetic request failure\n\tat /);
+      expect(ts(level) - ts(header)).toBe(1_000n);
+      expect(ts(exception) - ts(level)).toBe(1_000n);
+    }
+    expect(messages).toEqual(new Set(["SEVERE: Example request note", "SEVERE: Example template note"]));
 
     const transactions = new Set(records.filter((r) => r.source === "am-access").map((r) => payload(r)["transactionId"]));
     const am = records.filter((r) => r.source === "am-core");
@@ -410,6 +452,37 @@ describe("records", () => {
       expect(transactions.has(line["transactionId"])).toBe(true);
       expect(line["mdc"]).toEqual({ transactionId: line["transactionId"] });
     }
+  });
+
+  it("keeps fast IDM core calls within their request window during overlapping slow requests", async () => {
+    const input = requestsOnly() as { requests: Record<string, unknown>[] };
+    const requests = [60_000, 1].map((ms) => ({
+      ...input.requests[1],
+      name: ms === 1 ? "fast" : "slow",
+      rate: { perHour: 1800 },
+      latencyMs: { medianMs: ms, p95Ms: ms },
+      core: [{ stream: "idm-core", chance: 1, level: "INFO", logger: "example.Script", message: `${ms} ms` }],
+    }));
+    const { records } = await runDriver(runner, {
+      mix: parseMix({ ...input, requests }), duration: MINUTE, seed: "review",
+    });
+    let latestSlowHeader = 0n;
+    let overlappingFastRequests = 0;
+    for (let i = 0; i < records.length; i += 3) {
+      const [access, header, level] = records.slice(i, i + 3);
+      if (access === undefined || header === undefined || level === undefined) throw new Error("incomplete IDM request");
+      expect(access.source).toBe("idm-access");
+      expect(ts(header) % 6_000n).toBe(0n);
+      if (level.payload === "INFO: 60000 ms") {
+        if (ts(header) > latestSlowHeader) latestSlowHeader = ts(header);
+      } else {
+        expect(level.payload).toBe("INFO: 1 ms");
+        if (ts(access) < latestSlowHeader) overlappingFastRequests++;
+        expect(ts(header)).toBeGreaterThanOrEqual(ts(access) - 1_000_000n);
+        expect(ts(header)).toBeLessThan(ts(access) + 6_000n);
+      }
+    }
+    expect(overlappingFastRequests).toBeGreaterThan(0);
   });
 
   it("a journey's records share one tracking id across round trips, with string outcomes, tree last", async () => {
