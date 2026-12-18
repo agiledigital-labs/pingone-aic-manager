@@ -1,7 +1,6 @@
 import java.util.ArrayList;
 import java.util.List;
 import javax.script.Bindings;
-import javax.script.Bindings;
 import javax.script.ScriptContext;
 import javax.script.SimpleScriptContext;
 import org.mozilla.javascript.Context;
