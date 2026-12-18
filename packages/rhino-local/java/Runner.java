@@ -441,7 +441,7 @@ public final class Runner {
         final LibraryHost libraries;
         try {
           final String hostOpName = "__rhinoLocalHostOp";
-          HostOps hostOps = new HostOps();
+          HostOps hostOps = new HostOps((ScriptContextScope) scope);
           hostOps.setParentScope(scope);
           hostOps.setPrototype(ScriptableObject.getFunctionPrototype(scope));
           ScriptableObject.putProperty(scope, hostOpName, hostOps);

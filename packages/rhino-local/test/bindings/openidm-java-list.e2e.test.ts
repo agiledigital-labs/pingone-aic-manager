@@ -9,10 +9,11 @@ import vm from "node:vm";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { decisionNodeClassAllowList } from "../../src/bindings/allowlist.ts";
-import { mockPreamble, withHarvest } from "../../src/bindings/preamble.ts";
+import { casePreamble, mockPreamble, withHarvest } from "../../src/bindings/preamble.ts";
 import { parseHarvest } from "../../src/bindings/harvest.ts";
 import type { Given } from "../../src/case/types.ts";
 import { repoRoot } from "../../src/paths.ts";
+import { JvmPool } from "../../src/pool.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 import { loadBehaviour, sandboxFaults } from "./load-behaviour.ts";
 
@@ -63,6 +64,11 @@ const users = (first: unknown[] = []): Given => ({
 // The tenant runs a decision node behind its class allow-list; getClass() and a caught Java
 // exception read as the capture has them only behind it.
 const SHUTTERED = decisionNodeClassAllowList();
+const SELECT_ROLES = `
+  function roles() {
+    return openidm.query("managed/alpha_user", { _queryFilter: "true" }, ["roles/*"]).result.get(0).roles;
+  }
+`;
 
 describe("openidm lists match the live capture", () => {
   let runner: RhinoRunner;
@@ -98,6 +104,71 @@ describe("openidm lists match the live capture", () => {
         'JSON.stringify([Array.isArray(v), v.size(), typeof v.map, [].concat(v).map(function (x) { return x.name; }), JSON.parse(JSON.stringify(rec)).roles.length])',
       users([role("r1"), role("r2")]),
     )).toBe('[false,2,"undefined",["r1","r2"],2]');
+  });
+
+  it("runs a changed builtin at each envelope and reads accessors in order", async () => {
+    const source = `${SELECT_ROLES}
+      var row = openidm.read("managed/alpha_user/u1").roles[0];
+      var trace = [];
+      var original = Object.getOwnPropertyDescriptor(String.prototype, "lastIndexOf");
+      Object.defineProperty(String.prototype, "lastIndexOf", { configurable: true, get: function () {
+        var reference = String(this) === "managed/alpha_role/r1";
+        if (reference) trace.push("lookup");
+        return function (needle) {
+          if (reference) trace.push("call");
+          return original.value.call(this, needle);
+        };
+      } });
+      var overridden = roles().get(0)._id;
+      Object.defineProperty(String.prototype, "lastIndexOf", original);
+      delete row._refResourceRev;
+      var rev = 0;
+      Object.defineProperty(row, "_rev", { enumerable: true, get: function () {
+        trace.push("rev");
+        rev++;
+        return String(rev);
+      } });
+      var result = roles().get(0);
+      JSON.stringify([overridden, result._rev, result._refResourceRev, trace]);
+    `;
+    const response = await runner.eval({ ...casePreamble(users([role("r1")])), source, classAllowList: SHUTTERED });
+    expect(response.outcome, JSON.stringify(response.error)).toBe("ok");
+    expect(response.value).toBe('["r1","3","4",["lookup","call","lookup","call","rev","rev","rev","rev"]]');
+  });
+
+  it("returns a fresh view after a write and keeps the next pooled job isolated", async () => {
+    const pool = await JvmPool.start();
+    const preamble = casePreamble(users([role("r1")]));
+    async function evalFile(source: string): Promise<unknown> {
+      const borrowed = await RhinoRunner.borrow(pool.address);
+      try {
+        const response = await borrowed.eval({ ...preamble, source: SELECT_ROLES + source, classAllowList: SHUTTERED });
+        expect(response.outcome, JSON.stringify(response.error)).toBe("ok");
+        expect(response.emulation?.faults ?? []).toEqual([]);
+        return response.value;
+      } finally {
+        await borrowed.close();
+      }
+    }
+    try {
+      expect(await evalFile(`
+        var before = roles();
+        var again = roles();
+        var old = before.get(0);
+        var change = ${JSON.stringify(role("r2"))};
+        openidm.update("managed/alpha_user/u1", "1", { userName: "zzemu-a", roles: [change] });
+        var after = roles();
+        after.get(0)._refProperties.marker = "first job";
+        JSON.stringify([before === again, old === again.get(0), old._refProperties === again.get(0)._refProperties,
+          old.name, after.get(0).name, roles().get(0)._refProperties.marker]);
+      `)).toBe('[false,false,true,"r1","r2","first job"]');
+      const starts = pool.started;
+      expect(await evalFile('var edge = roles().get(0); JSON.stringify([edge.name, edge._refProperties.marker]);'))
+        .toBe('["r1",null]');
+      expect(pool.started).toBe(starts);
+    } finally {
+      await pool.stop();
+    }
   });
 
   it("JSON.stringify of a query response writes the result as an array", async () => {
