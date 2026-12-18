@@ -6,6 +6,32 @@ new things are learned.
 
 ---
 
+## 2026-12-18 — sync queue count-only queries have a limited filter set
+
+The July 29 probe returned a full result page with `_countOnly=true` and
+protocol 2.2. The December request with `protocol=2.2,resource=1.0` and no
+`_pageSize` returned an empty result array and a count. The likely difference
+is that July's count-only query included `_pageSize`. The July verification
+note does not record that request URL.
+
+The December comparison with paged results found that count-only queries
+honored `mapping`, `state` and `resourceId`. Filters on `syncAction` and
+`nodeId` silently returned the collection total
+(measured 2026-12-18 on sandbox (orchestrator; see review evidence)). The
+earlier equality-filter observations apply to the paged query. See the
+[filter comparison](16-sync-mappings.md#querying-the-queue-counts-sort-projection-verified-2026-07-29).
+
+---
+
+## 2026-12-18 — single-record reconciliation takes `id=`
+
+`POST /openidm/recon?_action=reconById&mapping=<mapping>&ids=<sourceId>`
+returned 400 with a missing parameter error for `id`. The same request with
+`id=<sourceId>` succeeded (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+The earlier command and API documentation used the plural query key.
+
+---
+
 ## 2026-11-30 — does AIC preserve managed schema numbers beyond `f64` precision?
 
 **Open.** Whether AIC preserves JSON numbers beyond `f64` precision in

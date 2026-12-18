@@ -3,8 +3,6 @@
 //! The state struct lives on `App` as `app.esv`; handlers remain free
 //! functions so global dispatch keeps one arm for the whole feature.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64;
 use crossterm::event::KeyEvent;
 
 use crate::app::event::ToastKind;
@@ -152,13 +150,8 @@ pub fn start_edit(app: &mut App) {
     // Try to render the value as UTF-8 text. Binary values fall back to
     // the base64 string itself — they can still be edited (the save path
     // re-encodes whatever we display), they just won't look pretty.
-    let value_str = match B64.decode(value_b64) {
-        Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|e| {
-            tracing::debug!(id = %m.id, "value is not UTF-8: {e}");
-            value_b64.to_string()
-        }),
-        Err(_) => value_b64.to_string(),
-    };
+    let value_str =
+        super::api::decode_variable_text(value_b64).unwrap_or_else(|_| value_b64.to_owned());
 
     app.esv.editing = Some(EditState {
         id: m.id.clone(),

@@ -1,9 +1,13 @@
 //! Verified HTTP wrappers for IDM sync mappings and reconciliation.
 //! See `docs/api/16-sync-mappings.md`.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
+pub use super::queued::QueuedSync;
+use super::queued::{self, Variables};
 use crate::scripts::sync_mapping::{WHOLE_MAPPING_SLOTS, is_inline_script};
 use crate::{Error, Result};
 
@@ -18,19 +22,6 @@ pub struct MappingSummary {
     pub target: String,
     pub inline_script_count: usize,
     pub queued_sync: Option<QueuedSync>,
-}
-
-/// Per-mapping asynchronous implicit-sync configuration. Missing wire fields
-/// default because older mappings and hand-edited config are not uniform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuedSync {
-    pub enabled: bool,
-    pub page_size: u64,
-    pub polling_interval_ms: u64,
-    pub max_queue_size: u64,
-    pub max_retries: u64,
-    pub retry_delay_ms: u64,
-    pub post_retry_action: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +50,21 @@ pub struct ReconStatus {
 
 pub async fn list_mappings(tenant: &str) -> Result<Vec<MappingSummary>> {
     let doc = crate::aic::api::get(tenant, SYNC_PATH).await?;
-    summaries_from_doc(&doc)
+    let mappings = mappings_of(&doc)?;
+    let variables = queued::fetch_variables_with(mappings, |id| async move {
+        crate::esv::api::get_variable(tenant, &id).await
+    })
+    .await;
+    summaries_from_doc(mappings, &variables)
+}
+
+pub(super) async fn mapping_names(tenant: &str) -> Result<Vec<String>> {
+    let doc = crate::aic::api::get(tenant, SYNC_PATH).await?;
+    mappings_of(&doc)?
+        .iter()
+        .enumerate()
+        .map(|(idx, mapping)| required_mapping_str(mapping, idx, "name"))
+        .collect()
 }
 
 pub async fn start_recon(tenant: &str, mapping: &str, confirmed_prod: bool) -> Result<String> {
@@ -90,16 +95,55 @@ pub async fn start_recon_by_id(
     wait: bool,
     confirmed_prod: bool,
 ) -> Result<Value> {
+    send_recon_by_id(tenant, mapping, source_id, wait, confirmed_prod, None).await
+}
+
+pub(super) async fn trace_recon(
+    tenant: &str,
+    mapping: &str,
+    source_id: &str,
+    confirmed_prod: bool,
+    transaction_id: &str,
+) -> Result<Value> {
+    send_recon_by_id(
+        tenant,
+        mapping,
+        source_id,
+        true,
+        confirmed_prod,
+        Some(transaction_id),
+    )
+    .await
+}
+
+async fn send_recon_by_id(
+    tenant: &str,
+    mapping: &str,
+    source_id: &str,
+    wait: bool,
+    confirmed_prod: bool,
+    transaction_id: Option<&str>,
+) -> Result<Value> {
+    let path = recon_by_id_path(mapping, source_id, wait);
+    let mut call = crate::aic::api::ApiCall::new(tenant, "POST", &path)
+        .body(json!({}))
+        .confirmed_prod(confirmed_prod);
+    if let Some(id) = transaction_id {
+        call = call.transaction_id(id);
+    }
+    call.send().await
+}
+
+fn recon_by_id_path(mapping: &str, source_id: &str, wait: bool) -> String {
     let mut query = Serializer::new(String::new());
     query
         .append_pair("_action", "reconById")
         .append_pair("mapping", mapping)
-        .append_pair("ids", source_id);
+        .append_pair("id", source_id);
     if wait {
         query.append_pair("waitForCompletion", "true");
     }
-    let path = format!("{RECON_PATH}?{}", query.finish());
-    crate::aic::api::post(tenant, &path, json!({}), confirmed_prod).await
+    format!("{RECON_PATH}?{}", query.finish())
 }
 
 pub async fn recon_list(tenant: &str) -> Result<Vec<ReconStatus>> {
@@ -107,18 +151,70 @@ pub async fn recon_list(tenant: &str) -> Result<Vec<ReconStatus>> {
     parse_recon_list(&body)
 }
 
-/// Query a queue total. IDM silently downgrades EXACT to ESTIMATE; `None`
-/// represents its -1/missing unknown sentinel, never a count of -1.
-pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u64>> {
-    queue_count(tenant, mapping_filter(mapping).as_deref()).await
+/// Queue count scopes used by the CLI. IDM silently ignores some fields in
+/// count-only queries, including `syncAction` and `nodeId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueCount<'a> {
+    All,
+    Mapping(&'a str),
+    Pending(&'a str),
 }
 
-/// Count an equality-filtered queue dimension. This must not be used for
-/// presence filters (`nodeId pr`), whose total is collection-wide in IDM.
-pub async fn queue_count(tenant: &str, filter: Option<&str>) -> Result<Option<u64>> {
-    let path = queue_query_path(filter, 1, None, "_id", true);
-    let body = crate::aic::api::get(tenant, &path).await?;
+/// Query a queue total without loading any items.
+pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u64>> {
+    queue_count(tenant, mapping.map_or(QueueCount::All, QueueCount::Mapping)).await
+}
+
+pub(super) async fn queue_count(tenant: &str, count: QueueCount<'_>) -> Result<Option<u64>> {
+    let path = queue_count_path(count);
+    let body = crate::aic::api::get_versioned(tenant, &path, "protocol=2.2,resource=1.0").await?;
     parse_queue_depth(&body)
+}
+
+fn pending_filter(mapping: &str) -> String {
+    format!("{} and state eq \"PENDING\"", mapping_filter(mapping))
+}
+
+pub(super) async fn pending_count(tenant: &str, mapping: &str) -> Result<u64> {
+    queue_count(tenant, QueueCount::Pending(mapping))
+        .await?
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "IDM did not return a PENDING queue count for {mapping}"
+            ))
+        })
+}
+
+pub(super) async fn pending_ids(tenant: &str, mapping: &str, limit: usize) -> Result<Vec<String>> {
+    let path = queue_query_path(Some(&pending_filter(mapping)), limit as u64, None, "_id");
+    let body = crate::aic::api::get(tenant, &path).await?;
+    let items = parse_queue_items(&body)?;
+    if items.len() > limit {
+        return Err(Error::Config(
+            "queue query exceeded the requested page size".into(),
+        ));
+    }
+    Ok(items.into_iter().map(|item| item.id).collect())
+}
+
+pub(super) async fn delete_queue_batch(
+    permit: &super::clear::ClearPermit<'_>,
+    mapping: &str,
+    ids: &[String],
+    budget: Duration,
+) -> Result<Value> {
+    let budget_ms = budget.as_millis() as u64;
+    crate::aic::api::post(
+        permit.tenant(),
+        "/openidm/script?_action=eval",
+        json!({
+            "type": "text/javascript",
+            "source": include_str!("clear_queue.js"),
+            "globals": { "ids": ids, "mapping": mapping, "budgetMs": budget_ms },
+        }),
+        permit.confirmed_prod(),
+    )
+    .await
 }
 
 pub async fn queue_boundary(
@@ -128,11 +224,10 @@ pub async fn queue_boundary(
 ) -> Result<Option<QueueItem>> {
     let sort = if newest { "-createDate" } else { "createDate" };
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         1,
         Some(sort),
         "_id,createDate,mapping",
-        false,
     );
     let body = crate::aic::api::get(tenant, &path).await?;
     parse_queue_items(&body).map(|mut items| items.pop())
@@ -141,11 +236,10 @@ pub async fn queue_boundary(
 /// Run the same ordered projection query used by the poller's claim phase.
 pub async fn queue_claim_probe(tenant: &str, mapping: Option<&str>, page_size: u64) -> Result<()> {
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         page_size,
         Some("createDate"),
         "_id",
-        false,
     );
     crate::aic::api::get(tenant, &path).await.map(|_| ())
 }
@@ -154,18 +248,30 @@ pub async fn queue_claim_probe(tenant: &str, mapping: Option<&str>, page_size: u
 /// cannot be counted, because a `nodeId pr` total is collection-wide.
 pub async fn queue_sample(tenant: &str, mapping: Option<&str>) -> Result<Vec<QueueItem>> {
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         1000,
         Some("createDate"),
         "_id,nodeId,createDate,mapping,syncAction",
-        false,
     );
     let body = crate::aic::api::get(tenant, &path).await?;
     parse_queue_items(&body)
 }
 
-fn mapping_filter(mapping: Option<&str>) -> Option<String> {
-    mapping.map(|name| format!("mapping eq \"{name}\""))
+fn mapping_filter(mapping: &str) -> String {
+    format!("mapping eq {}", json!(mapping))
+}
+
+fn queue_count_path(count: QueueCount<'_>) -> String {
+    let filter = match count {
+        QueueCount::All => "true".into(),
+        QueueCount::Mapping(mapping) => mapping_filter(mapping),
+        QueueCount::Pending(mapping) => pending_filter(mapping),
+    };
+    let query = Serializer::new(String::new())
+        .append_pair("_queryFilter", &filter)
+        .append_pair("_countOnly", "true")
+        .finish();
+    format!("{QUEUE_PATH}?{query}")
 }
 
 fn queue_query_path(
@@ -173,14 +279,10 @@ fn queue_query_path(
     page_size: u64,
     sort: Option<&str>,
     fields: &str,
-    count_policy: bool,
 ) -> String {
     let mut query = Serializer::new(String::new());
     query.append_pair("_queryFilter", filter.unwrap_or("true"));
     query.append_pair("_pageSize", &page_size.to_string());
-    if count_policy {
-        query.append_pair("_totalPagedResultsPolicy", "EXACT");
-    }
     if let Some(sort) = sort {
         query.append_pair("_sortKeys", sort);
     }
@@ -192,8 +294,7 @@ pub fn state_is_terminal(state: &str) -> bool {
     !(state == "ACTIVE" || state.starts_with("ACTIVE_"))
 }
 
-fn summaries_from_doc(doc: &Value) -> Result<Vec<MappingSummary>> {
-    let mappings = mappings_of(doc)?;
+fn summaries_from_doc(mappings: &[Value], variables: &Variables) -> Result<Vec<MappingSummary>> {
     let mut out = Vec::with_capacity(mappings.len());
     for (idx, mapping) in mappings.iter().enumerate() {
         out.push(MappingSummary {
@@ -201,37 +302,11 @@ fn summaries_from_doc(doc: &Value) -> Result<Vec<MappingSummary>> {
             source: required_mapping_str(mapping, idx, "source")?,
             target: required_mapping_str(mapping, idx, "target")?,
             inline_script_count: inline_script_count(mapping)?,
-            queued_sync: queued_sync(mapping),
+            queued_sync: QueuedSync::from_wire(&mapping["queuedSync"], variables),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
-}
-
-fn queued_sync(mapping: &Value) -> Option<QueuedSync> {
-    let value = mapping.get("queuedSync")?.as_object()?;
-    Some(QueuedSync {
-        enabled: value
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        page_size: value.get("pageSize").and_then(Value::as_u64).unwrap_or(0),
-        polling_interval_ms: value
-            .get("pollingInterval")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        max_queue_size: value
-            .get("maxQueueSize")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        max_retries: value.get("maxRetries").and_then(Value::as_u64).unwrap_or(0),
-        retry_delay_ms: value.get("retryDelay").and_then(Value::as_u64).unwrap_or(0),
-        post_retry_action: value
-            .get("postRetryAction")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    })
 }
 
 fn mappings_of(doc: &Value) -> Result<&Vec<Value>> {
@@ -313,14 +388,25 @@ pub fn parse_recon_list(value: &Value) -> Result<Vec<ReconStatus>> {
 }
 
 pub fn parse_queue_depth(value: &Value) -> Result<Option<u64>> {
-    match value.get("totalPagedResults") {
+    if value["result"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        return Err(Error::Config(
+            "queue count-only query returned queue items".into(),
+        ));
+    }
+    match value
+        .get("resultCount")
+        .or_else(|| value.get("totalPagedResults"))
+    {
         None | Some(Value::Null) => Ok(None),
         Some(total) => match total.as_i64() {
             Some(total) if total >= 0 => Ok(Some(total as u64)),
             Some(_) => Ok(None),
             None => Err(Error::Api {
                 status: 0,
-                body: format!("expected integer totalPagedResults in response: {value}"),
+                body: "expected an integer in the count-only queue response".into(),
             }),
         },
     }
@@ -473,7 +559,7 @@ mod tests {
             ]
         });
 
-        let summaries = summaries_from_doc(&doc).unwrap();
+        let summaries = summaries_from_doc(mappings_of(&doc).unwrap(), &Variables::new()).unwrap();
 
         assert_eq!(
             summaries,
@@ -508,21 +594,71 @@ mod tests {
              "queuedSync":{"enabled":true,"pageSize":100,"pollingInterval":1000,
              "maxQueueSize":200,"maxRetries":5,"retryDelay":300,"postRetryAction":"logged-ignore"}}
         ]});
-        let summaries = summaries_from_doc(&doc).unwrap();
+        let summaries = summaries_from_doc(mappings_of(&doc).unwrap(), &Variables::new()).unwrap();
         assert_eq!(summaries[0].queued_sync, None);
-        assert!(!summaries[1].queued_sync.as_ref().unwrap().enabled);
+        assert_eq!(
+            summaries[1]
+                .queued_sync
+                .as_ref()
+                .unwrap()
+                .enabled
+                .effective(),
+            Some(&false)
+        );
         assert_eq!(
             summaries[2]
                 .queued_sync
                 .as_ref()
                 .unwrap()
-                .polling_interval_ms,
-            0
+                .polling_interval_ms
+                .effective(),
+            Some(&0)
         );
         assert_eq!(
-            summaries[3].queued_sync.as_ref().unwrap().post_retry_action,
-            "logged-ignore"
+            summaries[3]
+                .queued_sync
+                .as_ref()
+                .unwrap()
+                .post_retry_action
+                .effective()
+                .map(String::as_str),
+            Some("logged-ignore")
         );
+    }
+
+    #[test]
+    fn recon_by_id_sends_singular_id_and_encodes_its_value() {
+        let path = recon_by_id_path("source to target", "id&part", true);
+        assert_eq!(
+            path,
+            "/openidm/recon?_action=reconById&mapping=source+to+target&id=id%26part&waitForCompletion=true"
+        );
+    }
+
+    #[test]
+    fn count_only_query_uses_the_filter_without_paging_or_count_policy() {
+        assert_eq!(
+            queue_count_path(QueueCount::Mapping("a")),
+            "/openidm/sync/queue?_queryFilter=mapping+eq+%22a%22&_countOnly=true"
+        );
+        assert_eq!(
+            queue_count_path(QueueCount::All),
+            "/openidm/sync/queue?_queryFilter=true&_countOnly=true"
+        );
+        assert_eq!(
+            queue_count_path(QueueCount::Pending("a")),
+            "/openidm/sync/queue?_queryFilter=mapping+eq+%22a%22+and+state+eq+%22PENDING%22&_countOnly=true"
+        );
+    }
+
+    #[test]
+    fn queue_depth_uses_count_only_result_count_when_paged_total_is_unknown() {
+        assert_eq!(
+            parse_queue_depth(&json!({"result": [], "resultCount": 50, "totalPagedResults": -1}))
+                .unwrap(),
+            Some(50)
+        );
+        assert!(parse_queue_depth(&json!({"result": [{"_id": "a"}], "resultCount": 1})).is_err());
     }
 
     #[test]

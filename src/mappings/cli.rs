@@ -1,5 +1,6 @@
 //! `aic sync` queue diagnostics and reconciliation commands.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -8,12 +9,12 @@ use serde::Serialize;
 
 use crate::agent::duration::{format_duration, parse_duration};
 use crate::cli::{clip, print_json, print_table, prod_hint, tenant_config_for};
-use crate::mappings::api::{self, MappingSummary, QueueItem, ReconStatus};
+use crate::mappings::api::{self, MappingSummary, QueueCount, QueueItem, ReconStatus};
 use crate::{Error, Result};
 
-const ACTIONS: [&str; 3] = ["notifyCreate", "notifyUpdate", "notifyDelete"];
 const DEFAULT_RECON_TIMEOUT: &str = "10m";
 const DEFAULT_CLAIM_PAGE_SIZE: u64 = 100;
+const QUEUE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const RECON_POLL_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Subcommand, Debug)]
@@ -25,8 +26,11 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Diagnose the persistent queued implicit-sync backlog.
+    /// Diagnose or clear the persistent queued implicit-sync backlog.
+    #[command(args_conflicts_with_subcommands = true)]
     Queue {
+        #[command(subcommand)]
+        command: Option<super::clear_cli::QueueCommand>,
         #[arg(long)]
         mapping: Option<String>,
         #[arg(long)]
@@ -37,6 +41,8 @@ pub enum SyncCommand {
         #[arg(long, value_parser = watch_interval)]
         watch: Option<u64>,
     },
+    /// Run a single-record reconciliation and show its audit trail. Writes target data.
+    Trace(super::trace::TraceArgs),
     /// Start a full or single-source reconciliation. Writes target data.
     Recon {
         mapping: String,
@@ -73,22 +79,31 @@ struct MappingOutput {
     target: String,
     scripts: usize,
     queued: String,
+    queued_sync: Option<api::QueuedSync>,
     poll_ceiling_events_per_sec_per_node: Option<f64>,
 }
 
 #[derive(Serialize)]
 struct QueueOutput {
-    depth_estimate: Option<u64>,
-    mapping_depth_estimate: Option<u64>,
-    mapping_counts: Vec<CountOutput>,
-    action_counts: Vec<CountOutput>,
+    #[serde(flatten)]
+    counts: QueueCounts,
+    sample_action_counts: BTreeMap<String, usize>,
     oldest: Option<QueueBoundaryOutput>,
     newest: Option<QueueBoundaryOutput>,
     oldest_age_seconds: Option<u64>,
-    claim_query_latency_ms: u128,
+    claim_query_latency_ms: Option<u128>,
     claim_sample_size: usize,
     claimed_in_sample: usize,
     node_ids_in_sample: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostic_errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct QueueCounts {
+    depth_estimate: Option<u64>,
+    mapping_depth_estimate: Option<u64>,
+    mapping_counts: Vec<CountOutput>,
 }
 
 #[derive(Serialize)]
@@ -122,11 +137,16 @@ pub async fn run(command: SyncCommand) -> Result<()> {
     match command {
         SyncCommand::Mappings { tenant, json } => mappings(tenant, json).await,
         SyncCommand::Queue {
+            command,
             mapping,
             tenant,
             json,
             watch,
-        } => queue(mapping, tenant, json, watch).await,
+        } => match command {
+            Some(super::clear_cli::QueueCommand::Clear(args)) => super::clear_cli::run(args).await,
+            None => queue(mapping, tenant, json, watch).await,
+        },
+        SyncCommand::Trace(args) => super::trace::run(args).await,
         SyncCommand::Recon {
             mapping,
             id,
@@ -180,20 +200,24 @@ async fn mappings(tenant_arg: Option<String>, json: bool) -> Result<()> {
 }
 
 fn mapping_output(mapping: &MappingSummary) -> MappingOutput {
-    let (queued, ceiling) = match &mapping.queued_sync {
-        None => ("off".into(), None),
-        Some(config) if !config.enabled => ("disabled".into(), None),
-        Some(config) => (
-            "on".into(),
-            poll_ceiling(config.page_size, config.polling_interval_ms),
-        ),
-    };
+    let config = mapping.queued_sync.as_ref();
+    let ceiling = config.and_then(|config| {
+        if config.enabled.effective() == Some(&true) {
+            poll_ceiling(
+                *config.page_size.effective()?,
+                *config.polling_interval_ms.effective()?,
+            )
+        } else {
+            None
+        }
+    });
     MappingOutput {
         mapping: mapping.name.clone(),
         source: mapping.source.clone(),
         target: mapping.target.clone(),
         scripts: mapping.inline_script_count,
-        queued,
+        queued: config.map_or_else(|| "off".into(), api::QueuedSync::summary),
+        queued_sync: mapping.queued_sync.clone(),
         poll_ceiling_events_per_sec_per_node: ceiling,
     }
 }
@@ -213,60 +237,110 @@ async fn queue(
 }
 
 async fn queue_output(tenant: &str, mapping: Option<&str>) -> Result<QueueOutput> {
-    let depth = api::queue_depth(tenant, None).await?;
+    let (counts, mappings) = queue_counts_with(
+        mapping,
+        async |scope| api::queue_count(tenant, scope).await,
+        async || api::list_mappings(tenant).await,
+    )
+    .await?;
+    // The client measured sort timeouts on a large queue. Keep the count
+    // visible when a bounded diagnostic query cannot return in time.
+    let page_size = claim_page_size(&mappings, mapping);
+    let (oldest, newest, latency, sample) = tokio::join!(
+        queue_probe("oldest", api::queue_boundary(tenant, mapping, false)),
+        queue_probe("newest", api::queue_boundary(tenant, mapping, true)),
+        queue_probe("claim query", async {
+            let started = Instant::now();
+            api::queue_claim_probe(tenant, mapping, page_size).await?;
+            Ok(started.elapsed().as_millis())
+        }),
+        queue_probe("claim sample", api::queue_sample(tenant, mapping)),
+    );
+    let diagnostic_errors = [
+        oldest.as_ref().err(),
+        newest.as_ref().err(),
+        latency.as_ref().err(),
+        sample.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let oldest = oldest.ok().flatten();
+    let newest = newest.ok().flatten();
+    let oldest_age_seconds = oldest
+        .as_ref()
+        .and_then(|item| backlog_age_seconds(item.create_date.as_deref(), Utc::now()));
+    let sample = sample.unwrap_or_default();
+    let (claimed, node_ids) = claim_state(&sample);
+    Ok(QueueOutput {
+        counts,
+        sample_action_counts: sample_action_counts(&sample),
+        oldest: boundary_output(oldest),
+        newest: boundary_output(newest),
+        oldest_age_seconds,
+        claim_query_latency_ms: latency.ok(),
+        claim_sample_size: sample.len(),
+        claimed_in_sample: claimed,
+        node_ids_in_sample: node_ids,
+        diagnostic_errors,
+    })
+}
+
+async fn queue_counts_with(
+    mapping: Option<&str>,
+    count: impl AsyncFn(QueueCount<'_>) -> Result<Option<u64>>,
+    list_mappings: impl AsyncFnOnce() -> Result<Vec<MappingSummary>>,
+) -> Result<(QueueCounts, Vec<MappingSummary>)> {
+    let depth = count(QueueCount::All).await?;
     let mapping_depth = match mapping {
-        Some(name) => api::queue_depth(tenant, Some(name)).await?,
+        Some(name) => count(QueueCount::Mapping(name)).await?,
         None => None,
     };
-    // `--mapping` narrows every probe below, so the breakdown decision follows
-    // the narrowed depth: an empty slice of a busy queue still needs no probes.
+    // An empty slice of a busy queue needs no mapping breakdown.
     let effective_depth = mapping_depth.or(depth);
     // One config/sync read serves both the breakdown and the claim page size.
     let mappings = if should_query_breakdown(effective_depth) {
-        api::list_mappings(tenant).await?
+        list_mappings().await?
     } else {
         Vec::new()
     };
     let mut mapping_counts = Vec::new();
-    let mut action_counts = Vec::new();
-    for name in mappings.iter().map(|item| item.name.clone()) {
+    for item in &mappings {
         mapping_counts.push(CountOutput {
-            estimate: api::queue_count(tenant, Some(&format!("mapping eq \"{name}\""))).await?,
-            value: name,
+            estimate: count(QueueCount::Mapping(&item.name)).await?,
+            value: item.name.clone(),
         });
     }
-    for action in ACTIONS.into_iter().filter(|_| !mappings.is_empty()) {
-        action_counts.push(CountOutput {
-            estimate: api::queue_count(tenant, Some(&format!("syncAction eq \"{action}\"")))
-                .await?,
-            value: action.into(),
-        });
+    Ok((
+        QueueCounts {
+            depth_estimate: depth,
+            mapping_depth_estimate: mapping_depth,
+            mapping_counts,
+        },
+        mappings,
+    ))
+}
+
+fn sample_action_counts(sample: &[QueueItem]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for action in sample.iter().filter_map(|item| item.sync_action.as_ref()) {
+        *counts.entry(action.clone()).or_default() += 1;
     }
-    let oldest = api::queue_boundary(tenant, mapping, false).await?;
-    let newest = api::queue_boundary(tenant, mapping, true).await?;
-    let oldest_age_seconds = oldest
-        .as_ref()
-        .and_then(|item| backlog_age_seconds(item.create_date.as_deref(), Utc::now()));
-    let page_size = claim_page_size(&mappings, mapping);
-    // The query itself is the diagnostic; its response body is intentionally discarded.
-    let started = Instant::now();
-    api::queue_claim_probe(tenant, mapping, page_size).await?;
-    let latency = started.elapsed().as_millis();
-    let sample = api::queue_sample(tenant, mapping).await?;
-    let (claimed, node_ids) = claim_state(&sample);
-    Ok(QueueOutput {
-        depth_estimate: depth,
-        mapping_depth_estimate: mapping_depth,
-        mapping_counts,
-        action_counts,
-        oldest: boundary_output(oldest),
-        newest: boundary_output(newest),
-        oldest_age_seconds,
-        claim_query_latency_ms: latency,
-        claim_sample_size: sample.len(),
-        claimed_in_sample: claimed,
-        node_ids_in_sample: node_ids,
-    })
+    counts
+}
+
+async fn queue_probe<T>(
+    label: &str,
+    probe: impl Future<Output = Result<T>>,
+) -> std::result::Result<T, String> {
+    match tokio::time::timeout(QUEUE_PROBE_TIMEOUT, probe).await {
+        Ok(result) => result.map_err(|error| format!("{label}: {error}")),
+        Err(_) => Err(format!(
+            "{label}: timed out after {}s",
+            QUEUE_PROBE_TIMEOUT.as_secs()
+        )),
+    }
 }
 
 /// A known-empty queue needs no dimension probes; unknown totals still do,
@@ -281,7 +355,7 @@ fn claim_page_size(mappings: &[MappingSummary], mapping: Option<&str>) -> u64 {
     mapping
         .and_then(|name| mappings.iter().find(|item| item.name == name))
         .and_then(|item| item.queued_sync.as_ref())
-        .map(|config| config.page_size)
+        .and_then(|config| config.page_size.effective().copied())
         .filter(|size| *size > 0)
         .unwrap_or(DEFAULT_CLAIM_PAGE_SIZE)
 }
@@ -301,18 +375,19 @@ fn print_queue_output(output: &QueueOutput, json: bool) -> Result<()> {
     println!(
         "depth estimate: {}",
         output
+            .counts
             .depth_estimate
             .map_or_else(|| "unknown".into(), |n| n.to_string())
     );
-    if let Some(depth) = output.mapping_depth_estimate {
+    if let Some(depth) = output.counts.mapping_depth_estimate {
         println!("mapping depth estimate: {depth}");
     }
-    if !output.mapping_counts.is_empty() {
+    if !output.counts.mapping_counts.is_empty() {
         println!("breakdown (estimates):");
         let rows = output
+            .counts
             .mapping_counts
             .iter()
-            .chain(output.action_counts.iter())
             .map(|count| {
                 vec![
                     count.value.clone(),
@@ -329,7 +404,9 @@ fn print_queue_output(output: &QueueOutput, json: bool) -> Result<()> {
     if let Some(age) = output.oldest_age_seconds {
         println!("oldest age: {}", format_duration(age));
     }
-    println!("claim-query latency: {} ms", output.claim_query_latency_ms);
+    if let Some(latency) = output.claim_query_latency_ms {
+        println!("claim-query latency: {latency} ms");
+    }
     println!(
         "claim state: sample of {}; {} claimed; nodes: {}",
         output.claim_sample_size,
@@ -340,6 +417,17 @@ fn print_queue_output(output: &QueueOutput, json: bool) -> Result<()> {
             output.node_ids_in_sample.join(", ")
         }
     );
+    if !output.sample_action_counts.is_empty() {
+        let rows = output
+            .sample_action_counts
+            .iter()
+            .map(|(action, count)| vec![action.clone(), count.to_string()])
+            .collect::<Vec<_>>();
+        print_table(&["ACTION", "ITEMS IN SAMPLE"], &rows);
+    }
+    for error in &output.diagnostic_errors {
+        println!("diagnostic unavailable: {error}");
+    }
     Ok(())
 }
 
@@ -646,18 +734,58 @@ mod tests {
         assert!(should_query_breakdown(None));
     }
 
+    #[tokio::test]
+    async fn queue_breakdown_with_a_nonempty_mapping_only_requests_collection_and_mapping_counts() {
+        let requests = std::cell::RefCell::new(Vec::new());
+        let (counts, _) = queue_counts_with(
+            None,
+            async |scope| {
+                requests.borrow_mut().push(match scope {
+                    QueueCount::All => "all".into(),
+                    QueueCount::Mapping(name) => format!("mapping {name}"),
+                    QueueCount::Pending(name) => format!("pending {name}"),
+                });
+                Ok(Some(101))
+            },
+            async || {
+                Ok(vec![MappingSummary {
+                    name: "m".into(),
+                    source: "managed/a".into(),
+                    target: "managed/b".into(),
+                    inline_script_count: 0,
+                    queued_sync: None,
+                }])
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*requests.borrow(), ["all", "mapping m"]);
+        assert_eq!(counts.depth_estimate, Some(101));
+        assert_eq!(counts.mapping_counts[0].estimate, Some(101));
+    }
+
+    #[test]
+    fn action_breakdown_counts_only_values_in_the_head_sample() {
+        let sample = api::parse_queue_items(&serde_json::json!({"result": [
+            {"_id": "one", "syncAction": "notifyUpdate"},
+            {"_id": "two", "syncAction": "notifyUpdate"},
+            {"_id": "three"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            sample_action_counts(&sample),
+            BTreeMap::from([("notifyUpdate".into(), 2)])
+        );
+    }
+
     #[test]
     fn claim_page_size_follows_the_mappings_poller_settings() {
         let queued = |page_size| {
-            Some(api::QueuedSync {
-                enabled: true,
-                page_size,
-                polling_interval_ms: 1000,
-                max_queue_size: 1000,
-                max_retries: 5,
-                retry_delay_ms: 1000,
-                post_retry_action: "logged-ignore".into(),
-            })
+            api::QueuedSync::from_wire(
+                &serde_json::json!({"enabled":true, "pageSize":page_size, "pollingInterval":1000}),
+                &Default::default(),
+            )
         };
         let summary = |name: &str, queued_sync| MappingSummary {
             name: name.into(),
@@ -684,6 +812,22 @@ mod tests {
         );
         assert_eq!(claim_page_size(&mappings, None), DEFAULT_CLAIM_PAGE_SIZE);
     }
+    #[test]
+    fn queue_clear_owns_its_flags_and_requires_named_mappings() {
+        let parse = |tail: &[&str]| {
+            Cli::try_parse_from(
+                ["aic", "sync", "queue", "clear"]
+                    .into_iter()
+                    .chain(tail.iter().copied()),
+            )
+        };
+        assert!(parse(&["--mapping", "a,b", "--dry-run", "--json"]).is_ok());
+        assert!(parse(&["--mapping", "a", "--force", "--yes", "--time-budget", "10"]).is_ok());
+        assert!(parse(&["--dry-run"]).is_err());
+        assert!(parse(&["--mapping", "a", "--workers", "9"]).is_err());
+        assert!(parse(&["--mapping", "a", "--batch", "0"]).is_err());
+    }
+
     #[test]
     fn clap_parses_sync_commands_and_rejects_fast_watch() {
         assert!(matches!(

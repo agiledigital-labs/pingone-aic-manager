@@ -57,8 +57,7 @@ pub enum LogsCommand {
         #[arg(long, help = "Tenant to target")]
         tenant: Option<String>,
         /// Poll until the transaction's completion event arrives:
-        /// AM-ACCESS-OUTCOME when an AM access source is requested, otherwise
-        /// IDM's `access` event. Core-only sources have none and are not polled.
+        /// AM-ACCESS-OUTCOME for AM transactions or IDM's `access` event. Core-only sources have none and are not polled.
         #[arg(long)]
         wait: bool,
         /// Seconds to poll with --wait (ignored otherwise). Still writes
@@ -1247,29 +1246,51 @@ fn payload_topic(event: &Value) -> Option<&str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TxMarker {
     AmOutcome,
+    AmOrIdm,
     IdmAccess,
     None,
 }
 
 impl TxMarker {
-    /// AM wins when both are requested: an IDM request authenticated by a
-    /// bearer also writes an AM introspection outcome under the same id, while
-    /// an AM request that calls IDM can log IDM's `access` before its own
-    /// outcome, so the IDM marker would end a wait early.
     fn for_sources(sources: &[String]) -> Self {
         let any = |ids: &[&str]| sources.iter().any(|source| ids.contains(&source.as_str()));
-        if any(&["am-access", "am-everything"]) {
+        match (
+            any(&["am-access", "am-everything"]),
+            any(&["idm-access", "idm-everything"]),
+        ) {
+            (true, true) => Self::AmOrIdm,
+            (true, false) => Self::AmOutcome,
+            (false, true) => Self::IdmAccess,
+            (false, false) => Self::None,
+        }
+    }
+
+    /// For mixed-source queries with observed AM traffic, wait for its outcome
+    /// even if an IDM call logged access first.
+    fn for_events(self, events: &[Value]) -> Self {
+        if self != Self::AmOrIdm {
+            return self;
+        }
+        let has_source = |prefix: &str| {
+            events.iter().any(|event| {
+                event["source"]
+                    .as_str()
+                    .is_some_and(|source| source.starts_with(prefix))
+            })
+        };
+        if has_source("am-") || Self::AmOutcome.present(events) {
             Self::AmOutcome
-        } else if any(&["idm-access", "idm-everything"]) {
+        } else if has_source("idm-") {
             Self::IdmAccess
         } else {
-            Self::None
+            Self::AmOrIdm
         }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::AmOutcome => ACCESS_OUTCOME,
+            Self::AmOrIdm => "AM or IDM access completion",
             Self::IdmAccess => "IDM access",
             Self::None => "",
         }
@@ -1282,7 +1303,7 @@ impl TxMarker {
                 payload_event_name(event) == Some(IDM_ACCESS)
                     && payload_topic(event) == Some(IDM_ACCESS)
             }
-            Self::None => false,
+            Self::None | Self::AmOrIdm => false,
         })
     }
 }
@@ -1322,11 +1343,12 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Vec<Value>>>,
 {
-    if marker.present(&events) {
+    let observed = marker.for_events(&events);
+    if observed.present(&events) {
         return Ok(events);
     }
     if !wait || marker == TxMarker::None {
-        eprintln!("{}", incomplete_tx_note(marker, transaction_id, None));
+        eprintln!("{}", incomplete_tx_note(observed, transaction_id, None));
         return Ok(events);
     }
 
@@ -1334,18 +1356,22 @@ where
     while started.elapsed() < timeout {
         eprintln!(
             "waiting for {}… ({}s elapsed, {} events so far)",
-            marker.name(),
+            marker.for_events(&events).name(),
             started.elapsed().as_secs(),
             events.len()
         );
         events = fetch().await?;
-        if marker.present(&events) {
+        if marker.for_events(&events).present(&events) {
             return Ok(events);
         }
     }
     eprintln!(
         "{}",
-        incomplete_tx_note(marker, transaction_id, Some(started.elapsed().as_secs()))
+        incomplete_tx_note(
+            marker.for_events(&events),
+            transaction_id,
+            Some(started.elapsed().as_secs())
+        )
     );
     Ok(events)
 }
@@ -1818,17 +1844,15 @@ mod tests {
     fn tx_marker_follows_the_requested_sources() {
         assert_eq!(
             TxMarker::for_sources(&sources(&ops::DEFAULT_SOURCES)),
-            TxMarker::AmOutcome
+            TxMarker::AmOrIdm
         );
         assert_eq!(
             TxMarker::for_sources(&sources(&["am-access"])),
             TxMarker::AmOutcome
         );
-        // AM wins over IDM: an AM request that calls IDM logs IDM's `access`
-        // before its own outcome.
         assert_eq!(
             TxMarker::for_sources(&sources(&["idm-access", "am-access"])),
-            TxMarker::AmOutcome
+            TxMarker::AmOrIdm
         );
         assert_eq!(
             TxMarker::for_sources(&sources(&["idm-access"])),
@@ -2146,6 +2170,29 @@ mod tests {
         assert!(
             crate::cli::Cli::try_parse_from(["aic", "logs", "query", "true", "--wait"]).is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn default_tx_sources_accept_idm_access_when_no_am_events_exist() {
+        let first = vec![serde_json::json!({"source": "idm-access", "payload": {
+            "eventName": "access", "topic": "access"
+        }})];
+        let result = maybe_wait_for_outcome(
+            TxMarker::for_sources(&sources(&ops::DEFAULT_SOURCES)),
+            "tx-1",
+            first.clone(),
+            true,
+            std::time::Duration::from_secs(60),
+            || async { panic!("an IDM-only transaction already has its access event") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, first);
+        let mut mixed = first;
+        mixed.push(
+            serde_json::json!({"source":"am-access","payload":{"eventName":"AM-ACCESS-ATTEMPT"}}),
+        );
+        assert!(!TxMarker::AmOrIdm.for_events(&mixed).present(&mixed));
     }
 
     #[tokio::test]

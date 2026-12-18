@@ -60,6 +60,18 @@ pub async fn get_variable(tenant: &str, id: &str) -> Result<serde_json::Value> {
     crate::aic::api::get(tenant, &format!("/environment/variables/{id}")).await
 }
 
+/// Decode the UTF-8 used by textual ESV expression types. The ESV editor
+/// can display the encoded payload when the bytes are not valid text.
+pub(crate) fn decode_variable_text(
+    value_base64: &str,
+) -> std::result::Result<String, &'static str> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value_base64)
+        .map_err(|_| "invalid valueBase64")?;
+    String::from_utf8(bytes).map_err(|_| "valueBase64 is not UTF-8")
+}
+
 /// `PUT /environment/variables/{id}` with the editable fields. Returns the
 /// server's response (echoes the saved object). `confirmed_prod` is
 /// forwarded to the agent so prod-themed tenants can be guarded by the
