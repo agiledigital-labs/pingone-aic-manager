@@ -823,6 +823,36 @@ fn place_order_key(
     Ok(())
 }
 
+/// Changes only the outer read-default key on an existing relationship end.
+/// A flag-only edit must preserve even absent attributes on older schemas.
+pub(super) fn apply_relationship_return_by_default(
+    doc: &Value,
+    spec: &RelationshipSpec,
+    value: bool,
+) -> Result<Value, String> {
+    crate::managed::state::validate_property_key(&spec.key)?;
+    crate::managed::api::object_named(doc, &spec.target_object)
+        .map_err(|error| error.to_string())?;
+    let mut updated = doc.clone();
+    let object = crate::managed::api::object_named_mut(&mut updated, &spec.source_object)
+        .map_err(|error| error.to_string())?;
+    let property = properties_mut(object)?
+        .get_mut(&spec.key)
+        .filter(|property| {
+            parse_relationship(property).is_some_and(|existing| {
+                existing.target == spec.target_object && existing.forward == spec.forward
+            })
+        })
+        .ok_or_else(|| {
+            format!(
+                "field '{}' does not match the requested relationship",
+                spec.key
+            )
+        })?;
+    property["returnByDefault"] = Value::Bool(value);
+    Ok(updated)
+}
+
 /// Applies relationship intent to a complete managed config document.
 ///
 /// The old pair is removed before collision checks and insertion, which keeps
@@ -5695,6 +5725,27 @@ mod tests {
         spec.return_by_default = Some(false);
         assert_eq!(
             apply_relationship_spec(&enabled, &spec, Some(&previous)).unwrap(),
+            doc
+        );
+    }
+
+    #[test]
+    fn editing_only_return_by_default_leaves_sparse_properties_sparse() {
+        let spec = relationship_spec(Cardinality::Many, ReverseCardinality::Many);
+        let mut doc = apply_relationship_spec(&relationship_doc(&["a", "b"]), &spec, None).unwrap();
+        let property = &mut doc["objects"][0]["schema"]["properties"]["owner"];
+        property.as_object_mut().unwrap().remove("viewable");
+        property["items"]
+            .as_object_mut()
+            .unwrap()
+            .remove("validate");
+        let mut expected = doc.clone();
+        expected["objects"][0]["schema"]["properties"]["owner"]["returnByDefault"] = json!(true);
+
+        let enabled = apply_relationship_return_by_default(&doc, &spec, true).unwrap();
+        assert_eq!(enabled, expected);
+        assert_eq!(
+            apply_relationship_return_by_default(&enabled, &spec, false).unwrap(),
             doc
         );
     }

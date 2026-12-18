@@ -1210,6 +1210,20 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     "field '{field}' is not a relationship"
                 )));
             }
+            let forward = cardinality(&forward)?;
+            let read_default_only = return_by_default.filter(|_| {
+                !attrs_present(&attrs) && validate.is_none() && ref_properties.is_empty()
+            });
+            let existing_reverse =
+                parsed
+                    .as_ref()
+                    .map_or(state::ReverseCardinality::None, |parsed| {
+                        ops::existing_reverse_cardinality(
+                            &doc,
+                            &parsed.target,
+                            parsed.reverse_key.as_deref(),
+                        )
+                    });
             let existing_title = property
                 .and_then(|value| value.get("title"))
                 .and_then(Value::as_str)
@@ -1232,21 +1246,14 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                     .description
                     .unwrap_or_else(|| existing_description.to_string()),
                 target_object: target,
-                forward: cardinality(&forward)?,
+                forward,
                 // Every other optional field on this verb merges with what the
                 // schema has; the reverse used to default to `none` instead,
                 // so a `set` that only changed a title stripped the relationship's
                 // reverse declaration. Absent now means keep.
                 reverse: match &reverse {
                     Some(value) => reverse_cardinality(value)?,
-                    None => match &parsed {
-                        Some(parsed) => ops::existing_reverse_cardinality(
-                            &doc,
-                            &parsed.target,
-                            parsed.reverse_key.as_deref(),
-                        ),
-                        None => state::ReverseCardinality::None,
-                    },
+                    None => existing_reverse,
                 },
                 reverse_key: reverse_key
                     .or_else(|| {
@@ -1278,8 +1285,17 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                 },
             };
             ops::refuse_mapped_retarget(&tenant, &spec, previous.as_ref()).await?;
-            let updated = ops::apply_relationship_spec(&doc, &spec, previous.as_ref())
-                .map_err(crate::Error::Config)?;
+            let unchanged_shape = parsed.as_ref().is_some_and(|existing| {
+                existing.target == spec.target_object
+                    && existing.forward == spec.forward
+                    && existing_reverse == spec.reverse
+                    && existing.reverse_key.as_deref().unwrap_or_default() == spec.reverse_key
+            });
+            let updated = match read_default_only.filter(|_| unchanged_shape) {
+                Some(value) => ops::apply_relationship_return_by_default(&doc, &spec, value),
+                None => ops::apply_relationship_spec(&doc, &spec, previous.as_ref()),
+            }
+            .map_err(crate::Error::Config)?;
             let ends = activation_ends(&doc, &updated, &source_object, &key, check);
             if changed_objects(&doc, &updated)?.is_empty() {
                 // Nothing to confirm, so nothing to write: the confirmed write
@@ -5060,6 +5076,45 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(relationship_set_reverse(&parsed).as_deref(), Some("many"));
+    }
+
+    #[test]
+    fn relationship_set_accepts_explicit_return_by_default_values() {
+        for (flag, expected) in [
+            (vec![], None),
+            (vec!["--return-by-default", "true"], Some(true)),
+            (vec!["--return-by-default", "false"], Some(false)),
+        ] {
+            let parsed = Cli::try_parse_from(
+                [
+                    "aic",
+                    "managed",
+                    "relationship",
+                    "set",
+                    "a.owner",
+                    "--target",
+                    "b",
+                    "--forward",
+                    "many",
+                ]
+                .into_iter()
+                .chain(flag),
+            )
+            .unwrap();
+            let Some(crate::cli::Command::Managed {
+                command:
+                    ManagedCommand::Relationship {
+                        command:
+                            RelationshipCommand::Set {
+                                return_by_default, ..
+                            },
+                    },
+            }) = parsed.command
+            else {
+                panic!("expected relationship set");
+            };
+            assert_eq!(return_by_default, expected);
+        }
     }
 
     /// The `--reverse` value as parsed, or `None` when the flag was omitted.
