@@ -1,5 +1,6 @@
 //! `aic logs` parser and command implementation.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{BufWriter, Write};
@@ -437,7 +438,12 @@ pub async fn run(cmd: LogsCommand) -> Result<()> {
             let finish_result = output.finish();
             let stop = fetch_result?;
             finish_result?;
-            scan.finish(stop, max_time.as_deref())
+            scan.finish(
+                stop,
+                max_time.as_deref(),
+                source.as_deref(),
+                &mut std::io::stderr().lock(),
+            )
         }
         LogsCommand::Tail {
             source,
@@ -911,6 +917,7 @@ async fn bounded_grep(
 /// the real limit and progress rules.
 struct GrepScan {
     limit: Option<u64>,
+    pages: usize,
     scanned: u64,
     matched: u64,
     reached: Option<DateTime<Utc>>,
@@ -920,11 +927,14 @@ struct GrepScan {
 
 /// Quiet for short scans; one line per interval for long ones.
 const GREP_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+const GREP_HINT_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+const GREP_HINT_PAGES: usize = 25;
 
 impl GrepScan {
     fn new(limit: Option<u64>, now: Instant) -> Self {
         Self {
             limit,
+            pages: 0,
             scanned: 0,
             matched: 0,
             reached: None,
@@ -945,6 +955,7 @@ impl GrepScan {
         pattern: &str,
         output: &mut JsonArrayWriter<W>,
     ) -> Result<bool> {
+        self.pages += 1;
         sort_events_by_timestamp(&mut page);
         for event in page {
             if self.limit_reached() {
@@ -996,11 +1007,28 @@ impl GrepScan {
     /// A limit stop is an answer — a prefix of it — so it exits 0. A budget or
     /// Ctrl-C stop is not: the range was not read, and a script reading exit 0
     /// would take "no more matches" from a scan that never looked.
-    fn finish(&self, stop: GrepStop, budget: Option<&str>) -> Result<()> {
+    fn finish(
+        &self,
+        stop: GrepStop,
+        budget: Option<&str>,
+        source: Option<&str>,
+        stderr: &mut impl Write,
+    ) -> Result<()> {
+        if source.is_none()
+            && (stop == GrepStop::Budget
+                || self.started.elapsed() >= GREP_HINT_AFTER
+                || self.pages > GREP_HINT_PAGES)
+        {
+            let _ = writeln!(
+                stderr,
+                "hint: narrow logs grep with --source idm-core and --since 5m, or bound the scan with --limit <n> or --max-time <duration>"
+            );
+        }
         match self.settle(stop) {
             GrepStop::Complete => Ok(()),
             GrepStop::Limit => {
-                eprintln!(
+                let _ = writeln!(
+                    stderr,
                     "note: stopped at --limit {}; later events may also match ({})",
                     self.matched,
                     self.summary()
@@ -1028,11 +1056,13 @@ fn require_pattern(pattern: &str) -> Result<()> {
     }
 }
 
-fn normalized_payload_text(event: &Value) -> String {
+fn normalized_payload_text(event: &Value) -> Cow<'_, str> {
     match event.get("payload") {
-        Some(Value::String(payload)) => payload.clone(),
-        Some(payload) => serde_json::to_string(payload).expect("serialize serde_json::Value"),
-        None => String::new(),
+        Some(Value::String(payload)) => Cow::Borrowed(payload),
+        Some(payload) => {
+            Cow::Owned(serde_json::to_string(payload).expect("serialize serde_json::Value"))
+        }
+        None => Cow::Borrowed(""),
     }
 }
 
@@ -1049,14 +1079,11 @@ fn event_timestamp(event: &Value) -> Option<DateTime<Utc>> {
 }
 
 fn sort_events_by_timestamp(events: &mut [Value]) {
-    events.sort_by(
-        |left, right| match (event_timestamp(left), event_timestamp(right)) {
-            (Some(left), Some(right)) => left.cmp(&right),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        },
-    );
+    // Parse each timestamp once for sorting and keep events without one last.
+    events.sort_by_cached_key(|event| {
+        let timestamp = event_timestamp(event);
+        (timestamp.is_none(), timestamp)
+    });
 }
 
 struct JsonArrayWriter<W> {
@@ -2033,14 +2060,93 @@ mod tests {
     #[test]
     fn grep_limit_exits_zero_but_budget_and_interrupt_do_not() {
         let scan = GrepScan::new(Some(1), Instant::now());
-        assert!(scan.finish(GrepStop::Complete, None).is_ok());
-        assert!(scan.finish(GrepStop::Limit, None).is_ok());
+        let mut diagnostics = Vec::new();
+        assert!(
+            scan.finish(GrepStop::Complete, None, None, &mut diagnostics)
+                .is_ok()
+        );
+        assert!(
+            scan.finish(GrepStop::Limit, None, None, &mut diagnostics)
+                .is_ok()
+        );
         let budget = scan
-            .finish(GrepStop::Budget, Some("30s"))
+            .finish(GrepStop::Budget, Some("30s"), None, &mut diagnostics)
             .unwrap_err()
             .to_string();
         assert!(budget.contains("--max-time 30s"), "{budget}");
-        assert!(scan.finish(GrepStop::Interrupted, None).is_err());
+        assert!(
+            scan.finish(GrepStop::Interrupted, None, None, &mut diagnostics)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grep_hint_uses_stderr_only_for_default_sources() {
+        let now = Instant::now();
+        for (source, stop, elapsed, pages, expect_hint) in [
+            (None, GrepStop::Complete, GREP_HINT_AFTER, 1, true),
+            (
+                None,
+                GrepStop::Complete,
+                std::time::Duration::ZERO,
+                GREP_HINT_PAGES + 1,
+                true,
+            ),
+            (
+                None,
+                GrepStop::Complete,
+                std::time::Duration::ZERO,
+                1,
+                false,
+            ),
+            (None, GrepStop::Budget, std::time::Duration::ZERO, 1, true),
+            (
+                Some("idm-core"),
+                GrepStop::Complete,
+                GREP_HINT_AFTER,
+                1,
+                false,
+            ),
+            (
+                Some("am-everything,idm-everything"),
+                GrepStop::Complete,
+                GREP_HINT_AFTER,
+                GREP_HINT_PAGES + 1,
+                false,
+            ),
+            (
+                Some("idm-core"),
+                GrepStop::Budget,
+                std::time::Duration::ZERO,
+                1,
+                false,
+            ),
+        ] {
+            let mut scan = GrepScan::new(None, now - elapsed);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut output = JsonArrayWriter::new(&mut stdout);
+            let matched = logged("2026-10-31T00:00:00Z", "hit");
+            scan.page(vec![matched.clone()], "hit", &mut output)
+                .unwrap();
+            for _ in 1..pages {
+                scan.page(Vec::new(), "hit", &mut output).unwrap();
+            }
+            output.finish().unwrap();
+            let result = scan.finish(stop, Some("5s"), source, &mut stderr);
+            assert_eq!(result.is_err(), stop == GrepStop::Budget);
+            assert_eq!(
+                serde_json::from_slice::<Vec<Value>>(&stdout).unwrap(),
+                [matched]
+            );
+            let stderr = String::from_utf8(stderr).unwrap();
+            assert_eq!(stderr.lines().count(), usize::from(expect_hint), "{stderr}");
+            if expect_hint {
+                for flag in ["--source idm-core", "--since 5m", "--limit", "--max-time"] {
+                    assert!(stderr.contains(flag), "{stderr}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

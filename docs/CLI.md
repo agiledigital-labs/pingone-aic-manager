@@ -567,6 +567,10 @@ bound it, each leaving the JSON array valid:
 
 A scan running longer than ten seconds prints a progress line to stderr every
 ten seconds — events scanned, the latest event time reached, matches so far.
+When no `--source` was given, grep also prints a narrowing hint on stderr at
+the end if the scan took at least 30 seconds, read more than 25 pages, or
+stopped at `--max-time`. Try `--source idm-core --since 5m` for a narrower
+search, or use `--limit` or `--max-time` to bound the scan.
 
 `logs tail` begins with the most recent 15 seconds and then requests
 **overlapping** windows until Ctrl-C. Each poll rewinds 90 seconds — never
