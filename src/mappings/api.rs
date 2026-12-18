@@ -1,6 +1,8 @@
 //! Verified HTTP wrappers for IDM sync mappings and reconciliation.
 //! See `docs/api/16-sync-mappings.md`.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
@@ -60,6 +62,15 @@ pub struct ReconStatus {
 pub async fn list_mappings(tenant: &str) -> Result<Vec<MappingSummary>> {
     let doc = crate::aic::api::get(tenant, SYNC_PATH).await?;
     summaries_from_doc(&doc)
+}
+
+pub(super) async fn mapping_names(tenant: &str) -> Result<Vec<String>> {
+    let doc = crate::aic::api::get(tenant, SYNC_PATH).await?;
+    mappings_of(&doc)?
+        .iter()
+        .enumerate()
+        .map(|(idx, mapping)| required_mapping_str(mapping, idx, "name"))
+        .collect()
 }
 
 pub async fn start_recon(tenant: &str, mapping: &str, confirmed_prod: bool) -> Result<String> {
@@ -122,6 +133,52 @@ pub async fn queue_count(tenant: &str, filter: Option<&str>) -> Result<Option<u6
     let path = queue_count_path(filter);
     let body = crate::aic::api::get_versioned(tenant, &path, "protocol=2.2,resource=1.0").await?;
     parse_queue_depth(&body)
+}
+
+fn pending_filter(mapping: &str) -> String {
+    format!("mapping eq {} and state eq \"PENDING\"", json!(mapping))
+}
+
+pub(super) async fn pending_count(tenant: &str, mapping: &str) -> Result<u64> {
+    queue_count(tenant, Some(&pending_filter(mapping)))
+        .await?
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "IDM did not return a PENDING queue count for {mapping}"
+            ))
+        })
+}
+
+pub(super) async fn pending_ids(tenant: &str, mapping: &str, limit: usize) -> Result<Vec<String>> {
+    let path = queue_query_path(Some(&pending_filter(mapping)), limit as u64, None, "_id");
+    let body = crate::aic::api::get(tenant, &path).await?;
+    let items = parse_queue_items(&body)?;
+    if items.len() > limit {
+        return Err(Error::Config(
+            "queue query exceeded the requested page size".into(),
+        ));
+    }
+    Ok(items.into_iter().map(|item| item.id).collect())
+}
+
+pub(super) async fn delete_queue_batch(
+    permit: &super::clear::ClearPermit<'_>,
+    mapping: &str,
+    ids: &[String],
+    budget: Duration,
+) -> Result<Value> {
+    let deadline = chrono::Utc::now().timestamp_millis() + budget.as_millis() as i64;
+    crate::aic::api::post(
+        permit.tenant(),
+        "/openidm/script?_action=eval",
+        json!({
+            "type": "text/javascript",
+            "source": include_str!("clear_queue.js"),
+            "globals": { "ids": ids, "mapping": mapping, "deadline": deadline },
+        }),
+        permit.confirmed_prod(),
+    )
+    .await
 }
 
 pub async fn queue_boundary(

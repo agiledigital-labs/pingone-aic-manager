@@ -25,8 +25,11 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Diagnose the persistent queued implicit-sync backlog.
+    /// Diagnose or clear the persistent queued implicit-sync backlog.
+    #[command(args_conflicts_with_subcommands = true)]
     Queue {
+        #[command(subcommand)]
+        command: Option<super::clear_cli::QueueCommand>,
         #[arg(long)]
         mapping: Option<String>,
         #[arg(long)]
@@ -122,11 +125,15 @@ pub async fn run(command: SyncCommand) -> Result<()> {
     match command {
         SyncCommand::Mappings { tenant, json } => mappings(tenant, json).await,
         SyncCommand::Queue {
+            command,
             mapping,
             tenant,
             json,
             watch,
-        } => queue(mapping, tenant, json, watch).await,
+        } => match command {
+            Some(super::clear_cli::QueueCommand::Clear(args)) => super::clear_cli::run(args).await,
+            None => queue(mapping, tenant, json, watch).await,
+        },
         SyncCommand::Recon {
             mapping,
             id,
@@ -684,6 +691,22 @@ mod tests {
         );
         assert_eq!(claim_page_size(&mappings, None), DEFAULT_CLAIM_PAGE_SIZE);
     }
+    #[test]
+    fn queue_clear_owns_its_flags_and_requires_named_mappings() {
+        let parse = |tail: &[&str]| {
+            Cli::try_parse_from(
+                ["aic", "sync", "queue", "clear"]
+                    .into_iter()
+                    .chain(tail.iter().copied()),
+            )
+        };
+        assert!(parse(&["--mapping", "a,b", "--dry-run", "--json"]).is_ok());
+        assert!(parse(&["--mapping", "a", "--force", "--yes", "--time-budget", "10"]).is_ok());
+        assert!(parse(&["--dry-run"]).is_err());
+        assert!(parse(&["--mapping", "a", "--workers", "9"]).is_err());
+        assert!(parse(&["--mapping", "a", "--batch", "0"]).is_err());
+    }
+
     #[test]
     fn clap_parses_sync_commands_and_rejects_fast_watch() {
         assert!(matches!(

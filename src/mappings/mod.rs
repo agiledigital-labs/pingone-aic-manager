@@ -14,6 +14,8 @@
 //! Endpoint shapes are documented in `docs/api/16-sync-mappings.md`.
 
 pub mod api;
+mod clear;
+mod clear_cli;
 pub mod cli;
 pub mod ops;
 pub mod screen;
