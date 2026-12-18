@@ -3135,7 +3135,7 @@ var __rhinoLocalEnvelopeOf = (function (hostOp, has) {
   return function __rhinoLocalEnvelopeOf(el, keys) {
     if (nativeCopy) {
       var nativeEnvelope = hostOp("referenceEnvelope", el, keys);
-      if (nativeEnvelope !== null) return nativeEnvelope;
+      if (nativeEnvelope !== null) { return nativeEnvelope; }
     }
     var ref = String(el._ref);
     var slash = ref.lastIndexOf("/");
