@@ -1177,7 +1177,7 @@ async fn probe_run(
     // wait does not cancel the daemon's write. Cleanup first waits for this
     // original request; an unresolved write can never be reported as gone.
     let create_interrupt = interrupt.clone();
-    let mut create = tokio::spawn(async move {
+    let mut create = crate::aic::external::ExternalSession::spawn(async move {
         if Instant::now() >= deadline || create_interrupt.is_set() {
             return Err(Error::Config(
                 "probe create not dispatched before deadline".into(),

@@ -15,7 +15,7 @@ async fn run() -> pingone_aic_manager::Result<()> {
     // before parsing, so resolved defaults can be baked into `--help`.
     pingone_aic_manager::cli::bootstrap_project_root()?;
     let cli = pingone_aic_manager::cli::parse_with_defaults();
-    if cli.command.is_none() {
+    if cli.starts_tui() {
         return run_tui().await;
     }
     pingone_aic_manager::cli::run(cli).await

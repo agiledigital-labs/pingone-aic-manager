@@ -5,7 +5,8 @@
 //!     directly to the daemon over its socket.
 //!   * resource commands (`esv list/get/set/delete/apply`, `esv secret …`,
 //!     future `script`, `oauth2`, ...) — go through feature API modules,
-//!     which are shared with the TUI. Mutations take `--yes` to confirm a
+//!     which are shared with the TUI. `external` selects a direct transport
+//!     for `--bearer-env`. Mutations take `--yes` to confirm a
 //!     write to a production-themed tenant (mirrors the TUI's prod guard). Do
 //!     NOT add tenant-scoped HTTP via reqwest in here; everything tenant-
 //!     facing belongs in `aic/` so both surfaces stay in sync.
@@ -15,6 +16,7 @@
 //! keygen; we haven't tried to script them. Run the TUI once per tenant.
 
 pub(crate) mod diff;
+mod external;
 pub mod force;
 pub(crate) mod identity;
 
@@ -28,6 +30,7 @@ use serde::Serialize;
 
 use crate::agent::duration::{format_duration, parse_duration};
 use crate::agent::{self, AgentClient, Request, Response};
+use crate::aic::external::ExternalSession;
 use crate::config::crypto::Dek;
 use crate::config::operator::{self, NameSource, NetworkAccess, ResolvedOperator};
 use crate::config::wraps::WrapsFile;
@@ -81,8 +84,22 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_prompt: bool,
 
+    /// Read a supplied bearer token from this environment variable.
+    #[arg(long, global = true, value_name = "VAR")]
+    pub bearer_env: Option<String>,
+
+    /// HTTPS tenant URL for --bearer-env. Place before the subcommand.
+    #[arg(long = "host", value_name = "URL")]
+    bearer_host: Option<String>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Cli {
+    pub fn starts_tui(&self) -> bool {
+        self.command.is_none() && self.bearer_env.is_none() && self.bearer_host.is_none()
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -419,6 +436,14 @@ impl Command {
 
 pub async fn run(cli: Cli) -> Result<()> {
     NO_PROMPT.store(cli.no_prompt, Ordering::Relaxed);
+    if let Some(variable) = cli.bearer_env {
+        return external::run(cli.command, &variable, cli.bearer_host.as_deref()).await;
+    }
+    if cli.bearer_host.is_some() {
+        return Err(Error::Config(
+            "--host before the subcommand requires --bearer-env".into(),
+        ));
+    }
     // Machine output — a bare token for `$(…)`, key material — stays bare on
     // both streams: no banner, no unlock chatter.
     let quiet = matches!(
@@ -917,7 +942,19 @@ fn choose_workspace_context(
 /// workspace context + cwd are set. (Realm/kind are no longer flags — scripts
 /// are addressed by `<namespace>/<name>`.)
 pub fn parse_with_defaults() -> Cli {
-    let implicit = implicit_at_parse();
+    // In bearer mode the credential, not the workspace or stored context,
+    // selects the tenant. An explicit --tenant can still assert the name.
+    let implicit = if std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| {
+            arg.to_str()
+                .is_some_and(|arg| arg == "--bearer-env" || arg.starts_with("--bearer-env="))
+        }) {
+        Ok(None)
+    } else {
+        implicit_at_parse()
+    };
     let default = implicit.as_ref().ok().cloned().flatten().map(|r| r.tenant);
     let mut cmd = inject_tenant_default(Cli::command(), default.as_deref());
     let matches = cmd.get_matches_mut();
@@ -1875,6 +1912,7 @@ async fn whoami_idm(tenant: &str, json: bool) -> Result<()> {
 /// response bodies, both of which can contain tenant identifiers or tokens.
 fn idm_diagnostic_error(step: &str, error: Error) -> Error {
     match error {
+        Error::Api { status: 401, .. } if ExternalSession::active() => error,
         Error::Api { status, .. } => {
             Error::Config(format!("whoami --idm failed during {step} (HTTP {status})"))
         }
@@ -1891,6 +1929,9 @@ async fn whoami(
     idm: bool,
     scopes: Vec<String>,
 ) -> Result<()> {
+    if idm && ExternalSession::active() {
+        return whoami_idm(&tenant_for(tenant_arg)?, json).await;
+    }
     if idm && (token_only || min_ttl.is_some()) {
         return Err(Error::Config(
             "whoami --idm prints no token and does not take --token or --min-ttl".into(),
@@ -2039,6 +2080,9 @@ async fn whoami(
 /// Resolve the tenant for a resource command (flag → current context →
 /// default), loading the project config.
 pub(crate) fn tenant_for(tenant_arg: Option<String>) -> Result<String> {
+    if let Some(tenant) = ExternalSession::tenant(tenant_arg.as_deref()) {
+        return tenant.map(|tenant| tenant.name);
+    }
     let cfg =
         ProjectConfig::load()?.ok_or_else(|| Error::Config("no .aic/config.toml here".into()))?;
     resolve_tenant(tenant_arg, &cfg)
@@ -2058,6 +2102,9 @@ pub(crate) fn realm_arg(feature: &str, realm: Option<String>) -> Result<String> 
 
 /// Resolve the tenant for a resource command and return the configured record.
 pub(crate) fn tenant_config_for(tenant_arg: Option<String>) -> Result<crate::config::Tenant> {
+    if let Some(tenant) = ExternalSession::tenant(tenant_arg.as_deref()) {
+        return tenant;
+    }
     let cfg =
         ProjectConfig::load()?.ok_or_else(|| Error::Config("no .aic/config.toml here".into()))?;
     let name = resolve_tenant(tenant_arg, &cfg)?;

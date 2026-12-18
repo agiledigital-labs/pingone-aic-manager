@@ -1,8 +1,8 @@
 //! Surface-agnostic AIC HTTP helpers. **The TUI and CLI both call into here**
 //! — neither one builds an `AicClient` directly. The bearer-mint, token
 //! cache, prod-confirm guard, and HTTP connection pool all live in the
-//! agent process; this module is the thin client glue that wraps a single
-//! request/response in the `agent::Request::ApiCall` envelope. Durable managed
+//! agent process for normal calls. `ApiCall::send` selects the same HTTP
+//! transport in the CLI for `--bearer-env`, or sends the daemon envelope. Durable managed
 //! conversions supply a pre-journaled transaction id for JSON writes; the
 //! daemon forwards it unchanged to the shared HTTP transport.
 //!
@@ -40,7 +40,7 @@ use crate::{Error, Result};
 /// The content type the daemon uses — together with a `POST` method — to
 /// route a call down the form transport, which deliberately attaches no
 /// service-account bearer. See [`ApiCall::form_body`].
-const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+pub(super) const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
 pub async fn get(tenant: &str, path: &str) -> Result<serde_json::Value> {
     ApiCall::new(tenant, "GET", path).send().await
@@ -270,11 +270,8 @@ impl<'a> ApiCall<'a> {
         self
     }
 
-    /// The wire envelope this call will be sent as. Split out from
-    /// [`Self::send`] so tests can pin the wrapper-to-envelope mapping
-    /// without a live agent.
-    pub(crate) fn envelope(self) -> Request {
-        Request::ApiCall(ApiCallRequest {
+    fn into_request(self) -> ApiCallRequest {
+        ApiCallRequest {
             tenant: self.tenant.to_string(),
             method: self.method.to_string(),
             path: self.path.to_string(),
@@ -284,12 +281,21 @@ impl<'a> ApiCall<'a> {
             api_version: self.api_version.map(str::to_owned),
             if_match: self.if_match.map(str::to_owned),
             transaction_id: self.transaction_id.map(str::to_owned),
-        })
+        }
+    }
+
+    /// The wire envelope this call will be sent as.
+    #[cfg(test)]
+    pub(crate) fn envelope(self) -> Request {
+        Request::ApiCall(self.into_request())
     }
 
     pub async fn send(self) -> Result<serde_json::Value> {
+        if let Some(client) = super::external::ExternalSession::client(self.tenant) {
+            return client?.call(self.into_request()).await;
+        }
         let agent = AgentClient::connect_or_spawn().await?;
-        let resp = agent.send(&self.envelope()).await?;
+        let resp = agent.send(&Request::ApiCall(self.into_request())).await?;
         match resp {
             Response::Json { value } => Ok(value),
             Response::Locked => Err(Error::AgentLocked),

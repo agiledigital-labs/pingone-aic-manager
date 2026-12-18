@@ -807,14 +807,14 @@ async fn object(command: ObjectCommand) -> Result<()> {
                 let mut expect = relationship_expectations(&doc, &updated)?;
                 expect.push(absent);
                 let id = entry.id;
-                let mut undo = DiskLog::load_default()?;
+                let mut undo = undo_log_for_write()?;
                 api::replace_managed_recorded(
                     &tenant,
                     &doc,
                     updated.clone(),
                     &expect,
                     ok.confirmed_prod,
-                    (&mut undo, entry),
+                    (undo.as_mut(), entry),
                     Some(|| async {
                         let repo = api::get_repo_ds(&tenant).await?;
                         let fresh_plan = object_mapping_removal_plan(&updated, &repo, &name)
@@ -835,7 +835,7 @@ async fn object(command: ObjectCommand) -> Result<()> {
                 )
                 .await
                 .map_err(|error| {
-                    if undo.load(id).is_ok() {
+                    if undo.as_ref().is_some_and(|log| log.load(id).is_ok()) {
                         let list = ops::scoped_managed_command("list", &tenant);
                         let preview = ops::empty_entry_repair_command(&tenant, &name, true);
                         let apply = ops::empty_entry_repair_command(&tenant, &name, false);
@@ -1361,14 +1361,14 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                         .as_ref()
                         .is_some_and(|(_, pending)| pending.will_probe())
                     {
-                        let mut undo = DiskLog::load_default()?;
+                        let mut undo = undo_log_for_write()?;
                         api::replace_managed_recorded(
                             &tenant,
                             &doc,
                             updated.clone(),
                             &expect,
                             ok.confirmed_prod,
-                            (&mut undo, entry),
+                            (undo.as_mut(), entry),
                             Some(|| std::future::ready(Ok(false))),
                         )
                         .await
@@ -4223,6 +4223,13 @@ fn untrack_hooks(tenant: &str, object: &str) {
 fn confirmation(message: &str) {
     eprintln!("{message}");
 }
+
+fn undo_log_for_write() -> Result<Option<DiskLog>> {
+    crate::aic::external::ExternalSession::records_undo()
+        .then(DiskLog::load_default)
+        .transpose()
+}
+
 /// The only path from a mutated document to the tenant.
 async fn put_managed(
     ok: &WriteOk<'_>,
@@ -4231,14 +4238,14 @@ async fn put_managed(
     expect: &[api::ConfigConfirm],
     entry: crate::undo::UndoEntry,
 ) -> Result<()> {
-    let mut log = DiskLog::load_default()?;
+    let mut log = undo_log_for_write()?;
     api::replace_managed_recorded(
         ok.tenant,
         base,
         doc,
         expect,
         ok.confirmed_prod,
-        (&mut log, entry),
+        (log.as_mut(), entry),
         api::NO_PREFLIGHT,
     )
     .await

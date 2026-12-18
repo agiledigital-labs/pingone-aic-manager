@@ -1,9 +1,9 @@
 # aic CLI reference
 
 `aic` is a single binary. With **no arguments it launches the TUI**; with a
-subcommand it runs as a `kubectl`-style CLI. Both surfaces talk to your tenant
-through the same background **agent** (see [The agent](../README.md#the-agent)),
-so you authenticate once and every command reuses the unlocked session.
+subcommand it runs as a `kubectl`-style CLI. By default both surfaces use the
+same background **agent** (see [The agent](../README.md#the-agent)) for
+bearer-authenticated requests and reuse its unlocked session.
 
 This is the complete command reference. Every command also has built-in help:
 
@@ -107,6 +107,38 @@ aic <command> <subcommand> --help
   the command fails instead of waiting on a terminal. Confirming a missing
   operator name is optional: non-interactive commands use the best fallback for
   that run and leave the setting unset for a later real terminal.
+
+### Use a bearer from your environment
+
+```bash
+aic --bearer-env PIPELINE_TOKEN whoami --idm --json
+aic --bearer-env PIPELINE_TOKEN --host https://tenant.example.com managed list --json
+```
+
+Set the named variable through your pipeline's secret handling. Pass the
+variable name in argv. The CLI keeps its value in memory and sends the request
+directly, without an agent or unlock. `--bearer-env` can appear before or
+after the subcommand. Put optional `--host <url>` before the subcommand.
+
+The HTTPS origin (scheme, host and port) comes from the JWT's `iss` claim.
+The CLI decodes the claims for routing and expiry without verifying the
+signature. The tenant authenticates the request. If `iss` has no usable
+origin, supply `--host`. When both origins are present they must agree.
+An expired `exp` fails before contacting the tenant. A 401 reports rejection
+and the `exp` time, if available.
+
+The origin selects the tenant regardless of the stored context or workspace.
+Use `--tenant` only to assert the matching configured name. Configured
+tenants keep their environment guards and the undo normally offered by a
+command. Writes to unconfigured hosts require `--yes` and create no undo
+entry. Reads work without confirmation or an onboarded service account.
+
+Agent, session, context, and local project management commands refuse
+`--bearer-env`. Use `whoami --idm` to inspect a supplied token. Token minting,
+Trusted JWT commands and OAuth2 user-token commands use separate credentials.
+Log commands, `sync trace` and `script who --history` require the log API key.
+SAML commands that use no bearer and commands that compare two tenants also
+refuse the flag.
 
 ### Flag migration
 

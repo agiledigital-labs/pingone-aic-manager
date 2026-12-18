@@ -3,8 +3,11 @@
 ## Purpose
 
 Mint an OAuth2 access token from a service account using the JWT bearer grant
-(RFC 7523). The token is used as `Authorization: Bearer …` for every AIC API
-call except `/monitoring/logs/*` (see [08-logs.md](08-logs.md)).
+(RFC 7523). The service-account token is the default
+`Authorization: Bearer …` credential for authenticated CLI resource calls.
+The CLI can also send an existing access token directly with
+[`--bearer-env`](../CLI.md#use-a-bearer-from-your-environment).
+`/monitoring/logs/*` uses separate API keys (see [08-logs.md](08-logs.md)).
 
 ## Token endpoint
 
