@@ -231,7 +231,7 @@ async fn queue_output(tenant: &str, mapping: Option<&str>) -> Result<QueueOutput
     let mut action_counts = Vec::new();
     for name in mappings.iter().map(|item| item.name.clone()) {
         mapping_counts.push(CountOutput {
-            estimate: api::queue_count(tenant, Some(&format!("mapping eq \"{name}\""))).await?,
+            estimate: api::queue_depth(tenant, Some(&name)).await?,
             value: name,
         });
     }

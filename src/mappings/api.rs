@@ -90,16 +90,20 @@ pub async fn start_recon_by_id(
     wait: bool,
     confirmed_prod: bool,
 ) -> Result<Value> {
+    let path = recon_by_id_path(mapping, source_id, wait);
+    crate::aic::api::post(tenant, &path, json!({}), confirmed_prod).await
+}
+
+fn recon_by_id_path(mapping: &str, source_id: &str, wait: bool) -> String {
     let mut query = Serializer::new(String::new());
     query
         .append_pair("_action", "reconById")
         .append_pair("mapping", mapping)
-        .append_pair("ids", source_id);
+        .append_pair("id", source_id);
     if wait {
         query.append_pair("waitForCompletion", "true");
     }
-    let path = format!("{RECON_PATH}?{}", query.finish());
-    crate::aic::api::post(tenant, &path, json!({}), confirmed_prod).await
+    format!("{RECON_PATH}?{}", query.finish())
 }
 
 pub async fn recon_list(tenant: &str) -> Result<Vec<ReconStatus>> {
@@ -107,8 +111,7 @@ pub async fn recon_list(tenant: &str) -> Result<Vec<ReconStatus>> {
     parse_recon_list(&body)
 }
 
-/// Query a queue total. IDM silently downgrades EXACT to ESTIMATE; `None`
-/// represents its -1/missing unknown sentinel, never a count of -1.
+/// Query a queue total without loading any items.
 pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u64>> {
     queue_count(tenant, mapping_filter(mapping).as_deref()).await
 }
@@ -116,8 +119,8 @@ pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u
 /// Count an equality-filtered queue dimension. This must not be used for
 /// presence filters (`nodeId pr`), whose total is collection-wide in IDM.
 pub async fn queue_count(tenant: &str, filter: Option<&str>) -> Result<Option<u64>> {
-    let path = queue_query_path(filter, 1, None, "_id", true);
-    let body = crate::aic::api::get(tenant, &path).await?;
+    let path = queue_count_path(filter);
+    let body = crate::aic::api::get_versioned(tenant, &path, "protocol=2.2,resource=1.0").await?;
     parse_queue_depth(&body)
 }
 
@@ -132,7 +135,6 @@ pub async fn queue_boundary(
         1,
         Some(sort),
         "_id,createDate,mapping",
-        false,
     );
     let body = crate::aic::api::get(tenant, &path).await?;
     parse_queue_items(&body).map(|mut items| items.pop())
@@ -145,7 +147,6 @@ pub async fn queue_claim_probe(tenant: &str, mapping: Option<&str>, page_size: u
         page_size,
         Some("createDate"),
         "_id",
-        false,
     );
     crate::aic::api::get(tenant, &path).await.map(|_| ())
 }
@@ -158,14 +159,21 @@ pub async fn queue_sample(tenant: &str, mapping: Option<&str>) -> Result<Vec<Que
         1000,
         Some("createDate"),
         "_id,nodeId,createDate,mapping,syncAction",
-        false,
     );
     let body = crate::aic::api::get(tenant, &path).await?;
     parse_queue_items(&body)
 }
 
 fn mapping_filter(mapping: Option<&str>) -> Option<String> {
-    mapping.map(|name| format!("mapping eq \"{name}\""))
+    mapping.map(|name| format!("mapping eq {}", json!(name)))
+}
+
+fn queue_count_path(filter: Option<&str>) -> String {
+    let query = Serializer::new(String::new())
+        .append_pair("_queryFilter", filter.unwrap_or("true"))
+        .append_pair("_countOnly", "true")
+        .finish();
+    format!("{QUEUE_PATH}?{query}")
 }
 
 fn queue_query_path(
@@ -173,14 +181,10 @@ fn queue_query_path(
     page_size: u64,
     sort: Option<&str>,
     fields: &str,
-    count_policy: bool,
 ) -> String {
     let mut query = Serializer::new(String::new());
     query.append_pair("_queryFilter", filter.unwrap_or("true"));
     query.append_pair("_pageSize", &page_size.to_string());
-    if count_policy {
-        query.append_pair("_totalPagedResultsPolicy", "EXACT");
-    }
     if let Some(sort) = sort {
         query.append_pair("_sortKeys", sort);
     }
@@ -522,6 +526,27 @@ mod tests {
         assert_eq!(
             summaries[3].queued_sync.as_ref().unwrap().post_retry_action,
             "logged-ignore"
+        );
+    }
+
+    #[test]
+    fn recon_by_id_sends_singular_id_and_encodes_its_value() {
+        let path = recon_by_id_path("source to target", "id&part", true);
+        assert_eq!(
+            path,
+            "/openidm/recon?_action=reconById&mapping=source+to+target&id=id%26part&waitForCompletion=true"
+        );
+    }
+
+    #[test]
+    fn count_only_query_uses_the_filter_without_paging_or_count_policy() {
+        assert_eq!(
+            queue_count_path(mapping_filter(Some("a")).as_deref()),
+            "/openidm/sync/queue?_queryFilter=mapping+eq+%22a%22&_countOnly=true"
+        );
+        assert_eq!(
+            queue_count_path(None),
+            "/openidm/sync/queue?_queryFilter=true&_countOnly=true"
         );
     }
 
