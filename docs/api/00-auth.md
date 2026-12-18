@@ -3,8 +3,11 @@
 ## Purpose
 
 Mint an OAuth2 access token from a service account using the JWT bearer grant
-(RFC 7523). The token is used as `Authorization: Bearer …` for every AIC API
-call except `/monitoring/logs/*` (see [08-logs.md](08-logs.md)).
+(RFC 7523). The service-account token is the default
+`Authorization: Bearer …` credential for authenticated CLI resource calls.
+The CLI can also send an existing access token directly with
+[`--bearer-env`](../CLI.md#use-a-bearer-from-your-environment).
+`/monitoring/logs/*` uses separate API keys (see [08-logs.md](08-logs.md)).
 
 ## Token endpoint
 
@@ -77,6 +80,16 @@ a JWK at account creation).
   agent mint, and each refusal named the endpoint's `expires_in` as `899s`;
   `whoami --json` straight after fresh mints reported 898–899 s remaining.
 - `scope` may be a re-ordered subset of requested scopes — compare as a set.
+
+### Access token format when supplying a token to the CLI
+
+The service-account access token was a five-part compact JWE with header
+`{"typ":"JWT","enc":"A128CBC-HS256","alg":"dir"}` (measured 2026-12-18 on
+sandbox (orchestrator)). Its issuer and expiry claims are encrypted, so
+`aic --bearer-env VAR` requires `--host <url>` for this token. The CLI's
+expiry pre-check works only with a readable `exp` in the payload of a signed
+JWT (JWS). If the tenant rejects a JWE with 401, the CLI reports
+`exp: unavailable`.
 
 ## Who the service-account token is inside IDM (verified 2026-11-14)
 

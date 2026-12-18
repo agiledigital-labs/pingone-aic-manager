@@ -1,9 +1,9 @@
 # aic CLI reference
 
 `aic` is a single binary. With **no arguments it launches the TUI**; with a
-subcommand it runs as a `kubectl`-style CLI. Both surfaces talk to your tenant
-through the same background **agent** (see [The agent](../README.md#the-agent)),
-so you authenticate once and every command reuses the unlocked session.
+subcommand it runs as a `kubectl`-style CLI. By default both surfaces use the
+same background **agent** (see [The agent](../README.md#the-agent)) for
+bearer-authenticated requests and reuse its unlocked session.
 
 This is the complete command reference. Every command also has built-in help:
 
@@ -107,6 +107,44 @@ aic <command> <subcommand> --help
   the command fails instead of waiting on a terminal. Confirming a missing
   operator name is optional: non-interactive commands use the best fallback for
   that run and leave the setting unset for a later real terminal.
+
+### Use a bearer from your environment
+
+```bash
+aic --bearer-env PIPELINE_TOKEN --host https://tenant.example.com whoami --idm --json
+aic --bearer-env PIPELINE_TOKEN --host https://tenant.example.com managed list --json
+```
+
+Set the named variable through your pipeline's secret handling. Pass the
+variable name in argv. The CLI keeps its value in memory and sends the request
+directly, without an agent or unlock. `--bearer-env` can appear before or
+after the subcommand. Put `--host <url>` before the subcommand.
+
+The sandbox service-account access token was a five-part encrypted JWT
+(JWE) with header `{"typ":"JWT","enc":"A128CBC-HS256","alg":"dir"}`
+(measured 2026-12-18 on sandbox (orchestrator)). Supply `--host` for these
+tokens. The CLI cannot read the issuer or expiry through encryption.
+
+The CLI can read `iss` from the payload of a signed JWT (JWS) to select the
+HTTPS origin (scheme, host and port). The expiry pre-check also requires a
+readable `exp` in that payload. The CLI decodes the claims without verifying
+the signature. The tenant authenticates the request. Supply `--host` for any
+token without a readable issuer origin. When both origins are available
+they must agree. An expired `exp` fails before contacting the tenant. A 401
+reports rejection and the `exp` time, or `exp: unavailable` for a JWE.
+
+The origin selects the tenant regardless of the stored context or workspace.
+Use `--tenant` only to assert the matching configured name. Configured
+tenants keep their environment guards and the undo normally offered by a
+command. Writes to unconfigured hosts require `--yes` and create no undo
+entry. Reads work without confirmation or an onboarded service account.
+
+Agent, session, context, and local project management commands refuse
+`--bearer-env`. Use `whoami --idm` to inspect a supplied token. Token minting,
+Trusted JWT commands and OAuth2 user-token commands use separate credentials.
+Log commands, `sync trace` and `script who --history` require the log API key.
+SAML commands that use no bearer and commands that compare two tenants also
+refuse the flag.
 
 ### Flag migration
 
@@ -567,6 +605,10 @@ bound it, each leaving the JSON array valid:
 
 A scan running longer than ten seconds prints a progress line to stderr every
 ten seconds — events scanned, the latest event time reached, matches so far.
+When no `--source` was given, grep also prints a narrowing hint on stderr at
+the end if the scan took at least 30 seconds, read more than 25 pages, or
+stopped at `--max-time`. Try `--source idm-core --since 5m` for a narrower
+search, or use `--limit` or `--max-time` to bound the scan.
 
 `logs tail` begins with the most recent 15 seconds and then requests
 **overlapping** windows until Ctrl-C. Each poll rewinds 90 seconds — never
@@ -661,7 +703,7 @@ aic managed field rename custom_widget.code external_code [--yes] [--json]
 aic managed field delete custom_widget.external_code [--yes] [--json]
 aic managed hook add custom_widget onCreate [--yes] [--json]
 aic managed hook delete custom_widget onCreate [--yes] [--json]
-aic managed relationship set custom_widget.owner --target alpha_user --forward one [--reverse none|one|many] [--reverse-key widgets] [--check] [--force] [--wait-activation[=SECONDS]] [--probe-prefix PREFIX] [--yes] [--json]
+aic managed relationship set custom_widget.owner --target alpha_user --forward one [--reverse none|one|many] [--reverse-key widgets] [--return-by-default true|false] [--check] [--force] [--wait-activation[=SECONDS]] [--probe-prefix PREFIX] [--yes] [--json]
 aic managed relationship delete custom_widget.owner [--remove-mapping [--force]] [--yes] [--json]
 aic managed relationship verify custom_widget[.owner] [--sample 5] [--scan 200] [--probe [--force] [--yes]] [--json]
 aic managed relationship relink custom_widget.owner [--dry-run] [--force] [--yes] [--json]
@@ -717,6 +759,12 @@ unaffected. With `--property`, only that property's pair is shown. The TUI
 relationship editor shows the same line under its title. What neither can show
 is whether the running IDM has _picked up_ a `repo.ds` change: `aic` knows of
 no endpoint that reports it, so the line describes configuration, not runtime.
+On `managed relationship set`, `--return-by-default true` includes the named
+relationship in record reads without an explicit field projection. Pass
+`--return-by-default false` to turn that off, or omit the flag to keep the
+existing value. New ends default to false. The setting lives on the outer
+schema property, including the array wrapper for a has-many relationship.
+
 `relationship set` and `relationship map` can follow a new per-type entry with
 `--wait-activation`, described with the relationship waits below. That probe is
 not what this line shows.

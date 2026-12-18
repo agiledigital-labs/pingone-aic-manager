@@ -644,7 +644,7 @@ pub struct RefProperty {
     pub kind: RefPropType,
 }
 
-/// Fully resolved intent for a create-or-edit relationship write.
+/// Intent for a create-or-edit relationship write.
 #[derive(Debug, Clone)]
 pub struct RelationshipSpec {
     pub source_object: String,
@@ -657,6 +657,8 @@ pub struct RelationshipSpec {
     pub reverse_key: String,
     pub searchable: bool,
     pub viewable: bool,
+    /// On the named end, `None` keeps the stored key on edit and defaults to false on create.
+    pub return_by_default: Option<bool>,
     pub user_editable: bool,
     pub required: bool,
     pub validate: bool,

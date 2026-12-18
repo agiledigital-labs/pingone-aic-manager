@@ -1,7 +1,7 @@
 //! Verified HTTP wrappers for the IDM `managed` config document.
 //! Journaled conversion writes bypass router retries and forward their saved
 //! transaction id through ApiCall; relink_call assembles the tested wire shape.
-//! All HTTP goes through `aic::api` → agent. See `docs/api/10-managed-objects.md`.
+//! All HTTP goes through `aic::api`. See `docs/api/10-managed-objects.md`.
 
 use crate::undo::{DiskLog, UndoEntry, UndoId, UndoLog, UndoOp};
 use crate::{Error, Result};
@@ -623,9 +623,22 @@ pub(super) async fn replace_managed_recorded<F: Future<Output = Result<bool>>>(
     doc: Value,
     expect: &[ConfigConfirm],
     confirmed_prod: bool,
-    (log, entry): (&mut DiskLog, UndoEntry),
+    (log, entry): (Option<&mut DiskLog>, UndoEntry),
     preflight: Option<impl FnMut() -> F>,
 ) -> Result<()> {
+    let Some(log) = log else {
+        return replace_managed_confirmed_mode(
+            tenant,
+            base,
+            doc,
+            expect,
+            confirmed_prod,
+            None::<fn() -> Result<UndoId>>,
+            preflight,
+        )
+        .await
+        .map(drop);
+    };
     let id = entry.id;
     let object_proposal = match &entry.op {
         Some(UndoOp::ManagedObjectReplace { object_name, .. }) => Some((

@@ -1,4 +1,5 @@
 //! Client-side socket I/O. Auto-spawns the agent if no live one is found.
+//! The CLI's direct bearer transport in `aic::external` bypasses this socket.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,6 +18,7 @@ pub struct AgentClient {
 
 impl AgentClient {
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self> {
+        ensure_agent_transport()?;
         let stream = UnixStream::connect(path.as_ref())
             .await
             .map_err(|e| Error::Config(format!("connect {}: {e}", path.as_ref().display())))?;
@@ -26,6 +28,7 @@ impl AgentClient {
     /// Connect to the project-local agent, auto-spawning a detached one if
     /// the socket is missing or stale. Returns once the agent answers `Ping`.
     pub async fn connect_or_spawn() -> Result<Self> {
+        ensure_agent_transport()?;
         let sock = super::socket_path();
 
         // 1. Live agent? Connect and return.
@@ -157,6 +160,15 @@ impl AgentClient {
             )),
         }
     }
+}
+
+fn ensure_agent_transport() -> Result<()> {
+    if crate::aic::external::ExternalSession::active() {
+        return Err(Error::Config(
+            "--bearer-env is incompatible with commands that need the agent or vault".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn decode_response(line: &str) -> Result<Response> {

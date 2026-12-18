@@ -626,6 +626,20 @@ fn carry_unmodelled(old: &Value, rebuilt: &mut Value, repointed_from: Option<&st
     });
 }
 
+fn keep_key(from: &Value, into: &mut Value, key: &str) {
+    let Some(into) = into.as_object_mut() else {
+        return;
+    };
+    match from.get(key) {
+        Some(value) => {
+            into.insert(key.to_string(), value.clone());
+        }
+        None => {
+            into.remove(key);
+        }
+    }
+}
+
 /// Keeps an unchanged reverse end's own attributes ([`ATTRIBUTE_KEYS`] and
 /// the node's `validate`) exactly as the tenant has them, absent keys
 /// included. The relationship form collects these for the source end only, so
@@ -634,24 +648,11 @@ fn carry_unmodelled(old: &Value, rebuilt: &mut Value, repointed_from: Option<&st
 /// the tenant held. Called only when the reverse keeps its object, key and
 /// cardinality.
 fn keep_reverse_attributes(old: &Value, rebuilt: &mut Value) {
-    fn keep(from: &Value, into: &mut Value, key: &str) {
-        let Some(into) = into.as_object_mut() else {
-            return;
-        };
-        match from.get(key) {
-            Some(value) => {
-                into.insert(key.to_string(), value.clone());
-            }
-            None => {
-                into.remove(key);
-            }
-        }
-    }
     for key in ATTRIBUTE_KEYS {
-        keep(old, rebuilt, key);
+        keep_key(old, rebuilt, key);
     }
     if let (Some(old_node), Some(node)) = (relationship_node(old), relationship_node_mut(rebuilt)) {
-        keep(old_node, node, "validate");
+        keep_key(old_node, node, "validate");
     }
 }
 
@@ -822,6 +823,36 @@ fn place_order_key(
     Ok(())
 }
 
+/// Changes only the outer read-default key on an existing relationship end.
+/// A flag-only edit must preserve even absent attributes on older schemas.
+pub(super) fn apply_relationship_return_by_default(
+    doc: &Value,
+    spec: &RelationshipSpec,
+    value: bool,
+) -> Result<Value, String> {
+    crate::managed::state::validate_property_key(&spec.key)?;
+    crate::managed::api::object_named(doc, &spec.target_object)
+        .map_err(|error| error.to_string())?;
+    let mut updated = doc.clone();
+    let object = crate::managed::api::object_named_mut(&mut updated, &spec.source_object)
+        .map_err(|error| error.to_string())?;
+    let property = properties_mut(object)?
+        .get_mut(&spec.key)
+        .filter(|property| {
+            parse_relationship(property).is_some_and(|existing| {
+                existing.target == spec.target_object && existing.forward == spec.forward
+            })
+        })
+        .ok_or_else(|| {
+            format!(
+                "field '{}' does not match the requested relationship",
+                spec.key
+            )
+        })?;
+    property["returnByDefault"] = Value::Bool(value);
+    Ok(updated)
+}
+
 /// Applies relationship intent to a complete managed config document.
 ///
 /// The old pair is removed before collision checks and insertion, which keeps
@@ -933,6 +964,11 @@ pub fn apply_relationship_spec(
     let mut property = source_property(spec);
     if let Some(old) = &old_source {
         carry_unmodelled(old, &mut property, repointed_from.as_deref());
+    }
+    match (spec.return_by_default, old_source.as_ref()) {
+        (Some(value), _) => property["returnByDefault"] = Value::Bool(value),
+        (None, Some(old)) => keep_key(old, &mut property, "returnByDefault"),
+        (None, None) => {}
     }
     properties_mut(source)?.insert(spec.key.clone(), property);
     place_order_key(source, &spec.key, source_order)?;
@@ -1597,6 +1633,7 @@ fn relationship_spec_from_form(
         reverse_key: form.reverse_key.trimmed().to_string(),
         searchable: form.searchable,
         viewable: form.viewable,
+        return_by_default: None,
         user_editable: form.user_editable,
         required: form.required,
         validate: form.validate,
@@ -5638,11 +5675,79 @@ mod tests {
             reverse_key: "owned".into(),
             searchable: true,
             viewable: false,
+            return_by_default: None,
             user_editable: false,
             required: true,
             validate: true,
             ref_properties: Vec::new(),
         }
+    }
+
+    #[test]
+    fn return_by_default_is_set_on_the_named_outer_property() {
+        for forward in [Cardinality::One, Cardinality::Many] {
+            let mut spec = relationship_spec(forward, ReverseCardinality::Many);
+            spec.return_by_default = Some(true);
+            let doc = apply_relationship_spec(&relationship_doc(&["a", "b"]), &spec, None).unwrap();
+            let owner = &doc["objects"][0]["schema"]["properties"]["owner"];
+            assert_eq!(owner["returnByDefault"], json!(true));
+            assert!(owner["items"].get("returnByDefault").is_none());
+            assert_eq!(
+                doc["objects"][1]["schema"]["properties"]["owned"]["returnByDefault"],
+                json!(false)
+            );
+        }
+    }
+
+    #[test]
+    fn editing_return_by_default_and_omitting_it_on_an_already_true_end() {
+        let mut spec = decorated_spec(Cardinality::Many);
+        let doc = apply_relationship_spec(&relationship_doc(&["a", "b"]), &spec, None).unwrap();
+        let doc = decorate(doc, spec.forward);
+        let previous = PreviousRelationship {
+            old_key: "owner".into(),
+            old_target: "b".into(),
+            old_reverse_key: Some("owned".into()),
+        };
+        let mut expected = doc.clone();
+        expected["objects"][0]["schema"]["properties"]["owner"]["returnByDefault"] = json!(true);
+
+        spec.return_by_default = Some(true);
+        let enabled = apply_relationship_spec(&doc, &spec, Some(&previous)).unwrap();
+        assert_eq!(enabled, expected);
+
+        spec.return_by_default = None;
+        assert_eq!(
+            apply_relationship_spec(&enabled, &spec, Some(&previous)).unwrap(),
+            enabled
+        );
+
+        spec.return_by_default = Some(false);
+        assert_eq!(
+            apply_relationship_spec(&enabled, &spec, Some(&previous)).unwrap(),
+            doc
+        );
+    }
+
+    #[test]
+    fn editing_only_return_by_default_leaves_sparse_properties_sparse() {
+        let spec = relationship_spec(Cardinality::Many, ReverseCardinality::Many);
+        let mut doc = apply_relationship_spec(&relationship_doc(&["a", "b"]), &spec, None).unwrap();
+        let property = &mut doc["objects"][0]["schema"]["properties"]["owner"];
+        property.as_object_mut().unwrap().remove("viewable");
+        property["items"]
+            .as_object_mut()
+            .unwrap()
+            .remove("validate");
+        let mut expected = doc.clone();
+        expected["objects"][0]["schema"]["properties"]["owner"]["returnByDefault"] = json!(true);
+
+        let enabled = apply_relationship_return_by_default(&doc, &spec, true).unwrap();
+        assert_eq!(enabled, expected);
+        assert_eq!(
+            apply_relationship_return_by_default(&enabled, &spec, false).unwrap(),
+            doc
+        );
     }
 
     #[test]

@@ -1,21 +1,22 @@
 pub mod api;
 pub mod auth;
+pub(crate) mod external;
 use std::sync::{Arc, Mutex};
 
 use auth::TokenCache;
+use external::ExternalToken;
 
+use crate::agent::ApiCallRequest;
 use crate::config::tenant::{Tenant, TenantTheme};
 use crate::http::RequestBuilderExt;
 use crate::{Error, Result};
 
 /// Internal-only: the in-process AIC HTTP client used by the agent daemon.
 /// Frontends (TUI + CLI) normally go through `aic::api` / feature API modules so
-/// tenant administration calls land on the daemon's token cache + connection
-/// pool. The narrow exception is the bearer-free user-token exchange in
-/// `jwtbearer::api`: it constructs this transport with no JWK so a client's own
-/// Basic credential can be sent without making the service-account bearer
-/// available to the request path. `pub(crate)` remains the type-level guard
-/// rail against use outside the crate.
+/// tenant administration calls normally land on the daemon's token cache and
+/// connection pool. `external` owns the direct CLI transport with a supplied
+/// bearer. The user-token exchange and unauthenticated metadata export also
+/// build their direct clients here.
 #[derive(Clone)]
 pub(crate) struct AicClient {
     pub tenant: Tenant,
@@ -26,6 +27,7 @@ pub(crate) struct AicClient {
     pub token_cache: Arc<Mutex<TokenCache>>,
     /// The private JWK used to mint tokens.
     jwk: serde_json::Value,
+    external_token: Option<ExternalToken>,
 }
 
 /// Optional headers on a JSON write. Journaled calls choose their id before
@@ -53,6 +55,18 @@ impl<'a> WriteHeaders<'a> {
 
 impl AicClient {
     pub fn new(tenant: Tenant, jwk: serde_json::Value) -> Self {
+        Self::build(tenant, jwk, None)
+    }
+
+    fn with_external_token(tenant: Tenant, token: ExternalToken) -> Self {
+        Self::build(tenant, serde_json::Value::Null, Some(token))
+    }
+
+    fn build(
+        tenant: Tenant,
+        jwk: serde_json::Value,
+        external_token: Option<ExternalToken>,
+    ) -> Self {
         // A connect timeout, because callers are not free to cancel: `script
         // watch` treats a tenant write plus its snapshot update as one
         // uncancellable step — dropping the future cannot retract a PUT the
@@ -69,7 +83,6 @@ impl AicClient {
         // the common case of a host that never answers.
         let builder =
             || crate::http::client_builder().connect_timeout(std::time::Duration::from_secs(10));
-        let http = builder().build().expect("failed to build reqwest client");
         // Confinement to the tenant is the point of the unauthenticated
         // transport, and `url()` only confines the request we *send*. reqwest
         // follows up to ten redirects by default, so a 302 could hand the
@@ -81,16 +94,25 @@ impl AicClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to build reqwest client");
+        let http = if external_token.is_some() {
+            http_no_redirect.clone()
+        } else {
+            builder().build().expect("failed to build reqwest client")
+        };
         Self {
             tenant,
             http,
             http_no_redirect,
             token_cache: Arc::new(Mutex::new(TokenCache::new())),
             jwk,
+            external_token,
         }
     }
 
     pub async fn bearer(&self) -> Result<String> {
+        if let Some(token) = &self.external_token {
+            return token.value().map(str::to_owned);
+        }
         self.bearer_with_min_ttl(auth::MIN_TTL_FOR_OUR_OWN_REQUEST)
             .await
             .map(|(token, _)| token)
@@ -144,7 +166,7 @@ impl AicClient {
                 .send(
                     self.http
                         .get(&url)
-                        .header("Authorization", format!("Bearer {token}"))
+                        .bearer_auth(&token)
                         .header("Accept-API-Version", api_version.unwrap_or("resource=1.0"))
                         .header("Accept", "application/json")
                         .aic_transaction_id(),
@@ -241,7 +263,7 @@ impl AicClient {
         let request = self
             .http
             .request(method, self.url(path))
-            .header("Authorization", format!("Bearer {token}"))
+            .bearer_auth(token)
             .header(
                 "Accept-API-Version",
                 headers.api_version.unwrap_or("resource=1.0"),
@@ -326,6 +348,49 @@ impl AicClient {
         }
     }
 
+    /// Execute the same HTTP call for both the daemon and direct CLI.
+    pub(crate) async fn call(&self, call: ApiCallRequest) -> Result<serde_json::Value> {
+        if self.external_token.is_some() && !call.path.starts_with('/') {
+            return Err(Error::Config(
+                "relative AIC API path must start with /".into(),
+            ));
+        }
+        let av = call.api_version.as_deref();
+        let method = match call.method.as_str() {
+            "GET" => return self.get(&call.path, av).await,
+            "POST" if call.content_type.as_deref() == Some(api::FORM_CONTENT_TYPE) => {
+                if self.external_token.is_some() {
+                    return Err(Error::Config(
+                        "--bearer-env does not authenticate OAuth2 form requests".into(),
+                    ));
+                }
+                let body = call
+                    .body
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        Error::Config("form request body must be a JSON string".into())
+                    })?;
+                return self
+                    .write_form(reqwest::Method::POST, &call.path, body, call.confirmed_prod)
+                    .await;
+            }
+            "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
+            "PATCH" => reqwest::Method::PATCH,
+            "DELETE" => reqwest::Method::DELETE,
+            other => return Err(Error::Config(format!("unsupported method: {other}"))),
+        };
+        self.write(
+            method,
+            &call.path,
+            call.body.unwrap_or(serde_json::Value::Null),
+            call.confirmed_prod,
+            WriteHeaders::new(av, call.if_match.as_deref(), call.transaction_id.as_deref()),
+        )
+        .await
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.tenant.base_url)
     }
@@ -353,6 +418,11 @@ impl AicClient {
         transactions: &[String],
     ) -> Result<serde_json::Value> {
         let status = resp.status();
+        if let Some(token) = &self.external_token
+            && status == reqwest::StatusCode::UNAUTHORIZED
+        {
+            return Err(token.rejected());
+        }
         if status.is_success() {
             // Some AIC write actions return `200` with an **empty body** —
             // verified for secret `setDescription` (2026-05-31), which the docs
@@ -362,14 +432,23 @@ impl AicClient {
             if bytes.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
-            Ok(serde_json::from_slice(&bytes)?)
+            let mut value = serde_json::from_slice(&bytes)?;
+            if let Some(token) = &self.external_token {
+                token.scrub_json(&mut value);
+            }
+            Ok(value)
         } else {
             let server = resp
                 .headers()
                 .get(reqwest::header::SERVER)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let body = resp.text().await.unwrap_or_default();
+            let mut body = resp.text().await.unwrap_or_default();
+            let mut server = server;
+            if let Some(token) = &self.external_token {
+                body = token.scrub_text(body);
+                server = server.map(|value| token.scrub_text(value));
+            }
             Err(Error::Api {
                 status: status.as_u16(),
                 body: trace_gateway_body(status, body, server.as_deref(), transactions),
