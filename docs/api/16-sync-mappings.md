@@ -611,6 +611,19 @@ curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
   full recon of the same mapping runs at **~500 records/sec** with a
   **~1-in-500** failure rate. Queue depth therefore does **not** slow the claim
   query; see causes 3–7 above for what remains.
+- 2026-12-18 (sync queue clear, trace, ESV-aware mappings): on throwaway
+  `zzsyncq*` types and mapping, verified `_countOnly=true` with protocol 2.2 and
+  no `_pageSize` returns an empty `result` plus the count; it honours
+  `mapping`/`state`/`resourceId` equality filters and silently returns the
+  collection total for `syncAction` and `nodeId`. Queue deletes ignore `_rev`
+  (eval with a wrong rev and REST `If-Match` both deleted); update/patch are
+  Not Implemented. `aic sync queue clear` (eval batches, per-item recheck)
+  cleared 101 and then 50 PENDING items to 0 in 1.3 s and 0.7 s.
+  `reconById` takes `id=` (`ids=` → 400) and runs synchronously with
+  `waitForCompletion=true`; a client-sent `X-ForgeRock-TransactionId`
+  correlates its access, recon and activity events in `logs tx`.
+  `queuedSync.enabled` as `{"$bool":"&{esv.debug.mode}"}` reads back
+  unresolved and IDM honours the ESV. Throwaways removed afterward.
 
 ## Source citations
 
@@ -625,6 +638,6 @@ curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
   different slot, see `24-idm-script-runtime.md`). Needs a dedicated trigger
   (e.g. `notifyChange`/targeted sync).
 - **`reconById` / single-record sync** binding deltas vs full recon — not
-  probed.
+  probed (the call itself is verified 2026-12-18; script bindings are not).
 - **Multiple `linkQualifier`s** — only `default` exercised; per-qualifier
   scripts not probed.
