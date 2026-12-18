@@ -4,7 +4,7 @@ import { decodeProtocol, stringifyProtocol } from "./protocol-values.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EmulationFailure, EmulationFailureJournal, bindEmulationOwner, emulationFailure, failedResponse, responseFailure } from "./emulation.ts";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import {
   cacheDir,
@@ -971,6 +971,10 @@ export class RhinoRunner {
       payload.preambleName = job.preambleName;
     }
     if (job.prelude !== undefined) payload.prelude = job.prelude;
+    if (job.engine !== "idm" && (job.preamble !== undefined || job.prelude !== undefined)) {
+      // One nonce per evaluation, shared by the primary and shadow JVMs.
+      payload.queryCookieNonce = randomBytes(12).toString("base64");
+    }
     if (job.preambleData !== undefined) payload.preambleData = job.preambleData;
     if (job.libraries !== undefined) payload.libraries = job.libraries;
     if (job.classAllowList !== undefined) {
