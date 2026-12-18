@@ -81,6 +81,16 @@ a JWK at account creation).
   `whoami --json` straight after fresh mints reported 898–899 s remaining.
 - `scope` may be a re-ordered subset of requested scopes — compare as a set.
 
+### Access token format when supplying a token to the CLI
+
+The service-account access token was a five-part compact JWE with header
+`{"typ":"JWT","enc":"A128CBC-HS256","alg":"dir"}` (measured 2026-12-18 on
+sandbox (orchestrator)). Its issuer and expiry claims are encrypted, so
+`aic --bearer-env VAR` requires `--host <url>` for this token. The CLI's
+expiry pre-check works only with a readable `exp` in the payload of a signed
+JWT (JWS). If the tenant rejects a JWE with 401, the CLI reports
+`exp: unavailable`.
+
 ## Who the service-account token is inside IDM (verified 2026-11-14)
 
 `GET /openidm/info/login` with the service-account bearer returns 200. The

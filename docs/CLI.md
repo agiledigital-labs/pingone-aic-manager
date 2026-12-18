@@ -111,21 +111,27 @@ aic <command> <subcommand> --help
 ### Use a bearer from your environment
 
 ```bash
-aic --bearer-env PIPELINE_TOKEN whoami --idm --json
+aic --bearer-env PIPELINE_TOKEN --host https://tenant.example.com whoami --idm --json
 aic --bearer-env PIPELINE_TOKEN --host https://tenant.example.com managed list --json
 ```
 
 Set the named variable through your pipeline's secret handling. Pass the
 variable name in argv. The CLI keeps its value in memory and sends the request
 directly, without an agent or unlock. `--bearer-env` can appear before or
-after the subcommand. Put optional `--host <url>` before the subcommand.
+after the subcommand. Put `--host <url>` before the subcommand.
 
-The HTTPS origin (scheme, host and port) comes from the JWT's `iss` claim.
-The CLI decodes the claims for routing and expiry without verifying the
-signature. The tenant authenticates the request. If `iss` has no usable
-origin, supply `--host`. When both origins are present they must agree.
-An expired `exp` fails before contacting the tenant. A 401 reports rejection
-and the `exp` time, if available.
+The sandbox service-account access token was a five-part encrypted JWT
+(JWE) with header `{"typ":"JWT","enc":"A128CBC-HS256","alg":"dir"}`
+(measured 2026-12-18 on sandbox (orchestrator)). Supply `--host` for these
+tokens. The CLI cannot read the issuer or expiry through encryption.
+
+The CLI can read `iss` from the payload of a signed JWT (JWS) to select the
+HTTPS origin (scheme, host and port). The expiry pre-check also requires a
+readable `exp` in that payload. The CLI decodes the claims without verifying
+the signature. The tenant authenticates the request. Supply `--host` for any
+token without a readable issuer origin. When both origins are available
+they must agree. An expired `exp` fails before contacting the tenant. A 401
+reports rejection and the `exp` time, or `exp: unavailable` for a JWE.
 
 The origin selects the tenant regardless of the stored context or workspace.
 Use `--tenant` only to assert the matching configured name. Configured

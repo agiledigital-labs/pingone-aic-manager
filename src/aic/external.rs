@@ -80,6 +80,11 @@ impl ExternalToken {
                 )));
             }
             (Some(target), _) | (None, Some(target)) => target,
+            (None, None) if is_compact_jwe(&external.value) => {
+                return Err(Error::Config(format!(
+                    "the token in ${variable} is encrypted (JWE), so its issuer and expiry can't be read. Supply --host <url>"
+                )));
+            }
             (None, None) => {
                 return Err(Error::Config(format!(
                     "token in ${variable} has no usable iss origin. Supply --host <url>"
@@ -170,7 +175,26 @@ fn jwt_claims(token: &str) -> Option<Value> {
     if signature.contains('.') {
         return None;
     }
-    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    decode_jose_json(payload)
+}
+
+fn is_compact_jwe(token: &str) -> bool {
+    let Some((header, rest)) = token.split_once('.') else {
+        return false;
+    };
+    rest.split('.').count() == 4
+        && decode_jose_json(header).is_some_and(|header| {
+            ["alg", "enc"].into_iter().all(|key| {
+                header
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|algorithm| !algorithm.is_empty())
+            })
+        })
+}
+
+fn decode_jose_json(segment: &str) -> Option<Value> {
+    let bytes = URL_SAFE_NO_PAD.decode(segment).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -405,6 +429,30 @@ mod tests {
             )
             .unwrap_err(),
             "requires an HTTPS tenant origin",
+        );
+    }
+
+    #[test]
+    fn jwe_requires_a_host_and_leaves_expiry_unavailable() {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","enc":"A128CBC-HS256","alg":"dir"}"#);
+        // Direct encryption leaves the encrypted key segment empty.
+        let token = format!("{header}..iv.ciphertext.{MARKER}");
+        let now = Utc::now();
+        check_error(
+            ExternalToken::parse("PIPELINE_TOKEN", token.clone(), None, now).unwrap_err(),
+            "the token in $PIPELINE_TOKEN is encrypted (JWE), so its issuer and expiry can't be read. Supply --host <url>",
+        );
+        let (credential, target) =
+            ExternalToken::parse("PIPELINE_TOKEN", token, Some(ORIGINAL), now).unwrap();
+        assert_eq!(target, ORIGINAL);
+        assert!(credential.expires.is_none());
+        check_error(credential.rejected(), "(exp: unavailable)");
+
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let opaque = format!("{header}..iv.ciphertext.{MARKER}");
+        check_error(
+            ExternalToken::parse("PIPELINE_TOKEN", opaque, None, now).unwrap_err(),
+            "token in $PIPELINE_TOKEN has no usable iss origin",
         );
     }
 
