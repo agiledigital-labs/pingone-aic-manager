@@ -151,25 +151,32 @@ pub async fn recon_list(tenant: &str) -> Result<Vec<ReconStatus>> {
     parse_recon_list(&body)
 }
 
-/// Query a queue total without loading any items.
-pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u64>> {
-    queue_count(tenant, mapping_filter(mapping).as_deref()).await
+/// Queue count scopes used by the CLI. IDM silently ignores some fields in
+/// count-only queries, including `syncAction` and `nodeId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueCount<'a> {
+    All,
+    Mapping(&'a str),
+    Pending(&'a str),
 }
 
-/// Count an equality-filtered queue dimension. This must not be used for
-/// presence filters (`nodeId pr`), whose total is collection-wide in IDM.
-pub async fn queue_count(tenant: &str, filter: Option<&str>) -> Result<Option<u64>> {
-    let path = queue_count_path(filter);
+/// Query a queue total without loading any items.
+pub async fn queue_depth(tenant: &str, mapping: Option<&str>) -> Result<Option<u64>> {
+    queue_count(tenant, mapping.map_or(QueueCount::All, QueueCount::Mapping)).await
+}
+
+pub(super) async fn queue_count(tenant: &str, count: QueueCount<'_>) -> Result<Option<u64>> {
+    let path = queue_count_path(count);
     let body = crate::aic::api::get_versioned(tenant, &path, "protocol=2.2,resource=1.0").await?;
     parse_queue_depth(&body)
 }
 
 fn pending_filter(mapping: &str) -> String {
-    format!("mapping eq {} and state eq \"PENDING\"", json!(mapping))
+    format!("{} and state eq \"PENDING\"", mapping_filter(mapping))
 }
 
 pub(super) async fn pending_count(tenant: &str, mapping: &str) -> Result<u64> {
-    queue_count(tenant, Some(&pending_filter(mapping)))
+    queue_count(tenant, QueueCount::Pending(mapping))
         .await?
         .ok_or_else(|| {
             Error::Config(format!(
@@ -196,14 +203,14 @@ pub(super) async fn delete_queue_batch(
     ids: &[String],
     budget: Duration,
 ) -> Result<Value> {
-    let deadline = chrono::Utc::now().timestamp_millis() + budget.as_millis() as i64;
+    let budget_ms = budget.as_millis() as u64;
     crate::aic::api::post(
         permit.tenant(),
         "/openidm/script?_action=eval",
         json!({
             "type": "text/javascript",
             "source": include_str!("clear_queue.js"),
-            "globals": { "ids": ids, "mapping": mapping, "deadline": deadline },
+            "globals": { "ids": ids, "mapping": mapping, "budgetMs": budget_ms },
         }),
         permit.confirmed_prod(),
     )
@@ -217,7 +224,7 @@ pub async fn queue_boundary(
 ) -> Result<Option<QueueItem>> {
     let sort = if newest { "-createDate" } else { "createDate" };
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         1,
         Some(sort),
         "_id,createDate,mapping",
@@ -229,7 +236,7 @@ pub async fn queue_boundary(
 /// Run the same ordered projection query used by the poller's claim phase.
 pub async fn queue_claim_probe(tenant: &str, mapping: Option<&str>, page_size: u64) -> Result<()> {
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         page_size,
         Some("createDate"),
         "_id",
@@ -241,7 +248,7 @@ pub async fn queue_claim_probe(tenant: &str, mapping: Option<&str>, page_size: u
 /// cannot be counted, because a `nodeId pr` total is collection-wide.
 pub async fn queue_sample(tenant: &str, mapping: Option<&str>) -> Result<Vec<QueueItem>> {
     let path = queue_query_path(
-        mapping_filter(mapping).as_deref(),
+        mapping.map(mapping_filter).as_deref(),
         1000,
         Some("createDate"),
         "_id,nodeId,createDate,mapping,syncAction",
@@ -250,13 +257,18 @@ pub async fn queue_sample(tenant: &str, mapping: Option<&str>) -> Result<Vec<Que
     parse_queue_items(&body)
 }
 
-fn mapping_filter(mapping: Option<&str>) -> Option<String> {
-    mapping.map(|name| format!("mapping eq {}", json!(name)))
+fn mapping_filter(mapping: &str) -> String {
+    format!("mapping eq {}", json!(mapping))
 }
 
-fn queue_count_path(filter: Option<&str>) -> String {
+fn queue_count_path(count: QueueCount<'_>) -> String {
+    let filter = match count {
+        QueueCount::All => "true".into(),
+        QueueCount::Mapping(mapping) => mapping_filter(mapping),
+        QueueCount::Pending(mapping) => pending_filter(mapping),
+    };
     let query = Serializer::new(String::new())
-        .append_pair("_queryFilter", filter.unwrap_or("true"))
+        .append_pair("_queryFilter", &filter)
         .append_pair("_countOnly", "true")
         .finish();
     format!("{QUEUE_PATH}?{query}")
@@ -626,12 +638,16 @@ mod tests {
     #[test]
     fn count_only_query_uses_the_filter_without_paging_or_count_policy() {
         assert_eq!(
-            queue_count_path(mapping_filter(Some("a")).as_deref()),
+            queue_count_path(QueueCount::Mapping("a")),
             "/openidm/sync/queue?_queryFilter=mapping+eq+%22a%22&_countOnly=true"
         );
         assert_eq!(
-            queue_count_path(None),
+            queue_count_path(QueueCount::All),
             "/openidm/sync/queue?_queryFilter=true&_countOnly=true"
+        );
+        assert_eq!(
+            queue_count_path(QueueCount::Pending("a")),
+            "/openidm/sync/queue?_queryFilter=mapping+eq+%22a%22+and+state+eq+%22PENDING%22&_countOnly=true"
         );
     }
 

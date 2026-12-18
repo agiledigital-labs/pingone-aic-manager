@@ -1,7 +1,7 @@
 // The queue resource ignores revisions. Re-read the state and claim marker
 // immediately before deleting, but a node can still claim in between.
 (function () {
-    var until = Math.min(deadline, Date.now() + 20000);
+    var until = Date.now() + Math.min(budgetMs, 20000);
     var results = [];
     for (var i = 0; i < ids.length; i++) {
         var id = String(ids[i]);
