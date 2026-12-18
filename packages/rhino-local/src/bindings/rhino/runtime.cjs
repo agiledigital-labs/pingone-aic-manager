@@ -3407,6 +3407,117 @@ var __rhinoLocalUndecidedWhy = {
   path: "reads through an array, measured only as a bare eq reached through and alone",
 };
 
+function __rhinoLocalQueryPagingError(text) {
+  // The 2026-12-18 paging probe recorded String(e), with no adapter status.
+  return __rhinoLocalJavaException(
+    "org.forgerock.openam.integration.idm.scripting.ResourceExceptionScriptAdapter: " + text
+  );
+}
+
+function __rhinoLocalQueryPagingFault(reason) {
+  return __rhinoLocalFault("openidm-query-paging", "rhino-local: openidm.query: " + reason + " is unmeasured");
+}
+
+var __rhinoLocalQueryCookies = (function () {
+  var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var issued = Object.create(null);
+  return {
+    issue: function (query, offset) {
+      // Six bytes of offset, encoded as eight base64 digits, after a
+      // twelve-byte nonce. Both parts end on a base64 group boundary.
+      var suffix = "";
+      var remaining = offset;
+      var i;
+      for (i = 0; i < 8; i += 1) {
+        suffix = alphabet.charAt(remaining % 64) + suffix;
+        remaining = Math.floor(remaining / 64);
+      }
+      var cookie;
+      do {
+        cookie = "";
+        for (i = 0; i < 16; i += 1) {
+          cookie += alphabet.charAt(Math.floor(Math.random() * 64));
+        }
+        cookie += suffix;
+      } while (issued[cookie] !== undefined);
+      issued[cookie] = { query: query, offset: offset };
+      return cookie;
+    },
+    read: function (query, cookie) {
+      if (typeof cookie !== "string") {
+        throw __rhinoLocalQueryPagingFault("a non-string _pagedResultsCookie");
+      }
+      var illegal = /[^A-Za-z0-9+/=]/.exec(cookie);
+      if (illegal !== null) {
+        throw __rhinoLocalQueryPagingError("The value " + cookie +
+          " cannot be base64-decoded because it contains an illegal character " + illegal[0] +
+          " that is not allowed in base64-encoded values");
+      }
+      var continuation = issued[cookie];
+      if (continuation === undefined || continuation.query !== query) {
+        throw __rhinoLocalQueryPagingFault("a paging cookie that was not issued for this query");
+      }
+      return continuation.offset;
+    },
+  };
+})();
+
+function __rhinoLocalQueryPaging(params, query) {
+  var size = params._pageSize;
+  var offset = params._pagedResultsOffset;
+  var cookie = params._pagedResultsCookie;
+  if (typeof size === "string") {
+    throw __rhinoLocalInternalError("/_pageSize: Expecting a java.lang.Number but got java.lang.String");
+  }
+  if (params._totalPagedResultsPolicy !== undefined) {
+    throw __rhinoLocalQueryPagingError("Unrecognized request parameter '_totalPagedResultsPolicy'");
+  }
+  if (offset !== undefined && cookie !== undefined) {
+    throw __rhinoLocalQueryPagingError("The parameters _pagedResultsOffset and _pagedResultsCookie are mutually exclusive");
+  }
+  if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) {
+    throw __rhinoLocalQueryPagingFault("a _pageSize outside the non-negative integers");
+  }
+  if (cookie !== undefined) {
+    offset = __rhinoLocalQueryCookies.read(query, cookie);
+  }
+  if (!size) {
+    return { size: 0, offset: 0 };
+  }
+  if (offset === undefined || offset === -1) {
+    offset = 0;
+  }
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw __rhinoLocalQueryPagingFault("a _pagedResultsOffset outside the measured range");
+  }
+  return { size: size, offset: offset };
+}
+
+function __rhinoLocalQuerySort(rows, sortKeys) {
+  var keys = typeof sortKeys === "string" ? [sortKeys] : sortKeys;
+  if (!Array.isArray(keys) || !keys.every(function (key) { return typeof key === "string"; })) {
+    throw __rhinoLocalQueryPagingFault("a _sortKeys value other than a string or array of strings");
+  }
+  var sorts = keys.join(",").split(",").map(function (key) {
+    return { path: key.replace(/^[+-]/, ""), descending: key.charAt(0) === "-" };
+  });
+  rows.sort(function (a, b) {
+    var i;
+    for (i = 0; i < sorts.length; i += 1) {
+      var sort = sorts[i];
+      var av = __rhinoLocalCrestFilter.readField(a, sort.path);
+      var bv = __rhinoLocalCrestFilter.readField(b, sort.path);
+      if (av === undefined) { av = null; }
+      if (bv === undefined) { bv = null; }
+      var cmp = av === bv ? 0 : av === null ? -1 : bv === null ? 1 : av < bv ? -1 : 1;
+      if (cmp !== 0) {
+        return sort.descending ? -cmp : cmp;
+      }
+    }
+    return 0;
+  });
+}
+
 openidm.read = function (resourceName, _params, fields) {
   if (arguments.length < 1 || arguments.length > 3) {
     throw __rhinoLocalArityRefusal("openidm.read", arguments, "1..3");
@@ -3485,6 +3596,8 @@ openidm.query = function (resourceName, params, fields) {
   if (params._queryId !== undefined) {
     fields = ["_id"];
   }
+  var query = JSON.stringify([collection, params._queryId, filter, params._sortKeys]);
+  var paging = __rhinoLocalQueryPaging(params, query);
   // Parsed before the rows, as AIC parses it before reading any: a malformed
   // filter fails on an empty collection too.
   var lane = __rhinoLocalCrestFilter.scriptTesterLane(collection);
@@ -3499,7 +3612,7 @@ openidm.query = function (resourceName, params, fields) {
     __rhinoLocalFilterUnsupported(filter, assertion.unknown.op + " on " + assertion.unknown.field + " " +
       __rhinoLocalUndecidedWhy[assertion.unknown.dimension]);
   }
-  var result = [];
+  var matches = [];
   var i;
   for (i = 0; i < rows.length; i += 1) {
     var verdict = __rhinoLocalCrestFilter.evaluate(ast, rows[i], lane);
@@ -3510,16 +3623,25 @@ openidm.query = function (resourceName, params, fields) {
           __rhinoLocalUndecidedWhy[verdict.unknown.dimension]);
     }
     if (verdict === true) {
-      __rhinoLocalBagAccess("query", collection + "/" + rows[i]._id, rows[i], fields, params);
-      result.push(__rhinoLocalProject(rows[i], fields, { method: "query", resource: collection }));
+      matches.push(rows[i]);
     }
+  }
+  if (params._sortKeys !== undefined) {
+    __rhinoLocalQuerySort(matches, params._sortKeys);
+  }
+  var end = paging.size ? Math.min(paging.offset + paging.size, matches.length) : matches.length;
+  var result = [];
+  for (i = paging.offset; i < end; i += 1) {
+    var row = matches[i];
+    __rhinoLocalBagAccess("query", collection + "/" + row._id, row, fields, params);
+    result.push(__rhinoLocalProject(row, fields, { method: "query", resource: collection }));
   }
   // Key order as for-in and Object.keys see it on AIC, the same on every
   // response (openidm-query-response-order probe, 2026-11-09). AIC's
   // JSON.stringify of a response writes the keys in an order that varies
   // between calls, so this is the one stable order there is.
   return {
-    pagedResultsCookie: null,
+    pagedResultsCookie: end < matches.length ? __rhinoLocalQueryCookies.issue(query, end) : null,
     totalPagedResultsPolicy: "NONE",
     totalPagedResults: -1,
     resultCount: result.length,
