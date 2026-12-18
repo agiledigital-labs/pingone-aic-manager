@@ -3418,28 +3418,35 @@ function __rhinoLocalQueryPagingFault(reason) {
   return __rhinoLocalFault("openidm-query-paging", "rhino-local: openidm.query: " + reason + " is unmeasured");
 }
 
-var __rhinoLocalQueryCookies = (function () {
+var __rhinoLocalQueryCookies = (function (nonce) {
   var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   var issued = Object.create(null);
+  var sequence = 0;
+
+  // Six bytes encoded as eight base64 digits. The nonce, sequence and
+  // offset each end on a base64 group boundary.
+  function encodeNumber(value) {
+    var encoded = "";
+    var i;
+    for (i = 0; i < 8; i += 1) {
+      encoded = alphabet.charAt(value % 64) + encoded;
+      value = Math.floor(value / 64);
+    }
+    return encoded;
+  }
+
   return {
     issue: function (query, offset) {
-      // Six bytes of offset, encoded as eight base64 digits, after a
-      // twelve-byte nonce. Both parts end on a base64 group boundary.
-      var suffix = "";
-      var remaining = offset;
-      var i;
-      for (i = 0; i < 8; i += 1) {
-        suffix = alphabet.charAt(remaining % 64) + suffix;
-        remaining = Math.floor(remaining / 64);
-      }
-      var cookie;
-      do {
-        cookie = "";
+      if (nonce === undefined) {
+        // The node:vm path has no runner-supplied nonce.
+        nonce = "";
+        var i;
         for (i = 0; i < 16; i += 1) {
-          cookie += alphabet.charAt(Math.floor(Math.random() * 64));
+          nonce += alphabet.charAt(Math.floor(Math.random() * 64));
         }
-        cookie += suffix;
-      } while (issued[cookie] !== undefined);
+      }
+      sequence += 1;
+      var cookie = nonce + encodeNumber(sequence) + encodeNumber(offset);
       issued[cookie] = { query: query, offset: offset };
       return cookie;
     },
@@ -3460,9 +3467,9 @@ var __rhinoLocalQueryCookies = (function () {
       return continuation.offset;
     },
   };
-})();
+})(typeof __rhinoLocalQueryCookieNonce === "string" ? __rhinoLocalQueryCookieNonce : undefined);
 
-function __rhinoLocalQueryPaging(params, query) {
+function __rhinoLocalQueryPaging(collection, params, filter) {
   var size = params._pageSize;
   var offset = params._pagedResultsOffset;
   var cookie = params._pagedResultsCookie;
@@ -3478,6 +3485,10 @@ function __rhinoLocalQueryPaging(params, query) {
   if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) {
     throw __rhinoLocalQueryPagingFault("a _pageSize outside the non-negative integers");
   }
+  if (!size && cookie === undefined) {
+    return { size: 0, offset: 0 };
+  }
+  var query = JSON.stringify([collection, params._queryId, filter, params._sortKeys]);
   if (cookie !== undefined) {
     offset = __rhinoLocalQueryCookies.read(query, cookie);
   }
@@ -3490,13 +3501,16 @@ function __rhinoLocalQueryPaging(params, query) {
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw __rhinoLocalQueryPagingFault("a _pagedResultsOffset outside the measured range");
   }
-  return { size: size, offset: offset };
+  return { size: size, offset: offset, query: query };
 }
 
 function __rhinoLocalQuerySort(rows, sortKeys) {
   var keys = typeof sortKeys === "string" ? [sortKeys] : sortKeys;
   if (!Array.isArray(keys) || !keys.every(function (key) { return typeof key === "string"; })) {
     throw __rhinoLocalQueryPagingFault("a _sortKeys value other than a string or array of strings");
+  }
+  if (keys.length === 0) {
+    return;
   }
   var sorts = keys.join(",").split(",").map(function (key) {
     return { path: key.replace(/^[+-]/, ""), descending: key.charAt(0) === "-" };
@@ -3596,8 +3610,7 @@ openidm.query = function (resourceName, params, fields) {
   if (params._queryId !== undefined) {
     fields = ["_id"];
   }
-  var query = JSON.stringify([collection, params._queryId, filter, params._sortKeys]);
-  var paging = __rhinoLocalQueryPaging(params, query);
+  var paging = __rhinoLocalQueryPaging(collection, params, filter);
   // Parsed before the rows, as AIC parses it before reading any: a malformed
   // filter fails on an empty collection too.
   var lane = __rhinoLocalCrestFilter.scriptTesterLane(collection);
@@ -3641,7 +3654,7 @@ openidm.query = function (resourceName, params, fields) {
   // JSON.stringify of a response writes the keys in an order that varies
   // between calls, so this is the one stable order there is.
   return {
-    pagedResultsCookie: end < matches.length ? __rhinoLocalQueryCookies.issue(query, end) : null,
+    pagedResultsCookie: end < matches.length ? __rhinoLocalQueryCookies.issue(paging.query, end) : null,
     totalPagedResultsPolicy: "NONE",
     totalPagedResults: -1,
     resultCount: result.length,

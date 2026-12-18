@@ -367,6 +367,7 @@ public final class Runner {
     }
     final long timeoutMs = Json.optionalLong(job, "timeoutMs", DEFAULT_TIMEOUT_MS);
     final String preamble = Json.optionalString(job, "preamble");
+    final String queryCookieNonce = Json.optionalString(job, "queryCookieNonce");
     final String preambleName;
     final String requestedPreamble = Json.optionalString(job, "preambleName");
     if (requestedPreamble != null && !requestedPreamble.isEmpty()) {
@@ -462,6 +463,7 @@ public final class Runner {
           libraries.setPrototype(ScriptableObject.getFunctionPrototype(scope));
           ScriptableObject.putProperty(scope, LIBRARIES_NAME, libraries);
           if (preambleData != null) ScriptableObject.putProperty(scope, PREAMBLE_DATA_NAME, preambleData);
+          if (queryCookieNonce != null) ScriptableObject.putProperty(scope, QUERY_COOKIE_NONCE_NAME, queryCookieNonce);
           NativeMethod.Factory nativeMethods = new NativeMethod.Factory();
           nativeMethods.setParentScope(scope);
           nativeMethods.setPrototype(ScriptableObject.getFunctionPrototype(scope));
@@ -504,6 +506,7 @@ public final class Runner {
             ScriptableObject.deleteProperty(scope, hostOpName);
             ScriptableObject.deleteProperty(scope, LIBRARIES_NAME);
             ScriptableObject.deleteProperty(scope, PREAMBLE_DATA_NAME);
+            ScriptableObject.deleteProperty(scope, QUERY_COOKIE_NONCE_NAME);
             ScriptableObject.deleteProperty(scope, PhaseTimer.NAME);
             ScriptableObject.deleteProperty(scope, NativeMethod.FACTORY_NAME);
             ScriptableObject.deleteProperty(scope, HarnessFaults.NAME);
@@ -637,6 +640,7 @@ public final class Runner {
   /** Defined for the preamble only, like {@code __rhinoLocalHostOp}. */
   static final String LIBRARIES_NAME = "__rhinoLocalLibraries";
   static final String PREAMBLE_DATA_NAME = "__rhinoLocalPreambleData";
+  private static final String QUERY_COOKIE_NONCE_NAME = "__rhinoLocalQueryCookieNonce";
 
   private static Map<String, String> stringMap(Object raw, String what) {
     if (raw == null) return null;

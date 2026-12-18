@@ -315,6 +315,17 @@ that catches one of those passes, just as it would on the tenant. `openidm.read`
 of an undeclared type returns `null`, as AIC's does. A profile speaks only for `managed/<type>`: any other unseeded
 resource (`internal/role`, `config/…`, a relationship collection) is the fault `fixture/managed` with or without one.
 
+**Query paging.** AM's `openidm.query` filters and sorts on `_sortKeys` before
+slicing a page, then projects the returned rows. Give it a positive integer
+`_pageSize` and either a zero-based `_pagedResultsOffset` or a
+`_pagedResultsCookie` from the same resource, query and sort in the current
+evaluation. An absent or zero page size returns all matching rows, and the
+final page has a null cookie. A well-formed cookie that the harness did not
+issue for that query, or an offset below -1 with an active page size, records
+an `openidm-query-paging` fault. Offset -1 starts at the first row in the
+harness. The tenant probe measured the size of that page.
+[`openidm-query-paging.script.js`](../../scripts/rhino-script-tester/fixtures/openidm-query-paging.script.js)
+
 **Argument counts.** A call with an argument count AIC has no overload for is
 refused the way Rhino refuses it on AIC — a catchable
 `InternalError: Can't find method <java class>.<method>(<argument types>).` —
