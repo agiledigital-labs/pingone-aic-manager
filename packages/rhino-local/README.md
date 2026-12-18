@@ -1899,6 +1899,19 @@ The pool runs in the main Vitest process, so it and the JVMs it launches read
 `test.env`, which only reaches workers. Set `AIC_SCRIPT_TESTER_JVM_POOL=0` to
 start a JVM per lease as before.
 
+To profile the host JVMs with Java Flight Recorder, give Java an existing
+output directory so each process writes its own recording:
+
+```sh
+recordings=$(mktemp -d)
+JAVA_TOOL_OPTIONS="-Xlog:jfr+startup=warning:stderr -XX:StartFlightRecording=settings=profile,dumponexit=true,filename=$recordings" \
+  node bench/run.ts --workers=4
+```
+
+Use `jfr summary` and `jfr print` to inspect the recordings. If the run also
+compiles the runner, retain recordings for the Java command `Runner`. The
+container lane uses its image's JVM settings.
+
 Within a JVM, the case prelude (generated mocks, identity policy, runtime) and
 each library body are compiled once and cached by content hash, and each
 distinct text crosses the pipe once per JVM, whichever lease, worker or file
