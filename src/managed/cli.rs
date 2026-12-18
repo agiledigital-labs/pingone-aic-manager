@@ -288,6 +288,9 @@ pub enum RelationshipCommand {
         reverse_key: Option<String>,
         #[command(flatten)]
         attrs: Box<FieldAttrs>,
+        /// Include the named relationship in unprojected record reads.
+        #[arg(long, action = ArgAction::Set)]
+        return_by_default: Option<bool>,
         #[arg(long, action = ArgAction::Set)]
         validate: Option<bool>,
         #[arg(long = "ref-property")]
@@ -1165,6 +1168,7 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
             reverse,
             reverse_key,
             attrs,
+            return_by_default,
             validate,
             ref_properties,
             tenant,
@@ -1257,6 +1261,7 @@ async fn relationship(command: RelationshipCommand) -> Result<()> {
                 viewable: attrs
                     .viewable
                     .unwrap_or_else(|| parsed.as_ref().is_none_or(|value| value.viewable)),
+                return_by_default,
                 user_editable: attrs
                     .user_editable
                     .unwrap_or_else(|| parsed.as_ref().is_none_or(|value| value.user_editable)),

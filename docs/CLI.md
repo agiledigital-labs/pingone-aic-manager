@@ -661,7 +661,7 @@ aic managed field rename custom_widget.code external_code [--yes] [--json]
 aic managed field delete custom_widget.external_code [--yes] [--json]
 aic managed hook add custom_widget onCreate [--yes] [--json]
 aic managed hook delete custom_widget onCreate [--yes] [--json]
-aic managed relationship set custom_widget.owner --target alpha_user --forward one [--reverse none|one|many] [--reverse-key widgets] [--check] [--force] [--wait-activation[=SECONDS]] [--probe-prefix PREFIX] [--yes] [--json]
+aic managed relationship set custom_widget.owner --target alpha_user --forward one [--reverse none|one|many] [--reverse-key widgets] [--return-by-default true|false] [--check] [--force] [--wait-activation[=SECONDS]] [--probe-prefix PREFIX] [--yes] [--json]
 aic managed relationship delete custom_widget.owner [--remove-mapping [--force]] [--yes] [--json]
 aic managed relationship verify custom_widget[.owner] [--sample 5] [--scan 200] [--probe [--force] [--yes]] [--json]
 aic managed relationship relink custom_widget.owner [--dry-run] [--force] [--yes] [--json]
@@ -717,6 +717,12 @@ unaffected. With `--property`, only that property's pair is shown. The TUI
 relationship editor shows the same line under its title. What neither can show
 is whether the running IDM has _picked up_ a `repo.ds` change: `aic` knows of
 no endpoint that reports it, so the line describes configuration, not runtime.
+On `managed relationship set`, `--return-by-default true` includes the named
+relationship in record reads without an explicit field projection. Pass
+`--return-by-default false` to turn that off, or omit the flag to keep the
+existing value. New ends default to false. The setting lives on the outer
+schema property, including the array wrapper for a has-many relationship.
+
 `relationship set` and `relationship map` can follow a new per-type entry with
 `--wait-activation`, described with the relationship waits below. That probe is
 not what this line shows.
