@@ -13,6 +13,7 @@ use crate::config::Tenant;
 use crate::{Error, Result};
 
 const SAMPLE_SIZE: usize = 10;
+pub(super) const MAX_PAGE_SIZE: usize = 1000;
 const CALL_BUDGET: Duration = Duration::from_secs(20);
 
 pub(super) const RACE_WARNING: &str = "A node can claim an item between the check and the delete. The tenant provides no conditional queue delete. Deleted items cannot be restored.";
@@ -228,13 +229,11 @@ async fn sweep(
     eval: &impl AsyncFn(&str, &[String], Duration) -> Result<Value>,
 ) -> std::result::Result<(), String> {
     let mut blocked = HashSet::new();
+    let page_size = (limits.batch * limits.workers).min(MAX_PAGE_SIZE);
     loop {
-        let ids = before_deadline(
-            deadline,
-            read(&report.mapping, limits.batch * limits.workers),
-        )
-        .await
-        .map_err(|error| format!("queue read failed: {error}"))?;
+        let ids = before_deadline(deadline, read(&report.mapping, page_size))
+            .await
+            .map_err(|error| format!("queue read failed: {error}"))?;
         if ids.is_empty() {
             return Ok(());
         }
@@ -261,7 +260,9 @@ async fn sweep(
         }
 
         let mapping = report.mapping.as_str();
-        let batches = ids.chunks(limits.batch);
+        // Divide the bounded page across workers even if it cannot fill
+        // every worker's requested batch size.
+        let batches = ids.chunks(ids.len().div_ceil(limits.workers).min(limits.batch));
         let results = join_all(batches.clone().map(|batch| eval(mapping, batch, budget))).await;
         let mut abort = None;
         for (batch, result) in batches.zip(results) {
@@ -388,6 +389,31 @@ mod tests {
             validate_mappings(&["valid".into(), "valid".into()], &existing).unwrap(),
             existing
         );
+    }
+
+    #[test]
+    fn dry_run_never_prompts_and_only_confirmed_production_writes_get_a_permit() {
+        let tenant = Tenant {
+            name: "prod".into(),
+            base_url: "https://tenant.example.com".into(),
+            theme: crate::config::TenantTheme::Production,
+            sa_id: None,
+            scopes: Vec::new(),
+            provenance: Default::default(),
+        };
+        assert!(matches!(
+            authorize(&tenant, true, false, || panic!("dry run prompted")).unwrap(),
+            Decision::Preview
+        ));
+        assert!(authorize(&tenant, false, false, || panic!("production prompt bypass")).is_err());
+        assert!(matches!(
+            authorize(&tenant, false, true, || Ok(false)).unwrap(),
+            Decision::Cancelled
+        ));
+        assert!(matches!(
+            authorize(&tenant, false, true, || Ok(true)).unwrap(),
+            Decision::Apply(_)
+        ));
     }
 
     #[tokio::test]

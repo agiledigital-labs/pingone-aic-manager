@@ -25,7 +25,7 @@ pub struct ClearArgs {
     #[arg(long)]
     dry_run: bool,
     /// Maximum IDs sent in one eval call (20-second script deadline).
-    #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(1..=2000))]
+    #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(1..=clear::MAX_PAGE_SIZE as i64))]
     batch: u32,
     /// Concurrent eval calls per round.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]

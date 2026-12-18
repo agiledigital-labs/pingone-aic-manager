@@ -14,6 +14,7 @@ use crate::{Error, Result};
 const ACTIONS: [&str; 3] = ["notifyCreate", "notifyUpdate", "notifyDelete"];
 const DEFAULT_RECON_TIMEOUT: &str = "10m";
 const DEFAULT_CLAIM_PAGE_SIZE: u64 = 100;
+const QUEUE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const RECON_POLL_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Subcommand, Debug)]
@@ -40,6 +41,8 @@ pub enum SyncCommand {
         #[arg(long, value_parser = watch_interval)]
         watch: Option<u64>,
     },
+    /// Run a single-record reconciliation and show its audit trail. Writes target data.
+    Trace(super::trace::TraceArgs),
     /// Start a full or single-source reconciliation. Writes target data.
     Recon {
         mapping: String,
@@ -76,6 +79,7 @@ struct MappingOutput {
     target: String,
     scripts: usize,
     queued: String,
+    queued_sync: Option<api::QueuedSync>,
     poll_ceiling_events_per_sec_per_node: Option<f64>,
 }
 
@@ -88,10 +92,12 @@ struct QueueOutput {
     oldest: Option<QueueBoundaryOutput>,
     newest: Option<QueueBoundaryOutput>,
     oldest_age_seconds: Option<u64>,
-    claim_query_latency_ms: u128,
+    claim_query_latency_ms: Option<u128>,
     claim_sample_size: usize,
     claimed_in_sample: usize,
     node_ids_in_sample: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostic_errors: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -134,6 +140,7 @@ pub async fn run(command: SyncCommand) -> Result<()> {
             Some(super::clear_cli::QueueCommand::Clear(args)) => super::clear_cli::run(args).await,
             None => queue(mapping, tenant, json, watch).await,
         },
+        SyncCommand::Trace(args) => super::trace::run(args).await,
         SyncCommand::Recon {
             mapping,
             id,
@@ -187,20 +194,24 @@ async fn mappings(tenant_arg: Option<String>, json: bool) -> Result<()> {
 }
 
 fn mapping_output(mapping: &MappingSummary) -> MappingOutput {
-    let (queued, ceiling) = match &mapping.queued_sync {
-        None => ("off".into(), None),
-        Some(config) if !config.enabled => ("disabled".into(), None),
-        Some(config) => (
-            "on".into(),
-            poll_ceiling(config.page_size, config.polling_interval_ms),
-        ),
-    };
+    let config = mapping.queued_sync.as_ref();
+    let ceiling = config.and_then(|config| {
+        if config.enabled.effective() == Some(&true) {
+            poll_ceiling(
+                *config.page_size.effective()?,
+                *config.polling_interval_ms.effective()?,
+            )
+        } else {
+            None
+        }
+    });
     MappingOutput {
         mapping: mapping.name.clone(),
         source: mapping.source.clone(),
         target: mapping.target.clone(),
         scripts: mapping.inline_script_count,
-        queued,
+        queued: config.map_or_else(|| "off".into(), api::QueuedSync::summary),
+        queued_sync: mapping.queued_sync.clone(),
         poll_ceiling_events_per_sec_per_node: ceiling,
     }
 }
@@ -249,17 +260,35 @@ async fn queue_output(tenant: &str, mapping: Option<&str>) -> Result<QueueOutput
             value: action.into(),
         });
     }
-    let oldest = api::queue_boundary(tenant, mapping, false).await?;
-    let newest = api::queue_boundary(tenant, mapping, true).await?;
+    // The client measured sort timeouts on a large queue. Keep the count
+    // visible when a bounded diagnostic query cannot return in time.
+    let page_size = claim_page_size(&mappings, mapping);
+    let (oldest, newest, latency, sample) = tokio::join!(
+        queue_probe("oldest", api::queue_boundary(tenant, mapping, false)),
+        queue_probe("newest", api::queue_boundary(tenant, mapping, true)),
+        queue_probe("claim query", async {
+            let started = Instant::now();
+            api::queue_claim_probe(tenant, mapping, page_size).await?;
+            Ok(started.elapsed().as_millis())
+        }),
+        queue_probe("claim sample", api::queue_sample(tenant, mapping)),
+    );
+    let diagnostic_errors = [
+        oldest.as_ref().err(),
+        newest.as_ref().err(),
+        latency.as_ref().err(),
+        sample.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let oldest = oldest.ok().flatten();
+    let newest = newest.ok().flatten();
     let oldest_age_seconds = oldest
         .as_ref()
         .and_then(|item| backlog_age_seconds(item.create_date.as_deref(), Utc::now()));
-    let page_size = claim_page_size(&mappings, mapping);
-    // The query itself is the diagnostic; its response body is intentionally discarded.
-    let started = Instant::now();
-    api::queue_claim_probe(tenant, mapping, page_size).await?;
-    let latency = started.elapsed().as_millis();
-    let sample = api::queue_sample(tenant, mapping).await?;
+    let sample = sample.unwrap_or_default();
     let (claimed, node_ids) = claim_state(&sample);
     Ok(QueueOutput {
         depth_estimate: depth,
@@ -269,11 +298,25 @@ async fn queue_output(tenant: &str, mapping: Option<&str>) -> Result<QueueOutput
         oldest: boundary_output(oldest),
         newest: boundary_output(newest),
         oldest_age_seconds,
-        claim_query_latency_ms: latency,
+        claim_query_latency_ms: latency.ok(),
         claim_sample_size: sample.len(),
         claimed_in_sample: claimed,
         node_ids_in_sample: node_ids,
+        diagnostic_errors,
     })
+}
+
+async fn queue_probe<T>(
+    label: &str,
+    probe: impl Future<Output = Result<T>>,
+) -> std::result::Result<T, String> {
+    match tokio::time::timeout(QUEUE_PROBE_TIMEOUT, probe).await {
+        Ok(result) => result.map_err(|error| format!("{label}: {error}")),
+        Err(_) => Err(format!(
+            "{label}: timed out after {}s",
+            QUEUE_PROBE_TIMEOUT.as_secs()
+        )),
+    }
 }
 
 /// A known-empty queue needs no dimension probes; unknown totals still do,
@@ -288,7 +331,7 @@ fn claim_page_size(mappings: &[MappingSummary], mapping: Option<&str>) -> u64 {
     mapping
         .and_then(|name| mappings.iter().find(|item| item.name == name))
         .and_then(|item| item.queued_sync.as_ref())
-        .map(|config| config.page_size)
+        .and_then(|config| config.page_size.effective().copied())
         .filter(|size| *size > 0)
         .unwrap_or(DEFAULT_CLAIM_PAGE_SIZE)
 }
@@ -336,7 +379,9 @@ fn print_queue_output(output: &QueueOutput, json: bool) -> Result<()> {
     if let Some(age) = output.oldest_age_seconds {
         println!("oldest age: {}", format_duration(age));
     }
-    println!("claim-query latency: {} ms", output.claim_query_latency_ms);
+    if let Some(latency) = output.claim_query_latency_ms {
+        println!("claim-query latency: {latency} ms");
+    }
     println!(
         "claim state: sample of {}; {} claimed; nodes: {}",
         output.claim_sample_size,
@@ -347,6 +392,9 @@ fn print_queue_output(output: &QueueOutput, json: bool) -> Result<()> {
             output.node_ids_in_sample.join(", ")
         }
     );
+    for error in &output.diagnostic_errors {
+        println!("diagnostic unavailable: {error}");
+    }
     Ok(())
 }
 
@@ -656,15 +704,10 @@ mod tests {
     #[test]
     fn claim_page_size_follows_the_mappings_poller_settings() {
         let queued = |page_size| {
-            Some(api::QueuedSync {
-                enabled: true,
-                page_size,
-                polling_interval_ms: 1000,
-                max_queue_size: 1000,
-                max_retries: 5,
-                retry_delay_ms: 1000,
-                post_retry_action: "logged-ignore".into(),
-            })
+            api::QueuedSync::from_wire(
+                &serde_json::json!({"enabled":true, "pageSize":page_size, "pollingInterval":1000}),
+                &Default::default(),
+            )
         };
         let summary = |name: &str, queued_sync| MappingSummary {
             name: name.into(),

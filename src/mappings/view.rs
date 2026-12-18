@@ -202,6 +202,18 @@ fn draw_detail(f: &mut Frame, app: &App, tenant: &str, matches: &[MappingMatch],
             ),
         ]),
     ];
+    if let Some(LoadState::Loaded(mappings)) = app.mappings.data.get(tenant)
+        && let Some(summary) = mappings.get(item.idx)
+    {
+        let queued = summary
+            .queued_sync
+            .as_ref()
+            .map_or_else(|| "off".into(), api::QueuedSync::summary);
+        lines.push(Line::from(vec![
+            Span::styled("queued  ", Style::default().fg(Color::DarkGray)),
+            Span::styled(queued, Style::default().fg(Color::White)),
+        ]));
+    }
     if let Some(status) = app.mappings.recon_for(tenant, &item.name) {
         lines.push(Line::from(""));
         lines.extend(recon_detail_lines(status));

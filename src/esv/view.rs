@@ -492,13 +492,8 @@ fn draw_esv_form(f: &mut Frame, app: &App, snapshot: Option<&serde_json::Value>,
     } else {
         // Show the decoded value if it's UTF-8; fall back to the base64
         // string itself when it isn't (matches the edit-form fallback).
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD as B64;
         let v_b64 = v.get("valueBase64").and_then(|x| x.as_str()).unwrap_or("");
-        let text = match B64.decode(v_b64) {
-            Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|_| v_b64.to_string()),
-            Err(_) => v_b64.to_string(),
-        };
+        let text = super::api::decode_variable_text(v_b64).unwrap_or_else(|_| v_b64.to_owned());
         let field = crate::tui::widgets::TextField::textarea("Value").with_initial(text);
         field.draw(f, rows[9], false);
     }

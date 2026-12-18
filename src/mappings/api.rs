@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
+pub use super::queued::QueuedSync;
+use super::queued::{self, Variables};
 use crate::scripts::sync_mapping::{WHOLE_MAPPING_SLOTS, is_inline_script};
 use crate::{Error, Result};
 
@@ -20,19 +22,6 @@ pub struct MappingSummary {
     pub target: String,
     pub inline_script_count: usize,
     pub queued_sync: Option<QueuedSync>,
-}
-
-/// Per-mapping asynchronous implicit-sync configuration. Missing wire fields
-/// default because older mappings and hand-edited config are not uniform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuedSync {
-    pub enabled: bool,
-    pub page_size: u64,
-    pub polling_interval_ms: u64,
-    pub max_queue_size: u64,
-    pub max_retries: u64,
-    pub retry_delay_ms: u64,
-    pub post_retry_action: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +50,12 @@ pub struct ReconStatus {
 
 pub async fn list_mappings(tenant: &str) -> Result<Vec<MappingSummary>> {
     let doc = crate::aic::api::get(tenant, SYNC_PATH).await?;
-    summaries_from_doc(&doc)
+    let mappings = mappings_of(&doc)?;
+    let variables = queued::fetch_variables_with(mappings, |id| async move {
+        crate::esv::api::get_variable(tenant, &id).await
+    })
+    .await;
+    summaries_from_doc(mappings, &variables)
 }
 
 pub(super) async fn mapping_names(tenant: &str) -> Result<Vec<String>> {
@@ -101,8 +95,43 @@ pub async fn start_recon_by_id(
     wait: bool,
     confirmed_prod: bool,
 ) -> Result<Value> {
+    send_recon_by_id(tenant, mapping, source_id, wait, confirmed_prod, None).await
+}
+
+pub(super) async fn trace_recon(
+    tenant: &str,
+    mapping: &str,
+    source_id: &str,
+    confirmed_prod: bool,
+    transaction_id: &str,
+) -> Result<Value> {
+    send_recon_by_id(
+        tenant,
+        mapping,
+        source_id,
+        true,
+        confirmed_prod,
+        Some(transaction_id),
+    )
+    .await
+}
+
+async fn send_recon_by_id(
+    tenant: &str,
+    mapping: &str,
+    source_id: &str,
+    wait: bool,
+    confirmed_prod: bool,
+    transaction_id: Option<&str>,
+) -> Result<Value> {
     let path = recon_by_id_path(mapping, source_id, wait);
-    crate::aic::api::post(tenant, &path, json!({}), confirmed_prod).await
+    let mut call = crate::aic::api::ApiCall::new(tenant, "POST", &path)
+        .body(json!({}))
+        .confirmed_prod(confirmed_prod);
+    if let Some(id) = transaction_id {
+        call = call.transaction_id(id);
+    }
+    call.send().await
 }
 
 fn recon_by_id_path(mapping: &str, source_id: &str, wait: bool) -> String {
@@ -253,8 +282,7 @@ pub fn state_is_terminal(state: &str) -> bool {
     !(state == "ACTIVE" || state.starts_with("ACTIVE_"))
 }
 
-fn summaries_from_doc(doc: &Value) -> Result<Vec<MappingSummary>> {
-    let mappings = mappings_of(doc)?;
+fn summaries_from_doc(mappings: &[Value], variables: &Variables) -> Result<Vec<MappingSummary>> {
     let mut out = Vec::with_capacity(mappings.len());
     for (idx, mapping) in mappings.iter().enumerate() {
         out.push(MappingSummary {
@@ -262,37 +290,11 @@ fn summaries_from_doc(doc: &Value) -> Result<Vec<MappingSummary>> {
             source: required_mapping_str(mapping, idx, "source")?,
             target: required_mapping_str(mapping, idx, "target")?,
             inline_script_count: inline_script_count(mapping)?,
-            queued_sync: queued_sync(mapping),
+            queued_sync: QueuedSync::from_wire(&mapping["queuedSync"], variables),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
-}
-
-fn queued_sync(mapping: &Value) -> Option<QueuedSync> {
-    let value = mapping.get("queuedSync")?.as_object()?;
-    Some(QueuedSync {
-        enabled: value
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        page_size: value.get("pageSize").and_then(Value::as_u64).unwrap_or(0),
-        polling_interval_ms: value
-            .get("pollingInterval")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        max_queue_size: value
-            .get("maxQueueSize")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        max_retries: value.get("maxRetries").and_then(Value::as_u64).unwrap_or(0),
-        retry_delay_ms: value.get("retryDelay").and_then(Value::as_u64).unwrap_or(0),
-        post_retry_action: value
-            .get("postRetryAction")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    })
 }
 
 fn mappings_of(doc: &Value) -> Result<&Vec<Value>> {
@@ -374,14 +376,25 @@ pub fn parse_recon_list(value: &Value) -> Result<Vec<ReconStatus>> {
 }
 
 pub fn parse_queue_depth(value: &Value) -> Result<Option<u64>> {
-    match value.get("totalPagedResults") {
+    if value["result"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        return Err(Error::Config(
+            "queue count-only query returned queue items".into(),
+        ));
+    }
+    match value
+        .get("resultCount")
+        .or_else(|| value.get("totalPagedResults"))
+    {
         None | Some(Value::Null) => Ok(None),
         Some(total) => match total.as_i64() {
             Some(total) if total >= 0 => Ok(Some(total as u64)),
             Some(_) => Ok(None),
             None => Err(Error::Api {
                 status: 0,
-                body: format!("expected integer totalPagedResults in response: {value}"),
+                body: "expected an integer in the count-only queue response".into(),
             }),
         },
     }
@@ -534,7 +547,7 @@ mod tests {
             ]
         });
 
-        let summaries = summaries_from_doc(&doc).unwrap();
+        let summaries = summaries_from_doc(mappings_of(&doc).unwrap(), &Variables::new()).unwrap();
 
         assert_eq!(
             summaries,
@@ -569,20 +582,35 @@ mod tests {
              "queuedSync":{"enabled":true,"pageSize":100,"pollingInterval":1000,
              "maxQueueSize":200,"maxRetries":5,"retryDelay":300,"postRetryAction":"logged-ignore"}}
         ]});
-        let summaries = summaries_from_doc(&doc).unwrap();
+        let summaries = summaries_from_doc(mappings_of(&doc).unwrap(), &Variables::new()).unwrap();
         assert_eq!(summaries[0].queued_sync, None);
-        assert!(!summaries[1].queued_sync.as_ref().unwrap().enabled);
+        assert_eq!(
+            summaries[1]
+                .queued_sync
+                .as_ref()
+                .unwrap()
+                .enabled
+                .effective(),
+            Some(&false)
+        );
         assert_eq!(
             summaries[2]
                 .queued_sync
                 .as_ref()
                 .unwrap()
-                .polling_interval_ms,
-            0
+                .polling_interval_ms
+                .effective(),
+            Some(&0)
         );
         assert_eq!(
-            summaries[3].queued_sync.as_ref().unwrap().post_retry_action,
-            "logged-ignore"
+            summaries[3]
+                .queued_sync
+                .as_ref()
+                .unwrap()
+                .post_retry_action
+                .effective()
+                .map(String::as_str),
+            Some("logged-ignore")
         );
     }
 
@@ -605,6 +633,16 @@ mod tests {
             queue_count_path(None),
             "/openidm/sync/queue?_queryFilter=true&_countOnly=true"
         );
+    }
+
+    #[test]
+    fn queue_depth_uses_count_only_result_count_when_paged_total_is_unknown() {
+        assert_eq!(
+            parse_queue_depth(&json!({"result": [], "resultCount": 50, "totalPagedResults": -1}))
+                .unwrap(),
+            Some(50)
+        );
+        assert!(parse_queue_depth(&json!({"result": [{"_id": "a"}], "resultCount": 1})).is_err());
     }
 
     #[test]
