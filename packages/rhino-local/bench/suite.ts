@@ -20,14 +20,15 @@ import {
 export function benchFile(file: number): void {
   const id = String(file).padStart(2, "0");
   const tests = testsInFile(file);
+  const singleRead = process.env.BENCH_SHAPE === "single-read";
   describe(`decision file ${id}`, () => {
     const suite = defineSuite({
       name: `decision ${id}`,
       sourceName: `bench/decision-${id}.js`,
-      script: subjectScript(),
+      script: subjectScript(singleRead),
       outcomes: ["done"],
       libraries: benchLibraries(),
-      fixtures: buildFixtures(),
+      fixtures: buildFixtures(singleRead),
       always: {
         headers: buildHeaders(),
         params: buildParams(),
@@ -51,7 +52,7 @@ export function benchFile(file: number): void {
             .expect({
               outcome: "done",
               sharedState: {
-                changed: { n: expectedN(true), keyCount: expectedKeyCount("journey-final") },
+                changed: { n: expectedN(true, singleRead), keyCount: expectedKeyCount("journey-final") },
                 added: { answer: "ok" },
               },
             });
@@ -61,7 +62,7 @@ export function benchFile(file: number): void {
           await lease.run().expect({
             outcome: "done",
             sharedState: {
-              added: { n: expectedN(false), keyCount: expectedKeyCount("ordinary") },
+              added: { n: expectedN(false, singleRead), keyCount: expectedKeyCount("ordinary") },
             },
           });
         });

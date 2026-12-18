@@ -3,6 +3,7 @@
  * phase timing.
  *
  *     node bench/run.ts [--workers=4]
+ *     BENCH_SHAPE=single-read node bench/run.ts [--workers=4]
  *
  * Prints wall-clock, JVM count, load average, and the phase sums from
  * AIC_SCRIPT_TESTER_TIMING. The timing file is kept when BENCH_TIMING is
@@ -20,6 +21,10 @@ import { watchRunnerJvms } from "../test/harness/runner-jvms.ts";
 
 const workersArg = process.argv.find((a) => a.startsWith("--workers="));
 const workers = workersArg === undefined ? 4 : Number(workersArg.slice("--workers=".length));
+const shape = process.env.BENCH_SHAPE ?? "relationships";
+if (shape !== "relationships" && shape !== "single-read") {
+  throw new Error("BENCH_SHAPE must be relationships or single-read");
+}
 
 function count(args: readonly string[]): number {
   try {
@@ -77,6 +82,7 @@ console.log(`\nbench: ${JSON.stringify({
   wallMs: Math.round(wallMs),
   jvms: javas === undefined ? "unavailable (no /proc)" : javas.size,
   workers,
+  shape,
   jobs: summary.jobs,
   faultedJobs: summary.faultedJobs,
   spawns: summary.spawns,

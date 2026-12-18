@@ -1922,6 +1922,10 @@ milliseconds, plus executing the libraries it `require`s, however large the
 library map. `node bench/run.ts [--workers=N]` and `node bench/micro.ts`
 measure this on invented fixtures.
 
+Use `BENCH_SHAPE=single-read node bench/run.ts --workers=4` for the same test
+layout with scalar records and one read per eval. The default workload
+exercises repeated queries and relationship projection.
+
 Job shape (open enough to carry later mock bindings):
 
 - `source` / `sourceName` — author's script; `sourceName` is Rhino's source
