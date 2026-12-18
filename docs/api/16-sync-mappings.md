@@ -253,21 +253,24 @@ events/sec** steady-state (1530 events drained in ~30 s at `pageSize=100`,
 cycle. The poll ceiling `pageSize / pollingInterval` (100/s per node here) is
 **not** usually the real limit.
 
-### Querying the queue: counts, sort, projection
+### Querying the queue: counts, sort, projection (verified 2026-07-29)
 
-- **Depth:** send `_countOnly=true` with `_queryFilter=true` (or an equality
-  filter) and `Accept-API-Version: protocol=2.2,resource=1.0`, omitting
-  `_pageSize`. The response had an empty `result` and returned 50 in both
-  `resultCount` and `totalPagedResults` with policy `ESTIMATE`. A paged query
-  requesting `_totalPagedResultsPolicy=EXACT` still reported `ESTIMATE`
-  (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+- **July count behaviour (verified 2026-07-29):** a paged query requesting
+  `_totalPagedResultsPolicy=EXACT` returned `ESTIMATE`. The paged counts for
+  equality filters on `mapping`, `state`, `syncAction` and
+  `resourceCollection` matched the filters on 10–12 held items.
+  `_countOnly=true` returned 400 without protocol 2.2 and still returned a
+  full result page with it. The likely difference from the December probe is
+  the use of `_pageSize` in July. The July count-only request URL was
+  not recorded in the verification note.
+- **December depth:** send `_countOnly=true` with `_queryFilter=true` (or a
+  supported filter below) and `Accept-API-Version: protocol=2.2,resource=1.0`,
+  omitting `_pageSize`. The response had an empty `result` and returned 50
+  in both `resultCount` and `totalPagedResults` with policy `ESTIMATE`.
+  A paged query requesting `_totalPagedResultsPolicy=EXACT` still reported
+  `ESTIMATE` (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
   On a multi-million-item queue, the client reported `-1` for the paged query
   and a count in about 0.2 s with `_countOnly`.
-- **Counts are filter-aware for `eq` filters.** `mapping eq "<name>"`,
-  `state eq "PENDING"`, `syncAction eq "notifyCreate"`,
-  `resourceCollection eq "managed/x"` all return a count matching the filter (a
-  bogus mapping name → `totalPagedResults: 0`). So a full breakdown by mapping ×
-  `syncAction` × `state` is **one cheap GET per dimension value** — no paging.
 - **Presence filters break the count.** `nodeId pr` and `!(nodeId pr)` return
   the correct `result` page but a **collection-wide** `totalPagedResults`
   (verified: `nodeId pr` → `resultCount: 0`, no cookie, yet
@@ -281,6 +284,25 @@ cycle. The poll ceiling `pageSize / pollingInterval` (100/s per node here) is
 - **Project fields.** `_fields=_id,createDate,mapping` is honored, and matters:
   each item embeds full `oldObject`/`newObject` payloads. Project when listing
   or sweeping.
+
+**Count-only filters:** the sandbox queue contained 101 `notifyUpdate` items.
+The orchestrator compared the count-only count with the paged query's
+`resultCount` (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+
+| Filter                                                    | `_countOnly` | Paged |
+| --------------------------------------------------------- | -----------: | ----: |
+| `state eq "ACTIVE"`                                       |            0 |     0 |
+| `state eq "PENDING"`                                      |          101 |   101 |
+| `mapping eq "<mapping>" and state eq "ACTIVE"`            |            0 |     0 |
+| `mapping eq "<missing-mapping>"`                          |            0 |     0 |
+| `resourceId eq "<source-id>"`                             |            2 |     2 |
+| `syncAction eq "notifyCreate"`                            |      **101** |     0 |
+| `mapping eq "<mapping>" and syncAction eq "notifyCreate"` |      **101** |     0 |
+| `nodeId eq "x"`                                           |      **101** |     0 |
+
+Count-only queries honored `mapping`, `state` and `resourceId` in these
+probes. The `syncAction` and `nodeId` probes returned the collection total.
+`aic sync queue` derives its action counts from the bounded head sample.
 
 ### Why a real backlog processes far below the ceiling (diagnosing slow queues)
 
@@ -372,14 +394,20 @@ Not Implemented**). To clear it:
    alone does **not** clear the queue.
 2. **Sweep-delete:** query the first page of
    `mapping eq "<name>" and state eq "PENDING"` and project `_id`. Send batches
-   to `POST /openidm/script?_action=eval` with the IDs and deadline in
-   `globals`. The script uses `openidm["delete"]("sync/queue/"+id, null)`.
+   to `POST /openidm/script?_action=eval` with the IDs and a millisecond
+   budget in `globals`. The script starts the deadline on IDM and caps the
+   budget at 20 seconds. It uses `openidm["delete"]("sync/queue/"+id, null)`.
    A missing item gives `e.javaException.getCode() == 404`.
    Both eval delete with a wrong revision and REST DELETE with a wrong
    `If-Match` still deleted the item. Queue update and patch returned
    `Not Implemented`. Eval queries omitted `_rev` even when REST returned it
    (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
 3. **Re-enable** `queuedSync` if async sync should resume.
+
+**REST sweep history (verified 2026-07-29):** the probe repeatedly read
+`mapping eq "<name>"` with `_pageSize=100` and issued one
+`DELETE /openidm/sync/queue/<id>` per result. DELETE returned 200 and the
+count decreased. Both the 60-item and the 1530-item sweeps reached zero.
 
 `aic sync queue clear` reads each item just before delete and checks that it
 still belongs to the mapping, is `PENDING`, and has no `nodeId`. A node can
@@ -389,8 +417,10 @@ deleted was unmeasured. One eval sweep of 44 deletes took 321 ms in the script
 (~7 ms/delete) and 0.38 s round trip, before adding the per-item read
 (measured 2026-12-18 on sandbox (orchestrator; see review evidence)). The client
 reported ~285 deletes/s with one eval worker and ~800/s with four workers on
-disjoint batches. The added reads and the CLI sweep throughput need live
-measurement.
+disjoint batches. A sandbox run of `aic sync queue clear --batch 25 --workers 2
+--force` deleted all 101 PENDING items in 1.3 s wall time, including the
+per-item check. It reported zero failures and zero PENDING items afterwards
+(measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
 
 **CAVEAT — clearing abandons those syncs.** Each deleted event is a source
 change that never reached the target, so the target is left drifted. After

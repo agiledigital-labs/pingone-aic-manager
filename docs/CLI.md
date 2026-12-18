@@ -1367,10 +1367,12 @@ aic sync recon-status [<recon-id>] [--tenant <name>] [--json]
 settings show the reference, the resolved value when available, and whether
 a restart is pending. JSON includes these details per field.
 
-`queue` uses `_countOnly=true` with protocol 2.2 for overall and filtered totals.
-The tenant reports policy `ESTIMATE`. Claim state and age use bounded reads.
-A slow or failed diagnostic read is reported alongside the counts. `--watch`
-requires at least two seconds and prints depth, signed drain rate and ETA.
+`queue` uses `_countOnly=true` with protocol 2.2 for overall and per-mapping
+totals. The tenant reports policy `ESTIMATE`. Claim state, age and action
+counts use bounded reads. The action breakdown counts only items in the head
+sample and appears as `sample_action_counts` in JSON. A slow or failed
+diagnostic read is reported alongside the counts. `--watch` requires at least
+two seconds and prints depth, signed drain rate and ETA.
 
 `queue clear` accepts only named mappings from `config/sync`. `--dry-run`
 reports each PENDING count and up to ten sampled IDs. A real run asks for
