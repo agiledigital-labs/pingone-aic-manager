@@ -25,6 +25,12 @@ import org.mozilla.javascript.Wrapper;
 
 /** Narrow Java bridge captured by trusted mocks, then removed before user code runs. */
 public final class HostOps extends BaseFunction {
+  private final ReferenceEnvelope referenceEnvelope;
+
+  HostOps(ScriptContextScope scope) {
+    referenceEnvelope = new ReferenceEnvelope(scope);
+  }
+
   private static final SecureRandom RANDOM = new SecureRandom();
   static final java.util.List<String> DIGESTS =
       java.util.Arrays.asList("SHA-256", "SHA-384", "SHA-1", "SHA-512");
@@ -112,6 +118,10 @@ public final class HostOps extends BaseFunction {
         view.setPrototype(null);
         return view;
       }
+      case "referenceEnvelopeInit":
+        return referenceEnvelope.useHelper(cx, args[1]);
+      case "referenceEnvelope":
+        return referenceEnvelope.project(args[1], args[2]);
       // A real java.util.ArrayList holding a script array's elements, presented as AIC presents
       // a list (java/SequenceFacade.java). A script string is stored as a Java string, so the
       // list's own contains(), indexOf() and toString() answer as Java does; a script object is

@@ -97,10 +97,11 @@ export function makeUsers(): User[] {
   return users;
 }
 
-export function buildFixtures(): Record<string, FixtureSpec> {
+export function buildFixtures(singleRead = false): Record<string, FixtureSpec> {
   const fixtures: Record<string, FixtureSpec> = {};
   for (const user of makeUsers()) {
-    fixtures[user._id] = managed(TYPE, user);
+    const { _id, _rev, userName } = user;
+    fixtures[_id] = managed(TYPE, singleRead ? { _id, _rev, userName } : user);
   }
   return fixtures;
 }
@@ -167,21 +168,26 @@ export function benchLibraries(): Record<string, string> {
  * a resumed pass records the reply and continues. Every pass does the same
  * query and walk, so a journey's two jobs cost about the same.
  */
-export function subjectScript(): string {
+export function subjectScript(singleRead = false): string {
   return [
     'var helpers = require("bench-helpers");',
-    "var n = 0;",
-    "var round;",
-    `for (round = 0; round < ${WORK_ROUNDS}; round += 1) {`,
-    `  var rows = openidm.query("${TYPE}", { _queryFilter: "true" }, ["_id", "userName", "links/*"]).result;`,
-    "  var copied = [].concat(rows);",
-    "  var i;",
-    "  for (i = 0; i < copied.length; i += 1) n += helpers.code(copied[i]);",
-    "  if (copied.length > 0) {",
-    `    var owner = openidm.read("${TYPE}/" + copied[0]._id, null, ["links/*"]);`,
-    "    if (owner && owner.links) n += owner.links.size();",
-    "  }",
-    "}",
+    ...(singleRead ? [
+      `var row = openidm.read("${TYPE}/t000", null, ["userName"]);`,
+      "var n = helpers.code(row);",
+    ] : [
+      "var n = 0;",
+      "var round;",
+      `for (round = 0; round < ${WORK_ROUNDS}; round += 1) {`,
+      `  var rows = openidm.query("${TYPE}", { _queryFilter: "true" }, ["_id", "userName", "links/*"]).result;`,
+      "  var copied = [].concat(rows);",
+      "  var i;",
+      "  for (i = 0; i < copied.length; i += 1) n += helpers.code(copied[i]);",
+      "  if (copied.length > 0) {",
+      `    var owner = openidm.read("${TYPE}/" + copied[0]._id, null, ["links/*"]);`,
+      "    if (owner && owner.links) n += owner.links.size();",
+      "  }",
+      "}",
+    ]),
     "var headerBytes = 0;",
     "requestHeaders.forEach(function (key, value) {",
     "  headerBytes += String(key).length;",
@@ -207,20 +213,21 @@ export function subjectScript(): string {
   ].join("\n");
 }
 
-function codeOf(user: User): number {
+function codeOf(user: User, includeLinks: boolean): number {
   let n = 0;
   for (let i = 0; i < user.userName.length; i += 1) n += user.userName.charCodeAt(i);
-  for (const link of user.links) n += link.name.length;
+  if (includeLinks) {
+    for (const link of user.links) n += link.name.length;
+  }
   return n;
 }
 
 /** The `n` a pass stores. A resumed pass adds the reply's length. */
-export function expectedN(resumed: boolean): number {
+export function expectedN(resumed: boolean, singleRead = false): number {
   const users = makeUsers();
-  let perRound = 0;
-  for (const user of users) perRound += codeOf(user);
-  perRound += users[0]?.links.length ?? 0;
-  let n = perRound * WORK_ROUNDS;
+  const selected = singleRead ? users.slice(0, 1) : users;
+  let n = selected.reduce((sum, user) => sum + codeOf(user, !singleRead), 0);
+  if (!singleRead) n = (n + (users[0]?.links.length ?? 0)) * WORK_ROUNDS;
   for (const key of Object.keys(buildHeaders())) n += key.length + 1;
   n += 1; // requestParameters.get("p00") is a one-element list
   n += buildEsv()["feature-flag"]!.length;

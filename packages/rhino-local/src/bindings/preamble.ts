@@ -161,17 +161,28 @@ export interface CasePreamble {
 /**
  * The case preamble split so that the per-case part is small: run as
  * `prelude` then `preamble`, it does exactly what {@link mockPreamble}'s one
- * string does, at the same line numbers.
+ * string does, at the same line numbers. `ownManagedSeed` is for runCase's
+ * packaged decision prelude, which runs before any author expressions.
  */
 export function casePreamble(
   given: Given = {},
-  options: MockPreambleOptions = {}
+  options: MockPreambleOptions = {},
+  ownManagedSeed = false,
 ): CasePreamble {
   const { seed, overrides } = seedAndOverrides(given, options);
   const { libraries, ...data } = seed;
+  let prepare = seedCall(options.context, "JSON.parse(__rhinoLocalPreambleData)");
+  if (ownManagedSeed && options.context === undefined && data.managed !== null && typeof data.managed === "object") {
+    // runCase installs the decision prelude before any author code. Its JSON
+    // parse already creates a private managed graph. Seed the other bindings,
+    // then attach the graph before guards or overrides run.
+    prepare = "(function (g) { var managed = g.managed; delete g.managed; " +
+      "__rhinoLocalSeed(g); __rhinoLocal.managed = managed; __rhinoLocalGuardServices(); " +
+      "})(JSON.parse(__rhinoLocalPreambleData));";
+  }
   return {
     prelude: prelude(options.context),
-    preamble: `${seedCall(options.context, "JSON.parse(__rhinoLocalPreambleData)")}\n${overrides}\n`,
+    preamble: `${prepare}\n${overrides}\n`,
     preambleData: serializeSeed(data),
     ...(libraries === undefined ? {} : { libraries: libraries as Record<string, string> }),
   };

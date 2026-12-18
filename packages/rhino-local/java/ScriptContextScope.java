@@ -2,6 +2,7 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.script.Bindings;
 import javax.script.ScriptContext;
+import javax.script.SimpleScriptContext;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.Scriptable;
@@ -20,6 +21,7 @@ import org.mozilla.javascript.Wrapper;
 final class ScriptContextScope implements Scriptable {
 
   private final ScriptContext scriptContext;
+  private final Bindings initialEngine;
   private Scriptable prototype;
   private Scriptable parentScope;
 
@@ -28,6 +30,19 @@ final class ScriptContextScope implements Scriptable {
       throw new IllegalArgumentException("scriptContext");
     }
     this.scriptContext = scriptContext;
+    this.initialEngine = scriptContext.getClass() == SimpleScriptContext.class
+        ? scriptContext.getBindings(ScriptContext.ENGINE_SCOPE) : null;
+  }
+
+  /** Data-only lookups are safe while the context still uses its own engine bindings. */
+  boolean hasDefaultBindings() {
+    return initialEngine != null && scriptContext.getBindings(ScriptContext.ENGINE_SCOPE) == initialEngine
+        && scriptContext.getBindings(ScriptContext.GLOBAL_SCOPE) == null;
+  }
+
+  /** Used only after {@link #hasDefaultBindings} established the backing map. */
+  boolean hasEngineBinding(String name, Object expected) {
+    return initialEngine.get(name) == expected;
   }
 
   @Override

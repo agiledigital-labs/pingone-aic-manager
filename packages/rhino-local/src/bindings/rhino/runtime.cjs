@@ -3130,37 +3130,37 @@ var __rhinoLocalReferenceEnvelope = [
 ];
 // What a bare has-many selector returns per element (measured 2026-11-08).
 var __rhinoLocalReferenceBare = ["_ref", "_refResourceCollection", "_refResourceId", "_refProperties"];
-
-// One element's reference envelope. `_refResourceCollection` and
-// `_refResourceId` are spellings of `_ref`, so they are derived when the seed
-// leaves them out; `_id` is the target's id, and `_rev` / `_refResourceRev`
-// are both the target's revision, so either fills the other. Nothing else is
-// invented: a seed without a revision reads without one.
-function __rhinoLocalEnvelopeOf(el, keys) {
-  var ref = String(el._ref);
-  var slash = ref.lastIndexOf("/");
-  var derived = {
-    _ref: ref,
-    _refResourceCollection: __rhinoLocalHas(el, "_refResourceCollection") ? el._refResourceCollection : ref.substring(0, slash),
-    _refResourceId: __rhinoLocalHas(el, "_refResourceId") ? el._refResourceId : ref.substring(slash + 1),
-  };
-  derived._id = __rhinoLocalHas(el, "_id") ? el._id : derived._refResourceId;
-  if (__rhinoLocalHas(el, "_rev") || __rhinoLocalHas(el, "_refResourceRev")) {
-    derived._rev = __rhinoLocalHas(el, "_rev") ? el._rev : el._refResourceRev;
-    derived._refResourceRev = __rhinoLocalHas(el, "_refResourceRev") ? el._refResourceRev : el._rev;
-  }
-  if (__rhinoLocalHas(el, "_refProperties")) {
-    derived._refProperties = el._refProperties;
-  }
-  var out = {};
-  keys.forEach(function (key) {
-    if (__rhinoLocalHas(derived, key)) {
-      out[key] = derived[key];
+var __rhinoLocalEnvelopeOf = (function (hostOp, has) {
+  var nativeCopy = typeof hostOp === "function" && hostOp("referenceEnvelopeInit", has);
+  return function __rhinoLocalEnvelopeOf(el, keys) {
+    if (nativeCopy) {
+      var nativeEnvelope = hostOp("referenceEnvelope", el, keys);
+      if (nativeEnvelope !== null) { return nativeEnvelope; }
     }
-  });
-  return out;
-}
-
+    var ref = String(el._ref);
+    var slash = ref.lastIndexOf("/");
+    var derived = {
+      _ref: ref,
+      _refResourceCollection: __rhinoLocalHas(el, "_refResourceCollection") ? el._refResourceCollection : ref.substring(0, slash),
+      _refResourceId: __rhinoLocalHas(el, "_refResourceId") ? el._refResourceId : ref.substring(slash + 1),
+    };
+    derived._id = __rhinoLocalHas(el, "_id") ? el._id : derived._refResourceId;
+    if (__rhinoLocalHas(el, "_rev") || __rhinoLocalHas(el, "_refResourceRev")) {
+      derived._rev = __rhinoLocalHas(el, "_rev") ? el._rev : el._refResourceRev;
+      derived._refResourceRev = __rhinoLocalHas(el, "_refResourceRev") ? el._refResourceRev : el._rev;
+    }
+    if (__rhinoLocalHas(el, "_refProperties")) {
+      derived._refProperties = el._refProperties;
+    }
+    var out = {};
+    keys.forEach(function (key) {
+      if (__rhinoLocalHas(derived, key)) {
+        out[key] = derived[key];
+      }
+    });
+    return out;
+  };
+})(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null, __rhinoLocalHas);
 // An element carries its target's fields only if the seed put some there.
 // One holding nothing past the envelope is a bare reference, and expanding it
 // from another seeded collection is unmeasured.

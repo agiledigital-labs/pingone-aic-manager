@@ -93,7 +93,9 @@ export async function runCase(
     ...harvestJob(executed.script, kase.context),
     sourceName,
     ...(options.attributionName === undefined ? {} : { attributionName: options.attributionName }),
-    ...casePreamble(executed.given, preambleOptions(options, kase)),
+    // Skip the managed-seed clone only under the class shutter, the configuration
+    // the isolation tests pin; a shutter-less case keeps the original seeding.
+    ...casePreamble(executed.given, preambleOptions(options, kase), options.classShutter !== false),
     preambleName: "rhino-local-mocks.cjs",
   };
   if (options.timeoutMs !== undefined) {
