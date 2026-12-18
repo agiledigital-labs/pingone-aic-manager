@@ -11,13 +11,8 @@ pub(super) async fn run(
     host: Option<&str>,
 ) -> Result<()> {
     check_command(command.as_ref())?;
-    let session = ExternalSession::from_env(variable, host)?;
-    session
-        .run(super::dispatch(
-            command,
-            &crate::scripts::cli::LivePushSyncRuntime,
-        ))
-        .await
+    ExternalSession::from_env(variable, host)?.install()?;
+    super::dispatch(command, &crate::scripts::cli::LivePushSyncRuntime).await
 }
 
 fn check_command(command: Option<&Command>) -> Result<()> {

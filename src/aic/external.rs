@@ -1,9 +1,8 @@
-//! An invocation-scoped credential and tenant for direct CLI calls.
+//! A process-wide credential and tenant for a single direct CLI command.
 //! `cli` selects the tenant once, and `aic::api` reuses the same HTTP client.
 
 use std::fmt;
-use std::future::Future;
-use std::sync::Arc;
+use std::sync::OnceLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -184,15 +183,14 @@ fn origin(raw: &str) -> Option<String> {
     .then(|| url.origin().ascii_serialization())
 }
 
-#[derive(Clone)]
 pub(crate) struct ExternalSession {
-    client: Arc<AicClient>,
+    client: AicClient,
     configured: bool,
 }
 
-tokio::task_local! {
-    static SESSION: ExternalSession;
-}
+// One CLI invocation selects one credential. All tasks must see it so a
+// spawned task cannot accidentally fall back to the daemon's service account.
+static SESSION: OnceLock<ExternalSession> = OnceLock::new();
 
 impl ExternalSession {
     pub(crate) fn from_env(variable: &str, host: Option<&str>) -> Result<Self> {
@@ -247,41 +245,38 @@ impl ExternalSession {
         // configured tenant whose base URL has a trailing slash or path.
         tenant.base_url = target;
         Ok(Self {
-            client: Arc::new(AicClient::with_external_token(tenant, token)),
+            client: AicClient::with_external_token(tenant, token),
             configured: matched.is_some(),
         })
     }
 
-    pub(crate) async fn run<F: Future>(self, future: F) -> F::Output {
-        SESSION.scope(self, future).await
+    /// Install the selected transport before dispatching the only CLI command.
+    pub(crate) fn install(self) -> Result<()> {
+        SESSION.set(self).map_err(|_| {
+            Error::Config("an external bearer is already active in this process".into())
+        })
     }
 
     pub(crate) fn active() -> bool {
-        SESSION.try_with(|_| ()).is_ok()
+        SESSION.get().is_some()
     }
 
     pub(crate) fn records_undo() -> bool {
-        SESSION
-            .try_with(|session| session.configured)
-            .unwrap_or(true)
+        SESSION.get().is_none_or(|session| session.configured)
     }
 
     pub(crate) fn tenant(requested: Option<&str>) -> Option<Result<Tenant>> {
-        SESSION
-            .try_with(|session| {
-                session.check_tenant(requested)?;
-                Ok(session.client.tenant.clone())
-            })
-            .ok()
+        SESSION.get().map(|session| {
+            session.check_tenant(requested)?;
+            Ok(session.client.tenant.clone())
+        })
     }
 
-    pub(super) fn client(requested: &str) -> Option<Result<Arc<AicClient>>> {
-        SESSION
-            .try_with(|session| {
-                session.check_tenant(Some(requested))?;
-                Ok(Arc::clone(&session.client))
-            })
-            .ok()
+    pub(super) fn client(requested: &str) -> Option<Result<&'static AicClient>> {
+        SESSION.get().map(|session| {
+            session.check_tenant(Some(requested))?;
+            Ok(&session.client)
+        })
     }
 
     fn check_tenant(&self, requested: Option<&str>) -> Result<()> {
@@ -291,19 +286,6 @@ impl ExternalSession {
             ));
         }
         Ok(())
-    }
-
-    /// Carry the selected transport into the managed activation probe's
-    /// separately joined create request.
-    pub(crate) fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        match SESSION.try_with(Clone::clone) {
-            Ok(session) => tokio::spawn(session.run(future)),
-            Err(_) => tokio::spawn(future),
-        }
     }
 }
 
@@ -317,6 +299,8 @@ fn valid_variable(variable: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use chrono::TimeZone;
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -338,6 +322,36 @@ mod tests {
             assert!(!text.contains(MARKER), "credential appeared in an error");
             assert!(text.contains(expected), "{text}");
         }
+    }
+
+    // The CLI installs one credential per process. Use a fresh test process
+    // for each credential so it cannot affect other tests or their tasks.
+    fn isolated(test: &str, case: &str) -> bool {
+        const CASE: &str = "AIC_TEST_EXTERNAL_SESSION_CASE";
+        if let Some(selected) = std::env::var_os(CASE) {
+            if selected == case {
+                crate::config::set_project_root(std::env::current_dir().unwrap()).unwrap();
+                return true;
+            }
+            return false;
+        }
+        let root = std::env::temp_dir().join(format!("aic-external-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("aic::external::tests::{test}")])
+            .current_dir(&root)
+            .env(CASE, case)
+            .env_remove("AIC_PROJECT")
+            .output()
+            .unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        false
     }
 
     #[test]
@@ -414,7 +428,7 @@ mod tests {
         credential: &str,
         status: &str,
         body: String,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, tokio::task::JoinHandle<String>) {
         let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listen.local_addr().unwrap());
         let reply = format!(
@@ -425,6 +439,8 @@ mod tests {
         let server = tokio::spawn(async move {
             let (socket, _) = listen.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
+            let mut request_line = String::new();
+            socket.read_line(&mut request_line).await.unwrap();
             let mut header_matches = false;
             loop {
                 let mut line = String::new();
@@ -436,6 +452,7 @@ mod tests {
             }
             assert!(header_matches, "direct request missed the bearer header");
             socket.write_all(reply.as_bytes()).await.unwrap();
+            request_line
         });
         (base, server)
     }
@@ -458,34 +475,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawned_tasks_use_the_external_bearer_and_refuse_the_agent() {
+        if !isolated(
+            "spawned_tasks_use_the_external_bearer_and_refuse_the_agent",
+            "",
+        ) {
+            return;
+        }
+        let expected = json!({"transport": "external"});
+        let (target, server) = local_reply(&jwt(json!({})), "200 OK", expected.to_string()).await;
+        let session = test_session(target, &[], None);
+        let tenant = session.client.tenant.name.clone();
+        session.install().unwrap();
+        let (direct, daemon) = tokio::spawn(async move {
+            let direct = super::super::api::get(&tenant, "/openidm/info/login").await;
+            let daemon = crate::agent::AgentClient::connect_or_spawn().await;
+            (direct, daemon.err().map(|error| error.to_string()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (direct.map_err(|error| error.to_string()), daemon.as_deref()),
+            (
+                Ok(expected),
+                Some(
+                    "Config error: --bearer-env is incompatible with commands that need the agent or vault"
+                ),
+            )
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn unconfigured_host_requires_yes_for_writes_and_omits_undo() {
-        let session = test_session("http://127.0.0.1:0".into(), &[], None);
-        session
-            .run(async {
-                let tenant = crate::cli::tenant_for(None).unwrap();
-                check_error(
-                    crate::cli::ensure_prod_confirmed(&tenant, false)
-                        .err()
-                        .unwrap(),
-                    "re-run with --yes",
-                );
-                assert!(
-                    crate::cli::ensure_prod_confirmed(&tenant, true)
-                        .unwrap()
-                        .confirmed_prod
-                );
-                assert!(matches!(
-                    super::super::api::put(&tenant, "/openidm/config/managed", Value::Null, false)
-                        .await,
-                    Err(Error::ProdConfirmRequired)
-                ));
-                assert!(!ExternalSession::records_undo());
-            })
+        if !isolated(
+            "unconfigured_host_requires_yes_for_writes_and_omits_undo",
+            "",
+        ) {
+            return;
+        }
+        test_session("http://127.0.0.1:0".into(), &[], None)
+            .install()
+            .unwrap();
+        let tenant = crate::cli::tenant_for(None).unwrap();
+        check_error(
+            crate::cli::ensure_prod_confirmed(&tenant, false)
+                .err()
+                .unwrap(),
+            "re-run with --yes",
+        );
+        assert!(
+            crate::cli::ensure_prod_confirmed(&tenant, true)
+                .unwrap()
+                .confirmed_prod
+        );
+        assert!(matches!(
+            super::super::api::put(&tenant, "/openidm/config/managed", Value::Null, false).await,
+            Err(Error::ProdConfirmRequired)
+        ));
+        assert!(!ExternalSession::records_undo());
+    }
+
+    #[tokio::test]
+    async fn esv_set_without_yes_sends_only_the_preflight_get() {
+        for (existing_type, expected_error) in [
+            ("string", "re-run with --yes"),
+            (
+                "int",
+                "type change: delete failed: Prod write confirmation required",
+            ),
+        ] {
+            if !isolated(
+                "esv_set_without_yes_sends_only_the_preflight_get",
+                existing_type,
+            ) {
+                continue;
+            }
+            let (target, server) = local_reply(
+                &jwt(json!({})),
+                "200 OK",
+                json!({"expressionType": existing_type}).to_string(),
+            )
             .await;
+            test_session(target, &[], None).install().unwrap();
+
+            let error = crate::esv::cli::run(crate::esv::cli::EsvCommand::Set {
+                id: "esv-test".into(),
+                value: "setting".into(),
+                expr_type: "string".into(),
+                description: String::new(),
+                tenant: None,
+                yes: false,
+            })
+            .await
+            .unwrap_err();
+            // If either write reached transport, the one-shot server would
+            // no longer be listening and we would see a connection error.
+            check_error(error, expected_error);
+            assert_eq!(
+                server.await.unwrap(),
+                "GET /environment/variables/esv-test HTTP/1.1\r\n"
+            );
+        }
     }
 
     #[tokio::test]
     async fn configured_host_uses_the_configured_theme_and_undo() {
+        if !isolated("configured_host_uses_the_configured_theme_and_undo", "") {
+            return;
+        }
         let tenant = Tenant {
             name: "configured".into(),
             base_url: format!("{ORIGINAL}/"),
@@ -494,18 +592,16 @@ mod tests {
             scopes: Vec::new(),
             provenance: Default::default(),
         };
-        let session = test_session(ORIGINAL.into(), &[tenant], None);
-        session
-            .run(async {
-                assert_eq!(crate::cli::tenant_for(None).unwrap(), "configured");
-                assert!(crate::cli::ensure_prod_confirmed("configured", false).is_ok());
-                assert!(ExternalSession::records_undo());
-                check_error(
-                    crate::cli::tenant_for(Some("another".into())).unwrap_err(),
-                    "does not match",
-                );
-            })
-            .await;
+        test_session(ORIGINAL.into(), &[tenant], None)
+            .install()
+            .unwrap();
+        assert_eq!(crate::cli::tenant_for(None).unwrap(), "configured");
+        assert!(crate::cli::ensure_prod_confirmed("configured", false).is_ok());
+        assert!(ExternalSession::records_undo());
+        check_error(
+            crate::cli::tenant_for(Some("another".into())).unwrap_err(),
+            "does not match",
+        );
     }
 
     #[tokio::test]
@@ -516,16 +612,15 @@ mod tests {
             ("200 OK", json!({"access_token": token}).to_string()),
             ("401 Unauthorized", format!("Bearer {token} rejected")),
         ] {
+            if !isolated("a_direct_read_scrubs_echoes_and_401_names_exp", status) {
+                continue;
+            }
             // The real API transport runs against a loopback stub. The
             // production parser independently enforces HTTPS.
             let (target, server) = local_reply(&token, status, body).await;
-            let session = test_session(target, &[], Some(expires));
-            let result = session
-                .run(async {
-                    let tenant = crate::cli::tenant_for(None).unwrap();
-                    super::super::api::get(&tenant, "/openidm/info/login").await
-                })
-                .await;
+            test_session(target, &[], Some(expires)).install().unwrap();
+            let tenant = crate::cli::tenant_for(None).unwrap();
+            let result = super::super::api::get(&tenant, "/openidm/info/login").await;
             if status.starts_with("401") {
                 let error = result.unwrap_err();
                 assert!(matches!(error, Error::Api { status: 401, .. }));
