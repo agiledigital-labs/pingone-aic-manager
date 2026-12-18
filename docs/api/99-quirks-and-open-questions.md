@@ -6,6 +6,15 @@ new things are learned.
 
 ---
 
+## 2026-12-18 — single-record reconciliation takes `id=`
+
+`POST /openidm/recon?_action=reconById&mapping=<mapping>&ids=<sourceId>`
+returned 400 with a missing parameter error for `id`. The same request with
+`id=<sourceId>` succeeded (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+The earlier command and API documentation used the plural query key.
+
+---
+
 ## 2026-11-30 — does AIC preserve managed schema numbers beyond `f64` precision?
 
 **Open.** Whether AIC preserves JSON numbers beyond `f64` precision in

@@ -592,14 +592,14 @@ Log ingestion can lag tens of seconds behind the request, so a short
 the CLI looks for the transaction's **completion event**, which depends on the
 sources asked for:
 
-| `--source` includes                               | Completion event                         |
-| ------------------------------------------------- | ---------------------------------------- |
-| `am-access` or `am-everything` (the default does) | `AM-ACCESS-OUTCOME`                      |
-| otherwise `idm-access` or `idm-everything`        | IDM's single `access` event              |
-| neither — e.g. `idm-core` or `am-core` alone      | none: an empty result cannot mean "done" |
+| `--source` includes these access sources | Completion event                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| AM only                                  | `AM-ACCESS-OUTCOME`                                                |
+| IDM only                                 | IDM's `access` event                                               |
+| AM and IDM (default)                     | AM outcome if AM events appear, or IDM access for IDM-only results |
+| Neither, e.g. only core sources          | None                                                               |
 
-AM wins when both are present, because an AM request that calls IDM can log
-IDM's `access` event before its own outcome. If the event is missing, a note
+If the event is missing, a note
 goes to **stderr** (stdout stays the JSON event list, including when redirected
 or written with `--output`):
 
@@ -1350,22 +1350,51 @@ and need no flag.
 ## `aic sync` — queued sync diagnostics & reconciliation
 
 `sync` diagnoses IDM's persistent asynchronous implicit-sync queue and runs
-reconciliations. Queue commands are read-only; this CLI has no queue-clear
-operation.
+reconciliations.
 
 ```bash
 aic sync mappings [--tenant <name>] [--json]
 aic sync queue [--mapping <name>] [--tenant <name>] [--json]
 aic sync queue --watch 5 [--mapping <name>] [--json]  # JSON is JSONL when watching
+aic sync queue clear --mapping <a,b> [--dry-run] [--batch 500] [--workers 1] \
+                     [--time-budget <secs>] [--force] [--yes] [--tenant <name>] [--json]
+aic sync trace <managed/object/id> [--mapping <name>] [--wait 60] [--yes] [--tenant <name>] [--json]
 aic sync recon <mapping> [--id <source-id>] [--wait] [--timeout 10m] [--yes] [--json]
 aic sync recon-status [<recon-id>] [--tenant <name>] [--json]
 ```
 
-`mappings` shows each mapping's queued-sync posture and configured poll ceiling.
-`queue` labels all totals as estimates: IDM silently downgrades its exact-count
-request. Its claim-state numbers are a bounded sample, not an extrapolated
-total. `--watch` requires at least two seconds and prints queue depth, signed
-drain rate, and ETA as the rate permits.
+`mappings` shows queued-sync settings and the configured poll ceiling. ESV
+settings show the reference, the resolved value when available, and whether
+a restart is pending. JSON includes these details per field.
+
+`queue` uses `_countOnly=true` with protocol 2.2 for overall and filtered totals.
+The tenant reports policy `ESTIMATE`. Claim state and age use bounded reads.
+A slow or failed diagnostic read is reported alongside the counts. `--watch`
+requires at least two seconds and prints depth, signed drain rate and ETA.
+
+`queue clear` accepts only named mappings from `config/sync`. `--dry-run`
+reports each PENDING count and up to ten sampled IDs. A real run asks for
+confirmation at a terminal or accepts `--force` for unattended use. Production
+also requires `--yes`. The command refreshes counts after consent, then sweeps
+the first filtered page in rounds. It defaults to one worker and 500 IDs per
+batch (up to eight workers and 1,000 IDs per read), with a 20-second script
+deadline per call. `--time-budget` limits when new work can start and shortens
+the last script deadline. In-flight calls and the final count reads can finish
+after that budget.
+
+A node can claim an item between the check and the delete. The tenant provides
+no conditional queue delete. Deleted items cannot be restored. The report
+gives before and after PENDING counts, confirmed deletes, already-gone items,
+skipped and failed IDs, and any IDs not reached or with unconfirmed outcomes.
+A whole-batch failure, deadline, or first page stalled on skipped or failed
+items stops the sweep. Failures and aborts return a nonzero exit status.
+
+`trace` runs a single-record reconciliation that can write target data. It
+uses the same production `--yes` gate as `recon` and needs the tenant's log API
+key. Provide `--mapping` when multiple mappings source the managed type. It
+polls for the reconciliation summary up to `--wait` seconds (default 60), then
+reports the available access, reconciliation, activity, sync and connector
+events. Use the printed transaction ID with `aic logs tx` to fetch later arrivals.
 
 `recon` writes target data and therefore requires `--yes` for a production
 tenant. `--id ... --wait` uses IDM's synchronous one-record form, which is the

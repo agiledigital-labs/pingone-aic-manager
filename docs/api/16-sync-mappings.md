@@ -1,6 +1,6 @@
 # IDM sync mappings (`config/sync`) + mapping script bindings
 
-Implemented in: `src/scripts/`
+Implemented in: `src/mappings/` and `src/scripts/`
 
 ## Purpose
 
@@ -16,23 +16,26 @@ file per slot) with full TypeScript typing of the runtime bindings.
 ## Authentication
 
 Service-account bearer (the `fr:idm:*` scope reaches `/openidm/*`). Same token
-the rest of the IDM features use. No log-API key needed.
+the rest of the IDM features use. Trace also needs a log API key to fetch its
+transaction events.
 
 ## Endpoints
 
-| Op                   | Method | Path                                                             | Accept-API-Version | Notes                                                                                                                                                                                                             |
-| -------------------- | ------ | ---------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read all mappings    | GET    | `/openidm/config/sync`                                           | _(none)_           | Single document: `{ _id:"sync", mappings:[…] }`. **No `_rev`.**                                                                                                                                                   |
-| Write all mappings   | PUT    | `/openidm/config/sync`                                           | _(none)_           | **Whole-document replace** (RMW). Applies with lag — poll-verify after write, exactly like `/openidm/config/managed`.                                                                                             |
-| Start reconciliation | POST   | `/openidm/recon?_action=recon&mapping=<name>`                    | _(none)_           | **Async**: returns `{ "_id": "<reconId>", "state": "ACTIVE" }` immediately (HTTP 200). Add `&waitForCompletion=true` to block until done (returns the final state) — but prefer async + poll for a responsive UI. |
-| Recon one record     | POST   | `/openidm/recon?_action=reconById&mapping=<name>&ids=<sourceId>` | _(none)_           | Reconciles a single source object. Add `&waitForCompletion=true` to get the **synchronous per-record error** in the response body — the only way to see _why_ a record failed (see "Diagnosing a failed recon").  |
-| Poll a run           | GET    | `/openidm/recon/<reconId>`                                       | _(none)_           | Status of one run (see shape below).                                                                                                                                                                              |
-| List recent runs     | GET    | `/openidm/recon`                                                 | _(none)_           | `{ "_id": "recon", "reconciliations": [ … ] }` (recent/active runs, newest last).                                                                                                                                 |
-| Cancel a run         | POST   | `/openidm/recon/<reconId>?_action=cancel`                        | _(none)_           | Stops an `ACTIVE` run (not yet exercised here).                                                                                                                                                                   |
-| Inspect links        | GET    | `/openidm/repo/link?_queryFilter=linkType+eq+"<mapping>"`        | _(none)_           | Source↔target link records (`firstId`→`secondId`). Deleting target rows alone leaves **stale links** → next recon mis-situates; delete links too when resetting test data.                                        |
-| View sync queue      | GET    | `/openidm/sync/queue?_queryFilter=true`                          | _(none)_           | Pending **queued/async implicit-sync** events. Filter `mapping eq "<name>"` / `resourceId eq "<srcId>"` / `state eq "PENDING"`. See "Queued sync" below.                                                          |
-| Read a queue item    | GET    | `/openidm/sync/queue/<id>`                                       | _(none)_           | Single event (shape below).                                                                                                                                                                                       |
-| Delete a queue item  | DELETE | `/openidm/sync/queue/<id>`                                       | _(none)_           | **200**; removes the pending event (abandons that source→target sync). The only way to clear the queue — there is **no bulk action** (`POST …?_action=*` → **501**).                                              |
+| Op                   | Method | Path                                                            | Accept-API-Version          | Notes                                                                                                                                                                                                                                                                                 |
+| -------------------- | ------ | --------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read all mappings    | GET    | `/openidm/config/sync`                                          | _(none)_                    | Single document: `{ _id:"sync", mappings:[…] }`. **No `_rev`.**                                                                                                                                                                                                                       |
+| Write all mappings   | PUT    | `/openidm/config/sync`                                          | _(none)_                    | **Whole-document replace** (RMW). Applies with lag — poll-verify after write, exactly like `/openidm/config/managed`.                                                                                                                                                                 |
+| Start reconciliation | POST   | `/openidm/recon?_action=recon&mapping=<name>`                   | _(none)_                    | **Async**: returns `{ "_id": "<reconId>", "state": "ACTIVE" }` immediately (HTTP 200). Add `&waitForCompletion=true` to block until done (returns the final state) — but prefer async + poll for a responsive UI.                                                                     |
+| Recon one record     | POST   | `/openidm/recon?_action=reconById&mapping=<name>&id=<sourceId>` | _(none)_                    | Reconciles a single source object (measured 2026-12-18 on sandbox (orchestrator; see review evidence)). Add `&waitForCompletion=true` to get the **synchronous per-record error** in the response body — the only way to see _why_ a record failed (see "Diagnosing a failed recon"). |
+| Poll a run           | GET    | `/openidm/recon/<reconId>`                                      | _(none)_                    | Status of one run (see shape below).                                                                                                                                                                                                                                                  |
+| List recent runs     | GET    | `/openidm/recon`                                                | _(none)_                    | `{ "_id": "recon", "reconciliations": [ … ] }` (recent/active runs, newest last).                                                                                                                                                                                                     |
+| Cancel a run         | POST   | `/openidm/recon/<reconId>?_action=cancel`                       | _(none)_                    | Stops an `ACTIVE` run (not yet exercised here).                                                                                                                                                                                                                                       |
+| Inspect links        | GET    | `/openidm/repo/link?_queryFilter=linkType+eq+"<mapping>"`       | _(none)_                    | Source↔target link records (`firstId`→`secondId`). Deleting target rows alone leaves **stale links** → next recon mis-situates; delete links too when resetting test data.                                                                                                            |
+| View sync queue      | GET    | `/openidm/sync/queue?_queryFilter=true`                         | _(none)_                    | Pending **queued/async implicit-sync** events. Filter `mapping eq "<name>"` / `resourceId eq "<srcId>"` / `state eq "PENDING"`. See "Queued sync" below.                                                                                                                              |
+| Read a queue item    | GET    | `/openidm/sync/queue/<id>`                                      | _(none)_                    | Single event (shape below).                                                                                                                                                                                                                                                           |
+| Delete a queue item  | DELETE | `/openidm/sync/queue/<id>`                                      | _(none)_                    | **200**; abandons that source→target sync. See the revision behavior under "Clearing the sync queue".                                                                                                                                                                                 |
+| Count queue items    | GET    | `/openidm/sync/queue?_queryFilter=<filter>&_countOnly=true`     | `protocol=2.2,resource=1.0` | Empty result array and count, with no page size (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).                                                                                                                                                                 |
+| Batch queue deletes  | POST   | `/openidm/script?_action=eval`                                  | _(none)_                    | Fixed JavaScript invokes per-item deletes inside one request (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).                                                                                                                                                    |
 
 There is **no per-mapping endpoint** — like `managed`, the whole `sync` config
 is one document. A single-mapping edit is read-modify-write of the array: GET →
@@ -150,6 +153,19 @@ already applied). Consequences:
   `correlationScript` is skipped entirely when the target is empty — see
   Quirks).
 
+### Tracing one managed record
+
+On an unchanged record, `triggerSyncCheck` returned the record and logged
+only the request and its activity event. It produced no queue item, link or
+target write (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+
+A synchronous `reconById` with `id=<sourceId>&waitForCompletion=true` ran even
+with queued sync enabled and created a missing target. A supplied
+`X-ForgeRock-TransactionId` correlated the IDM access, reconciliation start,
+per-entry and summary events, and target activity via `logs tx`
+(measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+`aic sync trace` uses this single-record reconciliation and can write target data.
+
 ### Diagnosing a failed recon
 
 The summary endpoints tell you _what_ but not _why_:
@@ -167,7 +183,7 @@ To get the actual exception:
    return `501 "Query not supported on stdout"` (audit is routed to stdout).
    Don't rely on them.
 2. Run **`reconById` with `waitForCompletion=true`** on the offending source id:
-   `POST /openidm/recon?_action=reconById&mapping=<name>&ids=<srcId>&waitForCompletion=true`.
+   `POST /openidm/recon?_action=reconById&mapping=<name>&id=<srcId>&waitForCompletion=true`.
    It returns the synchronous error, e.g.
    `{"code":409,"reason":"Conflict","message":"Unexpected Exception caught during SourceRecon:"}`.
    The message is often truncated, but the HTTP code + phase ("SourceRecon" =
@@ -195,6 +211,16 @@ a background poller drains it.
   "postRetryAction": "logged-ignore"  // after retries exhausted: log + drop the event
 }
 ```
+
+A configured `queuedSync.enabled` can be a typed ESV placeholder, for example
+`{"$bool":"&{esv.debug.mode}"}`. `GET /openidm/config/sync` returned the
+placeholder while IDM honored the resolved boolean. The variable was
+`esv-debug-mode` with `expressionType: "bool"` and a base64-encoded `true`
+(measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+`aic sync mappings` also accepts integer wrappers and bare ESV references in
+this block. It reads variables using the dotted name with dots replaced by
+hyphens and marks configured values awaiting a restart. See
+[ESV variables](03-esvs.md) for `valueBase64`, `expressionType` and `loaded`.
 
 **Queue item shape** (verified):
 
@@ -227,17 +253,16 @@ events/sec** steady-state (1530 events drained in ~30 s at `pageSize=100`,
 cycle. The poll ceiling `pageSize / pollingInterval` (100/s per node here) is
 **not** usually the real limit.
 
-### Querying the queue: counts, sort, projection (verified 2026-07-29)
+### Querying the queue: counts, sort, projection
 
-A 7M-item queue can't be paged to answer "how deep is it?" — but it doesn't need
-to be. All of the following cost ~60 ms regardless of depth:
-
-- **Depth:** `?_queryFilter=true&_pageSize=1&_totalPagedResultsPolicy=EXACT` →
-  `totalPagedResults`. **The response always reports
-  `totalPagedResultsPolicy: "ESTIMATE"`** — `EXACT` is silently downgraded, so
-  treat the number as a backend estimate (it was exact at 10–12 items; assume
-  approximate at millions). Without the policy param, `totalPagedResults` is
-  `-1`.
+- **Depth:** send `_countOnly=true` with `_queryFilter=true` (or an equality
+  filter) and `Accept-API-Version: protocol=2.2,resource=1.0`, omitting
+  `_pageSize`. The response had an empty `result` and returned 50 in both
+  `resultCount` and `totalPagedResults` with policy `ESTIMATE`. A paged query
+  requesting `_totalPagedResultsPolicy=EXACT` still reported `ESTIMATE`
+  (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
+  On a multi-million-item queue, the client reported `-1` for the paged query
+  and a count in about 0.2 s with `_countOnly`.
 - **Counts are filter-aware for `eq` filters.** `mapping eq "<name>"`,
   `state eq "PENDING"`, `syncAction eq "notifyCreate"`,
   `resourceCollection eq "managed/x"` all return a count matching the filter (a
@@ -248,13 +273,10 @@ to be. All of the following cost ~60 ms regardless of depth:
   (verified: `nodeId pr` → `resultCount: 0`, no cookie, yet
   `totalPagedResults: 12`). Never count claimed-vs-unclaimed this way; use
   `resultCount` on a bounded page, or sample.
-- **`_countOnly=true` needs `Accept-API-Version: protocol=2.2`** (otherwise
-  `400 countOnly is only supported with protocolVersion 2.2 or higher`), and
-  even then it **still returns the full result page** — dangerous on a large
-  queue. Prefer `_pageSize=1` + the policy param.
-- **Sorting works and composes with the count policy:** `_sortKeys=createDate`
-  (oldest first) / `_sortKeys=-createDate` (newest) → backlog age in one GET.
-  `createDate` is an ISO-8601 nanosecond timestamp
+- **Sort bounded samples:** `_sortKeys=createDate` (oldest first) or
+  `_sortKeys=-createDate` (newest first). This worked in the July sandbox probe.
+  The client reported a sort timeout and a 501 for `nodeId pr` on the large
+  queue. `createDate` is an ISO-8601 nanosecond timestamp
   (`2026-07-29T04:26:19.258450542Z`).
 - **Project fields.** `_fields=_id,createDate,mapping` is honored, and matters:
   each item embeds full `oldObject`/`newObject` payloads. Project when listing
@@ -262,9 +284,9 @@ to be. All of the following cost ~60 ms regardless of depth:
 
 ### Why a real backlog processes far below the ceiling (diagnosing slow queues)
 
-Field data from the affected env (7M-item backlog draining at ~1–2 events/sec)
-plus a **full recon of the same mapping running at ~500 records/sec with a
-~1-in-500 failure rate** narrows the cause sharply. Work through it in this
+The client reported a 7M-item backlog draining at ~1–2 events/sec. That figure
+and a reported **full recon of the same mapping running at ~500 records/sec
+with a ~1-in-500 failure rate** narrow the cause sharply. Work through it in this
 order:
 
 1. **Is the target slow?** Compare against a recon of the same mapping. Recon
@@ -286,8 +308,8 @@ order:
 3. **Queue depth slowing the claim query — MEASURED AND RULED OUT
    (2026-07-29).** The theory was that the per-poll "claim the next page ordered
    by `createDate`" query degrades with depth, which would be self-reinforcing
-   and is the one cost recon doesn't share. **It does not:** on the affected
-   env's 7M-item queue a 100-item claim-shaped query returns in **40 ms** —
+   and is the one cost recon doesn't share. **It does not:** the client
+   reported **40 ms** for a 100-item claim-shaped query on the 7M-item queue —
    indistinguishable from the sandbox at 12 items. The queue collection is
    indexed well enough that depth is free. Do not spend time here; time the
    query once to confirm and move on.
@@ -348,12 +370,27 @@ Not Implemented**). To clear it:
    enqueues _and_ stops the poller — pending events then **sit unchanged**
    (neither processed nor dropped), so the sweep below races nothing. Disabling
    alone does **not** clear the queue.
-2. **Sweep-delete:** loop
-   `GET /openidm/sync/queue?_queryFilter=mapping eq "<name>"&_pageSize=100` →
-   `DELETE /openidm/sync/queue/<id>` for each id, until empty (verified: DELETE
-   → 200, count decrements; a 60-item and a 1530-item sweep both went to 0).
-   Parallelize the deletes.
+2. **Sweep-delete:** query the first page of
+   `mapping eq "<name>" and state eq "PENDING"` and project `_id`. Send batches
+   to `POST /openidm/script?_action=eval` with the IDs and deadline in
+   `globals`. The script uses `openidm["delete"]("sync/queue/"+id, null)`.
+   A missing item gives `e.javaException.getCode() == 404`.
+   Both eval delete with a wrong revision and REST DELETE with a wrong
+   `If-Match` still deleted the item. Queue update and patch returned
+   `Not Implemented`. Eval queries omitted `_rev` even when REST returned it
+   (measured 2026-12-18 on sandbox (orchestrator; see review evidence)).
 3. **Re-enable** `queuedSync` if async sync should resume.
+
+`aic sync queue clear` reads each item just before delete and checks that it
+still belongs to the mapping, is `PENDING`, and has no `nodeId`. A node can
+claim an item between the check and the delete. The tenant provides no
+conditional queue delete. The behavior of a worker whose claimed item is
+deleted was unmeasured. One eval sweep of 44 deletes took 321 ms in the script
+(~7 ms/delete) and 0.38 s round trip, before adding the per-item read
+(measured 2026-12-18 on sandbox (orchestrator; see review evidence)). The client
+reported ~285 deletes/s with one eval worker and ~800/s with four workers on
+disjoint batches. The added reads and the CLI sweep throughput need live
+measurement.
 
 **CAVEAT — clearing abandons those syncs.** Each deleted event is a source
 change that never reached the target, so the target is left drifted. After
@@ -473,7 +510,7 @@ curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
 
 # Diagnose a per-record failure (returns the synchronous exception)
 curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
-  "${TENANT_BASE_URL}/openidm/recon?_action=reconById&mapping=${MAP}&ids=${SRC_ID}&waitForCompletion=true"
+  "${TENANT_BASE_URL}/openidm/recon?_action=reconById&mapping=${MAP}&id=${SRC_ID}&waitForCompletion=true"
 
 # CORRECT correlationScript body (return candidate records, NOT a {_queryFilter} object):
 #   var n = ((source.firstName||"")+" "+(source.lastName||"")).trim().toLowerCase();
