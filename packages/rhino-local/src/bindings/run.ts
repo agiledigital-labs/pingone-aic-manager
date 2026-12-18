@@ -93,7 +93,7 @@ export async function runCase(
     ...harvestJob(executed.script, kase.context),
     sourceName,
     ...(options.attributionName === undefined ? {} : { attributionName: options.attributionName }),
-    ...casePreamble(executed.given, preambleOptions(options, kase)),
+    ...casePreamble(executed.given, preambleOptions(options, kase), options.classShutter !== false),
     preambleName: "rhino-local-mocks.cjs",
   };
   if (options.timeoutMs !== undefined) {

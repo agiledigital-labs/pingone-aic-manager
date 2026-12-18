@@ -138,7 +138,7 @@ describe("openidm lists match the live capture", () => {
 
   it("returns a fresh view after a write and keeps the next pooled job isolated", async () => {
     const pool = await JvmPool.start();
-    const preamble = casePreamble(users([role("r1")]));
+    const preamble = casePreamble(users([role("r1")]), {}, true);
     async function evalFile(source: string): Promise<unknown> {
       const borrowed = await RhinoRunner.borrow(pool.address);
       try {
@@ -169,6 +169,25 @@ describe("openidm lists match the live capture", () => {
     } finally {
       await pool.stop();
     }
+  });
+
+  it("keeps managed JSON data and key order when initialising from the fresh parse", async () => {
+    const level = Object.fromEntries([
+      ["__proto__", "own"], ["toJSON", "data"], ["10", "ten"], ["2", "two"],
+      ["small", Number.MIN_VALUE], ["signedZero", -0],
+    ]);
+    const given = users([{ ...role("r1"), _refProperties: level }]);
+    const source = `${SELECT_ROLES}
+      var properties = roles().get(0)._refProperties;
+      JSON.stringify([Object.keys(properties), properties, 1 / properties.signedZero === Infinity,
+        Object.getPrototypeOf(properties) === Object.prototype])
+    `;
+    const baseline = await runner.eval({ ...casePreamble(given), source, classAllowList: SHUTTERED });
+    const adopted = await runner.eval({ ...casePreamble(given, {}, true), source, classAllowList: SHUTTERED });
+    expect(baseline.outcome, JSON.stringify(baseline.error)).toBe("ok");
+    expect(adopted.outcome, JSON.stringify(adopted.error)).toBe("ok");
+    expect(adopted.value).toBe(baseline.value);
+    expect(adopted.value).toContain('"__proto__":"own"');
   });
 
   it("JSON.stringify of a query response writes the result as an array", async () => {
