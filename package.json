@@ -6,10 +6,10 @@
   ],
   "overrides": {
     "eslint": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.13"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.13"
     }
   }
 }
