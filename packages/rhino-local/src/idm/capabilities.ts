@@ -10,7 +10,7 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { computed, relationship, unsetRelationship } from "./visibility.ts";
+import { COMPUTED_SHAPE, computed, relationship, unsetRelationship } from "./visibility.ts";
 
 /** Keys measured to change neither a write nor a read (docs/api/10-managed-objects.md, 2026-12-24). */
 const METADATA = new Set(["title", "description", "order", "options", "iconClass", "searchable", "viewable", "userEditable",
@@ -71,10 +71,10 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     if (!config || value === undefined) continue;
     const path = `${type.name}/${name}`;
     const kind = relationship(config);
+    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
     if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
-    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: only a virtual array whose queryConfig lists referencedRelationshipFields and referencedObjectFields was measured`);
     if (computed(config)) {
       evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
     }

@@ -62,6 +62,15 @@ const lengths: Document = {
   reqUnion: { type: ["string", "null"], policies: pol("minimum-length", "maximum-length") },
   reqNum: { type: "number", policies: pol("minimum-length", "maximum-length") },
 };
+const shapes: Document = {
+  numMin: { type: "number", policies: [policy("minimum-length", { minLength: 3 })] }, numMax: { type: "number", policies: [policy("maximum-length", { maxLength: 1 })] },
+  numNe: { type: "number", policies: pol("not-empty") }, boolNe: { type: "boolean", policies: pol("not-empty") },
+  objNe: { type: "object", properties: { p: S }, policies: pol("not-empty") },
+  arrNe: { type: "array", items: S, policies: pol("not-empty") }, arrMin: { type: "array", items: S, policies: [policy("minimum-length", { minLength: 3 })] },
+  arrNullNe: { type: "array", items: S, default: null, policies: pol("not-empty") },
+  list: { type: "array", items: S }, str: S,
+  deep: { type: "object", properties: { p: S, q: { type: "object", properties: { r: S } } } },
+};
 const rules: Record<string, Document> = {
   min: { ...S, minLength: 3 }, pat: { ...S, pattern: "^b" }, enum: { ...S, enum: ["b"] },
   pol: { ...S, policies: pol("cannot-contain-characters", "not-empty") }, priv: { ...S, scope: "private" }, virt: { ...S, isVirtual: true },
@@ -87,6 +96,14 @@ const types = [
     plain: S, enc: { ...S, encryption: { purpose: "idm.password.encryption" } },
     calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["roles"], referencedObjectFields: ["*"] } },
   }),
+  // The two shapes of an exported alpha_user, the first being its effectiveRoles.
+  type("user", {
+    plain: S,
+    roles: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["roles"] } },
+    assign: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["roles", "assignments"], referencedObjectFields: ["*"] } },
+  }),
+  type("shapes", shapes),
+  type("arrays", { bare: { type: "array", items: S, default: null }, ne: { type: "array", items: S, default: null, policies: pol("not-empty") } }, ["bare", "ne"]),
 ];
 
 let runner: RhinoRunner;
@@ -181,6 +198,15 @@ describe("what a create of a property's value answers", () => {
     expect(verdict(await patch(own, "thing/b", ["replace", "/pUser", "name"]))).toEqual(["pUser VALID_USERNAME"]);
     expect(verdict(await patch(own, "thing/a", ["replace", "/pUser", "NAME"]))).toBe(200);
   });
+  it("for alpha_user.userName, ignores spaces and Unicode form too, and a record may keep its own", async () => {
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("alpha_user", { userName: { ...S, policies: [{ policyId: "valid-username" }] }, sn: S })] } }), runner);
+    const [a, b] = ["1", "2"].map((n) => `alpha_user/00000000-0000-4000-8000-00000000000${n}`) as [string, string];
+    expect(verdict(await put(own, a, { userName: "ann caf\u00e9" }, true))).toBe(201);
+    for (const userName of ["ANN CAF\u00c9", " ann  caf\u00e9 ", "ann cafe\u0301"]) {
+      expect(verdict(await put(own, b, { userName }, true))).toEqual(["userName VALID_USERNAME"]);
+      expect(verdict(await patch(own.fork(), a, ["replace", "/sn", "s"], ["replace", "/userName", userName]))).toBe(200);
+    }
+  });
 });
 
 describe("what a write stores", () => {
@@ -196,7 +222,18 @@ describe("what a write stores", () => {
     expect(await get(own, "made/a")).toEqual({ _id: "a", plain: "p", calc: [] });
     expect(verdict(await put(own, "made/a", { calc: "x" }))).toEqual(["calc VALID_TYPE"]);
   });
-  it("faults on a queryConfig in any shape but the one measured", async () => {
+  it("reads alpha_user's computed properties as empty, and drops what a write sends for them", async () => {
+    const own = emu.fork();
+    const none = { _id: "a", plain: "p", roles: [], assign: [] };
+    for (const value of [null, [], ["x"], [{ _ref: "a/b" }]] as JsonValue[]) {
+      expect(await put(own.fork(), "user/a", { plain: "p", roles: value, assign: value }, true)).toMatchObject({ status: 201, body: none });
+    }
+    await put(own, "user/a", { plain: "p" }, true);
+    expect(await get(own, "user/a")).toEqual(none);
+    expect(await get(own, "user/a", "roles")).toEqual({ _id: "a", roles: [] });
+    expect(verdict(await put(own, "user/a", { roles: "x" }))).toEqual(["roles VALID_TYPE"]);
+  });
+  it("faults on a queryConfig in any shape but the ones measured", async () => {
     const array = { type: "array", items: S, isVirtual: true, queryConfig: { referencedRelationshipFields: ["roles"], referencedObjectFields: ["*"] } };
     expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
     for (const [value, more] of [[["x"], { queryConfig: false }], [["x"], { queryConfig: {} }], [["x"], { isVirtual: false }], ["x", { type: "string" }]] as [JsonValue, Document][]) {
@@ -216,7 +253,7 @@ describe("what a write stores", () => {
   it("an unmeasured queryConfig faults before the write that would return it, and below the top level", async () => {
     expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
     expectEmulationFailure(/^.*queryConfig: odd\/deep\/p: it was measured on a top-level property only.*$/);
-    for (const queryConfig of [{}, false, { referencedRelationshipFields: ["roles"] }]) {
+    for (const queryConfig of [{}, false, { referencedObjectFields: ["*"] }, { referencedRelationshipFields: [] }, { referencedRelationshipFields: [""] }, { referencedRelationshipFields: ["roles"], other: 1 }]) {
       const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", {
         plain: S, calc: { type: "array", items: S, isVirtual: true, returnByDefault: true, queryConfig }, deep: { type: "object", properties: { p: { ...S, queryConfig: {} } } } })] } }), runner);
       expect((await put(own, "odd/a", { plain: "p" }, true)).status).toBe(501);
@@ -266,6 +303,76 @@ describe("a length policy after REQUIRED", () => {
       expect(verdict(await put(own.fork(), "lengths/two", other, true))).toEqual(refused(codes, 201));
     }
     expect(verdict(await patch(own.fork(), "lengths/one", ["replace", `/${name}`, ""]))).toEqual(refused(onEmpty, 200));
+  });
+});
+
+describe("policies on values that are not strings", () => {
+  it.each<[string, JsonValue, 201 | string]>([
+    ["numMin", 5, 201], ["numMax", 55, 201], ["numNe", 0, 201], ["boolNe", false, 201], ["objNe", {}, 201],
+    ["arrNe", [], "REQUIRED"], ["arrNe", [""], 201], ["arrMin", [], 201], ["arrMin", ["x"], 201],
+    ["arrNullNe", null, "REQUIRED"], ["arrNullNe", [], "REQUIRED"], ["arrNullNe", ["x"], 201],
+  ])("%s: %j", async (name, value, expected) => {
+    expect(verdict(await put(emu.fork(), "shapes/a", { [name]: value }, true))).toEqual(expected === 201 ? 201 : [`${name} ${expected}`]);
+  });
+  it.each<[Document, 201 | string[]]>([
+    [{}, 201], [{ bare: null, ne: null }, ["bare VALID_TYPE", "ne VALID_TYPE", "ne REQUIRED"]], [{ bare: [], ne: [] }, ["ne REQUIRED"]],
+    [{ bare: null, ne: ["x"] }, ["bare VALID_TYPE"]], [{ bare: ["x"], ne: null }, ["ne VALID_TYPE", "ne REQUIRED"]],
+  ])("required arrays that default to null: %j", async (body, expected) => {
+    const own = emu.fork();
+    expect(verdict(await put(own, "arrays/a", body, true))).toEqual(expected);
+    if (expected === 201) expect(await get(own, "arrays/a")).toEqual({ _id: "a", bare: [], ne: [] });
+  });
+  it("a length policy's parameter is read before the value", async () => {
+    expectEmulationFailure(/^.*odd\.n policy minimum-length.*$/);
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { n: { type: "number", policies: [policy("minimum-length", { minLength: "many" })] } })] } }), runner);
+    expect((await put(own, "odd/a", { n: 5 }, true)).status).toBe(501);
+  });
+});
+
+describe("PATCH on lists and below absent properties", () => {
+  type Op = [string, string, JsonValue?];
+  const start = { list: ["a", "b", "a"], str: "s" };
+  const at = (field: string) => ({ status: 400, body: { code: 400, reason: "Bad Request", message: `Position-based operation is not allowed: ${field}` } });
+  it.each<[Op[], Document]>([
+    [[["remove", "/list", "a"]], { list: ["b"], str: "s" }],
+    [[["remove", "/list", "zz"]], start],
+    [[["remove", "/list", ["a"]]], start],
+    [[["remove", "/list", "a"], ["remove", "/list", "b"]], { list: [], str: "s" }],
+    [[["add", "/list/-", "n"]], { list: ["a", "b", "a", "n"], str: "s" }],
+    [[["replace", "/list/-", "n"]], { list: ["a", "b", "a", "n"], str: "s" }],
+    [[["remove", "/str", "s"]], { list: ["a", "b", "a"] }],
+    [[["remove", "/str", "zz"]], start],
+    [[["add", "/deep/p", "x"]], { ...start, deep: { p: "x" } }],
+    [[["replace", "/deep/p", "x"]], { ...start, deep: { p: "x" } }],
+    [[["remove", "/deep/p"]], start],
+    [[["add", "/deep/q/r", "x"]], { ...start, deep: { q: { r: "x" } } }],
+  ])("%j", async (ops, expected) => {
+    const own = emu.fork();
+    await put(own, "shapes/a", start, true);
+    expect(await patch(own, "shapes/a", ...ops)).toMatchObject({ status: 200 });
+    expect(await get(own, "shapes/a")).toEqual({ _id: "a", arrNullNe: [], ...expected });
+  });
+  it.each<[Op, ReturnType<typeof at>]>([
+    [["remove", "/list/0"], at("/list/0")], [["add", "/list/0", "n"], at("/list/0")], [["replace", "/list/9", "n"], at("/list/9")],
+  ])("%j names a position", async (op, expected) => {
+    const own = emu.fork();
+    await put(own, "shapes/a", start, true);
+    expect(await patch(own, "shapes/a", op)).toMatchObject(expected);
+  });
+  it.each<[Op, 200 | string[], Document]>([
+    [["add", "/list/-", "n"], 200, { list: ["n"] }], [["remove", "/list", "a"], 200, {}], [["remove", "/list/0"], 200, {}],
+    [["add", "/list/0", "n"], ["list VALID_TYPE"], {}], [["replace", "/list/0", "n"], ["list VALID_TYPE"], {}],
+  ])("%j on an unset list", async (op, expected, list) => {
+    const own = emu.fork();
+    await put(own, "shapes/a", { str: "s" }, true);
+    expect(verdict(await patch(own, "shapes/a", op))).toEqual(expected);
+    expect(await get(own, "shapes/a")).toEqual({ _id: "a", str: "s", arrNullNe: [], ...list });
+  });
+  it("faults on what lies past a list item, whose answers turn on the position", async () => {
+    expectEmulationFailure(/^.*below something that is not an object or a list: \/list\/9\/w.*$/);
+    const own = emu.fork();
+    await put(own, "shapes/a", start, true);
+    expect((await patch(own, "shapes/a", ["replace", "/list/9/w", "x"])).status).toBe(501);
   });
 });
 

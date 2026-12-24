@@ -10,7 +10,8 @@
 # Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
 # plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
 # script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
-# before anything counts. PARTS picks among reads, policies, updates, lengths, nested, edges and cancelled. The types are removed on exit and the document compared with the original.
+# before anything counts. PARTS picks among reads, policies, updates, lengths, nested, edges, cancelled and
+# shapes (which also creates and deletes one alpha_user). The types are removed on exit and the document compared with the original.
 
 set -uo pipefail
 export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
@@ -18,7 +19,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
-import copy, json, os, time
+import copy, json, os, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from experiment_journey_lib import Fixture, SUCCESS, authenticate, call, hidden, log, token
 
@@ -170,7 +171,28 @@ edges = {"nullDef": {"type": "string", "default": None}, "nullArr": {"type": "ar
          "noEnum": {"type": "string", "enum": []}}
 types.append({"name": NEST, "schema": {"type": "object", "title": NEST, "properties": {"zready": {"type": "boolean", "default": True}, "plain": S, **nested, **edges},
                                        "required": [], "order": ["zready", "plain", *nested, *edges]}})
-MINE = (SRC, TGT, REQ, BOTH, LEN, NEST)
+# `alpha_user` declares both of these computed shapes; the rest are policies on values that are not strings.
+SHAPE = "zzr6_shapes"
+calc = lambda **query: {"type": "array", "items": S, "isVirtual": True, "returnByDefault": True, "queryConfig": query}
+NE = pol("not-empty")
+shapes = {
+    "roles": calc(referencedRelationshipFields=["oneF"]),
+    "assign": calc(referencedRelationshipFields=["oneF", "oneT"], referencedObjectFields=["*"]),
+    "oneF": rel("one false", False), "oneT": rel("one true", True),
+    "numMin": {"type": "number", "policies": pol("minimum-length")}, "numMax": {"type": "number", "policies": [{"policyId": "maximum-length", "params": {"maxLength": 1}}]},
+    "numNe": {"type": "number", "policies": NE}, "boolNe": {"type": "boolean", "policies": NE}, "objNe": {"type": "object", "properties": {"p": S}, "policies": NE},
+    "arrNe": {"type": "array", "items": S, "policies": NE}, "arrMin": {"type": "array", "items": S, "policies": pol("minimum-length")},
+    "arrNullNe": {"type": "array", "items": S, "default": None, "policies": NE},
+    "list": {"type": "array", "items": S}, "deep": {"type": "object", "properties": {"p": S, "q": {"type": "object", "properties": {"r": S}}}}, "str": S,
+}
+types.append({"name": SHAPE, "schema": {"type": "object", "title": SHAPE, "properties": {"zready": {"type": "boolean", "default": True}, **shapes},
+                                        "required": [], "order": ["zready", *shapes]}})
+# A required array whose default is null, alone and with not-empty.
+REQARR = "zzr6_reqarray"
+types.append({"name": REQARR, "schema": {"type": "object", "title": REQARR, "properties": {"zready": {"type": "boolean", "default": True},
+    "bare": {"type": "array", "items": S, "default": None}, "ne": {"type": "array", "items": S, "default": None, "policies": NE}},
+    "required": ["bare", "ne"], "order": ["zready", "bare", "ne"]}})
+MINE = (SRC, TGT, REQ, BOTH, LEN, NEST, SHAPE, REQARR)
 
 
 def config():
@@ -580,6 +602,50 @@ def seventh():
         idm("PUT", f"{p}/can", {"plain": "p"}, {"If-Match": "*"})
 
 
+def eighth():
+    """The computed shapes alpha_user declares, policies on values that are not strings, and PATCH on lists."""
+    p = f"managed/{SHAPE}"
+    op = lambda kind, field, *value: {"operation": kind, "field": field, **({"value": value[0]} if value else {})}
+    log("[shapes bare]", show(create(SHAPE, "s0", {})), "| GET", show(idm("GET", f"{p}/s0")), "| named", show(idm("GET", f"{p}/s0?_fields=roles,assign")))
+    log("    script read:", show(ev(f"openidm.read('{p}/s0')")), "| query:", show(idm("GET", f"{p}?_queryFilter=_id+eq+%22s0%22")))
+    for n in ("roles", "assign"):
+        for label, value in {"null": None, "empty": [], "value": ["x"], "object": [{"_ref": "a/b"}], "string": "x"}.items():
+            log(f"[{n} {label}] create", show(create(SHAPE, f"s-{n}-{label}", {"str": "a", n: value})), "| PUT", show(idm("PUT", f"{p}/s0", {"str": label, n: value}, {"If-Match": "*"})))
+        for label, ops in {"replace": [op("replace", f"/{n}", ["x"])], "remove": [op("remove", f"/{n}")]}.items():
+            log(f"[{n} PATCH {label}]", show(idm("PATCH", f"{p}/s0", ops)))
+    user = str(uuid.uuid4())
+    st, b = idm("PUT", f"managed/alpha_user/{user}", {"userName": f"zzr6-{user[:8]}", "givenName": "zz", "sn": "zz", "mail": "zz@example.com",
+                                                      "effectiveRoles": ["x"], "effectiveAssignments": ["x"]}, {"If-None-Match": "*"})
+    pick = lambda b: {k: b.get(k, "ABSENT") for k in ("effectiveRoles", "effectiveAssignments", "message", "detail")} if isinstance(b, dict) else b
+    log("[alpha_user create]", st, json.dumps(pick(b)))
+    st, b = idm("GET", f"managed/alpha_user/{user}")
+    log("    GET", st, json.dumps(pick(b)), "| DELETE", idm("DELETE", f"managed/alpha_user/{user}")[0])
+
+    values = {"numMin": [0, 5, 55], "numMax": [5, 55], "numNe": [0, 5], "boolNe": [False, True], "objNe": [{}, {"p": "x"}], "arrNe": [[], [""], ["x"]], "arrMin": [[], ["x"]], "arrNullNe": [None, [], ["x"]]}
+    for n, tries in values.items():
+        for i, v in enumerate(tries):
+            log(f"[{n} {json.dumps(v)}]", show(create(SHAPE, f"p-{n}-{i}", {n: v}))[:300])
+    for label, body in {"both omitted": {}, "both null": {"bare": None, "ne": None}, "both empty": {"bare": [], "ne": []}, "null bare": {"bare": None, "ne": ["x"]}, "null ne": {"bare": ["x"], "ne": None}, "both given": {"bare": ["x"], "ne": ["x"]}}.items():
+        log(f"[required arrays, {label}]", show(create(REQARR, "r-" + label.replace(" ", ""), body))[:300])
+
+    cases = {
+        "remove by value": [op("remove", "/list", "a")], "remove by a value not there": [op("remove", "/list", "zz")], "remove by a list": [op("remove", "/list", ["a"])],
+        "remove the last by value": [op("remove", "/list", "a"), op("remove", "/list", "b")],
+        "remove /list/0": [op("remove", "/list/0")], "add /list/0": [op("add", "/list/0", "n")], "replace /list/0": [op("replace", "/list/0", "n")],
+        "replace /list/9": [op("replace", "/list/9", "n")], "add /list/-": [op("add", "/list/-", "n")], "add /list": [op("add", "/list", ["n"])], "replace /list/-": [op("replace", "/list/-", "n")],
+        "remove a string by its value": [op("remove", "/str", "s")], "remove a string by another": [op("remove", "/str", "zz")],
+        "add into an absent object": [op("add", "/deep/p", "x")], "replace into an absent object": [op("replace", "/deep/p", "x")], "remove from an absent object": [op("remove", "/deep/p")], "add two levels down": [op("add", "/deep/q/r", "x")],
+    }
+    for label, ops in cases.items():
+        rid = "l" + "".join(c for c in label if c.isalnum())
+        create(SHAPE, rid, {"list": ["a", "b", "a"], "str": "s"})
+        log(f"[PATCH {label}]", show(idm("PATCH", f"{p}/{rid}", ops))[:300])
+    for label, ops in {"add /list/-": [op("add", "/list/-", "n")], "add /list/0": [op("add", "/list/0", "n")], "remove by value": [op("remove", "/list", "a")], "remove /list/0": [op("remove", "/list/0")], "replace /list/0": [op("replace", "/list/0", "n")]}.items():
+        rid = "u" + "".join(c for c in label if c.isalnum())
+        create(SHAPE, rid, {"str": "s"})
+        log(f"[PATCH unset list, {label}]", show(idm("PATCH", f"{p}/{rid}", ops))[:300])
+
+
 def cleanup():
     for typ in MINE:
         st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
@@ -592,10 +658,10 @@ def cleanup():
     log("config equals the original:", config() == original)
 
 
-PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges cancelled").split()
+PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges cancelled shapes").split()
 try:
     if install():
-        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth), ("cancelled", seventh)):
+        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth), ("cancelled", seventh), ("shapes", eighth)):
             if part in PARTS:
                 run()
 finally:

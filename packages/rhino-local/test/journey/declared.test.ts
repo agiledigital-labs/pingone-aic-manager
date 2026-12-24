@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { FAILURE_NODE_ID as FAILURE, SUCCESS_NODE_ID as SUCCESS } from "../../src/aic/constants.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
-import { JourneyConfig, JourneyEmulator, type JourneyOptions } from "../../src/journey/index.ts";
+import { JourneyConfig, JourneyEmulator, type DeclaredOutcome, type DeclaredOutcomes, type JourneyOptions } from "../../src/journey/index.ts";
 import type { JsonValue } from "../../src/protocol.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 
@@ -144,9 +144,67 @@ describe("declared outcomes with state", () => {
     [{ outcome: 1 }, 'declaredOutcomes["n"].outcome must be a string'],
     [{ outcome: "x", state: {} }, 'declaredOutcomes["n"].state unknown field'],
     [{ outcome: "x", shared: [] }, 'declaredOutcomes["n"].shared must be an object'],
-    [true, 'declaredOutcomes["n"] must be a string, or an object with an outcome'],
+    [true, 'declaredOutcomes["n"] must be a string, an object with an outcome, or a list'],
+    [[], 'declaredOutcomes["n"] must hold an outcome for each visit'],
+    [["x", { outcome: "x", shared: 1 }], 'declaredOutcomes["n"][1].shared must be an object'],
+    [["x", ["y"]], 'declaredOutcomes["n"][1] must be'],
   ])("%j is refused when the emulator is built", (declared, problem) => {
     expect(() => make("InventedNode", {}, ["x"], { declaredOutcomes: { n: declared as never } })).toThrow(problem);
+  });
+});
+
+describe("declared outcomes for each visit", () => {
+  // A journey that tries again: the script shows the state, then goes back to the node.
+  const loop = (visits: DeclaredOutcomes, type = "SocialProviderHandlerNodeV2", node: Record<string, JsonValue> = {}, [back, on]: string[] = ["again", "done"]) => new JourneyEmulator(new JourneyConfig({
+    realm: "alpha",
+    trees: { t: { entryNodeId: "n", nodes: {
+      n: { nodeType: type, connections: { [back!]: "show", ...(on ? { [on]: "end" } : {}) } },
+      show: { nodeType: "ScriptedDecisionNode", connections: { true: "n" } },
+      end: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+    } } },
+    nodes: { [type]: { n: node }, ScriptedDecisionNode: { show: { script: "s", outcomes: ["true"] }, end: { script: "e", outcomes: ["true"] } } },
+    scripts: {
+      s: { evaluatorVersion: "2.0", script: Buffer.from(`if (callbacks.isEmpty()) callbacksBuilder.hiddenValueCallback("seen", String(nodeState.get("socialId"))); else outcome = "true";`).toString("base64") },
+      e: { evaluatorVersion: "2.0", script: Buffer.from(`callbacksBuilder.hiddenValueCallback("seen", "end " + nodeState.get("socialId"));`).toString("base64") },
+    },
+  }), runner, new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner), { declaredOutcomes: { n: visits } });
+  const again = (socialId: string, outcome = "again"): DeclaredOutcome => ({ outcome, shared: { socialId } });
+
+  it("a list gives each visit its own outcome and state, in this journey and the next", async () => {
+    const emu = loop([again("one"), again("two"), "done"]);
+    for (let journey = 0; journey < 2; journey += 1) {
+      const first = await post(emu);
+      const second = await post(emu, first.body);
+      const third = await post(emu, second.body);
+      expect([first, second, third].map((one) => seen(one.body))).toEqual(["one", "two", "end two"]);
+      // An earlier answer sent again goes on from there, not from the last visit.
+      expect(seen((await post(emu, first.body)).body)).toBe("two");
+    }
+  });
+  it("a visit past the end of the list is a fault that says so", async () => {
+    expectEmulationFailure("declared outcome for visit 2 to n");
+    const emu = loop([again("one")]);
+    expect(await post(emu, (await post(emu)).body)).toMatchObject({ status: 501, emulation: { message: expect.stringContaining("lists 1") } });
+  });
+  it("one outcome that is not in a list answers every visit", async () => {
+    const emu = loop(again("one"));
+    let { body } = await post(emu);
+    for (let visit = 0; visit < 3; visit += 1) ({ body } = await post(emu, body));
+    expect(seen(body)).toBe("one");
+  });
+  it("counts the visits of a node the emulator knows, and a captcha's only once it is answered", async () => {
+    const vu = loop([again("one", "outcome"), again("two", "outcome")], "ValidatedUsernameNode", { usernameAttribute: "userName", validateInput: true }, ["outcome"]);
+    expect(seen((await post(vu, (await post(vu)).body)).body)).toBe("two");
+    const node = { apiUri: "https://captcha.example.com", divClass: "g", scoreThreshold: 0.5, siteKey: "k", secretKey: "x", reCaptchaV3: false, disableSubmission: true, jsUri: "https://captcha.example.com/js" };
+    const emu = loop([again("one", "false"), "true"], "product-CaptchaNode", node, ["false", "true"]);
+    const answered = async (from: JsonValue): Promise<JsonValue> => {
+      const asked = structuredClone(from) as { callbacks: { input: { value: string }[] }[] };
+      asked.callbacks[0]!.input[0]!.value = "token";
+      return (await post(emu, asked as never)).body as JsonValue;
+    };
+    const shown = await answered((await post(emu)).body as JsonValue);
+    expect(seen(shown)).toBe("one");
+    expect(seen(await answered((await post(emu, shown)).body as JsonValue))).toBe("end one");
   });
 });
 
@@ -166,5 +224,8 @@ describe("ESV names", () => {
     [{ "esv-my-flag": "a" }, 'looks like a management API id'],
   ])("%j is refused when the emulator is built", (esv, problem) => {
     expect(() => flag(esv as never)).toThrow(problem);
+  });
+  it("esvUndeclared takes two values", () => {
+    expect(() => make("MessageNode", {}, ["true"], { esvUndeclared: "null" as never })).toThrow('esvUndeclared must be "error" or "absent"');
   });
 });

@@ -173,7 +173,8 @@ export type ExtraContext = {
   missing: (name: string) => never;
   now: () => number;
   terms?: TermsAndConditions;
-  declared?: (nodeId: string) => string | undefined;
+  /** The outcome declared for this visit to the node. */
+  declared?: (nodeId: string, visits: number) => string | undefined;
 };
 
 export class ExtraNodes {
@@ -434,7 +435,7 @@ export class ExtraNodes {
    * CAPTCHA verification calls the provider, which the harness cannot reproduce, so the callback is measured and
    * the verdict is declared by the caller. A tenant given a rejected response ends the journey with 401.
    */
-  private captcha(config: NodeDocument, id: string, submitted: CallbackEffect[]): NodeResult {
+  private captcha(config: NodeDocument, id: string, submitted: CallbackEffect[], visits: number): NodeResult {
     const { evidence } = this.ctx;
     if (config.reCaptchaV3 !== undefined && typeof config.reCaptchaV3 !== "boolean")
       this.ctx.missing("product-CaptchaNode reCaptchaV3 configuration");
@@ -476,7 +477,7 @@ export class ExtraNodes {
         abort: loginFailure(),
       };
     }
-    const outcome = this.ctx.declared?.(id);
+    const outcome = this.ctx.declared?.(id, visits);
     if (outcome === undefined)
       this.ctx.missing(
         "product-CaptchaNode verification outcome; declare it in JourneyOptions.declaredOutcomes",
@@ -721,9 +722,10 @@ export class ExtraNodes {
     id: string,
     submitted: CallbackEffect[],
     resource: string,
+    visits: number,
   ): NodeResult {
     // A declared outcome stands in for the node, as it had to before validation was emulated.
-    const outcome = this.ctx.declared?.(id);
+    const outcome = this.ctx.declared?.(id, visits);
     if (outcome !== undefined) {
       this.ctx.evidence.assumed(`declared by test: ValidatedUsernameNode/${id} -> ${outcome}`);
       return { outcome, callbacks: [], declared: true };
@@ -929,8 +931,8 @@ export class ExtraNodes {
     return { outcome: "true", callbacks: [] };
   }
 
-  private stub(type: string, id: string): NodeResult {
-    const outcome = this.ctx.declared?.(id);
+  private stub(type: string, id: string, visits: number): NodeResult {
+    const outcome = this.ctx.declared?.(id, visits);
     if (outcome === undefined)
       this.ctx.missing(
         `${type} needs infrastructure the harness cannot model; declare its outcome in JourneyOptions.declaredOutcomes`,
@@ -949,8 +951,9 @@ export class ExtraNodes {
     defaultResource: string,
     cookies?: Readonly<Record<string, string>>,
     acceptLanguage = false,
+    visits = 0,
   ): Promise<NodeResult> {
-    if (PURE_STUBS.includes(type)) return this.stub(type, id);
+    if (PURE_STUBS.includes(type)) return this.stub(type, id, visits);
     switch (type) {
       case "AnonymousUserNode":
         return this.anonymous(config, shared);
@@ -971,7 +974,7 @@ export class ExtraNodes {
       case "ChoiceCollectorNode":
         return this.choice(config, submitted);
       case "ValidatedUsernameNode":
-        return this.validatedUsername(config, shared, id, submitted, defaultResource);
+        return this.validatedUsername(config, shared, id, submitted, defaultResource, visits);
       case "OneTimePasswordCollectorDecisionNode":
         return this.otpCollector(config, shared, submitted);
       case "PersistentCookieDecisionNode":
@@ -989,7 +992,7 @@ export class ExtraNodes {
       case "AcceptTermsAndConditionsNode":
         return this.terms(shared, submitted);
       case "product-CaptchaNode":
-        return this.captcha(config, id, submitted);
+        return this.captcha(config, id, submitted, visits);
       default:
         return this.ctx.missing(`node type: ${type}`);
     }

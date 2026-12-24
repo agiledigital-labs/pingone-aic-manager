@@ -1,7 +1,10 @@
 /** Reading a configuration checkout in the layout fr-config-manager writes and `aic script export` / `aic managed export` match. */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+
+/** A link to a directory is one, as a link to a file is that file. A link to nothing is an error. */
+const isDirectory = (path: string): boolean => statSync(path).isDirectory();
 
 /** The directories in `path`, by name. A part of the checkout nobody pulled is an empty one unless `required`. */
 export function directories(path: string, required = false): string[] {
@@ -9,14 +12,14 @@ export function directories(path: string, required = false): string[] {
     if (required) throw new Error(`rhino-local: ${path} does not exist; pass the directory that holds the pulled configuration`);
     return [];
   }
-  return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  return readdirSync(path).filter((name) => isDirectory(join(path, name))).sort();
 }
 
 /** Every `.json` file under `path`, at any depth. */
 export function jsonFiles(path: string): string[] {
   if (!existsSync(path)) return [];
-  return readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory() ? jsonFiles(join(path, entry.name)) : entry.name.endsWith(".json") ? [join(path, entry.name)] : []).sort();
+  return readdirSync(path).flatMap((name) =>
+    isDirectory(join(path, name)) ? jsonFiles(join(path, name)) : name.endsWith(".json") ? [join(path, name)] : []).sort();
 }
 
 const reading = <T>(path: string, read: (text: string) => T): T => {

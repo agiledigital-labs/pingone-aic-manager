@@ -1,4 +1,5 @@
 /** JSON pointer projection and CREST patch operations, shared by REST and host calls. */
+import { isDeepStrictEqual } from "node:util";
 import type { JsonValue } from "../protocol.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
 import { fieldValue, pointerParts } from "./filter.ts";
@@ -9,7 +10,7 @@ export function own<T extends object, K extends keyof T>(value: T | undefined, k
   return value !== undefined && Object.hasOwn(value, key) ? value[key] : undefined;
 }
 
-export function setOwn(object: Document, key: string, value: JsonValue): void {
+export function setOwn(object: Document | JsonValue[], key: string, value: JsonValue): void {
   Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
@@ -97,6 +98,8 @@ export function refuseNullPatch(operations: JsonValue | undefined, evidence: Evi
   }
 }
 
+const PATCH_SOURCE = "docs/api/10-managed-objects.md (PATCH array operations)";
+
 export function applyPatch(object: Document, operations: JsonValue | undefined, evidence: Evidence): Document {
   if (!Array.isArray(operations)) throw invalidInput("Expecting a list of patch operations");
   const result = structuredClone(object);
@@ -113,29 +116,53 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
       evidence.assumed("prototype-named pointer segments are ordinary own data fields");
     }
     if (parts[0] === "_id" || parts[0] === "_rev") missing(evidence, "patching managed identity fields");
-    let parent: Document | JsonValue[] = result;
-    for (const part of parts.slice(0, -1)) {
+    const operation = op.operation as "add" | "replace" | "remove";
+    const removing = operation === "remove";
+    let parent: Document | JsonValue[] | undefined = result;
+    for (const [depth, part] of parts.slice(0, -1).entries()) {
       const next: JsonValue | undefined = Object.hasOwn(parent, part) ? (parent as Document)[part] : undefined;
-      if (!isDocument(next) && !Array.isArray(next)) throw invalidInput(`Patch parent does not exist: ${op.field}`);
-      parent = next;
+      if (isDocument(next) || Array.isArray(next)) {
+        parent = next;
+        continue;
+      }
+      if (Array.isArray(parent) || next !== undefined && next !== null) missing(evidence, `PATCH ${operation} below something that is not an object or a list: ${op.field}`);
+      if (next === null) evidence.assumed("a PATCH below a null does what it does below an absent property");
+      evidence.measured("a PATCH below an absent property creates it (an object, or a list for /-), and a remove there does nothing", PATCH_SOURCE);
+      if (removing) {
+        parent = undefined;
+        break;
+      }
+      const made: Document | JsonValue[] = depth === parts.length - 2 && parts.at(-1) === "-" ? [] : {};
+      setOwn(parent, part, made);
+      parent = made;
     }
+    if (parent === undefined) continue;
     const key = parts.at(-1);
     if (key === undefined) throw invalidInput("Invalid patch field");
-    evidence.assumed("patch add/replace/remove use JSON pointer mutation semantics");
+    if (!removing && op.value === undefined) throw invalidInput("Patch value is required");
+    const value = structuredClone(op.value) as JsonValue;
     if (Array.isArray(parent)) {
-      const index = key === "-" && op.operation === "add" ? parent.length : Number(key);
-      const max = op.operation === "add" ? parent.length : parent.length - 1;
-      if (!Number.isInteger(index) || index < 0 || index > max) throw invalidInput("Patch array index out of bounds");
-      if (op.operation === "remove") parent.splice(index, 1);
-      else if (op.value === undefined) throw invalidInput("Patch value is required");
-      else if (op.operation === "add") parent.splice(index, 0, structuredClone(op.value));
-      else parent[index] = structuredClone(op.value);
-    } else if (op.operation === "remove") {
-      delete parent[key];
-    } else {
-      if (op.value === undefined) throw invalidInput("Patch value is required");
-      Object.defineProperty(parent, key, { value: structuredClone(op.value), writable: true, enumerable: true, configurable: true });
-    }
+      if (/^\d+$/.test(key)) {
+        evidence.measured("a PATCH naming a list item by its position is refused", PATCH_SOURCE);
+        throw new IdmError(400, `Position-based operation is not allowed: ${op.field}`);
+      }
+      if (key !== "-" || removing) missing(evidence, `PATCH ${operation} on a list at ${op.field}`);
+      evidence.measured("a PATCH add or replace at /- appends to a list", PATCH_SOURCE);
+      parent.push(value);
+    } else if (removing) {
+      const current = Object.hasOwn(parent, key) ? parent[key] : undefined;
+      if (op.value === undefined || op.value === null) {
+        if (op.value === null) evidence.assumed("a PATCH remove whose value is null removes the property, as one without a value does");
+        delete parent[key];
+      } else if (Array.isArray(current)) {
+        evidence.measured("a PATCH remove with a value takes every equal item out of a list", PATCH_SOURCE);
+        setOwn(parent, key, current.filter((item) => !isDeepStrictEqual(item, op.value)));
+      } else if (current !== undefined) {
+        if (typeof current === "string") evidence.measured("a PATCH remove with a value removes a string only if it is that value", PATCH_SOURCE);
+        else evidence.assumed("a PATCH remove with a value removes a value that is not a string or a list only if it is equal");
+        if (isDeepStrictEqual(current, op.value)) delete parent[key];
+      }
+    } else setOwn(parent, key, value);
   }
   return result;
 }

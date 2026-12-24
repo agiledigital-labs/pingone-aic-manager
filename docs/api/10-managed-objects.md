@@ -763,7 +763,19 @@ is accepted, stored and read as `null`. For a virtual array with a `queryConfig`
 or a PUT accepts `null`, `[]` or `["x"]` and drops it: the property reads `[]`. A string is
 `403 VALID_TYPE` on a PUT. A PATCH `add`, `replace` or `remove` of the property, or `add` of an item,
 is a 200 that drops the value too. All but `replace` with `[]` answered as a PATCH that changed
-something does (without the unset has-one). Other shapes of `queryConfig` were not tried.
+something does (without the unset has-one).
+
+A `queryConfig` with only `referencedRelationshipFields`, as on `alpha_user.effectiveRoles`, or with
+`referencedObjectFields` and no `flattenProperties`, as on `effectiveAssignments`, behaves the same
+(2026-12-24, `PARTS=shapes scripts/experiment-managed-exported-schema.sh`): with nothing linked it
+reads `[]` in REST, a script and a query, and a create or a PUT drops `null`, `[]`, `["x"]` or
+`[{"_ref": …}]`. A new `alpha_user` reads `[]` in both. Other shapes of `queryConfig` were not tried.
+
+**Policies on values that are not strings** (2026-12-24, `PARTS=shapes`). `minimum-length` and
+`maximum-length` refuse no number and no array, whatever its size. `not-empty` accepts `0`, `false`,
+`{}` and `[""]`, and refuses `[]` with `REQUIRED`. An array declaring `default: null` that is also in
+`schema.required` stores `[]` when a create omits it, `not-empty` or not, and refuses an explicit
+`null` with `VALID_TYPE` (then `REQUIRED` under `not-empty`).
 
 **A PATCH whose operations cancel out** (2026-12-24,
 `PARTS=cancelled scripts/experiment-managed-exported-schema.sh`) is judged by what it leaves. On a
@@ -2043,6 +2055,22 @@ response `200`.
 | `increment /data/n` while `data.n` is absent                | `200`, creates it as the increment                                           |
 | one `PATCH` with `add /-`, `replace`, and a new nested path | `200`, all applied                                                           |
 
+More operations, on a generic object with `list: ["a", "b", "a"]` and `str: "s"` (2026-12-24,
+`PARTS=shapes scripts/experiment-managed-exported-schema.sh`):
+
+| Operation                                                             | Result                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------- |
+| `remove /list` with `"a"`                                             | `200`, leaves `["b"]`                             |
+| `remove /list` with a value not in it, or with the list `["a"]`       | `200`, nothing removed                            |
+| `remove`, `add` or `replace` at `/list/0`, `replace /list/9`          | `400` "Position-based operation is not allowed"   |
+| `replace /list/-`                                                     | `200`, appends, as `add` does                     |
+| `remove /str` with `"s"`                                              | `200`, removed; with another value it is kept     |
+| `add` or `replace` at `/obj/p`, `add /obj/q/r`, while `obj` is absent | `200`, the objects are created                    |
+| `remove /obj/p` while `obj` is absent                                 | `200`, nothing changes                            |
+| `add /list/-` while `list` is absent                                  | `200`, `list` is `["n"]`                          |
+| `add` or `replace` at `/list/0` while `list` is absent                | `403 VALID_TYPE`, the index having made an object |
+| `remove /list/0`, or `remove /list` with a value, while it is absent  | `200`, nothing changes                            |
+
 `/-` and `increment` are the position-free operations. An index names whichever
 element sits there when the attempt runs, so a retry can apply it to a different
 element than the client read. A multi-operation patch whose net effect is empty
@@ -2316,9 +2344,10 @@ _id="4542b497-…"  _rev="4aa64e7e-…"  userName="demo3"
 telephoneNumber=null   description=null   manager=null
 ```
 
-All three unset members came back as **present keys holding `null`**. So a
-selector never omits what you asked for; it hands you `null` instead. Two
-consequences:
+All three unset members came back as **present keys holding `null`**. So on
+`alpha_user` a selector never omits what you asked for; it hands you `null`
+instead. (A type in generic storage does omit an unset ordinary property, even
+when named: see the table under "What each schema key does".) Two consequences:
 
 - `"telephoneNumber" in projected` is **always true** for a requested member, so
   an existence check tells you nothing — check the value.

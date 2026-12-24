@@ -86,7 +86,8 @@ export const POLICY_MEASURED = {
   required: "an absent property named in schema.required is refused with one REQUIRED",
   requiredDefaultPut: "a PUT may omit a required property that declares a default, which is not applied again",
   nullDefaultNoRequired: "with no required array, a string declaring default: null stores null when omitted and refuses an explicit null VALID_TYPE",
-  arrayNullDefault: "an array declaring default: null stores [] for a null sent on a create or PUT, and for one omitted on a create",
+  arrayNullDefault: "an array declaring default: null stores [] for one omitted on a create, and for a null sent on a create or PUT unless it is required",
+  policiesNotText: "on a value that is not a string, not-empty refuses only an empty list the request sent, and the length policies refuse nothing",
   schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
   policies: "a property's policies are enforced in the order they are listed",
   username: "valid-username refuses a value another record of the type holds in that property, ignoring case, on any type",
@@ -101,8 +102,9 @@ export const ARRAY_NULL_TIMING = "an array's null default becomes [] before the 
 export const spellingKnown = (type: string, name: string): boolean => name === "userName" && (type === "alpha_user" || type === "bravo_user");
 
 /** An array property whose null is stored as `[]` (measured with a `required` array only). */
-export function emptyOnNull(type: ManagedType, config: PropertyConfig): boolean {
-  return config.type === "array" && Object.hasOwn(config, "default") && config.default === null && Array.isArray(type.schema.required);
+export function emptyOnNull(type: ManagedType, name: string, config: PropertyConfig, applied: boolean): boolean {
+  const { required } = type.schema;
+  return config.type === "array" && Object.hasOwn(config, "default") && config.default === null && Array.isArray(required) && (applied || !required.includes(name));
 }
 export const POLICY_SOURCE = "docs/api/10-managed-objects.md";
 
@@ -183,10 +185,17 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
   const text = typeof value === "string" ? value : undefined;
   const known = ["not-empty", "minimum-length", "maximum-length", "cannot-contain-characters", "valid-email-address-format", "valid-username"];
   if (!known.includes(id)) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id}, whose rule is not measured`);
-  // A number under `minimum-length` failed VALID_TYPE and nothing else.
+  const lengthKey = id === "minimum-length" ? "minLength" : id === "maximum-length" ? "maxLength" : undefined;
+  const length = lengthKey === undefined ? NaN : lengthOf(`${path} policy ${id}`, lengthKey, params[lengthKey]);
   if (value !== null && text === undefined) {
-    if (id !== "minimum-length" && id !== "maximum-length") context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
-    return [];
+    if (lengthKey === undefined && id !== "not-empty") {
+      context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
+      return [];
+    }
+    context.measured.add(POLICY_MEASURED.policiesNotText);
+    // An empty list the property's own null default put there is not judged.
+    const empty = id === "not-empty" && Array.isArray(value) && value.length === 0 && !(context.write.applied ?? []).includes(name);
+    return empty ? [{ policyRequirement: "REQUIRED" }] : [];
   }
   context.measured.add(POLICY_MEASURED.policies);
   switch (id) {
@@ -194,8 +203,7 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
       return text === undefined || text === "" ? [{ policyRequirement: "REQUIRED" }] : [];
     case "minimum-length":
     case "maximum-length": {
-      const key = id === "minimum-length" ? "minLength" : "maxLength";
-      const length = lengthOf(`${path} policy ${id}`, key, params[key]);
+      const key = lengthKey!;
       if (!text && refused) context.measured.add(POLICY_MEASURED.lengthAfterRequired);
       else if (text === undefined) return [];
       const fails = !text && refused || (key === "minLength" ? text!.length < length : text!.length > length);

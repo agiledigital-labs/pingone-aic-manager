@@ -31,7 +31,7 @@ import {
   type CustomNodeType,
   extraOutcomes,
 } from "./extra-nodes.ts";
-import { declaredOutcomes, esvByFullName, type DeclaredOutcome } from "./options.ts";
+import { declaredOutcomes, esvByFullName, type DeclaredOutcome, type DeclaredOutcomes } from "./options.ts";
 import type {
   AuthenticateRequest,
   AuthenticateResult,
@@ -84,15 +84,18 @@ type State = {
   provenance?: Provenance[];
   /** The `_id` the next callback sent in this journey carries (doc 25, callback `_id`). */
   nextCallbackId?: number;
+  /** How often this journey has taken a declared outcome of each node. */
+  declaredVisits?: Record<string, number>;
   /** The journey's log identity (`trackingIds[0]`), kept across every round trip of it. */
   tracking?: string;
 };
 export type JourneyOptions = {
   /**
    * What a node did, by node id, for otherwise unimplemented node types only: its outcome, or with
-   * the shared and transient state it left (`{ outcome, shared, transient }`).
+   * the shared and transient state it left (`{ outcome, shared, transient }`). A list gives one of
+   * these for each time a journey reaches the node, in order; a visit past its end is a fault.
    */
-  declaredOutcomes?: Readonly<Record<string, string | DeclaredOutcome>>;
+  declaredOutcomes?: Readonly<Record<string, DeclaredOutcomes>>;
   http?: HttpMock;
   /** Complete existing-session snapshots supplied by cookie value; not fabricated from tokenId. */
   sessions?: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -133,11 +136,16 @@ export type JourneyOptions = {
   failAt?: (node: { tree: string; nodeId: string }) => boolean;
   /**
    * The environment's ESVs, by full name (`esv.some.name`) or, as in `defineSuite`, by what follows
-   * `esv.`. `systemEnv.getProperty` reads them, and
-   * so do `&{esv.…}` placeholders in the node configuration the emulator reads. A name that is
-   * not here reads as `null` in a script, as on the tenant.
+   * `esv.`. `systemEnv.getProperty` reads them, and so do `&{esv.…}` placeholders in the node
+   * configuration the emulator reads. `null` says the environment lacks that one, which a script
+   * reads as `null`. A name that is not here is a fault: see `esvUndeclared`.
    */
   esv?: Readonly<Record<string, string | null>>;
+  /**
+   * What `systemEnv.getProperty` does with an ESV that `esv` does not name: `"error"` (the default)
+   * fails the test, `"absent"` reads it as AIC reads one the environment lacks.
+   */
+  esvUndeclared?: "error" | "absent";
 };
 const OUTCOMES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   UsernameCollectorNode: ["outcome"],
@@ -350,7 +358,7 @@ export class JourneyEmulator {
   readonly idm: IdmEmulator;
   private readonly runner: RhinoRunner;
   private readonly options: JourneyOptions;
-  private readonly declared: Readonly<Record<string, DeclaredOutcome>>;
+  private readonly declared: Readonly<Record<string, DeclaredOutcome | readonly DeclaredOutcome[]>>;
   private readonly esv: Readonly<Record<string, string | null>>;
   private readonly evidence = new Evidence();
   private readonly nodes: JourneyNodes;
@@ -377,7 +385,7 @@ export class JourneyEmulator {
     const nowNs = options.now;
     this.nodes = new JourneyNodes(idm, this.evidence, (name) => this.missing(name), {
       now: nowNs ? () => Number(nowNs() / 1_000_000n) : Date.now,
-      declared: (nodeId) => (Object.hasOwn(this.declared, nodeId) ? this.declared[nodeId]!.outcome : undefined),
+      declared: (nodeId, visits) => (Object.hasOwn(this.declared, nodeId) ? this.visit(nodeId, visits).outcome : undefined),
       ...(options.termsAndConditions ? { terms: options.termsAndConditions } : {}),
     }, options.passwordPolicy, options.attributePolicies);
     for (const tree of Object.values(config.trees))
@@ -415,6 +423,8 @@ export class JourneyEmulator {
       (options.maxTransitions ?? 1000) < 1
     )
       throw new TypeError("maxTransitions must be a positive integer");
+    if (options.esvUndeclared !== undefined && options.esvUndeclared !== "error" && options.esvUndeclared !== "absent")
+      throw new TypeError('esvUndeclared must be "error" or "absent"');
   }
   fork(): JourneyEmulator {
     const fork = new JourneyEmulator(this.config, this.runner, this.idm.fork(), this.options);
@@ -1100,6 +1110,9 @@ export class JourneyEmulator {
       synthetic ??
       (typeof config.script === "string" ? this.config.script(config.script) : undefined);
     if (!script) this.missing(`script configuration: ${String(config.script)}`);
+    // AIC stores SCRIPTED_DECISION_NODE as the other, and refuses a context it does not know (docs/api/04-scripts.md).
+    if (!synthetic && script.context !== undefined && !["AUTHENTICATION_TREE_DECISION_NODE", "SCRIPTED_DECISION_NODE"].includes(script.context))
+      this.missing(`a ScriptedDecisionNode running a script whose context is ${script.context}`);
     if (script.evaluatorVersion !== "2.0")
       this.missing(`script evaluatorVersion: ${script.evaluatorVersion}`);
     if (script.language && script.language !== "JAVASCRIPT")
@@ -1173,6 +1186,7 @@ export class JourneyEmulator {
           },
           libraries: this.libraries,
           esv: { ...this.esv },
+          ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
           ...(synthetic ? { customNode: true } : {}),
           ...(request.headers ? { headers: { ...request.headers } } : {}),
           ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
@@ -1398,6 +1412,7 @@ export class JourneyEmulator {
         id,
         request.cookies,
         acceptsLanguage(request),
+        state.declaredVisits?.[id],
       );
       if (result.session) state.session = mergeSession(state.session, result.session);
       if (result.declared) this.declaredState(state, frame, id);
@@ -1405,16 +1420,26 @@ export class JourneyEmulator {
       return result;
     }
     if (!Object.hasOwn(this.declared, id)) this.missing(`node type: ${type}`, `; declare what ${id} does in JourneyOptions.declaredOutcomes`);
-    const { outcome } = this.declared[id]!;
+    const { outcome } = this.visit(id, state.declaredVisits?.[id]);
     this.evidence.assumed(`declared by test: ${frame.tree}/${id} -> ${outcome}`);
     const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
     this.declaredState(state, frame, id);
     wroteObjectAttributes(state, frame, before);
     return { outcome, callbacks: [] };
   }
+  /** What is declared for a node this journey has already been to `visits` times. */
+  private visit(id: string, visits = 0): DeclaredOutcome {
+    const declared = this.declared[id]!;
+    if (!Array.isArray(declared)) return declared as DeclaredOutcome;
+    const visit = (declared as DeclaredOutcome[])[visits];
+    if (!visit) this.missing(`declared outcome for visit ${visits + 1} to ${id}`, `; JourneyOptions.declaredOutcomes lists ${declared.length}`);
+    return visit;
+  }
   /** Puts the state a declared node is said to have left. The values are copies: later nodes write to them. */
   private declaredState(state: State, frame: Frame, id: string): void {
-    const { shared, transient } = this.declared[id]!;
+    const visits = state.declaredVisits?.[id] ?? 0;
+    const { shared, transient } = this.visit(id, visits);
+    setOwn((state.declaredVisits ??= {}), id, visits + 1);
     for (const [bucket, values] of [[state.shared, shared], [frame.transient, transient]] as const)
       for (const [key, value] of Object.entries(values ?? {})) setOwn(bucket, key, structuredClone(value));
     // Written by a node even when an equal object was already there.
@@ -1475,6 +1500,9 @@ export class JourneyEmulator {
     const previous = state.page;
     delete state.page;
     if (!previous && submitted.length) this.missing("PageNode callbacks without authId");
+    const validating = config.nodes.filter((child) => isDocument(child) && child.nodeType === "ValidatedUsernameNode" &&
+      this.config.node("ValidatedUsernameNode", String(child._id))?.validateInput === true);
+    if (validating.length > 1) this.missing("a PageNode with more than one ValidatedUsernameNode that validates");
     const counts: number[] = [],
       collected: CallbackEffect[] = [];
     let offset = 0,

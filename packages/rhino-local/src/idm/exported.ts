@@ -1,6 +1,6 @@
 /** Reads the managed objects and endpoints of a pulled configuration checkout into the shape `IdmConfig` takes. */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { directories, once, readObject, sourceUnder, text } from "../files.ts";
 import { PROPERTY_HOOKS, TYPE_HOOKS } from "./declarations.ts";
 import { isDocument } from "./document.ts";
@@ -10,10 +10,12 @@ type Json = Record<string, unknown>;
 
 /**
  * Put a script's source back where the pull split it into a file beside the document. A `file` that
- * is not there stays: it names one of IDM's own scripts, such as `roles/onSync-roles.js`.
+ * is not there stays: it names one of IDM's own scripts, such as `roles/onSync-roles.js`. Not so one
+ * named after the directory (`thing.onCreate.js`), which only a pull writes: that one is an error.
  */
 function inline(script: unknown, directory: string): unknown {
-  if (!isDocument(script) || typeof script.file !== "string" || script.source !== undefined || !existsSync(join(directory, script.file))) return script;
+  if (!isDocument(script) || typeof script.file !== "string" || script.source !== undefined) return script;
+  if (!script.file.startsWith(`${basename(directory)}.`) && !existsSync(join(directory, script.file))) return script;
   const { file, ...rest } = script;
   return { ...rest, source: sourceUnder(directory, file as string, directory) };
 }

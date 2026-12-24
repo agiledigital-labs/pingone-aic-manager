@@ -4700,7 +4700,7 @@ systemEnv = {
     if (!declared && __rhinoLocal.esvUndeclared !== "absent") {
       throw __rhinoLocalFixtureFault("esv", 
         "rhino-local: systemEnv.getProperty: no given.esv entry for " +
-          JSON.stringify(k) + "; declare it in given.esv or use given.esvUndeclared: \"absent\" (.esvUndeclared(\"absent\"))"
+          JSON.stringify(k) + "; declare it in given.esv or use given.esvUndeclared: \"absent\" (.esvUndeclared(\"absent\")); for a journey, both are JourneyOptions"
       );
     }
     var value = declared ? __rhinoLocal.esv[k] : null;

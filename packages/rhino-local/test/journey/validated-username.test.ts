@@ -36,8 +36,8 @@ async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> 
 
 const b64 = (source: string) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") });
 const SHOW = `callbacksBuilder.hiddenValueCallback("state", JSON.stringify({ username: nodeState.get("username"), attributes: nodeState.get("objectAttributes") }));`;
-type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | "UsernameCollectorNode" | "ValidatedPasswordNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
-async function journey({ node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
+type Setup = { siblings?: string[]; node?: Record<string, unknown>; page?: "PasswordCollectorNode" | "UsernameCollectorNode" | "ValidatedPasswordNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
+async function journey({ siblings = [], node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
   const config = new JourneyConfig({
     realm: "alpha",
     trees: { t: { entryNodeId: "seed", identityResource: `managed/${type}`, nodes: {
@@ -47,8 +47,8 @@ async function journey({ node = {}, page, type = "alpha_user", seed = "", policy
     } } },
     nodes: {
       ScriptedDecisionNode: { seed: { script: "seed", outcomes: ["next"] }, show: { script: "show", outcomes: ["true"] } },
-      ValidatedUsernameNode: { vu: { usernameAttribute: "userName", validateInput: true, ...node } },
-      ...(page ? { PageNode: { page: { nodes: [{ _id: "vu", nodeType: "ValidatedUsernameNode" }, { _id: "pw", nodeType: page }] } }, [page]: { pw: page === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: true } : {} } } : {}),
+      ValidatedUsernameNode: { vu: { usernameAttribute: "userName", validateInput: true, ...node }, other: { usernameAttribute: "mail", validateInput: true }, plain: { usernameAttribute: "mail", validateInput: false } },
+      ...(page ? { PageNode: { page: { nodes: [...["vu", ...siblings].map((_id) => ({ _id, nodeType: "ValidatedUsernameNode" })), { _id: "pw", nodeType: page }] } }, [page]: { pw: page === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: true } : {} } } : {}),
     },
     scripts: { seed: b64(`${seed}action.goTo("next");`), show: b64(SHOW) },
   });
@@ -227,6 +227,12 @@ describe("validated username", () => {
       if (validateInput) expect(brief(none)).toEqual(sent("", [REQUIRED, MIN, TYPE, MIN, MAX]));
       else expect(none).toMatchObject({ status: 401, body: { message: "Login failure" } });
     }
+  });
+
+  it("leaves a Page with two that validate unmeasured, and takes one beside one that does not", async () => {
+    expectEmulationFailure("a PageNode with more than one ValidatedUsernameNode that validates");
+    expect((await post(await journey({ page: "PasswordCollectorNode", siblings: ["other"] }))).status).toBe(501);
+    expect((await post(await journey({ page: "PasswordCollectorNode", siblings: ["plain"] }))).status).toBe(200);
   });
 
   it("leaves a Page sibling's own odd answer unmeasured", async () => {

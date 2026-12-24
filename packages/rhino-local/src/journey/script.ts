@@ -33,6 +33,7 @@ export type ScriptState = {
   libraries?: Record<string, string>;
   /** The environment's ESVs, as `systemEnv.getProperty` reads them. */
   esv?: Record<string, string | null>;
+  esvUndeclared?: "error" | "absent";
   /**
    * A custom (node designer) node's script: it sees only the bindings doc 25 measured there
    * (`properties`, `nodeState.get` / `putShared`, `systemEnv.getProperty` and the assigned
@@ -249,9 +250,8 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     requestHeaders: state.headers ?? {},
     requestCookies: cookies,
     requestParameters: state.parameters ?? {},
-    // An ESV the environment does not define reads as null (docs/api/12, library section).
     esv: state.esv ?? {},
-    esvUndeclared: "absent",
+    esvUndeclared: state.esvUndeclared ?? "error",
     ...(state.libraries && Object.keys(state.libraries).length
       ? { libraries: state.libraries }
       : {}),

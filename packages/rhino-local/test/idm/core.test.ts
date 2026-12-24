@@ -32,11 +32,10 @@ describe("repository and REST seam", () => {
     const patched = await send(emu, { method: "PATCH", path: "managed/widget/one", body: [
       { operation: "replace", field: "/nested/a", value: 3 },
       { operation: "remove", field: "/nested/b" },
-      { operation: "add", field: "/list/1", value: "b" },
       { operation: "add", field: "/list/-", value: "d" },
-      { operation: "remove", field: "/list/0" },
+      { operation: "remove", field: "/list", value: "a" },
     ] });
-    expect(patched).toMatchObject({ nested: { a: 3 }, list: ["b", "c", "d"] });
+    expect(patched).toMatchObject({ nested: { a: 3 }, list: ["c", "d"] });
     const projected = await send(emu, { method: "GET", path: "managed/widget/one", query: { _fields: "nested/a" } });
     expect(projected).toEqual({ _id: "one", _rev: "1", nested: { a: 3 } });
   });

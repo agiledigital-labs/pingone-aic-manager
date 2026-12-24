@@ -40,7 +40,8 @@ interface Callbacks {
   getNameCallbacks(): JavaArray<string>;
   getPasswordCallbacks(): JavaArray<string>;
   getHiddenValueCallbacks(): object;
-  getChoiceCallbacks(): JavaArray<string>;
+  /** The indexes chosen in each choice callback, one unless it allows several. */
+  getChoiceCallbacks(): JavaArray<JavaArray<number>>;
   getConfirmationCallbacks(): JavaArray<number>;
   getTextInputCallbacks(): JavaArray<string>;
   getStringAttributeInputCallbacks(): JavaArray<string>;

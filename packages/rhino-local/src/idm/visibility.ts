@@ -35,12 +35,21 @@ export function relationship(config: PropertyConfig | undefined): "one" | "many"
 export const isPrivate = (config: PropertyConfig | undefined): boolean => config?.scope === "private";
 export const isVirtual = (config: PropertyConfig | undefined): boolean => config?.isVirtual === true;
 
-const names = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+const names = (value: unknown): boolean => Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === "string" && name !== "");
 
-/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the one shape measured. */
+/** What a `queryConfig` may hold for {@link computed}, `referencedRelationshipFields` being required. */
+const QUERY: Readonly<Record<string, (value: unknown) => boolean>> = {
+  referencedRelationshipFields: names,
+  referencedObjectFields: names,
+  flattenProperties: (value) => value === true,
+};
+export const COMPUTED_SHAPE = "only a virtual array was measured, with a queryConfig of referencedRelationshipFields and perhaps referencedObjectFields and flattenProperties: true";
+
+/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured. */
 export const computed = (config: PropertyConfig | undefined): boolean =>
   config !== undefined && config.type === "array" && isVirtual(config) && isDocument(config.queryConfig) &&
-  names(config.queryConfig.referencedRelationshipFields) && names(config.queryConfig.referencedObjectFields);
+  Object.hasOwn(config.queryConfig, "referencedRelationshipFields") &&
+  Object.entries(config.queryConfig).every(([key, value]) => Object.hasOwn(QUERY, key) && QUERY[key]!(value));
 
 /** The empty value a relationship reads as, and may be written as. */
 export function unsetRelationship(kind: "one" | "many", value: JsonValue | undefined): boolean {
@@ -99,7 +108,11 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     }
     if ((kind || isVirtual(config)) && config.returnByDefault !== true) byName.add(name);
     const returned = heads.has(name) || (everything && !byName.has(name));
-    if (!returned || Object.hasOwn(source, name)) continue;
+    if (!returned) continue;
+    // Whether or not the record holds a value, so that the answer does not turn on what a hook left.
+    if (Object.hasOwn(config, "queryConfig") && !computed(config) && (kind || isVirtual(config) || heads.has(name)))
+      missing(evidence, `property behavior queryConfig: ${type.name}/${name}: ${COMPUTED_SHAPE}`);
+    if (Object.hasOwn(source, name)) continue;
     if (kind) {
       if (kind === "one" && options.changedByPatch && selectors.length === 0) {
         evidence.measured("the response of a PATCH that changed something, without _fields, omits an unset has-one relationship", SOURCE);
@@ -110,11 +123,8 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     } else if (isVirtual(config) || heads.has(name)) {
       if (computed(config)) {
         // No relationship can be stored here for it to be computed from.
-        evidence.assumed("a virtual property computed from relationships is empty when the record has none");
+        evidence.measured("a virtual property computed from relationships reads [] when the record has none", SOURCE);
         setOwn(source, name, []);
-      } else if (Object.hasOwn(config, "queryConfig")) {
-        missing(evidence, `property behavior queryConfig: ${type.name}/${name}: only a virtual array whose queryConfig lists ` +
-          "referencedRelationshipFields and referencedObjectFields was measured");
       } else if (wide && isVirtual(config)) setOwn(source, name, config.type === "array" ? [] : null);
     }
   }

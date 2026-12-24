@@ -180,7 +180,7 @@ describe("engine settings from the journeys file", () => {
   // Discriminating: an engine without engine.esv cannot pass either check. Without the script's
   // ESV it routes false (401); without the placeholder's the Message node is missing behaviour (501).
   it("the controls: without the script's ESV the journey fails, without the placeholder's it errors 501", async () => {
-    const noFlag = await drive(msg(), { engine: { ...ENGINE, esv: { "esv.demo.text": "there" } } });
+    const noFlag = await drive(msg(), { engine: { ...ENGINE, esvUndeclared: "absent", esv: { "esv.demo.text": "there" } } });
     expect(noFlag.report.byTree["esv-msg"]).toMatchObject({ succeeded: 0, errored: 0 });
     expect(noFlag.report.byTree["esv-msg"]!.failed).toBeGreaterThan(10);
     expectEmulationFailure("ESV placeholder not configured: esv.demo.text");

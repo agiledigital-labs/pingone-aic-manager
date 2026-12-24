@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { JourneyConfig } from "../journey/config.ts";
 import type { JourneyOptions } from "../journey/engine.ts";
-import { declaredOutcomeProblem, type DeclaredOutcome } from "../journey/options.ts";
+import { declaredOutcomeProblem, type DeclaredOutcomes } from "../journey/options.ts";
 import type { AttributePolicy, JourneyConfigInput, PasswordPolicy } from "../journey/types.ts";
 import type { ConfigInput } from "../idm/types.ts";
 import { Check } from "./check.ts";
@@ -25,7 +25,7 @@ import { Check } from "./check.ts";
 /** The tenant settings a journeys file may carry for the engine. */
 export type EngineSettings = Pick<
   JourneyOptions,
-  "esv" | "declaredOutcomes" | "passwordPolicy" | "cookieName" | "termsAndConditions" | "attributePolicies"
+  "esv" | "esvUndeclared" | "declaredOutcomes" | "passwordPolicy" | "cookieName" | "termsAndConditions" | "attributePolicies"
 >;
 
 export type LoadedJourneys = { readonly config: JourneyConfig; readonly idm: ConfigInput; readonly engine: EngineSettings };
@@ -103,7 +103,7 @@ function attributePolicies(c: Check, value: unknown, path: string): Record<strin
 /** Validates the `engine` key. `nodeIds` are every node the journeys define, for `declaredOutcomes`. */
 export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<string>): EngineSettings {
   const path = "engine";
-  const rec = c.object(value, path, ["esv", "declaredOutcomes", "passwordPolicy", "cookieName", "termsAndConditions", "attributePolicies"]);
+  const rec = c.object(value, path, ["esv", "esvUndeclared", "declaredOutcomes", "passwordPolicy", "cookieName", "termsAndConditions", "attributePolicies"]);
   if (rec === undefined) return {};
   const out: { -readonly [K in keyof EngineSettings]: EngineSettings[K] } = {};
   if (rec["esv"] !== undefined) {
@@ -113,6 +113,11 @@ export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<st
     }
     if (esv !== undefined) out.esv = esv;
   }
+  if (rec["esvUndeclared"] !== undefined) {
+    const mode = rec["esvUndeclared"];
+    if (mode === "error" || mode === "absent") out.esvUndeclared = mode;
+    else c.bad(`${path}.esvUndeclared`, 'must be "error" or "absent"');
+  }
   if (rec["declaredOutcomes"] !== undefined) {
     const declared = c.object(rec["declaredOutcomes"], `${path}.declaredOutcomes`, Object.keys((rec["declaredOutcomes"] ?? {}) as object));
     for (const [id, outcome] of Object.entries(declared ?? {})) {
@@ -120,7 +125,7 @@ export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<st
       if (wrong) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]${wrong.at}`, wrong.problem);
       if (!nodeIds.has(id)) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]`, "names no node in the journeys");
     }
-    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, string | DeclaredOutcome>;
+    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, DeclaredOutcomes>;
   }
   if (rec["passwordPolicy"] !== undefined) {
     const policy = passwordPolicy(c, rec["passwordPolicy"], `${path}.passwordPolicy`);

@@ -112,9 +112,17 @@ describe("G1: require of library scripts and systemEnv", () => {
     expect((await start(emu)).status).toBe(200);
   });
 
-  it("an ESV that is not configured reads as null, not as a failure (discriminates a stub that throws)", async () => {
-    const emu = make(body(`a.read("esv.invented.absent") === null`), libs, {});
-    expect((await start(emu)).status).toBe(200);
+  it.each([
+    ["given as null", { esv: { "esv.invented.absent": null } }],
+    ["undeclared, with esvUndeclared absent", { esvUndeclared: "absent" as const }],
+  ])("an ESV the environment lacks reads as null: %s", async (_name, options) => {
+    expect((await start(make(body(`a.read("esv.invented.absent") === null`), libs, options))).status).toBe(200);
+  });
+
+  it.each([[{}], [{ esvUndeclared: "error" as const }]])("an undeclared ESV is a fault naming it and the option, even when the script catches it: %j", async (options) => {
+    expectEmulationFailure(/^.*esv\.invented\.absent.*JourneyOptions.*$/);
+    const result = await start(make(`var a = require("lib-a"); try { a.read("esv.invented.absent"); } catch (e) {} nodeState.putShared("username", "u"); action.goTo("true");`, libs, options));
+    expect(result.status).toBe(501);
   });
 
   it("a decision script reads systemEnv directly", async () => {
@@ -133,6 +141,11 @@ describe("G1: require of library scripts and systemEnv", () => {
     const result = await start(emu);
     expect(result.status).not.toBe(200);
     expect(JSON.stringify(result.body)).toContain("lib-nowhere");
+  });
+
+  it("a decision node does not run a script of another context", async () => {
+    expectEmulationFailure("a ScriptedDecisionNode running a script whose context is LIBRARY");
+    expect((await start(make("", { main: library("not-a-decision", `action.goTo("true");`) }))).status).toBe(501);
   });
 
   it("a decision script is not a library: require resolves LIBRARY-context scripts only", async () => {

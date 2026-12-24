@@ -259,6 +259,7 @@ export class JourneyNodes {
     id: string,
     cookies?: Readonly<Record<string, string>>,
     acceptLanguage = false,
+    visits = 0,
   ): Promise<NodeResult> {
     if (EXTRA_TYPES.includes(type))
       return this.extra.run(
@@ -271,6 +272,7 @@ export class JourneyNodes {
         defaultResource,
         cookies,
         acceptLanguage,
+        visits,
       );
     const done = (outcome: string): NodeResult => ({ outcome, callbacks: [] });
     if (

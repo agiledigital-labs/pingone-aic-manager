@@ -337,7 +337,7 @@ export class ManagedStore {
       this.evidence.measured("undeclared request attributes are rejected", "docs/api/10-managed-objects.md");
       throw new IdmError(400, `Request content includes undeclared attributes: ${JSON.stringify(undeclared)}`);
     }
-    const patch = op.request.method === "PATCH" && oldObject ? this.patched(type, op.request.body) : undefined;
+    const patch = op.request.method === "PATCH" && oldObject ? this.patched(type, op.request.body, object) : undefined;
     checkWrite(type, object, patch ?? Object.keys(object), this.evidence);
     const applied: string[] = [];
     if (method === "create") {
@@ -352,7 +352,7 @@ export class ManagedStore {
       }
     }
     if (!patch) for (const [name, config] of Object.entries(type.schema.properties)) {
-      if (!emptyOnNull(type, config) || object[name] !== null) continue;
+      if (object[name] !== null || !emptyOnNull(type, name, config, applied.includes(name))) continue;
       this.evidence.measured(POLICY_MEASURED.arrayNullDefault, POLICY_SOURCE);
       this.evidence.assumed(ARRAY_NULL_TIMING);
       object[name] = [];
@@ -403,11 +403,14 @@ export class ManagedStore {
     this.evidence.assumed(ASSUMED_POLICY);
   }
 
-  /** The properties a PATCH names. One on a relationship is refused whatever it does: none is stored to change. */
-  private patched(type: ManagedType, operations: JsonValue | undefined): string[] {
+  /** The properties a PATCH names. One that leaves a value in a relationship is refused: the emulator stores none. */
+  private patched(type: ManagedType, operations: JsonValue | undefined, object: Document): string[] {
     const names = patchedNames(operations);
     for (const name of names) {
-      if (Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name])) {
+      const kind = Object.hasOwn(type.schema.properties, name) ? relationship(type.schema.properties[name]) : undefined;
+      if (kind === "one" && !Object.hasOwn(object, name)) {
+        this.evidence.measured("a PATCH whose operations leave an unset has-one relationship unset changes nothing there", "docs/api/10-managed-objects.md");
+      } else if (kind) {
         missing(this.evidence, `managed relationship: ${type.name}/${name}: the PATCH changes a relationship, and the emulator stores none`, "idm-relationship/write");
       }
     }

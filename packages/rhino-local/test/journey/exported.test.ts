@@ -1,5 +1,5 @@
 /** Loading a pulled configuration checkout: the layout is fr-config-manager's, the content invented. */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -131,6 +131,27 @@ it.each([
   put(path, { ...JSON.parse(readFileSync(join(root, path), "utf8")) as object, ...change });
   expect(() => [readExportedJourneys(root), readExportedIdm(root)]).toThrow(/uses the id __proto__/);
   expect(Object.hasOwn(Object.prototype, "x")).toBe(false);
+});
+
+it.each([
+  ["a managed hook", "managed-objects/alpha_thing/alpha_thing.onCreate.js"],
+  ["an endpoint", "endpoints/hello/hello.js"],
+])("a split source of %s that is not there is an error, not one of IDM's scripts", (_name, path) => {
+  checkout();
+  rmSync(join(root, path));
+  expect(() => readExportedIdm(root)).toThrow(path);
+});
+
+it("follows a link to a directory as it does one to a file", () => {
+  checkout();
+  const read = () => [readExportedIdm(root), readExportedJourneys(root)];
+  const before = read();
+  for (const path of ["managed-objects/alpha_thing", `${REALM}/journeys/Log In`, `${REALM}/journeys`]) {
+    const real = join(root, `real-${path.replaceAll("/", "-")}`);
+    renameSync(join(root, path), real);
+    symlinkSync(real, join(root, path));
+  }
+  expect(read()).toEqual(before);
 });
 
 it("names the path of anything it cannot read", () => {

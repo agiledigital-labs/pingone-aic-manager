@@ -25,6 +25,8 @@ describe("journeys file engine settings", () => {
   it("takes the state a declared node leaves", () => {
     const declaredOutcomes = { check: { outcome: "true", shared: { a: 1 }, transient: { b: "x" } } };
     expect(parseJourneys(file({ declaredOutcomes })).engine).toEqual({ declaredOutcomes });
+    const visits = { esvUndeclared: "absent", declaredOutcomes: { check: ["false", declaredOutcomes.check] } };
+    expect(parseJourneys(file(visits)).engine).toEqual(visits);
   });
   it("is empty without the key, and the key is not part of the journey config", () => {
     expect(parseJourneys(JSON.stringify(configInput())).engine).toEqual({});
@@ -40,6 +42,9 @@ describe("journeys file engine settings", () => {
     ["an ESV named without its prefix", { esv: { "demo.flag": "x" } }, /engine\.esv\["demo\.flag"\]: must be a full ESV name/],
     ["esv as an array", { esv: [] }, /engine\.esv: must be an object/],
     ["a declared outcome that is not a string", { declaredOutcomes: { check: true } }, /engine\.declaredOutcomes\["check"\]: must be a string/],
+    ["an empty list of outcomes", { declaredOutcomes: { check: [] } }, /engine\.declaredOutcomes\["check"\]: must hold an outcome for each visit/],
+    ["one bad outcome in a list", { declaredOutcomes: { check: ["true", 1] } }, /engine\.declaredOutcomes\["check"\]\[1\]: must be a string/],
+    ["an unknown esvUndeclared", { esvUndeclared: "null" }, /engine\.esvUndeclared: must be "error" or "absent"/],
     ["declared state that is not an object", { declaredOutcomes: { check: { outcome: "true", shared: "x" } } }, /engine\.declaredOutcomes\["check"\]\.shared: must be an object/],
     ["a declared outcome for no node", { declaredOutcomes: { nowhere: "true" } }, /engine\.declaredOutcomes\["nowhere"\]: names no node/],
     ["a fractional minLength", { passwordPolicy: { minLength: 2.5 } }, /engine\.passwordPolicy\.minLength: must be a whole number/],

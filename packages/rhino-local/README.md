@@ -2311,9 +2311,12 @@ a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
-`secureHash`, a `queryConfig` on anything but a virtual array (there a create or a PUT drops the
-value, as on AIC), `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
-a key the emulator does not know. So is any PATCH operation on a property with a `queryConfig`, `remove` included. Reading `_meta`
+`secureHash`, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
+a key the emulator does not know. The `queryConfig` that was measured is on a virtual array and holds
+`referencedRelationshipFields`, perhaps with `referencedObjectFields` and `flattenProperties: true`, as
+`alpha_user.effectiveRoles` and `effectiveAssignments` do. Such a property reads `[]`, and a create or a PUT
+drops what it sends for it, as on AIC. Any PATCH operation on it, `remove` included, is missing, and so is
+reading a property with another `queryConfig`. Reading `_meta`
 or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
@@ -2956,6 +2959,8 @@ const config = new JourneyConfig({
 const journey = new JourneyEmulator(config, runner, idm, {
   declaredOutcomes: {
     [protectNodeId]: "true",
+    // A journey that goes back to it: what it did each time, in order.
+    [pushNodeId]: ["TIMEOUT", "TRUE"],
     // What the node did to state, for the nodes after it to read.
     [socialNodeId]: {
       outcome: "ACCOUNT_EXISTS",
@@ -2989,7 +2994,9 @@ const idm = new IdmEmulator(
 `nodes/`, all its scripts, and the Node Designer types in `custom-nodes/`.
 `readExportedIdm` (from `./experimental/idm`) reads `managed-objects/` and
 `endpoints/` with the scripts beside them; a hook whose `file` is not there names
-one of IDM's own scripts, and keeps it. Both return plain objects, so a test can
+one of IDM's own scripts, and keeps it. One named as a pull names them
+(`alpha_user.onCreate.js` in `alpha_user/`) is an error when it is not there. Links to files and
+directories are followed. Both return plain objects, so a test can
 change a node or a hook before building the config. `sync` stays yours to state,
 because writes on a mapping's source type depend on it.
 
@@ -3021,8 +3028,15 @@ was there, `objectAttributes` included. The node sends no callbacks, and the
 result's `provenance` labels the declaration `assumed`. What your tenant's node
 writes is for you to find out: log `nodeState` in a script after it once.
 
+A list of these gives one for each time a journey reaches the node, in order, which is what a
+journey that retries needs: a social login interrupted, then completed. Each journey starts the list
+again, and a visit past its end is a fault. A captcha counts as visited when its answer is accepted.
+
 `JourneyOptions.esv` takes an ESV's full name (`esv.my.flag`) or, as `defineSuite`
-does, what follows `esv.` (`my.flag`), so both can be given the same map.
+does, what follows `esv.` (`my.flag`), so both can be given the same map. A script that
+reads an ESV the map does not name fails the test, as in `defineSuite`. Give it as `null`
+to say the environment lacks it, or set `JourneyOptions.esvUndeclared: "absent"` to say that of
+every ESV not named.
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
@@ -3344,7 +3358,8 @@ sources for Patch, a null identity source for Patch, `httpClient.send` with no U
 identity value nor objectAttributes, a non-object shared objectAttributes under
 AttributeCollector or Identify, `ValidatedPasswordNode` over an existing
 transient objectAttributes, a `ValidatedUsernameNode` Page child with a
-declared outcome, callbacks
+declared outcome, a Page with more than one `ValidatedUsernameNode` that validates, a
+scripted decision whose script has another `context`, callbacks
 posted without an authId to an entry node other than a scripted decision, a
 non-array `outcomes` configuration and Patch patchAsObject (and `ignoredFields` that is not a list of plain attribute names)
 remain fatal missing behavior when
@@ -3465,6 +3480,7 @@ the tenant settings every engine the driver makes is given, the same ones a
   "idm": { "sync": { "mappings": [] }, "managed": { "objects": [] } },
   "engine": {
     "esv": { "esv.my.variable": "value", "esv.unset.one": null },
+    "esvUndeclared": "error",
     "declaredOutcomes": { "<node id>": "<outcome>" },
     "passwordPolicy": {
       "minLength": 8,
@@ -3488,8 +3504,9 @@ the tenant settings every engine the driver makes is given, the same ones a
 ```
 
 `esv` names are full (`esv.` first) and feed both `systemEnv.getProperty` in
-scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes`
-value is an outcome or `{ outcome, shared, transient }`, and its
+scripts and `&{esv.…}` placeholders in node configuration. A script that reads an ESV not named
+there is an error, unless `esvUndeclared` is `"absent"`. A `declaredOutcomes`
+value is an outcome or `{ outcome, shared, transient }`, or a list of them, one for each visit, and its
 id must name a node in the journeys (a tree's node, or any node in the `nodes`
 buckets, which is where a page's children are), and one for a node type the emulator
 implements, other than a `ValidatedUsernameNode` outside a page, stops the start (the engine

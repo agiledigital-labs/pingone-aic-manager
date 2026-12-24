@@ -19,7 +19,7 @@ export type {
 } from "./types.ts";
 export { JourneyEmulator } from "./engine.ts";
 export type { JourneyOptions } from "./engine.ts";
-export type { DeclaredOutcome } from "./options.ts";
+export type { DeclaredOutcome, DeclaredOutcomes } from "./options.ts";
 export { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 export type { CustomNodeType } from "./extra-nodes.ts";
 export type {
