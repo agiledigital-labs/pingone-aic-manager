@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 struct Project(PathBuf);
@@ -32,15 +32,26 @@ impl Project {
     }
 
     fn with_agent_at(base_url: &str, reply: serde_json::Value) -> Self {
+        Self::with_agent_answering(base_url, move |_| reply.clone())
+    }
+
+    fn with_agent_answering(
+        base_url: &str,
+        reply: impl Fn(&str) -> serde_json::Value + Send + 'static,
+    ) -> Self {
         let project = Self::new(base_url);
         let listener = UnixListener::bind(project.0.join(".aic/agent.sock")).unwrap();
         std::thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
+                // Only asking whether anything listens.
+                if line.is_empty() {
+                    continue;
+                }
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let reply = match request["op"].as_str().unwrap() {
-                    "api_call" => reply.clone(),
+                    "api_call" => reply(request["path"].as_str().unwrap()),
                     "get_secret" => serde_json::json!({
                         "type": "secret",
                         "value": {"api_key_id": "key-id", "api_key_secret": "key-secret"}
@@ -142,18 +153,17 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
 
 #[test]
 fn calls_that_overlap_close_under_their_own_numbers() {
-    let project = Project::with_agent(serde_json::json!({
-        "type": "json", "value": {"result": [], "totalPagedResults": 0}
-    }));
+    // The queries that overlap are the ones that sort or page. Each is refused
+    // with a status that says which it was.
+    let status = |path: &str| 400 + path.len() % 97;
+    let project = Project::with_agent_answering("https://tenant.example.com", move |path| {
+        if path.contains("_countOnly") || path.contains("/config/") {
+            serde_json::json!({"type": "json", "value": {"result": [], "totalPagedResults": 0}})
+        } else {
+            serde_json::json!({"type": "api_error", "status": status(path), "body": ""})
+        }
+    });
     let lines = trace(&project.run(&["sync", "queue", "--json", "--trace-http"]));
-    let numbers = |mark: &str| {
-        lines
-            .iter()
-            .filter_map(|line| line.split_once(mark))
-            .map(|(number, _)| number.to_owned())
-            .collect::<Vec<_>>()
-    };
-    let (sent, mut ended) = (numbers(" > "), numbers(" < "));
     let most_open = lines
         .iter()
         .scan(0_i32, |open, line| {
@@ -162,8 +172,23 @@ fn calls_that_overlap_close_under_their_own_numbers() {
         })
         .max();
     assert!(most_open >= Some(2), "nothing overlapped: {lines:?}");
-    ended.sort_by_key(|number| sent.iter().position(|one| one == number));
-    assert_eq!(sent, ended, "{lines:?}");
+    let mut refused = std::collections::HashSet::new();
+    for (number, request) in lines.iter().filter_map(|line| line.split_once(" > ")) {
+        let ends: Vec<_> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix(&format!("{number} < ")))
+            .collect();
+        let path = request.split(' ').nth(1).unwrap();
+        let expected = if ends[0].starts_with("2xx") {
+            assert!(!path.contains("_sortKeys"), "{lines:?}");
+            "2xx in N ms".to_owned()
+        } else {
+            refused.insert(status(path));
+            format!("{} reported by the agent in N ms", status(path))
+        };
+        assert_eq!(ends, [expected], "{lines:?}");
+    }
+    assert!(refused.len() >= 2, "nothing to tell apart: {lines:?}");
 }
 
 #[test]
@@ -171,17 +196,18 @@ fn a_host_in_an_entity_id_that_is_no_url_is_hidden() {
     let id = "urn:example:tenant.example.com:idp";
     let project = Project::with_agent(serde_json::json!({"type": "json", "value": {}}));
     let agent = project.run(&["saml", "show", id, "--location", "hosted", "--trace-http"]);
-    // An address that refuses at once; the host is known from the request alone.
-    let direct = Project::new("http://127.0.0.1:1").run(&[
-        "saml",
-        "metadata",
-        "export",
-        "urn:example:127.0.0.1:idp",
-        "--trace-http",
-    ]);
+    // An address that refuses at once, and that only the request names.
+    let direct = Project::new("https://tenant.example.com")
+        .command(&["--bearer-env", "TRACE_TEST_BEARER"])
+        .args(["--host", "https://127.0.0.1:1", "saml", "show"])
+        .args(["urn:example:127.0.0.1:idp", "--location", "hosted"])
+        .arg("--trace-http")
+        .env("TRACE_TEST_BEARER", "bearer-value")
+        .output()
+        .unwrap();
     for (output, hidden) in [
         (agent, vec!["tenant.example.com", "dXJuOmV4YW1wbGU6"]),
-        (direct, vec!["127.0.0.1"]),
+        (direct, vec!["127.0.0.1", "dXJuOmV4YW1wbGU6"]),
     ] {
         let lines = trace(&output);
         assert!(lines[0].contains("[redacted]"), "{lines:?}");
@@ -254,34 +280,67 @@ fn every_retry_of_a_log_request_is_traced() {
     assert_eq!(lines[3], "http #2 < 200 in N ms");
 }
 
+/// A child that a failing test does not leave behind.
+struct Running(Option<Child>);
+
+impl Running {
+    fn get(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn a_config_that_cannot_be_read_does_not_stop_a_session_command() {
+    let run = |args: &[&str]| {
+        let project = Project::with_agent(serde_json::Value::Null);
+        std::fs::write(project.0.join(".aic/config.toml"), "not toml").unwrap();
+        project.run(args)
+    };
+    for command in ["status", "stop"] {
+        let plain = run(&["session", command]);
+        let traced = run(&["session", command, "--trace-http"]);
+        assert_eq!(traced.status, plain.status, "{traced:?}");
+        assert_eq!(traced.stdout, plain.stdout);
+        let said = String::from_utf8_lossy(&traced.stderr);
+        assert!(!said.contains("config.toml"), "{said}");
+    }
+}
+
 #[test]
 fn a_request_abandoned_by_ctrl_c_is_closed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}");
     let project = Project::with_agent_at(&url, serde_json::Value::Null);
-    let mut child = project
+    let child = project
         .command(&["logs", "tail", "--trace-http"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut child = Running(Some(child));
     // Held open and never answered.
     let _request = accept(&listener);
     let interrupted = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args(["-INT", &child.get().id().to_string()])
         .status()
         .unwrap();
     assert!(interrupted.success());
     let deadline = Instant::now() + Duration::from_secs(30);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("still running 30 s after Ctrl-C");
-        }
+    while child.get().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "still running 30 s after Ctrl-C");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let output = child.wait_with_output().unwrap();
+    let output = child.0.take().unwrap().wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let lines = trace(&output);
     assert_eq!(lines.len(), 2, "{lines:?}");

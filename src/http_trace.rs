@@ -52,20 +52,33 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// `urn:example:<host>:idp` holds one with nothing in its shape to say so.
 static HOSTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-/// `hosts` are the project's tenants', each in lower case. The daemon sends to
-/// one of them, and a call does not say which.
-pub(crate) fn enable(hosts: Vec<String>) {
-    for host in hosts {
-        hide_host(host);
+/// `base_urls` are the project's tenants'. The daemon sends to one of them,
+/// and a call does not say which.
+pub(crate) fn enable<'a>(base_urls: impl Iterator<Item = &'a str>) {
+    for url in base_urls {
+        hide_host(url);
     }
     ENABLED.store(true, Ordering::Relaxed);
 }
 
-fn hide_host(host: String) {
+fn hide_host(url: &str) {
     let mut hosts = HOSTS.write().unwrap_or_else(|held| held.into_inner());
-    if !host.is_empty() && !hosts.contains(&host) {
-        hosts.push(host);
+    for host in spellings(url) {
+        if !host.is_empty() && !hosts.contains(&host) {
+            hosts.push(host);
+        }
     }
+}
+
+/// The host of `url` as written, as DNS has it (`xn--…`) and as a person reads it.
+fn spellings(url: &str) -> [String; 3] {
+    let written = crate::cli::identity::normalise_host(url);
+    let dns = reqwest::Url::parse(&format!("https://{written}"))
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let read = url::quirks::domain_to_unicode(&dns);
+    [written.to_lowercase(), dns, read]
 }
 
 /// One request, from the line that says it left to the line that says what
@@ -104,9 +117,7 @@ impl Exchange {
     pub(crate) fn direct(request: &reqwest::Request) -> Option<Self> {
         Self::start(|| {
             // `--bearer-env` can reach a host no config names.
-            if let Some(host) = request.url().host_str() {
-                hide_host(host.to_ascii_lowercase());
-            }
+            hide_host(request.url().as_str());
             direct_line(request)
         })
     }
@@ -383,7 +394,7 @@ fn is_hidden(text: &str) -> bool {
 /// session token has no mark but its length, which no id here comes near.
 fn is_token_or_url(text: &str, hosts: &[String]) -> bool {
     let names = |text: &str| {
-        let text = text.to_ascii_lowercase();
+        let text = text.to_lowercase();
         text.contains("://") || hosts.iter().any(|host| text.contains(host))
     };
     let decoded = decode(text);
@@ -457,6 +468,28 @@ mod tests {
         let line = agent_line(&put);
         assert!(line.contains("authorization: [redacted]"), "{line}");
         assert!(line.contains("5-byte body not shown"), "{line}");
+    }
+
+    #[test]
+    fn a_host_is_hidden_in_every_spelling() {
+        for url in [
+            "https://B\u{dc}CHER.example.com:8443/am",
+            "https://xn--bcher-kva.example.com",
+        ] {
+            let hosts = spellings(url);
+            for host in [
+                "b\u{fc}cher.example.com",
+                "xn--bcher-kva.example.com",
+                "B\u{dc}CHER.example.com",
+            ] {
+                let id = format!("urn:example:{host}:idp");
+                assert!(
+                    is_token_or_url(&LENIENT.encode(&id), &hosts),
+                    "{url} {host}"
+                );
+            }
+        }
+        assert_eq!(spellings("https://127.0.0.1:1/am")[1], "127.0.0.1");
     }
 
     #[test]
