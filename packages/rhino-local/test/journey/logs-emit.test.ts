@@ -1,3 +1,4 @@
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { RhinoRunner } from "../../src/runner.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
@@ -500,6 +501,37 @@ it("a value assigned in one node does not leak into the next node's record", asy
   const [one, two] = nodeRecords(records);
   expect(info(one!).nodeExtraLogging).toEqual({ auditInfo: "ONE" });
   expect(Object.keys(info(two!))).not.toContain("nodeExtraLogging");
+});
+
+const ALICE = { Service: "x", UserToken: "alice", UserId: "id-1" };
+const underSession = (source: string, session: Record<string, string>) => {
+  const { records, options } = sinkAndClock();
+  const emu = make({ a: { source: `${source} action.goTo("true");` } }, "a", {
+    ...options,
+    cookieName: "sid",
+    sessions: { s: session },
+  });
+  return { records, send: () => post(emu, {}, { cookies: { sid: "s" } }) };
+};
+it("a success under a session names that session's user, whatever shared _id holds", async () => {
+  const { records, send } = underSession(`nodeState.putShared("_id", "id-2");`, ALICE);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual(["alice"]);
+  expect(tree.userId).toContain("id=id-1,");
+  expect(JSON.stringify(records)).not.toContain("id-2");
+});
+it.each([
+  ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId"],
+  ["the _id as username", `nodeState.putShared("username", "id-1");`, ALICE, "the log of a success whose shared username is not the session's userName"],
+  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, ALICE, "the log of a success whose shared username is not the session's userName"],
+])("a logged success with %s is missing behaviour and leaves the session alone", async (_name, source, session, cause) => {
+  expectEmulationFailure(cause);
+  const { records, send } = underSession(source, session as Record<string, string>);
+  // The second answer is the same: the first did not end the session.
+  for (const _ of [1, 2])
+    expect(await send()).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  expect(treeRecords(records)).toEqual([]);
 });
 
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {

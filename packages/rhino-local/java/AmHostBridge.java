@@ -1047,9 +1047,10 @@ final class AmHostBridge extends BaseFunction {
   }
 
   /**
-   * action.withHeader / withStage / withDescription. The last call wins, any script value is sent as
+   * action.withHeader / withStage / withDescription. The last call wins, a script value is sent as
    * its text ("NaN", "undefined", "[object Object]" and "a" for ["a"] included), and null or ""
-   * sends nothing (all measured, docs/api/25-journey-runtime.md).
+   * sends nothing (all measured, docs/api/25-journey-runtime.md). A function and a date were measured
+   * to be sent as text too; their text is not reproduced here, so they are refused.
    */
   private final class ResponseText extends BaseFunction {
     /** new String, new Number and a regular expression: measured to be sent as their text too. */
@@ -1087,7 +1088,8 @@ final class AmHostBridge extends BaseFunction {
       if (!plain) {
         value = value instanceof Wrapper ? ((Wrapper) value).unwrap() : value;
         if (!(value instanceof CharSequence)) {
-          throw missing("action." + method + " value of a type that was not measured");
+          throw missing(
+              "action." + method + " value whose text is not modelled, such as a function or a date");
         }
       }
       String text = value == null ? "" : Context.toString(value);

@@ -590,8 +590,8 @@ def upgrade():
     log("=== upgrade")
     cb = 'callbacksBuilder.textOutputCallback(0, "t");'
     first = "if (callbacks.isEmpty()) { %s } else { %s }"
-    reader = fx.scripted("gr", SHOW_SESSION, ["true"])
-    rt = fx.tree("gr", reader, {reader: (SD, "s", {"true": SUCCESS})})
+    reader = fx.scripted("ur", SHOW_SESSION, ["true"])
+    rt = fx.tree("ur", reader, {reader: (SD, "s", {"true": SUCCESS})})
 
     # A script writing the value an incoming session already holds, and finishing as the session's own
     # user or as another one. Which sessions are left afterwards?
@@ -792,11 +792,13 @@ def edges():
     aid = fx.created[-1][1].rsplit("/", 1)[-1]
     bob = user("eb")
     bid = fx.created[-1][1].rsplit("/", 1)[-1]
-    reader = fx.scripted("er", SHOW_SESSION, ["true"])
+    # Says whose session it is, by comparing its UserId.
+    whose = SHOW_SESSION.replace('callbacksBuilder', 'var id = String(existingSession.get("UserId")); o.user = id === "%s" ? "alice" : id === "%s" ? "bob" : "another"; callbacksBuilder' % (aid, bid), 1)
+    reader = fx.scripted("er", whose, ["true"])
     rt = fx.tree("er", reader, {reader: (SD, "s", {"true": SUCCESS})})
 
     def put_state(**kv):
-        return "".join(f'nodeState.putShared("{k}", "{v}"); ' for k, v in kv.items())
+        return "".join(f'nodeState.putShared("{k}", {json.dumps(v)}); ' for k, v in kv.items())
 
     def plain(tag, src, outs=("true",)):
         s = fx.scripted(tag, src, list(outs))
@@ -824,7 +826,8 @@ def edges():
          "own username, other _id": {"username": alice, "_id": bid},
          "other username, own _id": {"username": bob, "_id": aid},
          "other username and _id": {"username": bob, "_id": bid},
-         "_id as username": {"username": aid}, "username in capitals": {"username": alice.upper()}}, owner)
+         "_id as username": {"username": aid}, "username in capitals": {"username": alice.upper()},
+         "blank username": {"username": ""}, "null username": {"username": None}, "space as username": {"username": " "}}, owner)
 
     # Three journeys on one session.
     t2, t3 = plain("e2", login), plain("e3", login)
@@ -874,6 +877,8 @@ def edges():
          "alone: text input": ("", 'callbacksBuilder.textInputCallback("p");'),
          "alone: polling": ("", 'callbacksBuilder.pollingWaitCallback("1000", "w");'),
          "alone: inner tree redirect": ("inner", 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");'),
+         "alone: inner tree password": ("inner", 'callbacksBuilder.passwordCallback("p", false);'),
+         "alone: password and choice": ("", 'callbacksBuilder.passwordCallback("p", false); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);'),
          "alone: inner tree name": ("inner", 'callbacksBuilder.nameCallback("n");'),
          "alone: page name": ("page", 'callbacksBuilder.nameCallback("n");')}, alone)
 
@@ -882,6 +887,73 @@ def edges():
     r = authenticate(t)
     one = authenticate(t, r[1])
     log("[replay after success]", brief(one), tell(authenticate(t, r[1]), one[1].get("tokenId")))
+    # The same under a session, whose user the journey takes: the first answer ends that session.
+    ks = plain("ek-s", first % (cb, 'action.goTo("true");'))
+    src = cookie_for(mint())
+    r = authenticate(ks, headers=src)
+    one = authenticate(ks, r[1], headers=src)
+    log("[under a session: answer, then replay with the ended cookie]", brief(one), tell(authenticate(ks, r[1], headers=src), one[1].get("tokenId")))
+    log("[under a session: replay without a cookie]", brief(authenticate(ks, r[1])))
+    # Who the journey is for when its two requests carry different sessions.
+    bt = plain("eb-m", put_state(username=bob) + 'action.goTo("true");')
+
+    def carried(k, cfg):
+        begin, end, name = cfg
+        tree_ = plain("ec-" + k, first % (cb, (f'nodeState.putShared("username", "{name}"); ' if name else "") + 'action.goTo("true");'))
+        jar = {"A": lambda: cookie_for(mint()), "B": lambda: cookie_for(mint(bt)), None: lambda: None}
+        h1 = jar[begin]()
+        h2 = h1 if begin == end else jar[end]()
+        r = authenticate(tree_, headers=h1)
+        r = authenticate(tree_, r[1], headers=h2)
+        out = brief(r)
+        for label, h in (("first", h1), ("answer's", h2)):
+            if h:
+                out += f"\n    {label} session: " + hide_run(brief(authenticate(rt, headers=h)))
+        if r[0] == 200 and r[1].get("tokenId"):
+            out += "\n    new session: " + hide_run(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"]))))
+        return out
+    run({"carried: A then none": ("A", None, None), "carried: A then B": ("A", "B", None), "carried: none then A": (None, "A", None),
+         "carried: A then none, username A": ("A", None, alice), "carried: A then none, username B": ("A", None, bob),
+         "carried: A then B, username B": ("A", "B", bob), "carried: A then B, username A": ("A", "B", alice),
+         "carried: A then A": ("A", "A", None)}, carried)
+
+    # Three requests, and what a script can see of the remembered user.
+    keys = ('var seen = []; var it = nodeState.keys().iterator(); while (it.hasNext()) seen.push(String(it.next())); seen.sort();'
+            'callbacksBuilder.hiddenValueCallback("k", seen.join() + " username=" + (nodeState.get("username") === null ? "null" : "set"));')
+
+    def thrice(k, cfg):
+        steps = 'var n = nodeState.get("zzn"); if (n === null) { nodeState.putShared("zzn", 1); %s } else if (String(n) === "1") { nodeState.putShared("zzn", 2); %s } else { action.goTo("true"); }' % (keys, keys)
+        tree_ = plain("e3-" + k, steps)
+        jar = {"A": cookie_for(mint()), "B": cookie_for(mint(bt)), None: None}
+        r, out = None, []
+        for who_ in cfg:
+            r = authenticate(tree_, r and r[1], headers=jar[who_])
+            out.append(hide_run(brief(r)))
+            if r[0] != 200:
+                break
+        if r[0] == 200 and r[1].get("tokenId"):
+            out.append("new session: " + hide_run(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"])))))
+        return "\n    ".join(out)
+    run({"thrice: none, A, none": (None, "A", None), "thrice: none, A, B": (None, "A", "B"), "thrice: A, none, B": ("A", None, "B"),
+         "thrice: A, B, none": ("A", "B", None), "thrice: A, none, none": ("A", None, None), "thrice: A, B, A": ("A", "B", "A")}, thrice)
+
+    # What is written there: the first pass reports it, then leaves `leave` for the answer to find.
+    say = ('var u = nodeState.get("username"); var t = typeof existingSession === "undefined" ? null : String(existingSession.get("UserToken"));'
+           'callbacksBuilder.hiddenValueCallback("u", (u === null ? "null" : typeof u + " len=" + String(u).length + " userName=" + (String(u) === "%s") + " _id=" + (String(u) === "%s"))'
+           ' + " UserToken=" + (t === null ? "none" : t === "%s" ? "userName" : t === "%s" ? "_id" : t === String(u) ? "same" : "other")'
+           ' + " shared=" + (nodeState.getObject("username") === null ? "null" : "object") + " objectAttributes=" + nodeState.get("objectAttributes"));') % (alice, aid, alice, aid)
+
+    def written(k, cfg):
+        login_as, leave = cfg
+        src = cookie_for(mint(plain("ew-m-" + k, put_state(username=login_as) + 'action.goTo("true");')))
+        tree_ = plain("ew-" + k, 'if (nodeState.get("zzn") === null) { nodeState.putShared("zzn", 1); %s %s } else { %s }' % (say, leave, say))
+        r = authenticate(tree_, headers=src)
+        return brief(r) + "\n    answer: " + brief(authenticate(tree_, r[1], headers=src))
+    run({"written: userName login": (alice, ""), "written: _id login": (aid, ""), "written: capitals login": (alice.upper(), ""),
+         "written: left blank": (alice, 'nodeState.putShared("username", "");'), "written: left null": (alice, 'nodeState.putShared("username", null);'),
+         "written: left as another user": (alice, 'nodeState.putShared("username", "%s");' % bob),
+         "written: transient other": (alice, 'nodeState.putTransient("username", "%s");' % bob),
+         "written: removed": (alice, 'nodeState.remove("username");')}, written)
     r = authenticate(t)
     with ThreadPoolExecutor(2) as pool:
         x, y = pool.map(lambda _: authenticate(t, r[1]), range(2))

@@ -2954,9 +2954,12 @@ callbacks queued on the same pass, a shared `failureUrl` (from
 request whose `sessions` fixture names that tree in `Service` (alone, or among the
 journeys of `/alpha:second|first`) runs the journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
 request's own cookie decides the session, so send it with every answer, as a
-browser does. A journey that succeeds under a session must set no `username`, or
-that session's user (the fixture's `UserToken` or `UserId`; give both, or a
-`username` matching neither is a fault). Another user is a 401. Success ends that
+browser does. A request that carries a session puts the fixture's `UserToken` in
+shared `username` when the journey has none of its own, as AM does, so a step-up
+script reads the user with `nodeState.get("username")`; a session fixture without
+`UserToken` is a fault. A journey that succeeds under a session must still have
+that user there (`UserToken` or `UserId`; give both, or a `username` matching
+neither is a fault). Another user is a 401, and a blank or `null` one the empty 500. Success ends that
 session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
@@ -3046,7 +3049,7 @@ AuthIds use signed immutable local snapshot references (assumed format).
 Suspended snapshots may be replayed; tampering returns the measured 400. A fork
 accepts snapshots present when it forked; a parent's later snapshots are not
 present there. An answer that logged in may be replayed too and mints another token,
-as on the tenant. Session tokenIds are local UUIDs;
+as on the tenant, whether its user came from a script or from the session it ended. Session tokenIds are local UUIDs;
 principal existence is not modeled; the session properties a script or node put
 are on `result.session`, without the ones the tenant also carries over from a
 session it replaces. Success is currently

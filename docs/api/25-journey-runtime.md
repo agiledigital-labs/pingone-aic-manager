@@ -1208,8 +1208,9 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   state kept and transient state gone, so a script that queues its redirect whenever
   `callbacks.isEmpty()` sends it again. A script
   waiting on a name, hidden value, text output, text input, password, choice,
-  confirmation or polling callback behaves the same way, in an inner tree (redirect
-  and name) and as a Page's child (name) too (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
+  confirmation or polling callback behaves the same way, and so does one waiting on
+  a redirect with a name or a password with a choice; in an inner tree redirect, name
+  and password were tried, and as a Page's child name (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)
@@ -1217,13 +1218,13 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
 Same probe, groups `session` and `mustrun`. A new `authenticate` request that
 carries a session cookie:
 
-| The session came from | Tree `mustRun`   | Request          | Result                                                                               |
-| --------------------- | ---------------- | ---------------- | ------------------------------------------------------------------------------------ |
-| the **same** journey  | `false` / absent |                  | not run: `200 {"tokenId":"","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
-| the same journey      | `false`          | `ForceAuth=true` | runs (`TRUE` too; `false`, `1`, `yes` and empty do not count)                        |
-| the same journey      | `true`           |                  | runs with `existingSession` present; completing it gives a new token                 |
-| a different journey   | either           |                  | runs                                                                                 |
-| none                  | either           |                  | runs                                                                                 |
+| The session came from | Tree `mustRun` | Request          | Result                                                                               |
+| --------------------- | -------------- | ---------------- | ------------------------------------------------------------------------------------ |
+| the **same** journey  | `false`        |                  | not run: `200 {"tokenId":"","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
+| the same journey      | `false`        | `ForceAuth=true` | runs (`TRUE` too; `false`, `1`, `yes` and empty do not count)                        |
+| the same journey      | `true`         |                  | runs with `existingSession` present; completing it gives a new token                 |
+| a different journey   | either         |                  | runs                                                                                 |
+| none                  | either         |                  | runs                                                                                 |
 
 Each request's **own** cookie decides, answers included (group `resume`):
 
@@ -1252,13 +1253,37 @@ and `[]` get it too, at a script and at a Page alike, and the first of them insi
 inner tree. It does not use the
 `authId` up: the same answer sent afterwards without the cookie logs in.
 
+**The session's user in shared state** (group `edges`). A request that carries a
+session puts that session's user in shared `username` before anything runs, when
+the journey has no `username` key there. This holds on an answer as on a first
+request, so a script reads the user with `nodeState.get("username")`, first pass
+included. No `_id` and no `objectAttributes` come with it.
+
+- The value is the session's `UserToken`, which is the text the login used: the
+  `userName`, that name in capitals, or the `_id`, whichever `username` held then.
+- A key that is there stays, `""` and `null` included. One the script removed is
+  filled again on the next request, and a transient `username` does not stop it.
+- It is ordinary shared state from there on, so later requests keep it. "Reads" is
+  what a script saw on the first and second request:
+
+| Sessions of three requests | Reads   | Success on the third      |
+| -------------------------- | ------- | ------------------------- |
+| none, A, none              | null, A | A's user                  |
+| A, none, none              | A, A    | A's user; session A stays |
+| A, B, none                 | A, A    | A's user; both stay       |
+| A, B, A                    | A, A    | A's user, replacing A     |
+| none, A, B                 | null, A | `401`                     |
+| A, none, B                 | A, A    | `401`                     |
+
 **Finishing under a session replaces it** (groups `upgrade` and `edges`). When a
 journey succeeds on a request that carries a session:
 
-- a shared `username` must be that session's user: its `userName`, in any case, or
+- shared `username` must be that session's user: its `userName`, in any case, or
   its `_id`. Another user is `401 Login failure`, and the session is left as it was;
-- with **no** `username` it succeeds as the session's user (without a session that
-  is the empty 500);
+- a journey that never touches `username` succeeds as the session's user, by the
+  rule above (without a session that is the empty 500);
+- a `username` that is `""`, `" "` or `null` is the empty 500, with or without a
+  session, and the session is left as it was;
 - shared `_id` is not looked at: another user's `_id` alone, or beside the right
   `username`, still succeeds, and the right `_id` beside another `username` is the 401;
 - when it succeeds the response has a new token, and the old session is gone:
@@ -1278,8 +1303,9 @@ one alone. On a session, `UserToken` is the `userName` and `UserId` the `_id`.
 that made the session.
 
 **Races.** Two journeys finishing at the same moment under one session: one got a
-token, the other `500` with `message` "Invalid session ID…" (one run, so the
-emulator refuses the second rather than imitate it). Two copies of one answer sent
+token, the other `500` with `message` "Invalid session ID…" in four runs, and both got
+a token in a fifth, so the emulator refuses the second. An answer that ended its
+session can be sent again, with that session's cookie or none, and logs in again. Two copies of one answer sent
 together, with no session, both logged in.
 
 `journey.mustRun()` answers the flag of the tree currently executing, so inside
