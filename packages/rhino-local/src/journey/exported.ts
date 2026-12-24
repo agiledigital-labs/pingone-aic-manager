@@ -35,6 +35,8 @@ export function readExportedJourneys(root: string, realm = "alpha"): JourneyConf
   const scripts: Record<string, ScriptDocument> = {};
   for (const file of jsonFiles(join(base, "scripts", "scripts-config"))) {
     const script = readObject(file);
+    // AIC refuses a script without any one of these (docs/api/04-scripts.md), so no checkout holds one.
+    for (const key of ["name", "context", "language"]) text(script, key, file);
     const body = Buffer.from(sourceUnder(join(base, "scripts"), scriptFile(script, file), file)).toString("base64");
     once(scripts, text(script, "_id", file), { ...script, script: body } as unknown as ScriptDocument, file);
   }

@@ -2313,10 +2313,11 @@ These are missing only when a write puts a value there: a link in a relationship
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
 `secureHash`, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
 a key the emulator does not know. The `queryConfig` that was measured is on a virtual array and holds
-`referencedRelationshipFields`, perhaps with `referencedObjectFields` and `flattenProperties: true`, as
-`alpha_user.effectiveRoles` and `effectiveAssignments` do. Such a property reads `[]`, and a create or a PUT
+`referencedRelationshipFields`, at least one of them a relationship of the type, perhaps with
+`referencedObjectFields` and `flattenProperties`, as `alpha_user.effectiveRoles` and
+`effectiveAssignments` do. Such a property reads `[]`, and a create or a PUT
 drops what it sends for it, as on AIC. Any PATCH operation on it, `remove` included, is missing, and so is
-reading a property with another `queryConfig`. Reading `_meta`
+returning a property with another `queryConfig`. Reading `_meta`
 or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
@@ -3351,8 +3352,7 @@ writes nothing, as measured (docs/api/25).
 Gaps in this set: the persistent cookie's `secretLabelIdentifier` signing, claims
 and `idleTimeout` are not modelled.
 
-validateOnly on a passing attribute value, a policy requirement other than `REQUIRED` / `VALID_EMAIL_ADDRESS_FORMAT`, validated-password validation inside
-a Page or beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
+validateOnly on a passing attribute value, a policy requirement other than `REQUIRED` / `VALID_EMAIL_ADDRESS_FORMAT`, validated-password validation beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
 `characterSets` as `"0:<chars>"`, `minCharacterSets`), a key held as an object in both split objectAttributes maps, conflicting identity
 sources for Patch, a null identity source for Patch, `httpClient.send` with no URL, Patch with neither an
 identity value nor objectAttributes, a non-object shared objectAttributes under

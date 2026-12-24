@@ -87,6 +87,7 @@ export const POLICY_MEASURED = {
   requiredDefaultPut: "a PUT may omit a required property that declares a default, which is not applied again",
   nullDefaultNoRequired: "with no required array, a string declaring default: null stores null when omitted and refuses an explicit null VALID_TYPE",
   arrayNullDefault: "an array declaring default: null stores [] for one omitted on a create, and for a null sent on a create or PUT unless it is required",
+  policiesNumber: "cannot-contain-characters, valid-email-address-format and valid-username accept a number",
   policiesNotText: "on a value that is not a string, not-empty refuses only an empty list the request sent, and the length policies refuse nothing",
   schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
   policies: "a property's policies are enforced in the order they are listed",
@@ -187,13 +188,16 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
   if (!known.includes(id)) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id}, whose rule is not measured`);
   const lengthKey = id === "minimum-length" ? "minLength" : id === "maximum-length" ? "maxLength" : undefined;
   const length = lengthKey === undefined ? NaN : lengthOf(`${path} policy ${id}`, lengthKey, params[lengthKey]);
+  const forbidden = params.forbiddenChars;
+  if (id === "cannot-contain-characters" && !(Array.isArray(forbidden) && forbidden.every((character) => typeof character === "string"))) return unmeasured("idm-policy/unmeasured", `${path} declares ${id} without a list of forbiddenChars`);
   if (value !== null && text === undefined) {
     if (lengthKey === undefined && id !== "not-empty") {
-      context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
+      if (typeof value === "number") context.measured.add(POLICY_MEASURED.policiesNumber);
+      else context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
       return [];
     }
     context.measured.add(POLICY_MEASURED.policiesNotText);
-    // An empty list the property's own null default put there is not judged.
+    // An empty list the property's own default put there, `null` or `[]`, is not judged.
     const empty = id === "not-empty" && Array.isArray(value) && value.length === 0 && !(context.write.applied ?? []).includes(name);
     return empty ? [{ policyRequirement: "REQUIRED" }] : [];
   }
@@ -210,10 +214,9 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
       return fails ? [{ params: { [key]: params[key] as JsonValue }, policyRequirement: key === "minLength" ? "MIN_LENGTH" : "MAX_LENGTH" }] : [];
     }
     case "cannot-contain-characters": {
-      const forbidden = params.forbiddenChars;
-      if (!Array.isArray(forbidden) || !forbidden.every((character) => typeof character === "string")) return unmeasured("idm-policy/unmeasured", `${path} declares ${id} without a list of forbiddenChars`);
-      return text !== undefined && forbidden.some((character) => text.includes(character as string))
-        ? [{ params: { forbiddenChars: forbidden.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
+      const characters = forbidden as string[];
+      return text !== undefined && characters.some((character) => text.includes(character))
+        ? [{ params: { forbiddenChars: characters.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
     }
     case "valid-email-address-format": {
       if (text === undefined || text === "") return [];

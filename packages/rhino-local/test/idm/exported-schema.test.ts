@@ -93,16 +93,23 @@ const types = [
   type("lengths", lengths, Object.keys(lengths).filter((name) => name.startsWith("req"))),
   type("nested", nested),
   type("made", {
+    links: rel(),
     plain: S, enc: { ...S, encryption: { purpose: "idm.password.encryption" } },
-    calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["roles"], referencedObjectFields: ["*"] } },
+    calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] } },
   }),
   // The two shapes of an exported alpha_user, the first being its effectiveRoles.
   type("user", {
-    plain: S,
-    roles: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["roles"] } },
-    assign: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["roles", "assignments"], referencedObjectFields: ["*"] } },
+    plain: S, links: rel({ returnByDefault: false }),
+    roles: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["links"] } },
+    assign: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["links", "nowhere"], referencedObjectFields: ["*"] } },
+    flat: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], flattenProperties: false } },
   }),
   type("shapes", shapes),
+  type("extras", {
+    arrEmptyNe: { type: "array", items: S, default: [], policies: pol("not-empty") }, arrMax: { type: "array", items: S, policies: [policy("maximum-length", { maxLength: 1 })] },
+    numText: { type: "number", policies: pol("cannot-contain-characters", "valid-email-address-format", "valid-username") },
+    count: { type: "number" }, deep: { type: "object" }, items: { type: "array", items: { type: "object", properties: { w: S } } }, list: { type: "array", items: S }, str: S,
+  }),
   type("arrays", { bare: { type: "array", items: S, default: null }, ne: { type: "array", items: S, default: null, policies: pol("not-empty") } }, ["bare", "ne"]),
 ];
 
@@ -224,9 +231,13 @@ describe("what a write stores", () => {
   });
   it("reads alpha_user's computed properties as empty, and drops what a write sends for them", async () => {
     const own = emu.fork();
-    const none = { _id: "a", plain: "p", roles: [], assign: [] };
+    const none = { _id: "a", plain: "p", roles: [], assign: [], flat: [] };
     for (const value of [null, [], ["x"], [{ _ref: "a/b" }]] as JsonValue[]) {
-      expect(await put(own.fork(), "user/a", { plain: "p", roles: value, assign: value }, true)).toMatchObject({ status: 201, body: none });
+      expect(await put(own.fork(), "user/a", { plain: "p", roles: value, assign: value, flat: value }, true)).toMatchObject({ status: 201, body: none });
+      await put(own.fork(), "user/a", { plain: "p" }, true);
+      const again = own.fork();
+      await put(again, "user/a", { plain: "o" }, true);
+      expect(await put(again, "user/a", { plain: "p", roles: value, assign: value, flat: value })).toMatchObject({ status: 200, body: none });
     }
     await put(own, "user/a", { plain: "p" }, true);
     expect(await get(own, "user/a")).toEqual(none);
@@ -234,10 +245,10 @@ describe("what a write stores", () => {
     expect(verdict(await put(own, "user/a", { roles: "x" }))).toEqual(["roles VALID_TYPE"]);
   });
   it("faults on a queryConfig in any shape but the ones measured", async () => {
-    const array = { type: "array", items: S, isVirtual: true, queryConfig: { referencedRelationshipFields: ["roles"], referencedObjectFields: ["*"] } };
+    const array = { type: "array", items: S, isVirtual: true, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] } };
     expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
     for (const [value, more] of [[["x"], { queryConfig: false }], [["x"], { queryConfig: {} }], [["x"], { isVirtual: false }], ["x", { type: "string" }]] as [JsonValue, Document][]) {
-      const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { plain: S, calc: { ...array, ...more } })] } }), runner);
+      const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { plain: S, links: rel(), calc: { ...array, ...more } })] } }), runner);
       expect(verdict(await put(own, "odd/a", { plain: "p" }, true))).toBe(201);
       expect((await put(own, "odd/b", { calc: value }, true)).status).toBe(501);
     }
@@ -253,9 +264,9 @@ describe("what a write stores", () => {
   it("an unmeasured queryConfig faults before the write that would return it, and below the top level", async () => {
     expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
     expectEmulationFailure(/^.*queryConfig: odd\/deep\/p: it was measured on a top-level property only.*$/);
-    for (const queryConfig of [{}, false, { referencedObjectFields: ["*"] }, { referencedRelationshipFields: [] }, { referencedRelationshipFields: [""] }, { referencedRelationshipFields: ["roles"], other: 1 }]) {
+    for (const queryConfig of [{}, false, { referencedObjectFields: ["*"] }, { referencedRelationshipFields: [] }, { referencedRelationshipFields: [""] }, { referencedRelationshipFields: ["links"], other: 1 }, { referencedRelationshipFields: ["nowhere"] }, { referencedRelationshipFields: ["plain"] }]) {
       const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", {
-        plain: S, calc: { type: "array", items: S, isVirtual: true, returnByDefault: true, queryConfig }, deep: { type: "object", properties: { p: { ...S, queryConfig: {} } } } })] } }), runner);
+        plain: S, links: rel(), calc: { type: "array", items: S, isVirtual: true, returnByDefault: true, queryConfig }, deep: { type: "object", properties: { p: { ...S, queryConfig: {} } } } })] } }), runner);
       expect((await put(own, "odd/a", { plain: "p" }, true)).status).toBe(501);
       expect(await send(own, { method: "GET", path: "managed/odd", query: { _queryFilter: "true", _fields: "plain" } })).toMatchObject({ resultCount: 0 });
       expect((await put(own, "odd/a", { deep: { p: "x" } }, true)).status).toBe(501);
@@ -368,11 +379,36 @@ describe("PATCH on lists and below absent properties", () => {
     expect(verdict(await patch(own, "shapes/a", op))).toEqual(expected);
     expect(await get(own, "shapes/a")).toEqual({ _id: "a", str: "s", arrNullNe: [], ...list });
   });
-  it("faults on what lies past a list item, whose answers turn on the position", async () => {
-    expectEmulationFailure(/^.*below something that is not an object or a list: \/list\/9\/w.*$/);
+  it.each<[Op, number, Document?]>([
+    [["replace", "/items/0/w", "n"], 200, { items: [{ w: "n" }] }], [["replace", "/items/5/w", "n"], 500], [["add", "/items/5/w", "n"], 500],
+    [["remove", "/items/5/w"], 200], [["replace", "/list/0/w", "n"], 500], [["replace", "/list/5/w", "n"], 500],
+    [["increment", "/count", 2], 200, { count: 2 }], [["increment", "/deep/n", 2], 200, { deep: { n: 2 } }], [["increment", "/count", "2"], 400], [["increment", "/count"], 400], [["increment", "/str", 1], 400],
+  ])("%j below a list item, or an increment", async (op, status, changed = {}) => {
     const own = emu.fork();
-    await put(own, "shapes/a", start, true);
-    expect((await patch(own, "shapes/a", ["replace", "/list/9/w", "x"])).status).toBe(501);
+    await put(own, "extras/a", { items: [{ w: "a" }], list: ["a"], str: "s" }, true);
+    const answer = await patch(own, "extras/a", op);
+    expect(answer.status).toBe(status);
+    if (status === 500) expect(answer.rawBody).toBe("");
+    if (op[1] === "/str") expect(answer.body).toMatchObject({ message: "The field &#39;/str&#39; is not a number" });
+    expect(await get(own, "extras/a")).toEqual({ _id: "a", items: [{ w: "a" }], list: ["a"], str: "s", arrEmptyNe: [], ...changed });
+  });
+  it("adds increments up in one PATCH and the next", async () => {
+    const own = emu.fork();
+    await put(own, "extras/a", {}, true);
+    await patch(own, "extras/a", ["increment", "/count", 2], ["increment", "/count", 3]);
+    await patch(own, "extras/a", ["increment", "/count", 1]);
+    expect(await get(own, "extras/a", "count")).toEqual({ _id: "a", count: 6 });
+  });
+  it.each<[Document, number | string[]]>([
+    [{}, 201], [{ arrEmptyNe: [] }, ["arrEmptyNe REQUIRED"]], [{ arrEmptyNe: null }, ["arrEmptyNe NOT_NULL", "arrEmptyNe REQUIRED"]],
+    [{ arrMax: ["x", "y"] }, 201], [{ arrMax: ["long"] }, 201], [{ numText: 5 }, 201],
+  ])("%j under policies on a list or a number", async (body, expected) => {
+    expect(verdict(await put(emu.fork(), "extras/a", body, true))).toEqual(expected);
+  });
+  it("faults on a policy whose parameter it cannot read, whatever the value", async () => {
+    expectEmulationFailure(/^.*without a list of forbiddenChars.*$/);
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { n: { type: "number", policies: [policy("cannot-contain-characters", { forbiddenChars: 5 })] } })] } }), runner);
+    expect((await put(own, "odd/a", { n: 5 }, true)).status).toBe(501);
   });
 });
 
@@ -418,6 +454,7 @@ describe("a PATCH whose operations cancel out", () => {
     ["a wrong type put right", 200, [["replace", "/plain", 5], ["replace", "/plain", "p"]]],
     ["a value too short, then removed", 200, [["add", "/minLen", "a"], ["remove", "/minLen"]]],
     ["a link to nothing, then removed", 200, [["add", "/oneF", nowhere], ["remove", "/oneF"]]],
+    ["a link to nothing, then removed, beside an edit", 200, [["add", "/oneF", nowhere], ["remove", "/oneF"], ["replace", "/minLen", "abc"]]],
     ["remove of an unset has-one", 200, [["remove", "/oneF"]]],
     ["null on an unset has-one", 400, [["replace", "/oneF", null]]],
     ["remove of an unset has-many", 400, [["remove", "/manyF"]]],

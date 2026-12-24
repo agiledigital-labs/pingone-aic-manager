@@ -143,7 +143,7 @@ describe("provenance and explicit boundaries", () => {
     expect(result.provenance.some((entry) => entry.behavior === ASSUMED_POLICY)).toBe(false);
   });
 
-  it.each(["increment", "move", "copy", "transform"])("unsupported patch %s fails loudly", async (operation) => {
+  it.each(["move", "copy", "transform"])("unsupported patch %s fails loudly", async (operation) => {
     expectEmulationFailure(`patch operation ${operation}`);
     const emu = emulator(runner);
     await create(emu);

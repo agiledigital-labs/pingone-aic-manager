@@ -10,8 +10,8 @@
 # Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
 # plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
 # script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
-# before anything counts. PARTS picks among reads, policies, updates, lengths, nested, edges, cancelled and
-# shapes (which also creates and deletes one alpha_user). The types are removed on exit and the document compared with the original.
+# before anything counts. PARTS picks among reads, policies, updates, lengths, nested, edges, cancelled,
+# shapes (which also creates and deletes one alpha_user) and extras. The types are removed on exit and the document compared with the original.
 
 set -uo pipefail
 export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
@@ -192,7 +192,20 @@ REQARR = "zzr6_reqarray"
 types.append({"name": REQARR, "schema": {"type": "object", "title": REQARR, "properties": {"zready": {"type": "boolean", "default": True},
     "bare": {"type": "array", "items": S, "default": None}, "ne": {"type": "array", "items": S, "default": None, "policies": NE}},
     "required": ["bare", "ne"], "order": ["zready", "bare", "ne"]}})
-MINE = (SRC, TGT, REQ, BOTH, LEN, NEST, SHAPE, REQARR)
+# What `shapes` left out: a long array under maximum-length, an empty array as the default, text policies on a number, more computed shapes.
+EXTRA = "zzr6_extras"
+extras = {
+    "oneF": rel("one false", False),
+    "calcFlat": calc(referencedRelationshipFields=["oneF"], flattenProperties=True), "calcNoFlat": calc(referencedRelationshipFields=["oneF"], referencedObjectFields=["label"], flattenProperties=False),
+    "calcNowhere": calc(referencedRelationshipFields=["nowhere"]),
+    "arrMax": {"type": "array", "items": S, "policies": [{"policyId": "maximum-length", "params": {"maxLength": 1}}]},
+    "arrEmptyNe": {"type": "array", "items": S, "default": [], "policies": NE},
+    "numText": {"type": "number", "policies": pol("cannot-contain-characters", "valid-email-address-format", "valid-username")},
+    "count": {"type": "number"}, "str": S, "items": {"type": "array", "items": {"type": "object", "properties": {"w": S}}}, "list": {"type": "array", "items": S},
+}
+types.append({"name": EXTRA, "schema": {"type": "object", "title": EXTRA, "properties": {"zready": {"type": "boolean", "default": True}, **extras},
+                                        "required": [], "order": ["zready", *extras]}})
+MINE = (SRC, TGT, REQ, BOTH, LEN, NEST, SHAPE, REQARR, EXTRA)
 
 
 def config():
@@ -646,6 +659,28 @@ def eighth():
         log(f"[PATCH unset list, {label}]", show(idm("PATCH", f"{p}/{rid}", ops))[:300])
 
 
+def ninth():
+    """What `shapes` left out."""
+    p = f"managed/{EXTRA}"
+    op = lambda kind, field, *value: {"operation": kind, "field": field, **({"value": value[0]} if value else {})}
+    log("[extras bare]", show(create(EXTRA, "e0", {})), "| GET", show(idm("GET", f"{p}/e0")), "| script", show(ev(f"openidm.read('{p}/e0')")))
+    tries = {"calcFlat": [["x"]], "calcNoFlat": [["x"]], "calcNowhere": [["x"]], "arrMax": [[], ["x", "y"], ["long"]], "arrEmptyNe": [[], None, ["x"]], "numText": [0, 5]}
+    for n, values in tries.items():
+        for i, v in enumerate(values):
+            log(f"[{n} {json.dumps(v)}]", show(create(EXTRA, f"e-{n}-{i}", {n: v}))[:300])
+    start = {"items": [{"w": "a"}], "list": ["a"], "str": "s"}
+    cases = {
+        "increment absent": [op("increment", "/count", 2)], "increment twice": [op("increment", "/count", 2), op("increment", "/count", 3)], "increment by text": [op("increment", "/count", "2")],
+        "increment a string": [op("increment", "/str", 1)], "increment without a value": [op("increment", "/count")],
+        "replace in an item": [op("replace", "/items/0/w", "n")], "replace past the end": [op("replace", "/items/5/w", "n")], "add past the end": [op("add", "/items/5/w", "n")],
+        "remove past the end": [op("remove", "/items/5/w")], "replace below a string item": [op("replace", "/list/0/w", "n")], "replace past the end of strings": [op("replace", "/list/5/w", "n")],
+    }
+    for label, ops in cases.items():
+        rid = "x" + "".join(c for c in label if c.isalnum())
+        create(EXTRA, rid, start)
+        log(f"[PATCH {label}]", show(idm("PATCH", f"{p}/{rid}", ops))[:300], "| after", show(idm("GET", f"{p}/{rid}?_fields=count,str,items,list"))[:300])
+
+
 def cleanup():
     for typ in MINE:
         st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
@@ -658,10 +693,10 @@ def cleanup():
     log("config equals the original:", config() == original)
 
 
-PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges cancelled shapes").split()
+PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges cancelled shapes extras").split()
 try:
     if install():
-        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth), ("cancelled", seventh), ("shapes", eighth)):
+        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth), ("cancelled", seventh), ("shapes", eighth), ("extras", ninth)):
             if part in PARTS:
                 run()
 finally:

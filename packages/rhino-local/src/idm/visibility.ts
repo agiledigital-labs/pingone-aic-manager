@@ -41,15 +41,21 @@ const names = (value: unknown): boolean => Array.isArray(value) && value.length 
 const QUERY: Readonly<Record<string, (value: unknown) => boolean>> = {
   referencedRelationshipFields: names,
   referencedObjectFields: names,
-  flattenProperties: (value) => value === true,
+  flattenProperties: (value) => typeof value === "boolean",
 };
-export const COMPUTED_SHAPE = "only a virtual array was measured, with a queryConfig of referencedRelationshipFields and perhaps referencedObjectFields and flattenProperties: true";
+export const COMPUTED_SHAPE = "only a virtual array was measured, with a queryConfig of referencedRelationshipFields, one of them a relationship of the type, and perhaps referencedObjectFields and flattenProperties";
 
-/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured. */
-export const computed = (config: PropertyConfig | undefined): boolean =>
+/**
+ * Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured.
+ * `alpha_user.effectiveAssignments` names one relationship the type has and one it lacks. A value sent
+ * for a property naming none that exists was stored, which is left a fault.
+ */
+export const computed = (type: ManagedType, config: PropertyConfig | undefined): boolean =>
   config !== undefined && config.type === "array" && isVirtual(config) && isDocument(config.queryConfig) &&
   Object.hasOwn(config.queryConfig, "referencedRelationshipFields") &&
-  Object.entries(config.queryConfig).every(([key, value]) => Object.hasOwn(QUERY, key) && QUERY[key]!(value));
+  Object.entries(config.queryConfig).every(([key, value]) => Object.hasOwn(QUERY, key) && QUERY[key]!(value)) &&
+  (config.queryConfig.referencedRelationshipFields as string[]).some((name) =>
+    Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
 
 /** The empty value a relationship reads as, and may be written as. */
 export function unsetRelationship(kind: "one" | "many", value: JsonValue | undefined): boolean {
@@ -110,7 +116,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     const returned = heads.has(name) || (everything && !byName.has(name));
     if (!returned) continue;
     // Whether or not the record holds a value, so that the answer does not turn on what a hook left.
-    if (Object.hasOwn(config, "queryConfig") && !computed(config) && (kind || isVirtual(config) || heads.has(name)))
+    if (Object.hasOwn(config, "queryConfig") && !computed(type, config) && (kind || isVirtual(config) || heads.has(name)))
       missing(evidence, `property behavior queryConfig: ${type.name}/${name}: ${COMPUTED_SHAPE}`);
     if (Object.hasOwn(source, name)) continue;
     if (kind) {
@@ -121,7 +127,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
       evidence.measured("an unset relationship reads null (has-one) or [] (has-many) where it is returned", SOURCE);
       setOwn(source, name, kind === "one" ? null : []);
     } else if (isVirtual(config) || heads.has(name)) {
-      if (computed(config)) {
+      if (computed(type, config)) {
         // No relationship can be stored here for it to be computed from.
         evidence.measured("a virtual property computed from relationships reads [] when the record has none", SOURCE);
         setOwn(source, name, []);

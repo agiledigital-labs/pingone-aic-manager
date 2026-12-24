@@ -71,11 +71,11 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     if (!config || value === undefined) continue;
     const path = `${type.name}/${name}`;
     const kind = relationship(config);
-    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
+    if (Object.hasOwn(config, "queryConfig") && !computed(type, config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
     if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
-    if (computed(config)) {
+    if (computed(type, config)) {
       evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
     }
     walk(config, value, path, 1, evidence);

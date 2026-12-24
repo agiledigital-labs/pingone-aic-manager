@@ -1,14 +1,17 @@
 /** Reading a configuration checkout in the layout fr-config-manager writes and `aic script export` / `aic managed export` match. */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 /** A link to a directory is one, as a link to a file is that file. A link to nothing is an error. */
 const isDirectory = (path: string): boolean => statSync(path).isDirectory();
 
+/** Whether anything is at `path`, a link to nothing included, which is then an error to read. */
+const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
 /** The directories in `path`, by name. A part of the checkout nobody pulled is an empty one unless `required`. */
 export function directories(path: string, required = false): string[] {
-  if (!existsSync(path)) {
+  if (!exists(path)) {
     if (required) throw new Error(`rhino-local: ${path} does not exist; pass the directory that holds the pulled configuration`);
     return [];
   }
@@ -17,7 +20,7 @@ export function directories(path: string, required = false): string[] {
 
 /** Every `.json` file under `path`, at any depth. */
 export function jsonFiles(path: string): string[] {
-  if (!existsSync(path)) return [];
+  if (!exists(path)) return [];
   return readdirSync(path).flatMap((name) =>
     isDirectory(join(path, name)) ? jsonFiles(join(path, name)) : name.endsWith(".json") ? [join(path, name)] : []).sort();
 }

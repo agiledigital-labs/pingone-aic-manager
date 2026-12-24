@@ -75,6 +75,9 @@ export function project(object: Document, selectors: readonly string[], evidence
   return result;
 }
 
+const PATCH_SOURCE = "docs/api/10-managed-objects.md (PATCH array operations)";
+const INVALID_PATCH = "The request could not be processed because the provided content is not a valid JSON patch.";
+
 /**
  * AIC refuses a PATCH whose `replace` or `add` carries `value: null` as `400`, before policy and
  * whatever the property (docs/api/10-managed-objects.md). An operation with no `value` key is treated
@@ -88,24 +91,27 @@ export function project(object: Document, selectors: readonly string[], evidence
 export function refuseNullPatch(operations: JsonValue | undefined, evidence: Evidence): void {
   if (!Array.isArray(operations)) return;
   for (const op of operations) {
-    if (!isDocument(op) || (op.value !== null && op.value !== undefined)) continue;
+    if (!isDocument(op)) continue;
+    if (op.operation === "increment" && typeof op.value !== "number") {
+      evidence.measured("PATCH increment by no value, or by one that is not a number, is refused 400 as an invalid JSON patch", PATCH_SOURCE);
+      throw new IdmError(400, INVALID_PATCH);
+    }
+    if (op.value !== null && op.value !== undefined) continue;
     if (op.operation !== "replace" && op.operation !== "add") continue;
     // An absent `value` (or an undefined one, from a host object) is the same null: the AM lane
     // refuses it at the same point (runtime.cjs openidm.patch). Inferred, not measured (astra-r1 P2-3).
     if (op.value === undefined) evidence.assumed("a PATCH operation with no value is a null value to the patch parser");
     evidence.measured("PATCH replace or add with null is refused 400 as an invalid JSON patch, before policy", "docs/api/10-managed-objects.md");
-    throw new IdmError(400, "The request could not be processed because the provided content is not a valid JSON patch.");
+    throw new IdmError(400, INVALID_PATCH);
   }
 }
-
-const PATCH_SOURCE = "docs/api/10-managed-objects.md (PATCH array operations)";
 
 export function applyPatch(object: Document, operations: JsonValue | undefined, evidence: Evidence): Document {
   if (!Array.isArray(operations)) throw invalidInput("Expecting a list of patch operations");
   const result = structuredClone(object);
   for (const raw of operations) {
     const op = document(raw);
-    if (!["add", "replace", "remove"].includes(String(op.operation))) {
+    if (!["add", "replace", "remove", "increment"].includes(String(op.operation))) {
       missing(evidence, `patch operation ${String(op.operation)}`);
     }
     if (typeof op.field !== "string" || !op.field.startsWith("/") || op.field === "/") {
@@ -116,7 +122,7 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
       evidence.assumed("prototype-named pointer segments are ordinary own data fields");
     }
     if (parts[0] === "_id" || parts[0] === "_rev") missing(evidence, "patching managed identity fields");
-    const operation = op.operation as "add" | "replace" | "remove";
+    const operation = op.operation as "add" | "replace" | "remove" | "increment";
     const removing = operation === "remove";
     let parent: Document | JsonValue[] | undefined = result;
     for (const [depth, part] of parts.slice(0, -1).entries()) {
@@ -125,6 +131,12 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
         parent = next;
         continue;
       }
+      if (Array.isArray(parent) && /^\d+$/.test(part) && operation !== "increment" && next !== null && !(removing && next !== undefined)) {
+        evidence.measured("a PATCH add or replace below a list item that is not there, or is not an object, is a 500; a remove below one that is not there does nothing", PATCH_SOURCE);
+        if (!removing) throw new IdmError(500, "", undefined, "");
+        parent = undefined;
+        break;
+      }
       if (Array.isArray(parent) || next !== undefined && next !== null) missing(evidence, `PATCH ${operation} below something that is not an object or a list: ${op.field}`);
       if (next === null) evidence.assumed("a PATCH below a null does what it does below an absent property");
       evidence.measured("a PATCH below an absent property creates it (an object, or a list for /-), and a remove there does nothing", PATCH_SOURCE);
@@ -132,6 +144,7 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
         parent = undefined;
         break;
       }
+      if (operation === "increment") evidence.assumed("a PATCH increment below an absent property creates it as add does");
       const made: Document | JsonValue[] = depth === parts.length - 2 && parts.at(-1) === "-" ? [] : {};
       setOwn(parent, part, made);
       parent = made;
@@ -141,7 +154,13 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
     if (key === undefined) throw invalidInput("Invalid patch field");
     if (!removing && op.value === undefined) throw invalidInput("Patch value is required");
     const value = structuredClone(op.value) as JsonValue;
-    if (Array.isArray(parent)) {
+    if (operation === "increment") {
+      const current = !Array.isArray(parent) && Object.hasOwn(parent, key) ? (parent as Document)[key] : undefined;
+      if (Array.isArray(parent) || current === null || Array.isArray(current)) missing(evidence, `PATCH increment of a list, a list item or a null: ${op.field}`);
+      evidence.measured("a PATCH increment adds to a number, sets one that is absent, and refuses anything else", PATCH_SOURCE);
+      if (current !== undefined && typeof current !== "number") throw new IdmError(400, `The field '${op.field}' is not a number`, undefined, undefined, true);
+      setOwn(parent, key, (current ?? 0) + (value as number));
+    } else if (Array.isArray(parent)) {
       if (/^\d+$/.test(key)) {
         evidence.measured("a PATCH naming a list item by its position is refused", PATCH_SOURCE);
         throw new IdmError(400, `Position-based operation is not allowed: ${op.field}`);

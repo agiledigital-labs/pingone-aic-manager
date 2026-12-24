@@ -1027,7 +1027,7 @@ mod tests {
     fn every_template_edit_is_covered_by_a_version_bump() {
         const TEMPLATE_RELEASE: (u32, &str) = (
             111,
-            "fdad701f37150bd32418f7a51189eff59086c1d6cd7e189141956dd8f14c17a0",
+            "9e3e62e52d823c9bac744fb6e165e662652d7aa97bdcf371b0667069bb9075f5",
         );
         const LOCAL_ARTIFACTS: &[&str] = &[
             "node_modules",

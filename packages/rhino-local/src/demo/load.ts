@@ -164,7 +164,7 @@ export function parseJourneys(text: string): LoadedJourneys {
   let settings: EngineSettings = {};
   if (engine !== undefined) {
     // A page's children are not in their tree's node map, only in the `nodes` buckets, and the engine
-    // honours a declaration on one; so both places name a node.
+    // honours a declaration on one (or refuses it, for a ValidatedUsernameNode); so both places name a node.
     const nodeIds = new Set([
       ...Object.values(config.trees).flatMap((tree) => Object.keys(tree.nodes)),
       ...Object.values(config.nodes).flatMap((bucket) => Object.keys(bucket ?? {})),

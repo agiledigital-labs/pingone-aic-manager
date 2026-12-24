@@ -142,6 +142,23 @@ it.each([
   expect(() => readExportedIdm(root)).toThrow(path);
 });
 
+it("a link to nothing where a part of the checkout goes is an error", () => {
+  checkout();
+  for (const part of ["endpoints", "custom-nodes/nodes"]) {
+    rmSync(join(root, part), { recursive: true });
+    symlinkSync(join(root, "nowhere"), join(root, part));
+  }
+  expect(() => readExportedIdm(root)).toThrow(/ENOENT/);
+  expect(() => readExportedJourneys(root)).toThrow(/ENOENT/);
+});
+
+it.each(["name", "context", "language"])("refuses a script with no %s, which AIC does too", (key) => {
+  checkout();
+  const path = `${REALM}/scripts/scripts-config/${SCRIPT}.json`;
+  put(path, { ...JSON.parse(readFileSync(join(root, path), "utf8")) as object, [key]: undefined });
+  expect(() => readExportedJourneys(root)).toThrow(new RegExp(`${SCRIPT}\\.json has no ${key}`));
+});
+
 it("follows a link to a directory as it does one to a file", () => {
   checkout();
   const read = () => [readExportedIdm(root), readExportedJourneys(root)];

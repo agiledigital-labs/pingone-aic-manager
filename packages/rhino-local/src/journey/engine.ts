@@ -226,6 +226,10 @@ const PLACEHOLDER = new RegExp(ESV_PLACEHOLDER.source, "g");
  * wrapper is read through, and a literal in one stays itself. A placeholder with no configured
  * value is missing behaviour: guessing one would make a field read as text it never held.
  */
+/** How many times this journey has been to a declared node. */
+const visits = (state: State, id: string): number =>
+  state.declaredVisits && Object.hasOwn(state.declaredVisits, id) ? state.declaredVisits[id]! : 0;
+
 function resolveEsv(
   config: NodeDocument,
   esv: Readonly<Record<string, string | null>>,
@@ -1412,7 +1416,7 @@ export class JourneyEmulator {
         id,
         request.cookies,
         acceptsLanguage(request),
-        state.declaredVisits?.[id],
+        visits(state, id),
       );
       if (result.session) state.session = mergeSession(state.session, result.session);
       if (result.declared) this.declaredState(state, frame, id);
@@ -1420,7 +1424,7 @@ export class JourneyEmulator {
       return result;
     }
     if (!Object.hasOwn(this.declared, id)) this.missing(`node type: ${type}`, `; declare what ${id} does in JourneyOptions.declaredOutcomes`);
-    const { outcome } = this.visit(id, state.declaredVisits?.[id]);
+    const { outcome } = this.visit(id, visits(state, id));
     this.evidence.assumed(`declared by test: ${frame.tree}/${id} -> ${outcome}`);
     const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
     this.declaredState(state, frame, id);
@@ -1437,9 +1441,9 @@ export class JourneyEmulator {
   }
   /** Puts the state a declared node is said to have left. The values are copies: later nodes write to them. */
   private declaredState(state: State, frame: Frame, id: string): void {
-    const visits = state.declaredVisits?.[id] ?? 0;
-    const { shared, transient } = this.visit(id, visits);
-    setOwn((state.declaredVisits ??= {}), id, visits + 1);
+    const before = visits(state, id);
+    const { shared, transient } = this.visit(id, before);
+    setOwn((state.declaredVisits ??= {}), id, before + 1);
     for (const [bucket, values] of [[state.shared, shared], [frame.transient, transient]] as const)
       for (const [key, value] of Object.entries(values ?? {})) setOwn(bucket, key, structuredClone(value));
     // Written by a node even when an equal object was already there.
@@ -1500,8 +1504,10 @@ export class JourneyEmulator {
     const previous = state.page;
     delete state.page;
     if (!previous && submitted.length) this.missing("PageNode callbacks without authId");
-    const validating = config.nodes.filter((child) => isDocument(child) && child.nodeType === "ValidatedUsernameNode" &&
-      this.config.node("ValidatedUsernameNode", String(child._id))?.validateInput === true);
+    const validating = config.nodes.filter((child) => {
+      const input = isDocument(child) && child.nodeType === "ValidatedUsernameNode" && this.config.node("ValidatedUsernameNode", String(child._id))?.validateInput;
+      return input && resolveEsv({ input }, this.esv, (name) => this.missing(name)).input === true;
+    });
     if (validating.length > 1) this.missing("a PageNode with more than one ValidatedUsernameNode that validates");
     const counts: number[] = [],
       collected: CallbackEffect[] = [];

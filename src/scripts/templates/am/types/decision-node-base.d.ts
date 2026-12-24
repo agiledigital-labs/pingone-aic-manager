@@ -34,6 +34,12 @@ declare const nodeState: NodeState;
 declare const requestParameters: RequestMap;
 declare const requestHeaders: RequestMap;
 
+/** What a validated username or password callback was sent. */
+interface ValidatedInput {
+  readonly value: string;
+  readonly validateOnly: boolean;
+}
+
 // Accessors for callbacks returned from a previous pass through this node.
 interface Callbacks {
   isEmpty(): boolean;
@@ -41,23 +47,26 @@ interface Callbacks {
   getPasswordCallbacks(): JavaArray<string>;
   getHiddenValueCallbacks(): object;
   /** The indexes chosen in each choice callback, one unless it allows several. */
-  getChoiceCallbacks(): JavaArray<JavaArray<number>>;
+  getChoiceCallbacks(): JavaArray<{
+    readonly [index: number]: number | undefined;
+    readonly length: number;
+  }>;
   getConfirmationCallbacks(): JavaArray<number>;
   getTextInputCallbacks(): JavaArray<string>;
   getStringAttributeInputCallbacks(): JavaArray<string>;
-  getNumberAttributeInputCallbacks(): JavaArray<string>;
-  getBooleanAttributeInputCallbacks(): JavaArray<string>;
+  getNumberAttributeInputCallbacks(): JavaArray<number>;
+  getBooleanAttributeInputCallbacks(): JavaArray<boolean>;
   getDeviceProfileCallbacks(): JavaArray<string>;
   getKbaCreateCallbacks(): JavaArray<string>;
   getSelectIdPCallbacks(): JavaArray<string>;
-  getTermsAndConditionsCallbacks(): JavaArray<string>;
+  getTermsAndConditionsCallbacks(): JavaArray<boolean>;
   getLanguageCallbacks(): JavaArray<string>;
   getIdpCallbacks(): JavaArray<string>;
-  getValidatedUsernameCallbacks(): JavaArray<string>;
-  getValidatedPasswordCallbacks(): JavaArray<string>;
+  getValidatedUsernameCallbacks(): JavaArray<ValidatedInput>;
+  getValidatedPasswordCallbacks(): JavaArray<ValidatedInput>;
   getHttpCallbacks(): JavaArray<string>;
   getX509CertificateCallbacks(): JavaArray<string>;
-  getConsentMappingCallbacks(): JavaArray<string>;
+  getConsentMappingCallbacks(): JavaArray<boolean>;
 }
 declare const callbacks: Callbacks;
 

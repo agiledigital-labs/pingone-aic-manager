@@ -769,13 +769,18 @@ A `queryConfig` with only `referencedRelationshipFields`, as on `alpha_user.effe
 `referencedObjectFields` and no `flattenProperties`, as on `effectiveAssignments`, behaves the same
 (2026-12-24, `PARTS=shapes scripts/experiment-managed-exported-schema.sh`): with nothing linked it
 reads `[]` in REST, a script and a query, and a create or a PUT drops `null`, `[]`, `["x"]` or
-`[{"_ref": …}]`. A new `alpha_user` reads `[]` in both. Other shapes of `queryConfig` were not tried.
+`[{"_ref": …}]`. A new `alpha_user` reads `[]` in both. So does one with `flattenProperties: true` and no
+`referencedObjectFields`, and one with `flattenProperties: false` (`PARTS=extras`). One naming only a
+relationship the type does not have is stored as sent. Other shapes of `queryConfig` were not tried.
 
 **Policies on values that are not strings** (2026-12-24, `PARTS=shapes`). `minimum-length` and
 `maximum-length` refuse no number and no array, whatever its size. `not-empty` accepts `0`, `false`,
 `{}` and `[""]`, and refuses `[]` with `REQUIRED`. An array declaring `default: null` that is also in
 `schema.required` stores `[]` when a create omits it, `not-empty` or not, and refuses an explicit
-`null` with `VALID_TYPE` (then `REQUIRED` under `not-empty`).
+`null` with `VALID_TYPE` (then `REQUIRED` under `not-empty`). An array declaring `default: []` and
+`not-empty` (`PARTS=extras`) stores `[]` when a create omits it, and refuses a `[]` that is sent with
+`REQUIRED` and a `null` with `NOT_NULL` and `REQUIRED`. `cannot-contain-characters`,
+`valid-email-address-format` and `valid-username` accept a number.
 
 **A PATCH whose operations cancel out** (2026-12-24,
 `PARTS=cancelled scripts/experiment-managed-exported-schema.sh`) is judged by what it leaves. On a
@@ -2073,8 +2078,21 @@ More operations, on a generic object with `list: ["a", "b", "a"]` and `str: "s"`
 
 `/-` and `increment` are the position-free operations. An index names whichever
 element sits there when the attempt runs, so a retry can apply it to a different
-element than the client read. A multi-operation patch whose net effect is empty
-was not measured.
+element than the client read. For a patch whose operations cancel out, see "What
+each schema key does".
+
+Below a list item, and `increment` (2026-12-24,
+`PARTS=extras scripts/experiment-managed-exported-schema.sh`), with `items: [{"w": "a"}]`,
+`list: ["a"]` and `str: "s"`:
+
+| Operation                                                | Result                                         |
+| -------------------------------------------------------- | ---------------------------------------------- |
+| `add` or `replace` at `/items/5/w`, past the end         | `500`, empty body                              |
+| `replace /list/0/w` or `/list/5/w`, in a list of strings | `500`, empty body                              |
+| `remove /items/5/w`                                      | `200`, nothing changes                         |
+| `increment /count` by 2 while it is absent               | `200`, `count` is 2; by 3 in the same patch, 5 |
+| `increment /str` by 1                                    | `400` "The field '/str' is not a number"       |
+| `increment /count` by `"2"`, or with no value            | `400` "not a valid JSON patch"                 |
 
 ### Relationship writes sit outside the parent swap (verified 2026-11-05)
 
@@ -2858,10 +2876,10 @@ on create, or when actually rotating it.
 
 ## Verified against
 
-- Date: 2026-12-24 — schema keys, sandbox, six throwaway `zzr6_*` types and
+- Date: 2026-12-24 — schema keys, sandbox, nine throwaway `zzr6_*` types and
   throwaway `alpha_user` records, with
   `scripts/experiment-managed-exported-schema.sh` (parts `reads`, `policies`,
-  `updates`, `lengths`, `nested`, `edges`). Each part waited until a default was applied
+  `updates`, `lengths`, `nested`, `edges`, `cancelled`, `shapes`, `extras`). Each part waited until a default was applied
   and a wrong type refused before measuring, removed its records and types, and
   compared `config/managed` equal to the original. See "What each schema key
   does".

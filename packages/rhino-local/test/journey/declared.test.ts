@@ -186,6 +186,18 @@ describe("declared outcomes for each visit", () => {
     const emu = loop([again("one")]);
     expect(await post(emu, (await post(emu)).body)).toMatchObject({ status: 501, emulation: { message: expect.stringContaining("lists 1") } });
   });
+  it.each(["constructor", "toString"])("counts from the first visit to a node called %s", async (id) => {
+    const type = "SocialProviderHandlerNodeV2";
+    const emu = new JourneyEmulator(new JourneyConfig({
+      realm: "alpha", trees: { t: { entryNodeId: "a", nodes: {
+        a: { nodeType: type, connections: { next: id } }, [id]: { nodeType: type, connections: { next: "show" } },
+        show: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+      } } },
+      nodes: { [type]: { a: {}, [id]: {} }, ScriptedDecisionNode: { show: { script: "s", outcomes: ["true"] } } },
+      scripts: { s: { evaluatorVersion: "2.0", script: Buffer.from(`callbacksBuilder.hiddenValueCallback("seen", String(nodeState.get("socialId")));`).toString("base64") } },
+    }), runner, new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner), { declaredOutcomes: { a: "next", [id]: [again("one", "next")] } });
+    expect(seen((await post(emu)).body)).toBe("one");
+  });
   it("one outcome that is not in a list answers every visit", async () => {
     const emu = loop(again("one"));
     let { body } = await post(emu);

@@ -465,7 +465,7 @@ export class ManagedStore {
   /** Relationship values that only say "none" are not stored, and neither is what a write sends for a computed property. */
   private dropUnset(type: ManagedType, object: Document, stored?: Document): void {
     for (const [name, config] of Object.entries(type.schema.properties)) {
-      if (computed(config) && Object.hasOwn(object, name)) {
+      if (computed(type, config) && Object.hasOwn(object, name)) {
         if (stored && Object.hasOwn(stored, name)) setOwn(object, name, structuredClone(stored[name]) as JsonValue);
         else delete object[name];
       }
