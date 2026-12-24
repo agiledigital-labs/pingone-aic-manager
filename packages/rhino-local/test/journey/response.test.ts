@@ -719,9 +719,16 @@ describe("RedirectCallback", () => {
   it.each([
     ["in a Page", true, ["UsernameCollectorNode", "PasswordCollectorNode"], ["alice", ""]],
     ["on its own", false, ["UsernameCollectorNode"], [""]],
+    ["without validation", false, ["ValidatedUsernameNode"], undefined],
+    ["for a password without validation", false, ["ValidatedPasswordNode"], undefined],
   ] as const)("a collector %s is blank again on an authId alone, after a rejected answer too", async (_name, page, types, answers) => {
     const ids = types.map((_, index) => `u${index}`);
-    const collectors = Object.fromEntries(types.map((type, index) => [ids[index]!, { type, node: {}, to: { outcome: SUCCESS } }]));
+    const collectors = Object.fromEntries(types.map((type, index) => [ids[index]!, {
+      type,
+      node: type === "ValidatedUsernameNode" ? { usernameAttribute: "userName", validateInput: false }
+        : type === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: false } : {},
+      to: { outcome: SUCCESS },
+    }]));
     const emu = make(page
       ? {
           main: { steps: { p: { type: "PageNode", node: { nodes: types.map((nodeType, index) => ({ _id: ids[index]!, nodeType })) }, to: { outcome: SUCCESS } } } },
@@ -730,12 +737,19 @@ describe("RedirectCallback", () => {
       : { main: { steps: collectors } });
     type Wire = { authId: string; callbacks: { input: { value: string }[] }[] };
     const shown = (await post(emu)).body as Wire;
-    const filled = structuredClone(shown);
-    filled.callbacks.forEach((callback, index) => { callback.input[0]!.value = answers[index]!; });
-    const rejected = await post(emu, filled as never);
-    expect(rejected.status).toBe(200);
-    if (page) expect(JSON.stringify(rejected.body)).toContain("alice");
-    const again = await post(emu, { authId: (rejected.body as Wire).authId });
+    let last = shown;
+    if (answers) {
+      const filled = structuredClone(shown);
+      filled.callbacks.forEach((callback, index) => { callback.input[0]!.value = answers[index]!; });
+      const rejected = await post(emu, filled as never);
+      expect(rejected.status).toBe(200);
+      if (page) {
+        expect(JSON.stringify(rejected.body)).toContain("alice");
+        expect(rejected.provenance.filter((entry) => entry.kind === "assumed" && /re-sen[dt]|echo/.test(entry.behavior))).toEqual([]);
+      }
+      last = rejected.body as Wire;
+    }
+    const again = await post(emu, { authId: last.authId });
     const values = (body: unknown) => (body as Wire).callbacks.map((callback) => callback.input.map((one) => one.value));
     expect(values(again.body)).toEqual(values(shown));
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
@@ -1159,7 +1173,7 @@ describe("mustRun and an existing session", () => {
     ["only a UserToken", { Service: "x", UserToken: "bob" }],
     ["the _id in both", { Service: "x", UserToken: "id-2", UserId: "id-2" }],
   ])("a fixture with %s cannot refuse or accept alice", async (_name, session) => {
-    const cause = "whose session it is: the sessions fixture needs both UserToken and UserId";
+    const cause = "whose session it is: the sessions fixture needs both UserToken and UserId, or the user must be in the IDM records";
     expectEmulationFailure(cause);
     const emu = make(LOGIN, { cookieName: "sid", sessions: { s: session } });
     const cookies = { cookies: { sid: "s" } };

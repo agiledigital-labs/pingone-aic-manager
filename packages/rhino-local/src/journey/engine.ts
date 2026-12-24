@@ -253,6 +253,7 @@ const RERUN_COLLECTORS: ReadonlySet<string> = new Set([
   "UsernameCollectorNode",
   "PasswordCollectorNode",
   "ValidatedUsernameNode",
+  "ValidatedPasswordNode",
   "PageNode, UsernameCollectorNode",
   "PageNode, PasswordCollectorNode",
   "PageNode, UsernameCollectorNode, PasswordCollectorNode",
@@ -298,6 +299,8 @@ const OTP_PAGE_SOURCE =
  * with empty failedPolicies, on a mixed page) differs from a policy failure (non-empty
  * failedPolicies, measured only on a lone Attribute Collector).
  */
+const BLANK_COLLECTOR_RETRY =
+  "a blank username or password re-sends the whole page, with the accepted username echoed and the password never";
 const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly source: string }> = {
   AttributeCollectorNode: {
     behavior: "required empty attribute re-sends the whole page with echoed values and empty failedPolicies",
@@ -311,10 +314,12 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
     behavior: "an empty one-time password answer sends the same page again, with no outcome",
     source: OTP_PAGE_SOURCE,
   },
+  UsernameCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
+  PasswordCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
 };
 /** The rejection key for an Attribute Collector whose re-sent callbacks carry a failed policy. */
 const ATTRIBUTE_POLICY_FAILURE = "AttributeCollectorNode policy failure";
-const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode"]);
+const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode", "PasswordCollectorNode"]);
 
 export class JourneyEmulator {
   readonly config: JourneyConfig;
@@ -602,7 +607,7 @@ export class JourneyEmulator {
    * shared `username`, which it filled from a session itself if no script did (see `sessionUser`);
    * `_id` is never looked at.
    */
-  private sameUser(session: Readonly<Record<string, string>>, shared: Document): boolean {
+  private sameUser(tree: string, session: Readonly<Record<string, string>>, shared: Document): boolean {
     this.measuredResponse(
       "a journey that succeeds under an existing session must have that session's user in shared username, and fails with 401 Login failure when it names another; shared _id is not compared",
     );
@@ -611,10 +616,19 @@ export class JourneyEmulator {
     // `username` may hold the userName (UserToken) or the _id (UserId).
     const owner = [fold(session.UserToken), fold(session.UserId)];
     if (username !== undefined && owner.includes(username)) return true;
-    // A login by `_id` leaves the `_id` in UserToken too, and then the fixture does not say the name.
-    if (owner.includes(undefined) || owner[0] === owner[1])
-      this.missing("whose session it is: the sessions fixture needs both UserToken and UserId");
-    return false;
+    if (!owner.includes(undefined) && owner[0] !== owner[1]) return false;
+    // A login by `_id` leaves the `_id` in UserToken too, and then only the user's record says the name.
+    const [is, sent] = [session.UserId ?? session.UserToken, shared.username].map((one) => this.identity(tree, one));
+    if (is === undefined || sent === undefined)
+      this.missing("whose session it is: the sessions fixture needs both UserToken and UserId, or the user must be in the IDM records");
+    return is === sent;
+  }
+  /** The `_id` of the user a name or `_id` belongs to, or undefined when the IDM emulator holds no such user. */
+  private identity(tree: string, name: unknown): string | undefined {
+    if (typeof name !== "string") return undefined;
+    const ids = this.idm.identities(this.config.tree(tree)?.identityResource ?? `managed/${this.config.realm}_user`, name);
+    if (ids.length > 1) this.missing(`a username that several users answer to: ${name}`);
+    return ids[0];
   }
   /** The scripted decision or collector the journey waits at, or the Page and its children. */
   private waitingAt(state: State): readonly string[] | undefined {
@@ -829,7 +843,7 @@ export class JourneyEmulator {
         if (incoming && !Object.hasOwn(state.shared, "username"))
           this.missing("success under a session after a script removed the shared username");
         if (!username || (typeof username === "string" && !username.trim())) return this.empty();
-        if (incoming && !this.sameUser(incoming, state.shared)) {
+        if (incoming && !this.sameUser(rootTree, incoming, state.shared)) {
           log?.treeFailed(rootTree, state.shared.authLevel);
           return this.error(401, "Login failure");
         }
@@ -841,16 +855,25 @@ export class JourneyEmulator {
         // The log gives the shared username as it is spelt, and the id of whoever that names. A script
         // may have named somebody other than the session's user when this request has no session.
         const user = incoming ?? state.sessionUser;
-        const named = String(username).toLowerCase();
-        const own = [user?.UserToken, user?.UserId].some((one) => one?.toLowerCase() === named);
-        if (log && user) {
+        let userId = log && this.identity(rootTree, username);
+        if (log) {
           this.measuredResponse(
             "the log of a success has the shared username as its principal, as written, and in userId the _id of the user it names, whatever shared _id holds",
           );
-          if (own && user.UserId === undefined)
-            this.missing("the user a success is logged for: the sessions fixture has no UserId");
-          if (!own && typeof state.shared._id === "string" && state.shared._id === user.UserId)
-            this.missing("the log of a success for a username that is not the user shared _id names");
+          const named = String(username).toLowerCase();
+          if (!userId && [user?.UserToken, user?.UserId].some((one) => one?.toLowerCase() === named)) {
+            if (user?.UserId === undefined)
+              this.missing("the user a success is logged for: the sessions fixture has no UserId, and the IDM records have no such user");
+            userId = user.UserId;
+          }
+          if (!userId && typeof state.shared._id === "string") {
+            if (state.shared._id === user?.UserId)
+              this.missing("the log of a success for a username that is not the user shared _id names, and is not in the IDM records");
+            this.evidence.assumed(
+              "the IDM records have no user of the shared username, so the log takes the user's _id from shared _id",
+            );
+            userId = state.shared._id;
+          }
         }
         const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
         if (replaced) {
@@ -866,7 +889,7 @@ export class JourneyEmulator {
           rootTree,
           state.shared.authLevel,
           String(username),
-          (own ? user?.UserId : undefined) ?? (typeof state.shared._id === "string" ? state.shared._id : undefined),
+          userId,
         );
         const tokenId = randomUUID();
         const session = state.session;
@@ -1557,14 +1580,14 @@ export class JourneyEmulator {
           );
         else
           this.evidence.assumed(
-            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the attribute collector, terms and one-time password children only`,
+            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the username, password and attribute collectors, terms and one-time password children only`,
           );
       }
-      // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute and a declined
-      // terms child; with any other rejecting child the echo is carried over, not measured.
+      // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute, a blank
+      // password and a declined terms child; with any other rejecting child the echo is carried over, not measured.
       if (echoed && [...rejecting].some((type) => !ECHO_MEASURED_WITH.has(type)))
         this.evidence.assumed(
-          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute or declined terms child only",
+          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute, blank password or declined terms child only",
         );
       return { outcome: null, callbacks: retry, ...texts, pageChildren: children };
     }

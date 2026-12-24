@@ -24,7 +24,7 @@ afterAll(async () => {
 
 type Step = { source: string; routes?: Record<string, string>; outcomes?: string[] };
 /** A tree of generic scripted decision nodes: `routes` maps an outcome to the next node id. */
-function make(steps: Record<string, Step>, entry: string, options: JourneyOptions = {}) {
+function make(steps: Record<string, Step>, entry: string, options: JourneyOptions = {}, idm?: IdmEmulator) {
   const nodes: Record<string, TreeNode> = {};
   const configs: Record<string, { script: string; outcomes: string[] }> = {};
   const scripts: Record<string, unknown> = {};
@@ -50,7 +50,7 @@ function make(steps: Record<string, Step>, entry: string, options: JourneyOption
       scripts: scripts as never,
     }),
     runner,
-    new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
+    idm ?? new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
     options,
   );
 }
@@ -522,7 +522,7 @@ it("a success under a session names that session's user, whatever shared _id hol
   expect(JSON.stringify(records)).not.toContain("id-2");
 });
 it.each([
-  ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId"],
+  ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId, and the IDM records have no such user"],
 ])("a logged success with %s is missing behaviour and leaves the session alone", async (_name, source, session, cause) => {
   expectEmulationFailure(cause);
   const { records, send } = underSession(source, session as Record<string, string>);
@@ -547,7 +547,7 @@ it.each([
   expect(tree.userId).toContain("id=id-1,");
 });
 
-const OTHERS = "the log of a success for a username that is not the user shared _id names";
+const OTHERS = "the log of a success for a username that is not the user shared _id names, and is not in the IDM records";
 it.each([
   ["nothing else", "", "alice"],
   ["another user's _id", `nodeState.putShared("_id", "id-2");`, "alice"],
@@ -571,6 +571,52 @@ it.each([
   const tree = payload(treeRecords(records)[0]!);
   expect(tree.principal).toEqual([principal]);
   expect(tree.userId).toContain("id=id-1,");
+});
+
+const A_ID = "00000000-0000-4000-8000-00000000000a", B_ID = "00000000-0000-4000-8000-00000000000b";
+/** Alice and Bob in the IDM records. A hook that throws proves the log's lookup is not an IDM read. */
+async function people(): Promise<IdmEmulator> {
+  const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{
+    name: "alpha_user", schema: { type: "object", properties: { userName: { type: "string" } } },
+    onRetrieve: { type: "text/javascript", source: "throw { code: 500, message: 'read by IDM' };" },
+  }] } } as never), runner);
+  for (const [id, userName] of [[A_ID, "alice"], [B_ID, "bob"]] as const)
+    expect((await idm.request({ method: "PUT", path: `managed/alpha_user/${id}`, body: { userName } })).status).toBe(201);
+  return idm;
+}
+const named = (username: string, id?: string) =>
+  `nodeState.putShared("username", "${username}");${id ? ` nodeState.putShared("_id", "${id}");` : ""}`;
+const BY_NAME = { Service: "x", UserToken: "alice", UserId: A_ID }, BY_ID = { ...BY_NAME, UserToken: A_ID };
+// Group `audit`: the log's userId is the _id of whoever the shared username names, in the user store.
+it.each([
+  ["no session, her name alone", undefined, named("alice"), "alice", A_ID],
+  ["no session, capitals", undefined, named("ALICE"), "ALICE", A_ID],
+  ["no session, her _id", undefined, named(A_ID), A_ID, A_ID],
+  ["no session, bob beside her _id", undefined, named("bob", A_ID), "bob", B_ID],
+  ["a session by name, bob beside her _id", BY_NAME, named("bob", A_ID), "bob", B_ID],
+  ["a session by _id, her name", BY_ID, named("alice"), "alice", A_ID],
+  ["a session by _id, bob's _id", BY_ID, `nodeState.putShared("_id", "${B_ID}");`, A_ID, A_ID],
+])("the log finds the user in the IDM records: %s, answered without the cookie", async (_name, session, put, principal, id) => {
+  const { records, options } = sinkAndClock();
+  const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
+  const emu = make({ a: { source } }, "a", { ...options, cookieName: "sid", sessions: session ? { s: session } : {} }, await people());
+  const first = await post(emu, {}, session ? { cookies: { sid: "s" } } : {});
+  expect((await post(emu, first.body as never)).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain(`id=${id},`);
+});
+it.each([
+  ["her name", "alice", 200],
+  ["her name in capitals", "ALICE", 200],
+  ["bob", "bob", 401],
+])("a session from a login by _id is known by its user's record: %s", async (_name, username, status) => {
+  const { records, options } = sinkAndClock();
+  const emu = make({ a: { source: `${named(username)} action.goTo("true");` } }, "a", { ...options, cookieName: "sid", sessions: { s: BY_ID } }, await people());
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+  const tree = payload(treeRecords(records)[0]!);
+  if (status === 200) expect(tree).toMatchObject({ principal: [username], userId: expect.stringContaining(`id=${A_ID},`) });
+  else expect(tree.result).toBe("FAILED");
 });
 
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {

@@ -1058,7 +1058,9 @@ def again():
 
     kinds = {"username": ("UsernameCollectorNode", {}), "password": ("PasswordCollectorNode", {}),
              "validated username": ("ValidatedUsernameNode", {"usernameAttribute": "userName", "validateInput": True}),
-             "validated password": ("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": True})}
+             "validated password": ("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": True}),
+             "unvalidated username": ("ValidatedUsernameNode", {"usernameAttribute": "userName", "validateInput": False}),
+             "unvalidated password": ("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": False})}
 
     def collectors(k, cfg):
         children, answers, bare = cfg
@@ -1097,7 +1099,10 @@ def again():
          "page VU+VP, taken and weak": (["validated username", "validated password"], [[who, "a"]], 2),
          "page VU+VP, weak password": (["validated username", "validated password"], [[who + "y", "a"]], 2),
          "alone: username, first display": (["username"], [], 1), "alone: username, blank": (["username"], [[""]], 1),
-         "alone: validated username, taken": (["validated username"], [[who]], 1), "alone: password, first display": (["password"], [], 1)}, collectors)
+         "alone: validated username, taken": (["validated username"], [[who]], 1),
+         "alone: validated password, weak": (["validated password"], [["a"]], 1),
+         "alone: unvalidated username": (["unvalidated username"], [], 1), "alone: unvalidated password": (["unvalidated password"], [], 1),
+         "page of unvalidated": (["unvalidated username", "unvalidated password"], [], 1), "alone: password, first display": (["password"], [], 1)}, collectors)
 
     # A message the first pass set, when the browser comes back with the authId alone.
     def message(k, cfg):
