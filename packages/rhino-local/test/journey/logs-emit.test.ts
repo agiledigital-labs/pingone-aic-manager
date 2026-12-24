@@ -1,3 +1,4 @@
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { RhinoRunner } from "../../src/runner.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
@@ -500,6 +501,76 @@ it("a value assigned in one node does not leak into the next node's record", asy
   const [one, two] = nodeRecords(records);
   expect(info(one!).nodeExtraLogging).toEqual({ auditInfo: "ONE" });
   expect(Object.keys(info(two!))).not.toContain("nodeExtraLogging");
+});
+
+const ALICE = { Service: "x", UserToken: "alice", UserId: "id-1" };
+const underSession = (source: string, session: Record<string, string>) => {
+  const { records, options } = sinkAndClock();
+  const emu = make({ a: { source: `${source} action.goTo("true");` } }, "a", {
+    ...options,
+    cookieName: "sid",
+    sessions: { s: session },
+  });
+  return { records, send: () => post(emu, {}, { cookies: { sid: "s" } }) };
+};
+it("a success under a session names that session's user, whatever shared _id holds", async () => {
+  const { records, send } = underSession(`nodeState.putShared("_id", "id-2");`, ALICE);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual(["alice"]);
+  expect(tree.userId).toContain("id=id-1,");
+  expect(JSON.stringify(records)).not.toContain("id-2");
+});
+it.each([
+  ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId"],
+])("a logged success with %s is missing behaviour and leaves the session alone", async (_name, source, session, cause) => {
+  expectEmulationFailure(cause);
+  const { records, send } = underSession(source, session as Record<string, string>);
+  // The second answer is the same: the first did not end the session.
+  for (const _ of [1, 2])
+    expect(await send()).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  expect(treeRecords(records)).toEqual([]);
+});
+
+const CAPITALS = { ...ALICE, UserToken: "ALICE" };
+it.each([
+  ["a login in capitals", CAPITALS, "", "ALICE"],
+  ["a login by _id", { ...ALICE, UserToken: "id-1" }, "", "id-1"],
+  ["the name in capitals put by a script", ALICE, `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["the _id put by a script", ALICE, `nodeState.putShared("username", "id-1");`, "id-1"],
+  ["the plain name over a login in capitals", CAPITALS, `nodeState.putShared("username", "alice");`, "alice"],
+])("the log spells the principal as shared username does: %s", async (_name, session, put, principal) => {
+  const { records, send } = underSession(put, session);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain("id=id-1,");
+});
+
+const OTHERS = "the log of a success for a username that is not the user shared _id names";
+it.each([
+  ["nothing else", "", "alice"],
+  ["another user's _id", `nodeState.putShared("_id", "id-2");`, "alice"],
+  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["her _id as the username and another user's _id", `nodeState.putShared("username", "id-1"); nodeState.putShared("_id", "id-2");`, "id-1"],
+  ["another username and her _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, undefined],
+])("a success without the cookie that named its user, with %s in shared state", async (_name, put, principal) => {
+  const cause = principal === undefined ? OTHERS : undefined;
+  if (cause) expectEmulationFailure(cause);
+  const { records, options } = sinkAndClock();
+  const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
+  const emu = make({ a: { source } }, "a", { ...options, cookieName: "sid", sessions: { s: ALICE } });
+  const first = await post(emu, {}, { cookies: { sid: "s" } });
+  const last = await post(emu, first.body as never);
+  if (cause) {
+    expect(last).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+    expect(treeRecords(records)).toEqual([]);
+    return;
+  }
+  expect(last.status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain("id=id-1,");
 });
 
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {

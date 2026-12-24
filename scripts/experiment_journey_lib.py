@@ -235,7 +235,7 @@ def safe(body):
         if k in out and isinstance(out[k], str):
             out[k] = f"<{k} len={len(out[k])}>"
     if isinstance(out.get("message"), str):  # a 500 here can quote the session id it lost
-        out["message"] = re.sub(r"(Invalid session ID)\S+", r"\1<redacted>", out["message"])
+        out["message"] = re.sub(r"(Invalid session ID).+", r"\1 <redacted>", out["message"], flags=re.S)
     return out
 
 

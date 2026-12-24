@@ -645,9 +645,34 @@ describe("RedirectCallback", () => {
     ["a name", `callbacksBuilder.nameCallback("n");`],
     ["a text output", TEXT],
     ["a choice", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`],
-  ])("after %s, the pass on an authId alone is a first pass", async (_name, queue) => {
+    ["a hidden value", `callbacksBuilder.hiddenValueCallback("h", "v");`],
+    ["a text input", `callbacksBuilder.textInputCallback("p");`],
+    ["a password", `callbacksBuilder.passwordCallback("p", false);`],
+    ["a confirmation", `callbacksBuilder.confirmationCallback("c", 0, ["a", "b"], 0);`],
+    ["a password and a choice", `callbacksBuilder.passwordCallback("p", false); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`],
+    ["two names", `callbacksBuilder.nameCallback("a"); callbacksBuilder.nameCallback("b");`],
+    ["a name and a password", `callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);`],
+    ["a text output and a redirect", `${TEXT} callbacksBuilder.redirectCallback("/a", {}, "GET");`],
+    ["a password in an inner tree", `callbacksBuilder.passwordCallback("p", false);`, true],
+    ["a name and a password in an inner tree", `callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);`, true],
+    ["a redirect and a hidden value", `callbacksBuilder.redirectCallback("/a", {}, "GET"); callbacksBuilder.hiddenValueCallback("h", "v");`],
+    ["two hidden values", `callbacksBuilder.hiddenValueCallback("a", "1"); callbacksBuilder.hiddenValueCallback("b", "2");`],
+    ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, true],
+    ["three text outputs", `${TEXT} ${TEXT} ${TEXT}`],
+    ["three text outputs in an inner tree", `${TEXT} ${TEXT} ${TEXT}`, true, "assumed"],
+    ["four text outputs", `${TEXT} ${TEXT} ${TEXT} ${TEXT}`, false, "assumed"],
+  ] as const)("after %s, the pass on an authId alone is a first pass", async (_name, queue, inner: boolean = false, kind: string = "measured") => {
     const emu = make({
-      main: {
+      ...(inner
+        ? {
+            main: {
+              steps: {
+                in: { type: "InnerTreeEvaluatorNode", node: { tree: "inner" }, to: { true: SUCCESS, false: FAILURE } },
+              },
+            },
+          }
+        : {}),
+      [inner ? "inner" : "main"]: {
         steps: {
           one: {
             node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); nodeState.putTransient("t", "1"); ${queue} }
@@ -661,7 +686,68 @@ describe("RedirectCallback", () => {
     const again = await post(emu, { authId });
     expect(JSON.stringify(again.body)).toContain("true 1 null");
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
+    expect(said.map((entry) => entry.kind)).toEqual([kind]);
+  });
+  it("a Page starts over on an authId alone, its collector included", async () => {
+    const emu = make({
+      main: {
+        steps: {
+          p: {
+            type: "PageNode",
+            node: { nodes: [{ _id: "u", nodeType: "UsernameCollectorNode" }, { _id: "c", nodeType: "ScriptedDecisionNode" }] },
+            to: { true: SUCCESS },
+          },
+        },
+      },
+      children: {
+        steps: {
+          u: { type: "UsernameCollectorNode", node: {}, to: { outcome: SUCCESS } },
+          c: {
+            node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); nodeState.putTransient("t", "1"); callbacksBuilder.nameCallback("n"); }
+              else callbacksBuilder.hiddenValueCallback("seen", callbacks.isEmpty() + " " + nodeState.get("s") + " " + nodeState.get("t"));`,
+            to: { true: SUCCESS },
+          },
+        },
+      },
+    });
+    const first = (await post(emu)).body as { authId: string };
+    const again = await post(emu, { authId: first.authId });
+    const sent = (again.body as { callbacks: { type: string }[] }).callbacks;
+    expect(sent.map((one) => one.type)).toEqual(["NameCallback", "HiddenValueCallback"]);
+    expect(JSON.stringify(sent)).toContain("true 1 null");
+  });
+  it.each([
+    ["in a Page", true, ["UsernameCollectorNode", "PasswordCollectorNode"], ["alice", ""]],
+    ["on its own", false, ["UsernameCollectorNode"], [""]],
+  ] as const)("a collector %s is blank again on an authId alone, after a rejected answer too", async (_name, page, types, answers) => {
+    const ids = types.map((_, index) => `u${index}`);
+    const collectors = Object.fromEntries(types.map((type, index) => [ids[index]!, { type, node: {}, to: { outcome: SUCCESS } }]));
+    const emu = make(page
+      ? {
+          main: { steps: { p: { type: "PageNode", node: { nodes: types.map((nodeType, index) => ({ _id: ids[index]!, nodeType })) }, to: { outcome: SUCCESS } } } },
+          children: { steps: collectors },
+        }
+      : { main: { steps: collectors } });
+    type Wire = { authId: string; callbacks: { input: { value: string }[] }[] };
+    const shown = (await post(emu)).body as Wire;
+    const filled = structuredClone(shown);
+    filled.callbacks.forEach((callback, index) => { callback.input[0]!.value = answers[index]!; });
+    const rejected = await post(emu, filled as never);
+    expect(rejected.status).toBe(200);
+    if (page) expect(JSON.stringify(rejected.body)).toContain("alice");
+    const again = await post(emu, { authId: (rejected.body as Wire).authId });
+    const values = (body: unknown) => (body as Wire).callbacks.map((callback) => callback.input.map((one) => one.value));
+    expect(values(again.body)).toEqual(values(shown));
+    const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
     expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
+  });
+  it("an error message of the first pass is still there on an authId alone", async () => {
+    const emu = make({ main: { steps: { one: {
+      node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); ${TEXT} action.withErrorMessage("first"); } else action.goTo("false");`,
+      to: { true: SUCCESS, false: FAILURE },
+    } } } });
+    const { authId } = (await post(emu)).body as { authId: string };
+    expect(await post(emu, { authId })).toMatchObject({ status: 401, body: { message: "first" } });
   });
   it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({
@@ -728,7 +814,7 @@ describe("mustRun and an existing session", () => {
     sessions: {
       same: { Service: "main", UserToken: "alice", UserId: "id-1" },
       other: { Service: "elsewhere", UserToken: "alice", UserId: "id-1" },
-      unnamed: { UserId: "a" },
+      unnamed: { UserId: "a", UserToken: "b" },
     },
   };
   const RAN = (flag: boolean) => `mustRun=${flag}`;
@@ -768,7 +854,7 @@ describe("mustRun and an existing session", () => {
   };
   const two: JourneyOptions = {
     cookieName: "sid",
-    sessions: { a: { Service: "x", zz: "A" }, b: { Service: "x", zz: "B" } },
+    sessions: { a: { Service: "x", UserToken: "a", zz: "A" }, b: { Service: "x", UserToken: "b", zz: "B" } },
   };
   it.each([
     ["a", "a", "A sid a", "A sid a"],
@@ -948,6 +1034,9 @@ describe("mustRun and an existing session", () => {
   // Doc 25, group `edges`: only `username` decides, and one never set leaves the session's user.
   it.each([
     ["nobody", "", 200],
+    ["a blank username", `nodeState.putShared("username", "");`, 500],
+    ["a null username", `nodeState.putShared("username", null);`, 500],
+    ["a space as username", `nodeState.putShared("username", " ");`, 500],
     ["another _id only", `nodeState.putShared("_id", "id-2");`, 200],
     ["the session's username and another _id", `nodeState.putShared("username", "ALICE"); nodeState.putShared("_id", "id-2");`, 200],
     ["another username and the session's _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, 401],
@@ -956,12 +1045,119 @@ describe("mustRun and an existing session", () => {
       { main: { steps: { one: { node: `${put} action.goTo("true");`, to: { true: SUCCESS } } } } },
       { cookieName: "sid", sessions: { s: ALICE } },
     );
-    expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+    const result = await post(emu, {}, { cookies: { sid: "s" } });
+    expect(result.status, JSON.stringify(result.emulation)).toBe(status);
+    // Only a success ends the session.
+    const again = await post(emu, {}, { cookies: { sid: "s" } });
+    expect(again.status).toBe(status === 200 ? (_name.includes("username") ? 200 : 500) : status);
+  });
+  // Doc 25, "The session's user in shared state": what each request carries, and who logs in.
+  const WHO: Trees = {
+    main: {
+      steps: {
+        one: {
+          node: `var n = nodeState.get("n");
+            if (n !== null && String(n) === "2") { action.goTo("true"); }
+            else { nodeState.putShared("n", n === null ? 1 : 2);
+              callbacksBuilder.hiddenValueCallback("u", nodeState.get("username") + ""); }`,
+          to: { true: SUCCESS },
+        },
+      },
+    },
+  };
+  const people: JourneyOptions = {
+    cookieName: "sid",
+    sessions: { a: { ...ALICE }, b: { Service: "x", UserToken: "bob", UserId: "id-2" } },
+  };
+  it.each([
+    [[undefined, "a", undefined], ["null", "alice"], 200],
+    [[undefined, "a", "b"], ["null", "alice"], 401],
+    [["a", undefined, "b"], ["alice", "alice"], 401],
+    [["a", "b", undefined], ["alice", "alice"], 200],
+    [["a", "b", "a"], ["alice", "alice"], 200],
+    [["a", undefined, undefined], ["alice", "alice"], 200],
+    [[undefined, undefined, undefined], ["null", "null"], 500],
+  ])("sessions %j: a script reads %j and success is %s", async (sids, reads, status) => {
+    const emu = make(WHO, people);
+    let body: JsonValue = {};
+    const seen: unknown[] = [];
+    let last = 0;
+    for (const sid of sids) {
+      const result = await post(emu, body, sid ? { cookies: { sid } } : {});
+      body = result.body as JsonValue;
+      last = result.status;
+      const sent = (body as { callbacks?: { output: { name: string; value: string }[] }[] } | undefined)?.callbacks;
+      if (sent) seen.push(sent[0]?.output.find((one) => one.name === "value")?.value);
+    }
+    expect(seen).toEqual(reads);
+    expect(last).toBe(status);
   });
   it.each([
-    ["only a UserId", { Service: "x", UserId: "id-1" }],
+    ["blank", `nodeState.putShared("username", "");`, "[]"],
+    ["null", `nodeState.putShared("username", null);`, "[null]"],
+    ["another user", `nodeState.putShared("username", "bob");`, "[bob]"],
+    ["removed", `nodeState.remove("username");`, "[alice]"],
+    ["in transient state", `nodeState.putTransient("username", "bob");`, "[alice]"],
+  ])("a username the first pass left %s, as the answer finds it", async (_name, leave, found) => {
+    const emu = make(
+      {
+        main: {
+          steps: {
+            one: {
+              node: `if (callbacks.isEmpty()) { ${leave} ${TEXT} }
+                else callbacksBuilder.hiddenValueCallback("u", "[" + nodeState.get("username") + "]");`,
+              to: { true: SUCCESS },
+            },
+          },
+        },
+      },
+      people,
+    );
+    const cookies = { cookies: { sid: "a" } };
+    const answer = await post(emu, (await post(emu, {}, cookies)).body, cookies);
+    expect(JSON.stringify(answer.body)).toContain(JSON.stringify(found));
+  });
+  it("an answer that relied on the session for its user logs in again after ending it", async () => {
+    const emu = make(
+      { main: { steps: { one: { node: `if (callbacks.isEmpty()) { ${TEXT} } else { action.goTo("true"); }`, to: { true: SUCCESS } } } } },
+      people,
+    );
+    const cookies = { cookies: { sid: "a" } };
+    const first = (await post(emu, {}, cookies)).body;
+    const tokens = [];
+    for (const extra of [cookies, cookies, {}])
+      tokens.push(((await post(emu, first, extra)).body as { tokenId: string }).tokenId);
+    expect(new Set(tokens).size).toBe(3);
+    expect(tokens).not.toContain("");
+  });
+  it("an answer that alone carried the session cannot log in again once it ended", async () => {
+    const emu = make(
+      { main: { steps: { one: { node: `if (callbacks.isEmpty()) { ${TEXT} } else { action.goTo("true"); }`, to: { true: SUCCESS } } } } },
+      { ...people, sessions: { ...people.sessions, a2: { ...ALICE } } },
+    );
+    const first = (await post(emu)).body as JsonValue;
+    const got = [];
+    for (const sid of ["a", "a", undefined, "a2"])
+      got.push((await post(emu, first, sid ? { cookies: { sid } } : {})).status);
+    expect(got).toEqual([200, 500, 500, 200]);
+  });
+  it.each([
+    ["no UserToken", { Service: "x", UserId: "id-1" }, "", "shared username under a session: the sessions fixture needs UserToken"],
+    ["a username removed", ALICE, `nodeState.remove("username");`, "success under a session after a script removed the shared username"],
+  ])("%s is missing behaviour", async (_name, session, put, cause) => {
+    expectEmulationFailure(cause);
+    const emu = make(
+      { main: { steps: { one: { node: `${put} action.goTo("true");`, to: { true: SUCCESS } } } } },
+      { cookieName: "sid", sessions: { s: session } },
+    );
+    expect(await post(emu, {}, { cookies: { sid: "s" } })).toMatchObject({
+      status: 501,
+      emulation: { missing: [cause] },
+    });
+  });
+  it.each([
     ["only a UserToken", { Service: "x", UserToken: "bob" }],
-    ["neither", { Service: "x" }],
+    ["the _id in both", { Service: "x", UserToken: "id-2", UserId: "id-2" }],
   ])("a fixture with %s cannot refuse or accept alice", async (_name, session) => {
     const cause = "whose session it is: the sessions fixture needs both UserToken and UserId";
     expectEmulationFailure(cause);

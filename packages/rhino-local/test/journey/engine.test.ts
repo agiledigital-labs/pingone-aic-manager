@@ -538,7 +538,7 @@ it("existingSession is undefined without a cookie and a flat caller-supplied map
     "callbacksBuilder.hiddenValueCallback('session',JSON.stringify({kind:typeof existingSession,user:typeof existingSession==='undefined'?null:existingSession.UserId,unknown:typeof existingSession==='undefined'?null:typeof existingSession.notAKey}));",
     undefined,
     undefined,
-    { cookieName: "session", sessions: { issued: { UserId: "invented", AuthLevel: "0" } } },
+    { cookieName: "session", sessions: { issued: { UserId: "invented", UserToken: "someone", AuthLevel: "0" } } },
   );
   expect(dump((await request(emu)).body)).toEqual({ kind: "undefined", user: null, unknown: null });
   const result = await emu.request({
