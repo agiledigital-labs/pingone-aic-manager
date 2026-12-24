@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# experiment-managed-exported-schema.sh
+#
+# Question: which declarations in a real exported managed schema change what a record write or read
+# does, and which are display metadata? Covered: `["string","null"]` types, `nullable`, `viewable`,
+# `userEditable`, `isProtected`, `isPersonal`, `scope: "private"`, `returnByDefault` and `isVirtual`
+# on ordinary properties, `minLength`/`pattern`/`format`, `required: false` below the top level,
+# relationships in reads and writes, and the explicit policies `alpha_user` declares.
+#
+# Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
+# plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
+# script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
+# before anything counts. PARTS picks among reads, policies and updates. The types are removed on exit and the document compared with the original.
+
+set -uo pipefail
+export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
+# shellcheck disable=SC1091  # the prelude is checked on its own
+. "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
+
+python3 - <<'PY' 2>&1 | "$REDACT" --redact
+import copy, json, os, time
+from concurrent.futures import ThreadPoolExecutor
+from experiment_journey_lib import Fixture, SUCCESS, authenticate, call, hidden, log, token
+
+SRC, TGT = "zzr6_schema", "zzr6_target"
+API = "resource=1.0"
+CONFIG = "/openidm/config/managed"
+token()
+
+
+def idm(method, path, body=None, headers=None):
+    st, b, _ = call(method, "/openidm/" + path, body, api=API, headers=headers)
+    return st, b
+
+
+def ev(source):
+    return idm("POST", "script?_action=eval", {"type": "text/javascript", "source": source})
+
+
+def show(r):
+    st, b = r
+    if isinstance(b, dict):
+        b = {k: v for k, v in b.items() if k != "_rev"}
+        if b.get("detail") is not None and st >= 400:
+            b = b["detail"].get("failedPolicyRequirements", b["detail"]) if isinstance(b["detail"], dict) else b["detail"]
+    return f"{st} {json.dumps(b, sort_keys=True)[:900]}"
+
+
+def rel(title, rbd, reverse=None, required_flag=True):
+    idp = {"type": "string"}
+    if required_flag:
+        idp["required"] = False
+    r = {"type": "relationship", "title": title, "reverseRelationship": reverse is not None, "validate": True,
+         "resourceCollection": [{"path": f"managed/{TGT}", "label": "T",
+                                 "query": {"fields": ["label"], "queryFilter": "true", "sortKeys": ["label"]}}],
+         "properties": {"_ref": {"type": "string"},
+                        "_refProperties": {"type": "object", "properties": {"_id": idp}}}}
+    if reverse:
+        r["reversePropertyName"] = reverse
+    if rbd is not None:
+        r["returnByDefault"] = rbd
+    return r
+
+
+def many(title, rbd):
+    item = rel(title, None)
+    return {"type": "array", "title": title, "returnByDefault": rbd, "items": item}
+
+
+S = {"type": "string"}
+props = {
+    "zready": {"type": "boolean", "default": True},
+    "plain": S,
+    "nstr": {"type": ["string", "null"]},
+    "nbool": {"type": ["boolean", "null"]},
+    "nullableStr": {"type": "string", "nullable": True},
+    "hidden": {"type": "string", "viewable": False, "userEditable": False, "isPersonal": True, "usageDescription": "x"},
+    "prot": {"type": "string", "isProtected": True},
+    "priv": {"type": "string", "scope": "private"},
+    "rbdFalse": {"type": "string", "returnByDefault": False},
+    "rbdTrue": {"type": "string", "returnByDefault": True},
+    "arrFalse": {"type": "array", "items": S, "returnByDefault": False},
+    "virt": {"type": "string", "isVirtual": True},
+    "virtTrue": {"type": "string", "isVirtual": True, "returnByDefault": True},
+    "virtFalse": {"type": "string", "isVirtual": True, "returnByDefault": False},
+    "minLen": {"type": "string", "minLength": 3},
+    "patt": {"type": "string", "pattern": "^a+$"},
+    "fmt": {"type": "string", "format": "email"},
+    "box": {"type": "object", "properties": {"a": {"type": "string", "required": False},
+                                             "b": {"type": "string", "required": True}}},
+    "strs": {"type": "array", "items": S},
+    "pMin": {"type": "string", "policies": [{"policyId": "minimum-length", "params": {"minLength": 3}}]},
+    "pMinStr": {"type": "string", "policies": [{"policyId": "minimum-length", "params": {"minLength": "3"}}]},
+    "pMax": {"type": "string", "policies": [{"policyId": "maximum-length", "params": {"maxLength": 3}}]},
+    "pNotEmpty": {"type": "string", "policies": [{"policyId": "not-empty", "params": {}}]},
+    "pMail": {"type": "string", "policies": [{"policyId": "valid-email-address-format"}]},
+    "pChars": {"type": "string", "policies": [{"policyId": "cannot-contain-characters", "params": {"forbiddenChars": ["/", "$"]}}]},
+    "pTwo": {"type": "string", "policies": [{"policyId": "minimum-length", "params": {"minLength": 3}},
+                                            {"policyId": "cannot-contain-characters", "params": {"forbiddenChars": ["/"]}}]},
+    "pUser": {"type": "string", "policies": [{"policyId": "valid-username"}]},
+    "enumStr": {"type": "string", "enum": ["new", "done"]},
+    "enumArr": {"type": "array", "items": {"type": "string", "enum": ["new", "done"]}},
+    "pattWord": {"type": "string", "pattern": "b"},
+    "both": {"type": "string", "minLength": 2, "pattern": "^a", "policies": [{"policyId": "minimum-length", "params": {"minLength": 3}}]},
+    "minZero": {"type": "string", "minLength": 0, "pattern": ""},
+    "req": S,
+    "reqMin": {"type": "string", "minLength": 2},
+    "defMin": {"type": "string", "default": "abc", "minLength": 2},
+    "oneF": rel("one false", False),
+    "oneT": rel("one true", True),
+    "oneU": rel("one unset", None),
+    "manyF": many("many false", False),
+    "manyT": many("many true", True),
+}
+types = [
+    {"name": TGT, "schema": {"type": "object", "title": TGT, "properties": {"label": S, "zready": {"type": "boolean", "default": True}},
+                             "required": [], "order": ["label", "zready"]}},
+    {"name": SRC, "iconClass": "fa", "type": "Managed Object",
+     "schema": {"$schema": "http://forgerock.org/json-schema#", "id": f"urn:jsonschema:{SRC}", "icon": "fa-x", "mat-icon": "x",
+                "type": "object", "title": SRC, "properties": props, "required": [], "order": list(props)}},
+]
+# A type with a required list, for the third part.
+REQ = "zzr6_required"
+types.append({"name": REQ, "schema": {"type": "object", "title": REQ, "properties": {
+    "zready": {"type": "boolean", "default": True}, "req": S, "reqMin": {"type": "string", "minLength": 2},
+    "reqNum": {"type": "number"}, "other": S}, "required": ["req"], "order": ["zready", "req", "reqMin", "reqNum", "other"]}})
+# Required beside a default, and required beside length policies.
+BOTH = "zzr6_reqdefault"
+types.append({"name": BOTH, "schema": {"type": "object", "title": BOTH, "properties": {
+    "zready": {"type": "boolean", "default": True}, "reqDef": {"type": "boolean", "default": False}, "bare": S,
+    "reqLen": {"type": "string", "minLength": 1, "policies": [{"policyId": "minimum-length", "params": {"minLength": 1}},
+                                                              {"policyId": "maximum-length", "params": {"maxLength": 9}}]},
+    "reqMail": {"type": "string", "policies": [{"policyId": "valid-email-address-format"}, {"policyId": "not-empty"}]}},
+    "required": ["reqDef", "reqLen", "reqMail"], "order": ["zready", "reqDef", "bare", "reqLen", "reqMail"]}})
+
+
+def config():
+    st, b = idm("GET", "config/managed")
+    if st != 200:
+        raise SystemExit(f"config read {st}")
+    return b
+
+
+original = config()
+if any(o["name"] in (SRC, TGT, REQ, BOTH) for o in original["objects"]):
+    raise SystemExit("a probe type already exists; not overwriting it")
+
+
+def put_config(doc):
+    for wait in (0, 3, 8):
+        time.sleep(wait)
+        st, b = idm("PUT", "config/managed", doc)
+        if st == 200:
+            return st
+    log(f"config PUT {st} {json.dumps(b)[:500]}")
+    return st
+
+
+made = []
+
+
+def create(typ, rid, body, headers=None):
+    r = idm("PUT", f"managed/{typ}/{rid}", body, {"If-None-Match": "*", **(headers or {})})
+    if r[0] == 201:
+        made.append((typ, rid))
+    return r
+
+
+def install():
+    doc = copy.deepcopy(original)
+    doc["objects"] += types
+    log(f"install {put_config(doc)}")
+    stored = next(o for o in config()["objects"] if o["name"] == SRC)
+    log("declarations stored verbatim:", stored["schema"]["properties"] == props)
+    for i in range(40):
+        a = create(SRC, f"warm{i}", {"plain": "w"})
+        b = create(SRC, f"cold{i}", {"plain": 5})
+        t = create(TGT, f"warm{i}", {"label": "w"})
+        if a[0] == 201 and a[1].get("zready") is True and b[0] == 403 and t[0] == 201 and t[1].get("zready") is True:
+            break
+        time.sleep(2)
+    else:
+        log("policy never became live", show(a), show(b), show(t))
+        return False
+    log(f"ready after {i + 1} tries")
+    create(TGT, "t1", {"label": "one"})
+    create(TGT, "t2", {"label": "two"})
+    return True
+
+
+def main():
+
+    ref = lambda t: {"_ref": f"managed/{TGT}/{t}", "_refProperties": {}}
+    full = {"plain": "p", "nstr": "n", "nbool": True, "nullableStr": "x", "hidden": "h", "prot": "pr", "priv": "pv",
+            "rbdFalse": "f", "rbdTrue": "t", "arrFalse": ["a"], "virt": "v", "virtTrue": "vt", "virtFalse": "vf"}
+    log("create full:", show(create(SRC, "full", full)))
+    rels = {"plain": "r", "oneF": ref("t1"), "oneT": ref("t1"), "oneU": ref("t1"),
+            "manyF": [ref("t1"), ref("t2")], "manyT": [ref("t1")]}
+    log("create rels:", show(create(SRC, "rels", rels)))
+    log("create bare:", show(create(SRC, "bare", {})))
+
+    p = f"managed/{SRC}"
+    reads = {}
+    for rid in ("full", "rels", "bare"):
+        reads[f"GET {rid}"] = lambda rid=rid: idm("GET", f"{p}/{rid}")
+        reads[f"GET {rid} _fields=*"] = lambda rid=rid: idm("GET", f"{p}/{rid}?_fields=*")
+        reads[f"QUERY {rid}"] = lambda rid=rid: idm("GET", f"{p}?_queryFilter=_id+eq+%22{rid}%22")
+        reads[f"SCRIPT read {rid}"] = lambda rid=rid: ev(f"openidm.read('{p}/{rid}')")
+        reads[f"SCRIPT query {rid}"] = lambda rid=rid: ev(f"openidm.query('{p}', {{_queryFilter: '_id eq \"{rid}\"'}}).result[0]")
+    reads["GET full selected"] = lambda: idm("GET", f"{p}/full?_fields=priv,rbdFalse,virt,virtFalse,arrFalse,hidden,prot")
+    reads["SCRIPT full selected"] = lambda: ev(f"openidm.read('{p}/full', null, ['priv','rbdFalse','virt','virtFalse','arrFalse'])")
+    reads["GET rels oneF,manyF"] = lambda: idm("GET", f"{p}/rels?_fields=oneF,manyF,oneU")
+    reads["GET bare oneF,manyF"] = lambda: idm("GET", f"{p}/bare?_fields=oneF,manyF,oneU,oneT,manyT,rbdFalse,plain")
+    reads["GET rels oneF/label"] = lambda: idm("GET", f"{p}/rels?_fields=oneF/label,manyF/label")
+    reads["GET bare oneF/label"] = lambda: idm("GET", f"{p}/bare?_fields=oneF/label,manyF/label")
+    reads["GET bare oneF/*"] = lambda: idm("GET", f"{p}/bare?_fields=oneF/*,manyF/*,oneF/_ref")
+    reads["GET bare *_ref"] = lambda: idm("GET", f"{p}/bare?_fields=*_ref")
+    reads["GET bare unset and undeclared"] = lambda: idm("GET", f"{p}/bare?_fields=plain,strs,box/a,nope,virt")
+    reads["SCRIPT bare unset and undeclared"] = lambda: ev(f"openidm.read('{p}/bare', null, ['plain','strs','box/a','nope','virt','priv'])")
+    reads["QUERY bare unset"] = lambda: idm("GET", f"{p}?_queryFilter=_id+eq+%22bare%22&_fields=plain,strs,oneF,manyF")
+    reads["filter oneF"] = lambda: idm("GET", f"{p}?_queryFilter=oneF+pr&_fields=_id")
+    reads["sort priv"] = lambda: idm("GET", f"{p}?_queryFilter=true&_fields=_id&_sortKeys=priv&_pageSize=1")
+    reads["GET rels *_ref"] = lambda: idm("GET", f"{p}/rels?_fields=*_ref")
+    reads["filter virt"] = lambda: idm("GET", f"{p}?_queryFilter=virt+eq+%22v%22&_fields=_id")
+    reads["filter priv"] = lambda: idm("GET", f"{p}?_queryFilter=priv+eq+%22pv%22&_fields=_id")
+    reads["filter rbdFalse"] = lambda: idm("GET", f"{p}?_queryFilter=rbdFalse+eq+%22f%22&_fields=_id")
+
+    writes = {
+        "nstr null": {"nstr": None}, "nbool null": {"nbool": None}, "nullableStr null": {"nullableStr": None}, "plain null": {"plain": None},
+        "nstr 5": {"nstr": 5}, "nbool 'x'": {"nbool": "x"},
+        "minLen short": {"minLen": "ab"}, "patt miss": {"patt": "bbb"}, "fmt miss": {"fmt": "nope"},
+        "box missing b": {"box": {"a": "1"}}, "strs [2]": {"strs": [2]},
+        "pMin short": {"pMin": "ab"}, "pMin ok": {"pMin": "abc"}, "pMin null": {"pMin": None}, "pMin empty": {"pMin": ""},
+        "pMinStr short": {"pMinStr": "ab"}, "pMinStr ok": {"pMinStr": "abc"},
+        "pMax long": {"pMax": "abcd"}, "pMax ok": {"pMax": "abc"}, "pMax null": {"pMax": None},
+        "pNotEmpty empty": {"pNotEmpty": ""}, "pNotEmpty space": {"pNotEmpty": " "}, "pNotEmpty null": {"pNotEmpty": None},
+        "pMail bad": {"pMail": "nope"}, "pMail ok": {"pMail": "a@example.com"}, "pMail empty": {"pMail": ""}, "pMail null": {"pMail": None},
+        "pMail plus": {"pMail": "a+b@example.com"}, "pMail nodot": {"pMail": "a@b"}, "pMail space": {"pMail": "a b@example.com"},
+        "pChars bad": {"pChars": "a/b$"}, "pChars ok": {"pChars": "ab"}, "pChars null": {"pChars": None}, "pChars empty": {"pChars": ""},
+        "pTwo both": {"pTwo": "/"}, "two props": {"pMin": "a", "pMax": "abcdef"}, "pMin 5": {"pMin": 5},
+        "oneF null": {"oneF": None}, "manyF empty": {"manyF": []}, "manyF null": {"manyF": None},
+        "oneF string": {"oneF": "x"}, "oneF missing target": {"oneF": ref("absent")}, "oneF no refProperties": {"oneF": {"_ref": f"managed/{TGT}/t1"}},
+    }
+    work = dict(reads)
+    for i, (name, body) in enumerate(writes.items()):
+        work[f"create {name}"] = lambda i=i, body=body: create(SRC, f"w{i}", body)
+    with ThreadPoolExecutor(3) as ex:
+        for name, r in zip(work, ex.map(lambda k: work[k](), work)):
+            log(f"[{name}] {show(r)}")
+
+    # PATCH, in order, on one record.
+    for name, ops in {
+        "prot replace": [{"operation": "replace", "field": "/prot", "value": "new"}],
+        "virt replace": [{"operation": "replace", "field": "/virt", "value": "v2"}],
+        "nstr remove": [{"operation": "remove", "field": "/nstr"}],
+        "pMin short": [{"operation": "add", "field": "/pMin", "value": "a"}],
+        "plain only": [{"operation": "replace", "field": "/plain", "value": "p2"}],
+    }.items():
+        log(f"[PATCH {name}] {show(idm('PATCH', p + '/full', ops))}")
+    log("[GET full after]", show(idm("GET", p + "/full?_fields=*,rbdFalse,arrFalse,virtFalse,priv")))
+    log("[PUT full plain only]", show(idm("PUT", p + "/full", {"plain": "p3"}, {"If-Match": "*"})))
+    log("[GET full after PUT]", show(ev(f"openidm.read('{p}/full', null, ['*','virt','virtFalse','rbdFalse'])")))
+    log("[SCRIPT PUT full]", show(ev(f"openidm.update('{p}/full', null, {{plain: 'p4'}})")))
+    log("[SCRIPT full after]", show(ev(f"openidm.read('{p}/full', null, ['*','virt','virtFalse'])")))
+    log("[SCRIPT create]", show(ev(f"openidm.create('{p}', 'sc', {{priv: 'pv', virt: 'v', virtTrue: 'vt', plain: 'p'}})")))
+    log("[SCRIPT patch]", show(ev(f"openidm.patch('{p}/sc', null, [{{operation: 'replace', field: '/plain', value: 'q'}}])")))
+    log("[PATCH no change]", show(idm("PATCH", p + "/sc", [{"operation": "replace", "field": "/plain", "value": "q"}])))
+    log("[DELETE sc]", show(idm("DELETE", p + "/sc")))
+    log("[PUT rels plain only]", show(idm("PUT", p + "/rels", {"plain": "p3"}, {"If-Match": "*"})))
+    log("[GET rels after PUT]", show(idm("GET", p + "/rels?_fields=plain,oneF,oneT,manyF,manyT")))
+
+
+def second():
+    """Policies in combination, the email rule, alpha_user's own policies, and a journey's view."""
+    mails = ["a@example.com", "a.b@example.com", "a..b@example.com", ".a@example.com", "a.@example.com", "a@example.c",
+             "a@example.co1", "a@exam_ple.com", "a@-example.com", "a@example..com", "a@1.2.3.4", "a@[1.2.3.4]", "a'b@example.com",
+             "a%b@example.com", "a&b@example.com", "a#b@example.com", "a@b@example.com", "\"a b\"@example.com", "a@example.com ", " a@example.com",
+             "A@EXAMPLE.COM", "a@xn--example.com", "\u00e9@example.com", "a@\u00e9xample.com", "a_b-c@example-x.com", "a/b@example.com",
+             "a@example.museumlong", "x" * 70 + "@example.com"]
+    more = {f"mail {m[:40]}": {"pMail": m} for m in mails}
+    more |= {
+        "pUser ok": {"pUser": "u1"}, "pUser empty": {"pUser": ""}, "pUser null": {"pUser": None},
+        "enumStr bad": {"enumStr": "zz"}, "enumStr null": {"enumStr": None}, "enumStr ok": {"enumStr": "new"}, "enumStr 5": {"enumStr": 5},
+        "enumArr bad": {"enumArr": ["new", "zz"]}, "enumArr ok": {"enumArr": ["new"]}, "enumArr empty": {"enumArr": []},
+        "pattWord inner": {"pattWord": "abc"}, "patt null": {"patt": None}, "patt empty": {"patt": ""}, "minLen null": {"minLen": None}, "minLen empty": {"minLen": ""},
+        "both short": {"both": "z"}, "both mid": {"both": "ab"}, "minZero empty": {"minZero": ""}, "minZero x": {"minZero": "x"},
+        "order reversed": {"pMax": "abcdef", "enumStr": "zz", "pMin": "a", "plain": 5, "nstr": 5},
+    }
+    with ThreadPoolExecutor(3) as ex:
+        for name, r in zip(more, ex.map(lambda i: create(SRC, f"m{i}", list(more.values())[i]), range(len(more)))):
+            log(f"[create {name}] {show(r)}")
+
+    fx = Fixture("schema")
+    ref = lambda t: {"_ref": f"managed/{TGT}/{t}", "_refProperties": {}}
+    create(SRC, "j", {"plain": "p", "priv": "pv", "virt": "v", "virtTrue": "vt", "oneF": ref("t1"), "oneT": ref("t1")})
+    try:
+        people = {"ok": {}, "dup": {}, "dupCase": {"upper": True}, "phone": {"telephoneNumber": "12"}, "badPhone": {"telephoneNumber": "0212345678"},
+                  "goodPhone": {"telephoneNumber": "+61412345678"}, "noMail": {"mail": None}, "emptySn": {"sn": ""}, "slash": {"slash": True},
+                  "emptyName": {"userName": ""}}
+        name = fx.name("u")
+        import uuid
+        for tag, extra in people.items():
+            body = {"userName": name if tag in ("ok", "dup", "dupCase") else fx.name(tag), "givenName": "Z", "sn": "Z", "mail": "zz@example.com"}
+            if extra.pop("upper", False):
+                body["userName"] = body["userName"].upper()
+            if extra.pop("slash", False):
+                body["userName"] = "zz/" + body["userName"]
+            body |= extra
+            if "mail" in extra and extra["mail"] is None:
+                del body["mail"]
+                del body["sn"]
+                body["userName"] = ""
+            uid = str(uuid.uuid4())
+            path = f"managed/alpha_user/{uid}"
+            r = idm("PUT", path, body, {"If-None-Match": "*"})
+            if r[0] == 201:
+                fx.created.append(("user", "/openidm/" + path))
+                log(f"[user {tag}] 201 keys={sorted(k for k, v in r[1].items() if v is not None)} cn={r[1].get('cn', '<absent>')!r}")
+                if tag == "ok":
+                    first = path
+            else:
+                log(f"[user {tag}] {show(r)}")
+        log("[user REST _fields]", show(idm("GET", first + "?_fields=cn,effectiveRoles,effectiveAssignments,memberOfOrgIDs,manager,reports,roles,aliasList,lastSync")))
+        log("[user script default]", show(ev(f"var u=openidm.read('{first}'); ({{cn:typeof u.cn, cnv:String(u.cn).length, keys:Object.keys(u).filter(function(k){{return u[k]!==null}}).sort()}})")))
+        node = fx.scripted("read", """
+          var p = "managed/zzr6_schema/j", u = "%s", r = {};
+          function t(k, f) { try { r[k] = f(); } catch (e) { r[k] = "ERR " + e.message; } }
+          function s(o) { return JSON.parse(JSON.stringify(o)); }
+          t("read", function () { return s(openidm.read(p)); });
+          t("star", function () { return s(openidm.read(p, null, ["*"])); });
+          t("fields", function () { return s(openidm.read(p, null, ["priv", "virt", "oneF"])); });
+          t("query", function () { return s(openidm.query("managed/zzr6_schema", {_queryFilter: '_id eq "j"'}).result[0]); });
+          t("filterPriv", function () { return openidm.query("managed/zzr6_schema", {_queryFilter: 'priv eq "pv"'}).result.length; });
+          t("userCn", function () { var x = openidm.read(u); return ["cn" in x, "lastSync" in x, "effectiveRoles" in x, "manager" in x, "roles" in x]; });
+          t("userCnField", function () { return s(openidm.read(u, null, ["cn", "manager", "roles", "effectiveRoles"])); });
+          t("patchPriv", function () { return s(openidm.patch(p, null, [{operation: "replace", field: "/priv", value: "new"}])); });
+          t("updateNoVirt", function () { return s(openidm.update(p, null, {plain: "after"})); });
+          t("afterUpdate", function () { return s(openidm.read(p, null, ["plain", "virt", "virtTrue", "priv", "oneF", "zready"])); });
+          callbacksBuilder.hiddenValueCallback("r", JSON.stringify(r));
+        """ % first, ["true"])
+        tree = fx.tree("read", node, {node: ("ScriptedDecisionNode", "read", {"true": SUCCESS})})
+        for _ in range(4):
+            st, b, _ = authenticate(tree)
+            if st == 200:
+                break
+            time.sleep(2)
+        try:
+            for k, v in json.loads(hidden(b, "r")).items():
+                log(f"[JOURNEY {k}] {json.dumps(v, sort_keys=True)[:900]}")
+        except (TypeError, ValueError):
+            log("[JOURNEY]", st, json.dumps(b)[:600])
+        log("[GET after journey update]", show(ev("openidm.read('managed/zzr6_schema/j', null, ['plain','virt','virtTrue','priv','oneF','zready'])")))
+    finally:
+        for line in fx.cleanup():
+            if "get-after=404" not in line:
+                log("LEFT", line)
+
+
+def third():
+    """Updates against policy, private properties from an IDM script, and a user without a password."""
+    import uuid
+    p, q = f"managed/{SRC}", f"managed/{REQ}"
+    base = {"plain": "p", "priv": "pv", "nstr": "n", "minLen": "abcd", "enumStr": "new", "patt": "aa", "strs": ["a"]}
+    for rid in ("u1", "u2"):
+        create(SRC, rid, base)
+    for rid in ("r1", "r2"):
+        log(f"[required create {rid}]", show(create(REQ, rid, {"req": "x", "other": "o"})))
+    for name, body in {"empty": {"req": ""}, "null": {"req": None}, "absent": {}, "num null": {"req": "x", "reqNum": None}}.items():
+        log(f"[required create {name}]", show(create(REQ, "c" + name.replace(" ", ""), body)))
+    puts = {"plain 5": {"plain": 5}, "plain null": {"plain": None}, "minLen short": {"minLen": "ab"}, "minLen null": {"minLen": None},
+            "enum bad": {"enumStr": "zz"}, "patt miss": {"patt": "b"}, "two": {"plain": 5, "minLen": "ab"}, "defMin null": {"defMin": None}, "zready null": {"zready": None}}
+    for name, body in puts.items():
+        log(f"[PUT {name}]", show(idm("PUT", f"{p}/u1", body, {"If-Match": "*"})))
+    for name, (field, value) in {"plain 5": ("plain", 5), "minLen empty": ("minLen", ""), "enum bad": ("enumStr", "zz"), "patt miss": ("patt", "b"),
+                                 "nstr 5": ("nstr", 5), "strs": ("strs", "x")}.items():
+        log(f"[PATCH {name}]", show(idm("PATCH", f"{p}/u2", [{"operation": "replace", "field": "/" + field, "value": value}])))
+    log("[PATCH remove minLen]", show(idm("PATCH", f"{p}/u2", [{"operation": "remove", "field": "/minLen"}])))
+    for name, body in {"req null": {"req": None}, "req empty": {"req": ""}, "omitted": {"other": "z"}}.items():
+        log(f"[required PUT {name}]", show(idm("PUT", f"{q}/r1", body, {"If-Match": "*"})))
+    log("[required PATCH remove]", show(idm("PATCH", f"{q}/r2", [{"operation": "remove", "field": "/req"}])))
+    log("[required PATCH empty]", show(idm("PATCH", f"{q}/r2", [{"operation": "replace", "field": "/req", "value": ""}])))
+    log("[required PATCH other]", show(idm("PATCH", f"{q}/r1", [{"operation": "replace", "field": "/other", "value": "after"}])))
+    b, full = f"managed/{BOTH}", {"reqDef": True, "bare": "b", "reqLen": "len", "reqMail": "a@example.com"}
+    without = lambda *names: {k: v for k, v in full.items() if k not in names}
+    create(BOTH, "b1", full)
+    for name, body in {"absent len": without("reqLen"), "absent mail": without("reqMail"), "empty mail": {**full, "reqMail": ""}, "empty len": {**full, "reqLen": ""},
+                       "null mail": {**full, "reqMail": None}, "null len": {**full, "reqLen": None}, "number len": {**full, "reqLen": 5}, "absent def": without("reqDef")}.items():
+        log(f"[both create {name}]", show(create(BOTH, "c" + name.replace(" ", ""), body)))
+    for name, body in {"same": full, "absent def": without("reqDef"), "absent bare": without("bare"), "absent len": without("reqLen"), "absent mail": without("reqMail"),
+                       "absent two": without("reqLen", "reqMail"), "null mail": {**full, "reqMail": None}}.items():
+        log(f"[both PUT {name}]", show(idm("PUT", f"{b}/b1", body, {"If-Match": "*"})))
+    idm("PUT", f"{b}/b1", {**full, "zready": True}, {"If-Match": "*"})
+    for f in ("zready", "reqDef", "reqLen", "reqMail", "bare"):
+        log(f"[both PATCH remove {f}]", show(idm("PATCH", f"{b}/b1", [{"operation": "remove", "field": "/" + f}])))
+    log("[both PATCH ops mail then len]", show(idm("PATCH", f"{b}/b1", [{"operation": "replace", "field": "/reqMail", "value": "x"}, {"operation": "replace", "field": "/reqLen", "value": "0123456789"}])))
+    log("[both PATCH ops len then mail]", show(idm("PATCH", f"{b}/b1", [{"operation": "replace", "field": "/reqLen", "value": "0123456789"}, {"operation": "replace", "field": "/reqMail", "value": "x"}])))
+    # Private and virtual properties from an IDM script.
+    create(SRC, "s1", {**base, "virt": "v"})
+    log("[SCRIPT filter priv]", show(ev(f"openidm.query('{p}', {{_queryFilter: 'priv eq \"pv\"'}}, ['_id', 'priv']).result")))
+    log("[SCRIPT update without priv]", show(ev(f"openidm.update('{p}/s1', null, {{plain: 'z'}})")))
+    log("[SCRIPT after]", show(ev(f"openidm.read('{p}/s1', null, ['*', 'priv', 'virt'])")))
+    # What a filter sees of a cleared, an empty and an unset property on a generic type.
+    create(SRC, "f1", {"plain": None, "strs": []})
+    for f in ("plain pr", "strs pr", "minLen pr", "!(plain pr)"):
+        log(f"[filter f1 {f}]", show(idm("GET", f"{p}?_queryFilter=" + ("_id eq \"f1\" and " + f).replace(" ", "+").replace('"', "%22") + "&_fields=_id")))
+    fx = Fixture("schema3")
+    try:
+        ids = {}
+        for tag, extra in {"nopw": {}, "pw": {"password": "Zz-" + uuid.uuid4().hex + "-9A"}, "other": {}}.items():
+            uid = str(uuid.uuid4())
+            path = f"managed/alpha_user/{uid}"
+            r = idm("PUT", path, {"userName": fx.name(tag), "givenName": "Z", "sn": "Z", "mail": "zz@example.com", **extra}, {"If-None-Match": "*"})
+            if r[0] != 201:
+                log("user", tag, show(r))
+                return
+            fx.created.append(("user", "/openidm/" + path))
+            ids[tag] = path
+            log(f"[user {tag}] create response has password: {'password' in r[1]}, cn: {'cn' in r[1]}")
+        for tag, path in ids.items():
+            log(f"[user {tag} script]", show(ev(f"var a=openidm.read('{path}'), b=openidm.read('{path}', null, ['password','cn','lastSync']);"
+                                              "({has: 'password' in a, type: a.password === null ? 'null' : typeof a.password, named: Object.keys(b).sort(), namedType: b.password === null ? 'null' : typeof b.password,"
+                                              " cn: b.cn === null ? 'null' : typeof b.cn, nulls: Object.keys(a).filter(function (k) { return a[k] === null; }).length, cnDefault: 'cn' in a, manager: 'manager' in a, roles: 'roles' in a})")))
+        for tag in ("other",):
+            path = ids[tag]
+            log("[user PATCH own userName]", idm("PATCH", path, [{"operation": "replace", "field": "/userName", "value": fx.name(tag)}])[0])
+            log("[user PATCH own userName, case]", idm("PATCH", path, [{"operation": "replace", "field": "/userName", "value": fx.name(tag).upper()}])[0])
+            log("[user PATCH taken userName]", show(idm("PATCH", path, [{"operation": "replace", "field": "/userName", "value": fx.name("pw")}])))
+            log("[user PATCH sn empty]", show(idm("PATCH", path, [{"operation": "replace", "field": "/sn", "value": ""}])))
+            log("[user PATCH sn remove]", show(idm("PATCH", path, [{"operation": "remove", "field": "/sn"}])))
+            log("[user PATCH mail bad]", show(idm("PATCH", path, [{"operation": "replace", "field": "/mail", "value": "nope"}])))
+            log("[user PATCH mail and sn bad]", show(idm("PATCH", path, [{"operation": "replace", "field": "/sn", "value": ""}, {"operation": "replace", "field": "/mail", "value": "nope"}])))
+        # A PUT over REST and one from a script, neither naming the password.
+        me = idm("GET", ids["pw"])[1]
+        body = {k: me[k] for k in ("userName", "givenName", "sn", "mail")}
+        log("[user REST PUT without password]", idm("PUT", ids["pw"], {**body, "sn": "Y"}, {"If-Match": "*"})[0])
+        log("[then password is]", show(ev(f"typeof openidm.read('{ids['pw']}').password")))
+        log("[user script update without password]", ev(f"openidm.update('{ids['pw']}', null, {json.dumps({**body, 'sn': 'X'})})")[0])
+        log("[then password is]", show(ev(f"var u = openidm.read('{ids['pw']}'); u.password === null ? 'null' : typeof u.password")))
+    finally:
+        for line in fx.cleanup():
+            if "get-after=404" not in line:
+                log("LEFT", line)
+
+
+def cleanup():
+    for typ in (SRC, TGT, REQ, BOTH):
+        st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
+        for row in (b.get("result", []) if st == 200 else []):
+            idm("DELETE", f"managed/{typ}/{row['_id']}")
+    now = config()
+    kept = [o for o in now["objects"] if o["name"] not in (SRC, TGT, REQ, BOTH)]
+    if len(kept) != len(now["objects"]):
+        log("remove types", put_config({**now, "objects": kept}))
+    log("config equals the original:", config() == original)
+
+
+PARTS = os.environ.get("PARTS", "reads policies updates").split()
+try:
+    if install():
+        for part, run in (("reads", main), ("policies", second), ("updates", third)):
+            if part in PARTS:
+                run()
+finally:
+    cleanup()
+PY
