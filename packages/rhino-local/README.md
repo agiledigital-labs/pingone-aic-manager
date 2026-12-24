@@ -2951,11 +2951,12 @@ on the tenant. `withHeader`, `withStage` and `withDescription` go out beside the
 callbacks queued on the same pass, a shared `failureUrl` (from
 `SetFailureUrlNode` or a script) goes out as the 401's `detail.failureUrl`, and a
 `RedirectCallback` carries no `input`. A tree's `mustRun` decides only whether a
-request whose `sessions` fixture has `Service` equal to that tree's name runs the
-journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
+request whose `sessions` fixture names that tree in `Service` (alone, or among the
+journeys of `/alpha:second|first`) runs the journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
 request's own cookie decides the session, so send it with every answer, as a
-browser does. A journey that succeeds under a session must name that session's
-user (the fixture's `UserToken` or `UserId`), or it is a 401; it then ends that
+browser does. A journey that succeeds under a session must set no `username`, or
+that session's user (the fixture's `UserToken` or `UserId`; give both, or a
+`username` matching neither is a fault). Another user is a 401. Success ends that
 session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
@@ -3044,8 +3045,8 @@ reads the runtime object handed to Java before author code, not a global.
 AuthIds use signed immutable local snapshot references (assumed format).
 Suspended snapshots may be replayed; tampering returns the measured 400. A fork
 accepts snapshots present when it forked; a parent's later snapshots are not
-present there. Replay after a previous submission minted a session is explicitly
-missing: doc 25 lists that case as unmeasured. Session tokenIds are local UUIDs;
+present there. An answer that logged in may be replayed too and mints another token,
+as on the tenant. Session tokenIds are local UUIDs;
 principal existence is not modeled; the session properties a script or node put
 are on `result.session`, without the ones the tenant also carries over from a
 session it replaces. Success is currently

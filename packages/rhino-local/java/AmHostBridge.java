@@ -1052,6 +1052,15 @@ final class AmHostBridge extends BaseFunction {
    * sends nothing (all measured, docs/api/25-journey-runtime.md).
    */
   private final class ResponseText extends BaseFunction {
+    /** new String, new Number and a regular expression: measured to be sent as their text too. */
+    private boolean boxedOrRegExp(Object value) {
+      if (!(value instanceof Scriptable) || value instanceof Wrapper) {
+        return false;
+      }
+      String name = ((Scriptable) value).getClassName();
+      return name.equals("String") || name.equals("Number") || name.equals("RegExp");
+    }
+
     private final String method;
     private final String field;
 
@@ -1073,7 +1082,8 @@ final class AmHostBridge extends BaseFunction {
               || value instanceof Boolean
               || value instanceof Undefined
               || value instanceof NativeObject
-              || value instanceof NativeArray;
+              || value instanceof NativeArray
+              || boxedOrRegExp(value);
       if (!plain) {
         value = value instanceof Wrapper ? ((Wrapper) value).unwrap() : value;
         if (!(value instanceof CharSequence)) {

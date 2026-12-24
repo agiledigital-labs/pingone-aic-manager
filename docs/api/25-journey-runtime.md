@@ -459,7 +459,7 @@ is the control the message variants are compared against.
 | `goTo("true").withErrorMessage("x")`, no `username`                                      | 500     | empty body — same as the row above                                                                                                                                                                                           |
 | `goTo("true").withErrorMessage("x")` with `username`                                     | 200     | a normal success; the message is ignored                                                                                                                                                                                     |
 | `authIndexValue` naming no tree                                                          | 400     | `{"code":400,"reason":"Bad Request","message":"No Configuration found"}` — identical to invoking an `innerTreeOnly` tree                                                                                                     |
-| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission                                                                                                                                |
+| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission; an answer that logged in mints a second, different token (2026-12-24, group `edges`)                                          |
 | `authId` with its last 8 characters altered                                              | 400     | `{"code":400,"reason":"Bad Request","message":"Authentication Error: Invalid AuthId Signature"}`                                                                                                                             |
 | The callbacks resubmitted **without** `authId`                                           | 200     | A **new** journey starts, and its first node receives the submitted callbacks as if resuming (the probe node took its `callbacks`-non-empty branch, with the first-pass-only key `maxAuthenticationSessionDuration` present) |
 
@@ -1141,10 +1141,11 @@ pass:
 
 - only the ones set appear, in any call order and with or without `goTo`; the
   last call wins;
-- `""` and `null` are omitted; anything else is sent as its text: `5`, `1.5`,
-  `true`, `NaN`, `Infinity`, `undefined`, `[object Object]` for `{a: 1}`, `a` for
-  `["a"]`, `0` for `-0`, `1e+21` (group `gaps`); a stage holding JSON text goes
-  out verbatim;
+- `""` and `null` are omitted; every other value tried is sent as its text: `5`,
+  `1.5`, `true`, `NaN`, `Infinity`, `undefined`, `[object Object]` for `{a: 1}`,
+  `a` for `["a"]`, `0` for `-0`, `1e+21` (group `gaps`), `new String("x")`,
+  `new Number(5)`, a regular expression, a date and a function's source (group
+  `edges`); a stage holding JSON text goes out verbatim;
 - without a queued callback they appear nowhere, and they do not carry over to
   the node's next pass or to the next node;
 - a Page ignores its scripted child's and sends only its own.
@@ -1197,8 +1198,8 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   written (`"get"` stays lower case, `"PUT"` is accepted) and `null` as `""`.
 - `trackingCookie` is `true` for a `true` fourth argument of four or sixth of
   six, and `false` for the five-argument (status parameter) form. The status
-  parameter and back URL are not on the wire, may be anything (a number, `null`
-  and an object were tried), and there is no `Set-Cookie`. A
+  parameter and back URL are not on the wire, accept a number or `null` (the
+  status) and `null` or an object (the back URL), and there is no `Set-Cookie`. A
   tracking argument that is not a boolean (`"false"`, `1`, `"true"`) fails the
   journey with 401.
 - It still takes a number: a hidden callback after it is `IDToken2`.
@@ -1206,7 +1207,9 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   `false`. Sending **only the `authId`** runs it as a first pass, with shared
   state kept and transient state gone, so a script that queues its redirect whenever
   `callbacks.isEmpty()` sends it again. A script
-  waiting on a name or hidden callback behaves the same way. `callbacks.getRedirectCallbacks` does not exist
+  waiting on a name, hidden value, text output, text input, password, choice,
+  confirmation or polling callback behaves the same way, in an inner tree (redirect
+  and name) and as a Page's child (name) too (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)
@@ -1217,7 +1220,7 @@ carries a session cookie:
 | The session came from | Tree `mustRun`   | Request          | Result                                                                               |
 | --------------------- | ---------------- | ---------------- | ------------------------------------------------------------------------------------ |
 | the **same** journey  | `false` / absent |                  | not run: `200 {"tokenId":"","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
-| the same journey      | `false`          | `ForceAuth=true` | runs (`TRUE` too; `false` and an empty value do not count)                           |
+| the same journey      | `false`          | `ForceAuth=true` | runs (`TRUE` too; `false`, `1`, `yes` and empty do not count)                        |
 | the same journey      | `true`           |                  | runs with `existingSession` present; completing it gives a new token                 |
 | a different journey   | either           |                  | runs                                                                                 |
 | none                  | either           |                  | runs                                                                                 |
@@ -1245,21 +1248,27 @@ counts, if that request carried a session, whichever journey made it:
 | no session, or another journey's       | no `ForceAuth`, or `false`             | the empty-`tokenId` 200            |
 
 The empty-`tokenId` answer reads nothing of the submission: `callbacks: "bad"`
-and `[]` get it too, at a script and at a Page alike. It does not use the
+and `[]` get it too, at a script and at a Page alike, and the first of them inside an
+inner tree. It does not use the
 `authId` up: the same answer sent afterwards without the cookie logs in.
 
-**Finishing under a session replaces it** (group `upgrade`). When a journey
-succeeds on a request that carries a session:
+**Finishing under a session replaces it** (groups `upgrade` and `edges`). When a
+journey succeeds on a request that carries a session:
 
-- the shared `username` must be that session's user. Another user is
-  `401 Login failure`, and the session is left as it was;
-- for the same user the response has a new token, and the old session is gone:
+- a shared `username` must be that session's user: its `userName`, in any case, or
+  its `_id`. Another user is `401 Login failure`, and the session is left as it was;
+- with **no** `username` it succeeds as the session's user (without a session that
+  is the empty 500);
+- shared `_id` is not looked at: another user's `_id` alone, or beside the right
+  `username`, still succeeds, and the right `_id` beside another `username` is the 401;
+- when it succeeds the response has a new token, and the old session is gone:
   sent again, it leaves `existingSession` undeclared;
 - the new session keeps the old one's properties, with the script's own
   `putSessionProperty` values over them. A write that repeats the old value still
   counts: it is on the new session even when the answer came without the cookie;
 - its `Service` names both journeys, `/alpha:second|first`, and either of them
-  then answers with the empty `tokenId`. The same journey forced again keeps the
+  then answers with the empty `tokenId`; a third journey makes three names, and all
+  three answer so. The same journey forced again keeps the
   plain name.
 
 A journey that fails, or whose last request carries no session, leaves the old
@@ -1267,6 +1276,11 @@ one alone. On a session, `UserToken` is the `userName` and `UserId` the `_id`.
 
 `existingSession.get("Service")` is otherwise the name of the outermost journey
 that made the session.
+
+**Races.** Two journeys finishing at the same moment under one session: one got a
+token, the other `500` with `message` "Invalid session ID…" (one run, so the
+emulator refuses the second rather than imitate it). Two copies of one answer sent
+together, with no session, both logged in.
 
 `journey.mustRun()` answers the flag of the tree currently executing, so inside
 an inner tree it is the inner tree's.
@@ -1286,14 +1300,11 @@ None of these was exercised; do not build on them as measured:
   several locales under an `Accept-Language` request.
 - `withLockoutMessage` on an account that is actually locked out.
 - A shared `failureUrl` that is `""`, a boolean, a list or a map; a `ForceAuth`
-  value other than `true`, `false` and the empty string; whether a script can
-  catch `redirectCallback`'s refusal of a tracking or data argument; the `Service`
-  of a session three journeys made.
+  value other than `true` and `false` on the answer to a forced journey; whether a
+  script can catch `redirectCallback`'s refusal of a tracking or data argument.
 - Inner Tree with `displayErrorOutcome: true` when the inner tree throws; an
   inner-tree Page whose child is not a collector, a scripted decision, Terms and
   Conditions, Captcha, a one-time-password collector or a choice collector; an inner Page after a rejection by a non-collector child.
-- Replaying the `authId` of a step that led to **success** (whether a second
-  session is minted).
 - Polling Wait's runtime behaviour (its outcome vocabulary is in "Stub node
   vocabularies"), Email Suspend and other node types not named above or in
   "Built-in node types" (Message and Choice are measured there).

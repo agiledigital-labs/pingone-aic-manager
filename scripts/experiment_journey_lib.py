@@ -5,6 +5,7 @@ and deletes everything it created. Reads TENANT_BASE_URL and AIC_REPO from the
 environment (set by the calling .sh); the bearer comes from the aic agent and is
 never printed. Session tokens are reported only as their length.
 """
+import http.client
 import json
 import os
 import re
@@ -71,6 +72,10 @@ def b64(s):
     return base64.b64encode(s.encode()).decode()
 
 
+# What `call` raises when a reply never came or stopped partway.
+LOST = (OSError, http.client.HTTPException)
+
+
 class Fixture:
     """Track created objects; delete in reverse on exit."""
 
@@ -95,12 +100,14 @@ class Fixture:
         def send():
             try:
                 return call("PUT", path, body)
-            except OSError as e:  # the write may have landed and only its answer been lost
+            except LOST as e:  # the write may have landed and only its answer been lost
                 return type(e).__name__, str(e), {}
         st, b, _ = send()
+        unsure = False  # an earlier attempt may have landed, so a 200 replaces our own object
         for wait in (1, 3, 6):
             if st in (200, 201):
                 break
+            unsure = unsure or not isinstance(st, int) or st >= 500
             # Under load the tenant refuses a node whose script it has not seen yet, or answers
             # 500 for a write that landed. The path carries this run's own id, so an object found
             # there is ours.
@@ -109,14 +116,14 @@ class Fixture:
                 if call("GET", path)[0] == 200:
                     st = 201
                     break
-            except OSError:
+            except LOST:
                 pass
             st, b, _ = send()
         if st not in (200, 201):
             # The last write may have landed too: let cleanup look for it.
             self.created.append((kind, path))
             raise RuntimeError(f"PUT {kind} {path} -> {st}: {json.dumps(b)[:600]}")
-        if st == 201:
+        if st == 201 or unsure:
             self.created.append((kind, path))
         else:
             print(f"warning: PUT {kind} {path} -> 200 replaced an existing object; "
@@ -169,8 +176,12 @@ class Fixture:
 
     def idm_user(self, attrs):
         uid = str(uuid.uuid4())
-        st, b, _ = call("PUT", f"/openidm/managed/{REALM}_user/{uid}", attrs,
-                        api="resource=1.0", headers={"If-None-Match": "*"})
+        try:
+            st, b, _ = call("PUT", f"/openidm/managed/{REALM}_user/{uid}", attrs,
+                            api="resource=1.0", headers={"If-None-Match": "*"})
+        except LOST:  # it may have landed, and the id is this run's own
+            self.created.append(("user", f"/openidm/managed/{REALM}_user/{uid}"))
+            raise
         if st != 201:
             # If-None-Match: * makes anything but a create an error; never register a 200.
             raise RuntimeError(f"create user -> {st}: {json.dumps(b)[:400]}")
@@ -192,7 +203,7 @@ class Fixture:
                 try:
                     st, _, _ = call("DELETE", path, api=api)
                     st2, _, _ = call("GET", path, api=api)
-                except OSError as e:  # one lost connection must not skip the remaining objects
+                except LOST as e:  # one lost connection must not skip the remaining objects
                     st2 = type(e).__name__
                 if st2 == 404:
                     break
@@ -223,6 +234,8 @@ def safe(body):
     for k in ("tokenId", "authId"):
         if k in out and isinstance(out[k], str):
             out[k] = f"<{k} len={len(out[k])}>"
+    if isinstance(out.get("message"), str):  # a 500 here can quote the session id it lost
+        out["message"] = re.sub(r"(Invalid session ID)\S+", r"\1<redacted>", out["message"])
     return out
 
 
