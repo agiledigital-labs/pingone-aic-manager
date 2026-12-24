@@ -459,7 +459,13 @@ pub async fn run(cli: Cli) -> Result<()> {
                 "--trace-http traces a command's own calls; the agent does not take it".into(),
             ));
         }
-        crate::http_trace::enable();
+        crate::http_trace::enable(
+            ProjectConfig::load()?
+                .iter()
+                .flat_map(|config| &config.tenants)
+                .map(|tenant| identity::normalise_host(&tenant.base_url))
+                .collect(),
+        );
     }
     if let Some(variable) = cli.bearer_env {
         return external::run(cli.command, &variable, cli.bearer_host.as_deref()).await;

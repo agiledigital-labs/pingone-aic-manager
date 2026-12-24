@@ -9,9 +9,11 @@
 //! shows a body, and shows a header's value only when the header is on
 //! [`SHOWN`]. Paths and query values are the point of it (`_countOnly=true`),
 //! so those are shown except where the name or the shape says credential or
-//! URL. What an operator types into a filter has neither, and is shown.
+//! URL, or the text names a host of the project's. What an operator types into
+//! a filter has none of these, and is shown.
 
 use std::io::Write;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -46,9 +48,24 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Hosts no line may name, in lower case: an entity id such as
+/// `urn:example:<host>:idp` holds one with nothing in its shape to say so.
+static HOSTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-pub(crate) fn enable() {
+/// `hosts` are the project's tenants', each in lower case. The daemon sends to
+/// one of them, and a call does not say which.
+pub(crate) fn enable(hosts: Vec<String>) {
+    for host in hosts {
+        hide_host(host);
+    }
     ENABLED.store(true, Ordering::Relaxed);
+}
+
+fn hide_host(host: String) {
+    let mut hosts = HOSTS.write().unwrap_or_else(|held| held.into_inner());
+    if !host.is_empty() && !hosts.contains(&host) {
+        hosts.push(host);
+    }
 }
 
 /// One request, from the line that says it left to the line that says what
@@ -85,7 +102,13 @@ impl Exchange {
 
     /// A request this process sends.
     pub(crate) fn direct(request: &reqwest::Request) -> Option<Self> {
-        Self::start(|| direct_line(request))
+        Self::start(|| {
+            // `--bearer-env` can reach a host no config names.
+            if let Some(host) = request.url().host_str() {
+                hide_host(host.to_ascii_lowercase());
+            }
+            direct_line(request)
+        })
     }
 
     fn start(line: impl FnOnce() -> String) -> Option<Self> {
@@ -107,15 +130,11 @@ impl Exchange {
 
     fn close(&mut self, outcome: &str) {
         self.open = false;
-        print(&self.closing_line(outcome));
-    }
-
-    fn closing_line(&self, outcome: &str) -> String {
-        format!(
+        print(&format!(
             "http #{} < {outcome} in {} ms",
             self.number,
             self.started.elapsed().as_millis()
-        )
+        ));
     }
 }
 
@@ -265,8 +284,8 @@ fn header_notes(headers: &HeaderMap) -> Vec<String> {
 }
 
 /// `path` without the segments and query values that are, by name or shape, a
-/// credential or a URL. The rest is left as sent, encoding included, because
-/// that is what a reader compares with a log or a doc.
+/// credential or a URL, or that name a hidden host. The rest is left as sent,
+/// encoding included, because that is what a reader compares with a log or a doc.
 fn redact_path(path: &str) -> String {
     let (route, query) = path
         .split_once('?')
@@ -295,8 +314,8 @@ fn redact_path(path: &str) -> String {
     let fields = query
         .split('&')
         .map(|field| match field.split_once('=') {
-            _ if is_token_or_url(field.split('=').next().unwrap_or_default()) => REDACTED.into(),
-            Some((name, value)) if is_credential(name) || is_token_or_url(value) => {
+            _ if is_hidden(field.split('=').next().unwrap_or_default()) => REDACTED.into(),
+            Some((name, value)) if is_credential(name) || is_hidden(value) => {
                 format!("{name}={REDACTED}")
             }
             _ => field.to_owned(),
@@ -328,49 +347,59 @@ fn is_credential(name: &str) -> bool {
     NAMES.iter().any(|one| name.contains(one)) || EXACT.contains(&name.as_str())
 }
 
-/// `text`, unless what it encodes is a credential or a URL.
+/// `text`, unless what it encodes is to be hidden.
 fn shown<'a>(text: &'a str, encoded: &str) -> &'a str {
-    if is_token_or_url(encoded) {
-        REDACTED
-    } else {
-        text
-    }
+    if is_hidden(encoded) { REDACTED } else { text }
 }
 
 /// `text` with its percent-encoding undone, however many times it was applied.
 fn decode(text: &str) -> String {
-    let mut text = text.to_owned();
-    loop {
-        let decoded = url::form_urlencoded::parse(text.as_bytes())
+    let pass = |text: &str| {
+        url::form_urlencoded::parse(text.as_bytes())
             .map(|(name, value)| format!("{name}={value}"))
-            .collect::<String>();
-        if !decoded.contains('%') || decoded.len() >= text.len() {
-            return decoded;
-        }
+            .collect::<String>()
+    };
+    let mut decoded = pass(text);
+    while decoded.contains('%') {
         // A plus that was encoded is one, not the space a second pass would read.
-        text = decoded.replace('+', "%2B");
+        let next = pass(&decoded.replace('+', "%2B"));
+        // A literal percent sign: every pass gives it back.
+        if next == decoded {
+            break;
+        }
+        decoded = next;
     }
+    decoded
 }
 
-/// A JWT, a session token or a URL, wherever it sits in the text, encoded or
-/// not. Base64url of `{"` begins every JWT. A SAML entity's id in a path is
-/// base64url of a URL, whose scheme may be in any case, so runs are decoded. A
+fn is_hidden(text: &str) -> bool {
+    let hosts = HOSTS.read().unwrap_or_else(|held| held.into_inner());
+    is_token_or_url(text, &hosts)
+}
+
+/// A JWT, a session token, a URL or one of `hosts`, wherever it sits in the
+/// text, encoded or not. Base64url of `{"` begins every JWT. A SAML entity's id
+/// in a path is base64url of a URL or a URN, so runs are decoded. A
 /// session token has no mark but its length, which no id here comes near.
-fn is_token_or_url(text: &str) -> bool {
+fn is_token_or_url(text: &str, hosts: &[String]) -> bool {
+    let names = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        text.contains("://") || hosts.iter().any(|host| text.contains(host))
+    };
     let decoded = decode(text);
     let long = decoded
         .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.*+/".contains(c)))
         .any(|run| run.len() >= 80);
-    let encoded_url = decoded
+    let encoded_name = decoded
         .split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c)))
         .any(|run| {
             // A length no base64 has is a cut-off one: drop the odd character.
             let whole = run.len() - usize::from(run.len() % 4 == 1);
             LENIENT
                 .decode(&run[..whole])
-                .is_ok_and(|bytes| bytes.windows(3).any(|three| three == b"://"))
+                .is_ok_and(|bytes| names(&String::from_utf8_lossy(&bytes)))
         });
-    long || encoded_url || decoded.contains("eyJ") || decoded.contains("://")
+    long || encoded_name || decoded.contains("eyJ") || names(&decoded)
 }
 
 #[cfg(test)]
@@ -431,16 +460,31 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_requests_close_under_their_own_numbers() {
-        let exchange = |number| Exchange {
-            number,
-            started: Instant::now(),
-            open: false,
-        };
-        let (first, second) = (exchange(7), exchange(8));
-        NEXT.fetch_add(2, Ordering::Relaxed);
-        assert!(second.closing_line("200").starts_with("http #8 < 200 in "));
-        assert!(first.closing_line("404").starts_with("http #7 < 404 in "));
+    fn a_hidden_host_is_found_in_text_that_is_no_url() {
+        let hosts = ["tenant.example.com".to_owned()];
+        let encode = |text: &str| LENIENT.encode(text);
+        for text in [
+            "urn%3Aexample%3Atenant.example.com%3Aidp",
+            "urn:example:Tenant.Example.com:idp",
+            "mail+eq+%22a%40tenant.example.com%22",
+            &encode("urn:example:tenant.example.com:idp"),
+        ] {
+            assert!(is_token_or_url(text, &hosts), "{text}");
+        }
+        for text in ["urn:example:other:idp", &encode("urn:example:other:idp")] {
+            assert!(!is_token_or_url(text, &hosts), "{text}");
+        }
+    }
+
+    #[test]
+    fn decoding_ends_at_a_literal_percent_sign() {
+        for (text, decoded) in [
+            ("%2B5%25", "+5%="),
+            ("%252B5%2525", "+5%="),
+            ("%25%2B%26%25", "%+=%="),
+        ] {
+            assert_eq!(decode(text), decoded, "{text}");
+        }
     }
 
     #[test]

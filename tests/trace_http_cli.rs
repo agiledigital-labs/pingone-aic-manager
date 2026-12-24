@@ -140,6 +140,57 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
     }
 }
 
+#[test]
+fn calls_that_overlap_close_under_their_own_numbers() {
+    let project = Project::with_agent(serde_json::json!({
+        "type": "json", "value": {"result": [], "totalPagedResults": 0}
+    }));
+    let lines = trace(&project.run(&["sync", "queue", "--json", "--trace-http"]));
+    let numbers = |mark: &str| {
+        lines
+            .iter()
+            .filter_map(|line| line.split_once(mark))
+            .map(|(number, _)| number.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (sent, mut ended) = (numbers(" > "), numbers(" < "));
+    let most_open = lines
+        .iter()
+        .scan(0_i32, |open, line| {
+            *open += if line.contains(" > ") { 1 } else { -1 };
+            Some(*open)
+        })
+        .max();
+    assert!(most_open >= Some(2), "nothing overlapped: {lines:?}");
+    ended.sort_by_key(|number| sent.iter().position(|one| one == number));
+    assert_eq!(sent, ended, "{lines:?}");
+}
+
+#[test]
+fn a_host_in_an_entity_id_that_is_no_url_is_hidden() {
+    let id = "urn:example:tenant.example.com:idp";
+    let project = Project::with_agent(serde_json::json!({"type": "json", "value": {}}));
+    let agent = project.run(&["saml", "show", id, "--location", "hosted", "--trace-http"]);
+    // An address that refuses at once; the host is known from the request alone.
+    let direct = Project::new("http://127.0.0.1:1").run(&[
+        "saml",
+        "metadata",
+        "export",
+        "urn:example:127.0.0.1:idp",
+        "--trace-http",
+    ]);
+    for (output, hidden) in [
+        (agent, vec!["tenant.example.com", "dXJuOmV4YW1wbGU6"]),
+        (direct, vec!["127.0.0.1"]),
+    ] {
+        let lines = trace(&output);
+        assert!(lines[0].contains("[redacted]"), "{lines:?}");
+        for text in hidden {
+            assert!(!lines[0].contains(text), "{lines:?}");
+        }
+    }
+}
+
 /// Reads one request's head from the next connection. A command that ends
 /// without connecting fails the test, where a plain `accept` would wait on.
 fn accept(listener: &TcpListener) -> TcpStream {
@@ -156,6 +207,9 @@ fn accept(listener: &TcpListener) -> TcpStream {
         }
     };
     stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap() > 2 {
@@ -206,7 +260,7 @@ fn a_request_abandoned_by_ctrl_c_is_closed() {
     let port = listener.local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}");
     let project = Project::with_agent_at(&url, serde_json::Value::Null);
-    let child = project
+    let mut child = project
         .command(&["logs", "tail", "--trace-http"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -219,6 +273,14 @@ fn a_request_abandoned_by_ctrl_c_is_closed() {
         .status()
         .unwrap();
     assert!(interrupted.success());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still running 30 s after Ctrl-C");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let lines = trace(&output);
