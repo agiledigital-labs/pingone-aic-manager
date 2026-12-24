@@ -13,8 +13,20 @@ describe("outcome", () => {
 
   // Measured 2026-12-24 (docs/api/25): each of these fails the journey with 401 on the tenant,
   // so `false` must not read as a route to "false".
-  it.each(["false", "5", 'new String("true")', "null"])("outcome = %s is no outcome", (value) => {
+  it.each(["false", "5", 'new String("true")', "null", '""'])("outcome = %s is no outcome", (value) => {
     expect(runScript(`outcome = ${value};`).outcome).toBeNull();
+  });
+
+  it("the global route drops the Action's session properties; beside a callback they stay", () => {
+    const put = 'action.putSessionProperty("zz", "1");';
+    const final = (more: string) =>
+      runScript(`${put} ${more}`, { existingSession: { old: "o" } }).sessionProperties?.final;
+    expect(final('action.goTo("true");')).toEqual({ old: "o", zz: "1" });
+    expect(final('outcome = "true";')).toEqual({ old: "o" });
+    expect(final('callbacksBuilder.textOutputCallback(0, "t"); outcome = "true";')).toEqual({
+      old: "o",
+      zz: "1",
+    });
   });
 
   it("goTo wins over the global, whichever comes last, and leaves it unset", () => {

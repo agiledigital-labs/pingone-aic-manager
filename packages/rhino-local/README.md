@@ -2952,8 +2952,10 @@ callbacks queued on the same pass, a shared `failureUrl` (from
 `SetFailureUrlNode` or a script) goes out as the 401's `detail.failureUrl`, and a
 `RedirectCallback` carries no `input`. A tree's `mustRun` decides only whether a
 request whose `sessions` fixture has `Service` equal to that tree's name runs the
-journey or gets the empty-`tokenId` 200; `staticNodes` is ignored (doc 25, the
-2026-12-24 sections).
+journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
+request's own cookie decides the session, so send it with every answer, as a
+browser does. `staticNodes` holds the editor's coordinates (doc 09) and is
+ignored.
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
@@ -2973,8 +2975,9 @@ the node runs again on resume. Shared state survives, transient survives
 callback-free edges and is dropped at a round trip. Inner trees share shared
 state, isolate their transient state and restore outer transient state. Callbacks
 inside an inner tree resume there and inner trees nest; a Page inside an inner
-tree works like any Page, with its own header/description/stage (doc 25), and inner
-exceptions remain missing. Unsupported bindings, session-property actions, `noSession`, unsupported tree
+tree works like any Page, with its own header/description/stage (doc 25). A throw in
+an inner tree's script fails the whole journey with 401, and is missing under an
+evaluator with `displayErrorOutcome`. Unsupported bindings, `noSession`, unsupported tree
 flags and unmocked HTTP are fatal missing behavior, even if script catches or
 `finally` tries to hide the failure. So is every `rhino-local:` diagnostic the
 binding runtime raises for behaviour it does not model (an argument count whose
@@ -3040,7 +3043,8 @@ Suspended snapshots may be replayed; tampering returns the measured 400. A fork
 accepts snapshots present when it forked; a parent's later snapshots are not
 present there. Replay after a previous submission minted a session is explicitly
 missing: doc 25 lists that case as unmeasured. Session tokenIds are local UUIDs;
-principal existence and session properties are not modeled. Success is currently
+principal existence is not modeled; the session properties a script or node put
+are on `result.session`. Success is currently
 measured only for realm alpha. `existingSession` can be supplied as complete flat
 string-map fixtures under `sessions: { [cookieValue]: properties }` with an
 explicit `cookieName`; unknown cookies fail missing instead of inventing session
@@ -3090,9 +3094,9 @@ journey, and shared `pageNodeCallbacks` is the measured map of callback `_id` to
 child index, accumulating over re-sends and revisits (doc 25).
 Page discovery evaluates every script child once for real and retains its state
 effects, ignoring its goTo (measured); submission evaluates each child again.
-`withErrorMessage` in a discovery run is missing: AM discards that Action, and
-whether the message survives is unmeasured. Beside queued callbacks it does not
-appear in the response (measured), and is assumed not to survive to a later one.
+`withErrorMessage` beside queued callbacks is not in the response, and is the
+message of a later 401 that sets no other; a Page loses its child's (measured).
+In a discovery run whose child queues no callbacks it is missing.
 
 IdentifyExistingUser queries the same IDM emulator and writes shared _id,
 username and the identifier in shared objectAttributes. When
@@ -3171,8 +3175,10 @@ createDate}`), the tenant takes them from a realm service. The accept
   the outcome must come from `declaredOutcomes` (undeclared is `missing`).
   `reCaptchaV3` is not modelled. `JourneyOptions.now` replaces the clock.
 
+`SetFailureUrlNode` (doc 25, "Failure URL", 2026-12-24) is implemented too.
+
 Also implemented from the second batch (doc 25 sections of the same date):
-`AnonymousUserNode`, `SetSuccessUrlNode`, `SetFailureUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
+`AnonymousUserNode`, `SetSuccessUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
 `AuthLevelDecisionNode`, `MessageNode`, `ChoiceCollectorNode` (new
 `ConfirmationCallback` and `ChoiceCallback` support),
 `ValidatedUsernameNode` (`validateInput: false` only; `true` must be declared),
@@ -3256,7 +3262,8 @@ a Page or beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
 sources for Patch, a null identity source for Patch, `httpClient.send` with no URL, Patch with neither an
 identity value nor objectAttributes, a non-object shared objectAttributes under
 AttributeCollector or Identify, `ValidatedPasswordNode` over an existing
-transient objectAttributes, a `ValidatedUsernameNode` Page child, callbacks
+transient objectAttributes, a `ValidatedUsernameNode` Page child with
+`validateInput: true`, callbacks
 posted without an authId to an entry node other than a scripted decision, a
 non-array `outcomes` configuration and Patch patchAsObject (and `ignoredFields` that is not a list of plain attribute names)
 remain fatal missing behavior when

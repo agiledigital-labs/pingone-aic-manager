@@ -29,7 +29,10 @@ export function journeyHttp(
       url: `${url.origin}${url.pathname}`,
       query: {
         ...Object.fromEntries(
-          [...new Set(url.searchParams.keys())].map((key) => [key, url.searchParams.getAll(key)]),
+          [...new Set(url.searchParams.keys())].map((key) => {
+            const values = url.searchParams.getAll(key);
+            return [key, values.length === 1 ? (values[0] ?? "") : values];
+          }),
         ),
         authIndexType: url.searchParams.get("authIndexType") ?? "",
         authIndexValue: url.searchParams.get("authIndexValue") ?? "",

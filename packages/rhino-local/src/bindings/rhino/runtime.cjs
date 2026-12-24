@@ -2257,13 +2257,25 @@ callbacksBuilder.redirectCallback = function (
   sixth
 ) {
   var a = arguments;
+  // A tracking argument that is not a boolean failed the journey on AIC ("false",
+  // 1 and "true", 2026-12-24, docs/api/25-journey-runtime.md); what the script
+  // itself sees there was not measured.
+  if (
+    (a.length === 4 && typeof fourth !== "boolean") ||
+    (a.length === 6 && typeof sixth !== "boolean")
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback tracking cookie argument that is not a boolean"
+    );
+  }
   var redirectFields = {
     redirectUrl: String(redirectUrl),
-    redirectMethod: String(method),
+    // Any text goes out as written, "PUT" included, and null as "" (measured).
+    redirectMethod: method === null ? "" : String(method),
     // Follows the argument; the status parameter and redirect-back cookie are
     // not rendered (both measured).
     trackingCookie:
-      a.length === 4 ? Boolean(fourth) : a.length === 6 ? Boolean(sixth) : false,
+      a.length === 4 ? fourth : a.length === 6 ? sixth : false,
     redirectData: redirectData,
   };
   if (a.length >= 3 && a.length <= 6) {
@@ -5498,7 +5510,9 @@ function __rhinoLocalSeed(given) {
           " collides with the tenant session cookie"
       );
     }
-    cookies[String(cookieName)] = "rhino-local-session-token";
+    cookies[String(cookieName)] = given.sessionCookie === undefined
+      ? "rhino-local-session-token"
+      : given.sessionCookie; // the journey emulator knows the value the request carried
   }
   requestCookies = __rhinoLocalRequestMap(cookies, {
     caseInsensitive: false,
@@ -5548,16 +5562,24 @@ function __rhinoLocalHarvestNow() {
     );
   }
   var recordedOutcome = __rhinoLocal.outcome;
-  // AIC routes by a string primitive or a Java string only. A boolean, a number
-  // or a String object routes nowhere there (401, measured 2026-12-24,
-  // docs/api/25-journey-runtime.md), so it is no outcome here either.
+  // AIC routes by a string primitive or a Java string only. An empty string, a
+  // boolean, a number or a String object routes nowhere there (401, measured
+  // 2026-12-24, docs/api/25-journey-runtime.md), so it is no outcome here either.
+  var sessionProperties = __rhinoLocal.sessionProperties;
   if (
     recordedOutcome === null &&
     (typeof outcome === "string" ||
       (typeof outcome === "object" && outcome !== null &&
-        Object.prototype.toString.call(outcome) === "[object JavaObject]"))
+        __rhinoLocalScriptSignature([outcome]) === "java.lang.String")) &&
+    String(outcome) !== ""
   ) {
     recordedOutcome = String(outcome);
+    // Without goTo AIC does not use the script's Action, so its session
+    // properties go nowhere (same measurement). Beside a queued callback they
+    // are kept: the node has not routed yet.
+    if (__rhinoLocal.callbacks.length === 0) {
+      sessionProperties = __rhinoLocal.initialSessionProperties;
+    }
   }
   // Queued next-gen callbacks suspend the node even after goTo. Preserve the
   // discarded decision as diagnostic evidence without judging it as an effect.
@@ -5583,7 +5605,7 @@ function __rhinoLocalHarvestNow() {
     },
     sessionProperties: {
       initial: __rhinoLocal.initialSessionProperties,
-      final: __rhinoLocalClone(__rhinoLocal.sessionProperties),
+      final: __rhinoLocalClone(sessionProperties),
     },
     callbacks: __rhinoLocal.callbacks,
     openidm: __rhinoLocal.openidm,

@@ -599,8 +599,8 @@ the custom host, so the same node must not redirect again.
 
 - **`RequestHeaderNode`** (`allowedHeaders`) can copy `origin` into shared state
   if you would rather keep the test out of the first script.
-- **`SetSuccessUrlNode` / `SetFailureUrlNode`** fire only at journey end, not on
-  first paint.
+- **`SetSuccessUrlNode` / `SetFailureUrlNode`** only write shared state; the
+  browser gets the URL with the journey's final response, not on first paint.
 - **Theme `journeyFooterScriptTag`** (see `#user-theme-script-container` in
   `/login/` HTML) runs only inside hosted pages, so it can redirect without
   reading Origin — but it applies to every journey that uses that theme unless

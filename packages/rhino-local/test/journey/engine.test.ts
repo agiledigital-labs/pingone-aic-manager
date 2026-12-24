@@ -352,9 +352,9 @@ it("stale callback snapshot replays from its immutable shared state and survives
   expect(dump((await request(emu.fork(), first.body as object)).body)).toBe(2);
 });
 it.each(["throw new Error('inner');"])(
-  "unmeasured inner behavior is missing: %s",
+  "an inner failure under an evaluator with an error outcome is missing: %s",
   async (source) => {
-    const cause = "inner tree script exception";
+    const cause = "inner tree failure with displayErrorOutcome";
     expectEmulationFailure(cause);
     const emu = graph(
       {
@@ -374,7 +374,7 @@ it.each(["throw new Error('inner');"])(
         },
       },
       { child: source },
-      { inner: { tree: "child" } },
+      { inner: { tree: "child", displayErrorOutcome: true } },
     );
     expect(await request(emu)).toMatchObject({ status: 501, emulation: { missing: [cause] } });
   },

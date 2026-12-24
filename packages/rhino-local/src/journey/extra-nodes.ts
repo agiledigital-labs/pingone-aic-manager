@@ -497,8 +497,9 @@ export class ExtraNodes {
 
   private failureUrl(config: NodeDocument, shared: Document): NodeResult {
     if (config.failureUrl === undefined) {
+      setOwn(shared, "failureUrl", null);
       this.ctx.evidence.assumed(
-        "SetFailureUrlNode with no URL configured writes nothing; the plain 401 that follows is measured, the state key is not",
+        "SetFailureUrlNode with no URL configured writes null, as SetSuccessUrlNode does; that it replaces an earlier node's URL is measured, the null itself is not",
       );
       return { outcome: "outcome", callbacks: [] };
     }

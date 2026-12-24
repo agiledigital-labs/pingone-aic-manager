@@ -64,7 +64,10 @@ type State = {
   pending?: WireCallback[];
   /** Callbacks each Page child sent at discovery, and the callbacks themselves. */
   page?: { counts: number[]; effects: CallbackEffect[] };
+  /** The session whose cookie the current request carries; each request decides it afresh. */
   existingSession?: Record<string, string>;
+  /** The journey was started with ForceAuth=true, which its later requests need not repeat. */
+  forced?: boolean;
   /** What nodes have asked of the session the journey creates on success. */
   session?: SessionDelta;
   /** Evidence gathered before a round trip; the eventual result depends on it too. */
@@ -472,9 +475,48 @@ export class JourneyEmulator {
     return snapshot ? structuredClone(snapshot) : undefined;
   }
   /**
-   * AM's answer to a new request whose session came from this same journey: it does not run.
-   * `mustRun` on the tree or `ForceAuth=true` on the request makes it run; so does a session from
-   * another journey. Undefined when the journey runs.
+   * The session of the request's own cookie, on a first request and on each answer alike: a cookie
+   * dropped, replaced or first presented on an answer is dropped, replaced or presented to the
+   * script (doc 25, 2026-12-24). Returns AM's answer when the journey does not run.
+   */
+  private session(
+    name: string,
+    tree: TreeDocument,
+    state: State,
+    request: AuthenticateRequest,
+    resumed: boolean,
+  ): Omit<AuthenticateResult, "provenance"> | undefined {
+    delete state.existingSession;
+    const cookieName = this.options.cookieName;
+    // Cookies reach nodes and scripts whatever their names. Without `cookieName` the emulator cannot say
+    // which one is the session's, so it refuses only a request that carries a known session's value.
+    const sessionValues = Object.keys(this.options.sessions ?? {});
+    if (
+      !cookieName &&
+      Object.values(request.cookies ?? {}).some((value) => sessionValues.includes(value))
+    )
+      this.missing("session cookie name not supplied");
+    const cookie = cookieName ? request.cookies?.[cookieName] : undefined;
+    if (!cookie) return undefined;
+    const sessions = this.options.sessions;
+    if (!sessions || !Object.hasOwn(sessions, cookie))
+      this.missing("existingSession cookie not supplied in session fixtures");
+    const session = structuredClone(sessions[cookie]) as Record<string, string>;
+    state.existingSession = session;
+    this.evidence.assumed(
+      "existingSession is the caller-supplied complete cookie session snapshot",
+    );
+    if (state.forced) return undefined;
+    if (resumed && request.query.ForceAuth !== undefined && session.Service === name)
+      this.missing("ForceAuth first sent with a callback submission");
+    const reply = this.alreadyAuthenticated(name, tree, session, request);
+    if (!reply && request.query.ForceAuth === "true") state.forced = true;
+    return reply;
+  }
+  /**
+   * AM's answer to a request whose session came from this same journey: it does not run, or run on.
+   * `mustRun` on the tree or `ForceAuth=true` on the first request makes it run; so does a session
+   * from another journey. Undefined when the journey runs.
    */
   private alreadyAuthenticated(
     name: string,
@@ -490,7 +532,7 @@ export class JourneyEmulator {
       return undefined;
     }
     this.measuredResponse(
-      "a request carrying a session this same journey made does not run the journey unless its tree sets mustRun or the request says ForceAuth=true, and answers 200 with an empty tokenId; a session from another journey never stops it",
+      "a request, first or answering, that carries a session this same journey made does not run the journey unless its tree sets mustRun or the first request said ForceAuth=true, and answers 200 with an empty tokenId; a session from another journey never stops it",
     );
     if (session.Service !== name || tree.mustRun === true) return undefined;
     const force = request.query.ForceAuth;
@@ -502,6 +544,29 @@ export class JourneyEmulator {
       status: 200,
       body: { tokenId: "", successUrl: "/enduser/?realm=/alpha", realm: "/alpha" },
     };
+  }
+  /** Whether the journey waits at a scripted decision, a Page around one not counted. */
+  private atScript(state: State): boolean {
+    const frame = state.frames.at(-1);
+    return (
+      frame !== undefined &&
+      this.config.tree(frame.tree)?.nodes[frame.node]?.nodeType === "ScriptedDecisionNode"
+    );
+  }
+  /**
+   * An inner tree's script failing fails the whole journey with 401 (doc 25, 2026-12-24), measured
+   * for an evaluator without its error outcome.
+   */
+  private innerFailure(state: State): void {
+    for (const frame of state.frames.slice(0, -1)) {
+      const type = this.config.tree(frame.tree)?.nodes[frame.node]?.nodeType;
+      if (type && this.config.node(type, frame.node)?.displayErrorOutcome)
+        this.missing("inner tree failure with displayErrorOutcome");
+    }
+    if (state.frames.length > 1)
+      this.measuredResponse(
+        "a throw or an undeclared outcome in an inner tree's script fails the whole journey with 401 Login failure",
+      );
   }
   private tree(name: string): TreeDocument {
     const tree = this.config.tree(name);
@@ -558,6 +623,8 @@ export class JourneyEmulator {
       for (const entry of restored.provenance ?? [])
         this.evidence.add(entry.kind, entry.behavior, entry.source);
       delete state.provenance;
+      const reply = this.session(name, tree, state, request, true);
+      if (reply) return reply;
       this.measured(
         "stale callback authId replay is accepted; shared state survives and transient is dropped",
       );
@@ -579,27 +646,8 @@ export class JourneyEmulator {
       this.evidence.assumed(
         "initial ambient state assumes shared realm/authLevel 0 and transient maxAuthenticationSessionDuration 300000; duration value and bucket are unmeasured",
       );
-      const cookieName = this.options.cookieName;
-      // Cookies reach nodes and scripts whatever their names. Without `cookieName` the emulator cannot say
-      // which one is the session's, so it refuses only a request that carries a known session's value.
-      const sessionValues = Object.keys(this.options.sessions ?? {});
-      if (
-        !cookieName &&
-        Object.values(request.cookies ?? {}).some((value) => sessionValues.includes(value))
-      )
-        this.missing("session cookie name not supplied");
-      const cookie = cookieName ? request.cookies?.[cookieName] : undefined;
-      if (cookie) {
-        const sessions = this.options.sessions;
-        if (!sessions || !Object.hasOwn(sessions, cookie))
-          this.missing("existingSession cookie not supplied in session fixtures");
-        state.existingSession = structuredClone(sessions[cookie]) as Record<string, string>;
-        this.evidence.assumed(
-          "existingSession is the caller-supplied complete cookie session snapshot",
-        );
-        const reply = this.alreadyAuthenticated(name, tree, state.existingSession, request);
-        if (reply) return reply;
-      }
+      const reply = this.session(name, tree, state, request, false);
+      if (reply) return reply;
       if (body.callbacks !== undefined) {
         // Doc 25 measured this with a scripted entry node only.
         const entry = tree.nodes[tree.entryNodeId]?.nodeType;
@@ -618,13 +666,10 @@ export class JourneyEmulator {
     }
     const rootTree = state.frames[0]?.tree ?? name;
     let submitted = fromWire(body.callbacks, (name) => this.missing(name));
-    if (
-      state.pending?.some((callback) => callback.type === "RedirectCallback") &&
-      body.callbacks === undefined
-    ) {
-      // The browser that followed the redirect has only the authId to come back with.
+    if (state.pending && body.callbacks === undefined && this.atScript(state)) {
+      // The browser that followed a RedirectCallback has only the authId to come back with.
       this.measuredResponse(
-        "an authId sent back without callbacks after a RedirectCallback re-runs the node as on its first pass",
+        "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone",
       );
       delete state.pending;
     }
@@ -795,6 +840,7 @@ export class JourneyEmulator {
       const outcome = result.outcome;
       const allowed = this.outcomes(node.nodeType, config);
       if (outcome === null || (allowed !== undefined && !allowed.includes(outcome))) {
+        this.innerFailure(state);
         this.measured("undeclared node outcome returns 401 Login failure");
         // UNMEASURED: no node record, and a plain "Login failure" tree record, for an outcome the
         // node does not declare.
@@ -913,6 +959,15 @@ export class JourneyEmulator {
           scriptName: script.name ?? config.script ?? "script",
           scriptId: config.script ?? "script",
           ...(state.existingSession ? { existingSession: state.existingSession } : {}),
+          ...(this.options.cookieName
+            ? {
+                cookieName: this.options.cookieName,
+                sessionCookie: {
+                  name: this.options.cookieName,
+                  value: request.cookies?.[this.options.cookieName] ?? "",
+                },
+              }
+            : {}),
           ...(state.session?.properties ? { priorSessionProperties: state.session.properties } : {}),
           javaMaps: {
             shared: Boolean(state.javaMap),
@@ -953,7 +1008,8 @@ export class JourneyEmulator {
       return { outcome: result.customRoute, callbacks: [] };
     }
     if (response.outcome !== "ok") {
-      if (inner) this.missing("inner tree script exception");
+      if (inner && custom) this.missing("inner tree script exception");
+      this.innerFailure(state);
       this.measured("thrown scripted decision error returns 401 Login failure");
       if (log)
         log.treeFailed(
@@ -1018,15 +1074,13 @@ export class JourneyEmulator {
       }
     }
     this.applyEffects(result, state, frame);
-    if (result.errorMessage !== null && queued) {
-      this.measuredResponse(
-        "withErrorMessage beside queued callbacks does not appear in the response",
-      );
-      this.evidence.assumed(
-        "withErrorMessage beside queued callbacks is dropped for good: a later 401 that would show it was not measured",
-      );
-    } else if (result.errorMessage !== null && !result.assignedOutcome)
+    if (result.errorMessage !== null && !result.assignedOutcome) {
       state.errorMessage = result.errorMessage;
+      if (queued)
+        this.measuredResponse(
+          "withErrorMessage beside queued callbacks is not in the 200 that carries them, and is the message of a later 401 that sets no other",
+        );
+    }
     const text = Object.keys(result.responseText).length > 0;
     if (text)
       this.measuredResponse(
@@ -1257,8 +1311,13 @@ export class JourneyEmulator {
           this.measured("a throw in a Page child's discovery run fails the first POST with 401");
         return result;
       }
-      // Discovery ignores the child's Action (doc 25); whether a message set there survives is unmeasured.
-      if (!previous && state.errorMessage !== message)
+      if (state.errorMessage !== message && result.callbacks.length) {
+        if (previous) this.missing("action.withErrorMessage in a re-sent PageNode child");
+        this.measuredResponse(
+          "a Page child's withErrorMessage beside its own callbacks at discovery is lost: a later 401 does not carry it",
+        );
+        state.errorMessage = message;
+      } else if (!previous && state.errorMessage !== message)
         this.missing("action.withErrorMessage in a PageNode discovery run");
       if (previous && result.callbacks.length) rejected = true;
       if (result.audit !== undefined)

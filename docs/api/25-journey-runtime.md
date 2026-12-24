@@ -1048,7 +1048,8 @@ the journey succeeded, and a second journey given the first's session cookie dum
 
 Not measured: the other AM-owned names for a script (the emulator refuses them as `missing`; the 24-name list is
 `SetSessionPropertiesNode`'s validation above), `removeSessionProperty` of a property on the incoming session (`missing`),
-`withMaxIdleTime` / `withMaxSessionTime` on the action (still refused), and a property put in an inner tree.
+and `withMaxIdleTime` / `withMaxSessionTime` on the action (still refused). In an inner tree or a Page: "Global
+`outcome` and response text" below.
 
 ## httpClient connection failures (2026-11-25)
 
@@ -1123,6 +1124,17 @@ node that names itself, so the route is read from the response.
 
 So `outcome = false` is a failed journey, not a route to `"false"`.
 
+The same holds for a scripted child of a Page (with no callbacks queued, or on
+the page's submission) and for a script in an inner tree (group `nested`). There
+too `goTo` keeps the Action's session properties and the global drops them. A
+throw, an undeclared outcome or no outcome in an inner tree's script is a
+`401 Login failure` for the whole journey, not the evaluator's `false`; the
+evaluator had no error outcome.
+
+A session property put on a pass that also queues callbacks is kept, whatever
+that pass does with `goTo` or `outcome`, and so is one put by a Page's child
+while the page is first built.
+
 **`withHeader`, `withStage` and `withDescription`** put top-level `header`,
 `stage` and `description` in the 200 that carries callbacks queued on the same
 pass:
@@ -1135,8 +1147,10 @@ pass:
   the node's next pass or to the next node;
 - a Page ignores its scripted child's and sends only its own.
 
-`withErrorMessage` beside queued callbacks does not appear in that 200. Whether
-it survives to a later 401 was not measured.
+`withErrorMessage` beside queued callbacks does not appear in that 200, but it is
+the message of the 401 if a later pass routes to Failure without setting another
+(by `goTo` or by the global; group `resume`). A Page loses its child's: the later
+401 says `Login failure`.
 
 ## Failure URL (2026-12-24)
 
@@ -1162,7 +1176,8 @@ shared `failureUrl` answers
   parameter changed nothing.
 - `null` sends no `detail`; a number is
   `400 {"code":400,"reason":"Bad Request","message":"Bad Request"}`.
-- A node config of `{}` leaves the plain 401; `""` is refused on `PUT` with
+- A node config of `{}` leaves the plain 401, even after an earlier node set a
+  URL, so it clears that one; `""` is refused on `PUT` with
   `400 Values for Failure URL is required.`
 
 ## Redirect callback (2026-12-24)
@@ -1172,14 +1187,17 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
 `redirectUrl`, `redirectMethod`, `trackingCookie`, `redirectData`.
 
 - `redirectData` is omitted when the script passed `null`; the method is sent as
-  written (`"get"` stays lower case).
+  written (`"get"` stays lower case, `"PUT"` is accepted) and `null` as `""`.
 - `trackingCookie` is `true` for a `true` fourth argument of four or sixth of
   six, and `false` for the five-argument (status parameter) form. The status
-  parameter and back URL are not on the wire, and there is no `Set-Cookie`.
+  parameter and back URL are not on the wire, and there is no `Set-Cookie`. A
+  tracking argument that is not a boolean (`"false"`, `1`, `"true"`) fails the
+  journey with 401.
 - It still takes a number: a hidden callback after it is `IDToken2`.
 - Sending the callbacks back resumes the node with `callbacks.isEmpty()`
-  `false`. Sending **only the `authId`** runs it as a first pass, so the
-  redirect is sent again. `callbacks.getRedirectCallbacks` does not exist
+  `false`. Sending **only the `authId`** runs it as a first pass, with shared
+  state kept and transient state gone, so the redirect is sent again. A script
+  waiting on a name or hidden callback behaves the same way. `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)
@@ -1194,6 +1212,19 @@ carries a session cookie:
 | the same journey      | `true`           |                  | runs with `existingSession` present; completing it gives a new token                 |
 | a different journey   | either           |                  | runs                                                                                 |
 | none                  | either           |                  | runs                                                                                 |
+
+Each request's **own** cookie decides, answers included (group `resume`):
+
+| First request             | Answer                  | On the answer the script sees                    |
+| ------------------------- | ----------------------- | ------------------------------------------------ |
+| session A                 | none                    | no `existingSession` (undeclared)                |
+| session A                 | session B               | B                                                |
+| none                      | session A               | A                                                |
+| none                      | its own                 | not run on: the same 200 with an empty `tokenId` |
+| its own, `ForceAuth=true` | its own, no `ForceAuth` | runs on, and success gives a new token           |
+
+`existingSession.get("Service")` is the name of the outermost journey that made
+the session.
 
 `journey.mustRun()` answers the flag of the tree currently executing, so inside
 an inner tree it is the inner tree's.
@@ -1212,9 +1243,10 @@ None of these was exercised; do not build on them as measured:
   `action.suspend()` or queues a `RedirectCallback` inside a page; a `pageHeader` with
   several locales under an `Accept-Language` request.
 - `withLockoutMessage` on an account that is actually locked out.
-- A shared `failureUrl` that is `""`, a boolean, a list or a map;
-  `withErrorMessage` beside queued callbacks followed by a 401; a `ForceAuth`
-  value other than `true`.
+- A shared `failureUrl` that is `""`, a boolean, a list or a map; a `ForceAuth`
+  value other than `true`, or one first sent with an answer; whether a script can
+  catch `redirectCallback`'s refusal of a tracking argument; the text a response
+  header, stage or description takes from a number that is not finite.
 - Inner Tree with `displayErrorOutcome: true` when the inner tree throws; an
   inner-tree Page whose child is not a collector, a scripted decision, Terms and
   Conditions, Captcha, a one-time-password collector or a choice collector; an inner Page after a rejection by a non-collector child.

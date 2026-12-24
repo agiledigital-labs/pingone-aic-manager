@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun ...]
+# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun|nested|resume ...]
 #
 # Questions, for a next-gen scripted decision node:
 #   outcome   does the script's global `outcome` route the node, which values count, and what wins
@@ -9,6 +9,8 @@
 #             a script writing shared state?
 #   redirect  what does a RedirectCallback look like on the wire, and how is it answered?
 #   mustrun   what does the tree's `mustRun` change, with and without a session?
+#   nested    do the outcome and session rules hold for a script in a Page or an inner tree?
+#   resume    what of the first pass (error message, session cookie, state) reaches the next?
 #
 # Method: throwaway trees whose outcomes `true` / `false` / `other` each lead to their own scripted
 # node that names itself in a HiddenValueCallback, so the route taken is read from the response and
@@ -20,10 +22,10 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-session outcome response failure redirect mustrun}"
+GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
-import json, os, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from experiment_journey_lib import (AUTHN, BASE, FAILURE, NODES, REALM, SUCCESS, TREES, RP, Fixture,
                                     authenticate as authenticate_once, call, cbs, hidden, list_outcomes, log, safe, token)
@@ -67,7 +69,11 @@ def routed(tag, src, extra_nodes=None):
     return fx.tree(tag, s, nodes)
 
 
+ONLY = os.environ.get("CASES")  # a regular expression over case names, to re-run a few
+
+
 def run(cases, work):
+    cases = {k: v for k, v in cases.items() if not ONLY or re.search(ONLY, k)}
     with ThreadPoolExecutor(3) as ex:
         for name, out in zip(cases, ex.map(lambda k: guarded(work, k, cases[k]), cases)):
             log(f"[{name}] {out}")
@@ -381,11 +387,203 @@ def session():
          "assign": 'action.putSessionProperty("zzp", "1"); outcome = "true";'}, work)
 
 
+COOKIE = {}
+
+
+def cookie_for(token_id):
+    if not COOKIE:
+        COOKIE["name"] = call("GET", "/am/json/serverinfo/*", api="resource=1.1", auth=False)[1]["cookieName"]
+    return {"Cookie": f"{COOKIE['name']}={token_id}"}
+
+
+def user(tag):
+    name = fx.name("u-" + tag)
+    fx.idm_user({"userName": name, "givenName": "Zz", "sn": "S", "mail": name + "@example.com"})
+    return name
+
+
+SHOW_SESSION = ('var o = {}; ["zza", "zzb", "Service"].forEach(function (k) { o[k] = typeof existingSession === "undefined" ? "undeclared" : existingSession === null ? "null" : String(existingSession.get(k)); });'
+                'callbacksBuilder.hiddenValueCallback("s", JSON.stringify(o));')
+
+
+def hide_run(text):
+    return str(text).replace(fx.run, "RUN")
+
+
+def nested():
+    log("=== nested")
+    reader = fx.scripted("n-reader", SHOW_SESSION, ["true"])
+    rt = fx.tree("n-reader", reader, {reader: (SD, "r", {"true": SUCCESS})})
+    who = user("nested")
+    cb = 'callbacksBuilder.textOutputCallback(0, "t");'
+
+    def page_tree(k, src):
+        ms = {o: mark(k, o) for o in ("true", "false", "other")}
+        s = fx.scripted("np-" + k, src, ["true", "false", "other"])
+        p = fx.node("PageNode", {"nodes": [{"_id": s, "nodeType": SD, "displayName": "s"}], "pageHeader": {}, "pageDescription": {}})
+        nodes = {p: ("PageNode", "p", dict(ms))}
+        nodes.update({m: (SD, o, {"true": SUCCESS}) for o, m in ms.items()})
+        return fx.tree("np-" + k, p, nodes)
+
+    def page(k, src):
+        t = page_tree(k, src)
+        r = authenticate(t)
+        out = brief(r)
+        if r[0] == 200 and not hidden(r[1], "route"):
+            out += "\n    submitted: " + brief(authenticate(t, r[1]))
+        return out
+    first = "if (callbacks.isEmpty()) { %s } else { %s }"
+    run({"page no-callback goto": 'action.goTo("false");',
+         "page no-callback assign": 'outcome = "false";',
+         "page no-callback boolean": "outcome = false;",
+         "page submit goto": first % (cb, 'action.goTo("false");'),
+         "page submit assign": first % (cb, 'outcome = "false";'),
+         "page submit goto+assign": first % (cb, 'action.goTo("true"); outcome = "false";'),
+         "page submit assign+message": first % (cb, 'action.withErrorMessage("zz message"); outcome = "nope";')}, page)
+
+    def inner_tree(k, src, outcomes=("true", "false")):
+        s = fx.scripted("ni-" + k, src, list(outcomes))
+        inner = fx.tree("ni-in-" + k, s, {s: (SD, "s", {"true": SUCCESS, "false": FAILURE})}, inner_only=True)
+        ev = fx.node("InnerTreeEvaluatorNode", {"tree": inner})
+        return ev
+
+    def inner(k, src):
+        ms = {o: mark(k, o) for o in ("true", "false")}
+        ev = inner_tree(k, src)
+        t = fx.tree("ni-" + k, ev, {ev: ("InnerTreeEvaluatorNode", "i", dict(ms)),
+                                   **{m: (SD, o, {"true": SUCCESS}) for o, m in ms.items()}})
+        return brief(authenticate(t))
+    run({"inner goto": 'action.goTo("false");', "inner assign": 'outcome = "false";', "inner assign true": 'outcome = "true";',
+         "inner nothing": "var x = 1;", "inner undeclared": 'outcome = "nope";', "inner throw": 'throw new Error("zz");',
+         "inner boolean": "outcome = true;"}, inner)
+
+    put = 'action.putSessionProperty("zza", "1");'
+    name = f'nodeState.putShared("username", "{who}");'
+
+    def read_back(r):
+        if r[0] != 200 or not r[1].get("tokenId"):
+            return brief(r)
+        return hide_run(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"]))))
+
+    def session_inner(k, src):
+        ev = inner_tree(k, src)
+        return read_back(authenticate(fx.tree("ns-" + k, ev, {ev: ("InnerTreeEvaluatorNode", "i", {"true": SUCCESS, "false": FAILURE})})))
+    run({"inner session goto": name + put + 'action.goTo("true");',
+         "inner session assign": name + put + 'outcome = "true";'}, session_inner)
+
+    def session_page(k, src):
+        s = fx.scripted("nq-" + k, src, ["true"])
+        p = fx.node("PageNode", {"nodes": [{"_id": s, "nodeType": SD, "displayName": "s"}], "pageHeader": {}, "pageDescription": {}})
+        t = fx.tree("nq-" + k, p, {p: ("PageNode", "p", {"true": SUCCESS})})
+        r = authenticate(t)
+        return read_back(authenticate(t, r[1]) if r[0] == 200 and "authId" in r[1] else r)
+    run({"page session discovery only": first % (name + put + cb + 'action.goTo("true");', 'action.goTo("true");'),
+         "page session discovery no goto": first % (name + put + cb, 'action.goTo("true");'),
+         "page session submission": first % (name + cb, put + 'action.goTo("true");'),
+         "page session no callback": name + put + 'action.goTo("true");'}, session_page)
+
+    def session_plain(k, src):
+        s = fx.scripted("nr-" + k, src, ["true"])
+        t = fx.tree("nr-" + k, s, {s: (SD, "s", {"true": SUCCESS})})
+        r = authenticate(t)
+        return read_back(authenticate(t, r[1]) if r[0] == 200 and "authId" in r[1] else r)
+    run({"session beside callback, goto": first % (name + put + cb + 'action.goTo("true");', 'action.goTo("true");'),
+         "session beside callback, no goto": first % (name + put + cb, 'action.goTo("true");'),
+         "session beside callback, assign": first % (name + put + cb + 'outcome = "true";', 'action.goTo("true");')}, session_plain)
+
+
+def resume():
+    log("=== resume")
+    cb = 'callbacksBuilder.textOutputCallback(0, "t");'
+    first = "if (callbacks.isEmpty()) { %s } else { %s }"
+
+    def message(k, cfg):
+        page, src = cfg
+        s = fx.scripted("rm-" + k, src, ["true", "false"])
+        ends = {"true": SUCCESS, "false": FAILURE}
+        if page:
+            p = fx.node("PageNode", {"nodes": [{"_id": s, "nodeType": SD, "displayName": "s"}], "pageHeader": {}, "pageDescription": {}})
+            t = fx.tree("rm-" + k, p, {p: ("PageNode", "p", ends)})
+        else:
+            t = fx.tree("rm-" + k, s, {s: (SD, "s", ends)})
+        return brief(authenticate(t, authenticate(t)[1]))
+    msg = 'action.withErrorMessage("zz first");'
+    run({"message beside callback, goto false": (False, first % (cb + msg, 'action.goTo("false");')),
+         "message beside callback, assign false": (False, first % (cb + msg, 'outcome = "false";')),
+         "message beside callback and goto": (False, first % (cb + msg + 'action.goTo("true");', 'action.goTo("false");')),
+         "page message beside callback": (True, first % (cb + msg, 'action.goTo("false");')),
+         "header null clears": (False, "if (callbacks.isEmpty()) { " + cb + " } " + cb + 'action.withHeader("one"); action.withHeader(null); action.withStage("s"); action.withStage(""); action.withDescription(1.5);')}, message)
+
+    # Two failure URL nodes, the second with none configured.
+    s = fx.scripted("ru", 'action.goTo("false");', ["true", "false"])
+    n1, n2 = fx.node("SetFailureUrlNode", {"failureUrl": "/zz/first"}), fx.node("SetFailureUrlNode", {})
+    t = fx.tree("ru", n1, {n1: ("SetFailureUrlNode", "a", {"outcome": n2}), n2: ("SetFailureUrlNode", "b", {"outcome": s}),
+                           s: (SD, "s", {"true": SUCCESS, "false": FAILURE})})
+    log("[failure url then none]", brief(authenticate(t)))
+
+    # Redirect arguments, and what the pass after a redirect sees.
+    u = "https://idp.example.com/authorize"
+    seen = ('var o = {pass: callbacks.isEmpty() ? "empty" : "callbacks", shared: String(nodeState.get("zzs")), transient: String(nodeState.get("zzt"))};'
+            'callbacksBuilder.hiddenValueCallback("seen", JSON.stringify(o));')
+    setup = 'if (nodeState.get("zzs") === null) { nodeState.putShared("zzs", "1"); nodeState.putTransient("zzt", "1"); %s } else { ' + seen + " }"
+
+    def red(k, src):
+        s = fx.scripted("rr-" + k, src, ["true"])
+        t = fx.tree("rr-" + k, s, {s: (SD, "s", {"true": SUCCESS})})
+        r = authenticate(t)
+        out = brief(r)
+        if r[0] == 200:
+            ids = [c.get("_id") for c in r[1]["callbacks"]]
+            r2 = authenticate(t, {"authId": r[1]["authId"]})
+            out += f" ids={ids}\n    authId only: {brief(r2)}"
+            if r2[0] == 200:
+                out += f" ids={[c.get('_id') for c in r2[1]['callbacks']]}"
+        return out
+    run({"redirect 4th string false": f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET", "false");',
+         "redirect 4th number": f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET", 1);',
+         "redirect 6th true": f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET", "a", "b", true);',
+         "redirect 6th string": f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET", "a", "b", "true");',
+         "redirect PUT": f'callbacksBuilder.redirectCallback("{u}", {{}}, "PUT");',
+         "redirect null method": f'callbacksBuilder.redirectCallback("{u}", {{}}, null);',
+         "redirect state": setup % f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET");',
+         "redirect with name": setup % f'callbacksBuilder.redirectCallback("{u}", {{}}, "GET"); callbacksBuilder.nameCallback("n");',
+         "control name, authId only": setup % 'callbacksBuilder.nameCallback("n");',
+         "control hidden, authId only": setup % 'callbacksBuilder.hiddenValueCallback("h", "v");'}, red)
+
+    # A session presented on one request of the journey and not the other.
+    def session_of(tag):
+        who = user("rs-" + tag)
+        s = fx.scripted("rs-mint-" + tag, f'nodeState.putShared("username", "{who}"); action.putSessionProperty("zza", "{tag}").goTo("true");', ["true"])
+        return cookie_for(authenticate(fx.tree("rs-mint-" + tag, s, {s: (SD, "s", {"true": SUCCESS})}))[1]["tokenId"])
+    a, b = session_of("A"), session_of("B")
+    s = fx.scripted("rs", SHOW_SESSION, ["true"])
+    t = fx.tree("rs", s, {s: (SD, "s", {"true": SUCCESS})})
+    for label, h1, h2 in (("A then A", a, a), ("A then none", a, None), ("A then B", a, b), ("none then A", None, a), ("none then none", None, None)):
+        r = authenticate(t, headers=h1)
+        r2 = authenticate(t, r[1], headers=h2)
+        log(f"[session {label}]", hide_run(brief(r)), "\n    answered:", hide_run(brief(r2)))
+
+    # The same journey's own session arriving only on the second request.
+    who = user("own")
+    s = fx.scripted("ro", f'if (callbacks.isEmpty()) {{ callbacksBuilder.textOutputCallback(0, typeof existingSession); }} else {{ nodeState.putShared("username", "{who}"); action.goTo("true"); }}', ["true"])
+    t = fx.tree("ro", s, {s: (SD, "s", {"true": SUCCESS})})
+    own = authenticate(t, authenticate(t)[1])
+    mine = cookie_for(own[1]["tokenId"])
+    log("[own session minted]", brief(own))
+    log("[own session, fresh request]", brief(authenticate(t, headers=mine)))
+    log("[own session only on the answer]", brief(authenticate(t, authenticate(t)[1], headers=mine)))
+    r = authenticate(t, headers=mine, params={"ForceAuth": "true"})
+    log("[own session, ForceAuth=true]", brief(r))
+    log("[own session, answered without ForceAuth]", brief(authenticate(t, r[1], headers=mine)))
+    r = authenticate(t, headers=mine, params={"ForceAuth": "true"})
+    log("[own session, answered with ForceAuth]", brief(authenticate(t, r[1], headers=mine, params={"ForceAuth": "true"})))
+
+
 try:
     for name in ("true", "false", "other", "next"):
         MARKS[name] = fx.script("mark-" + name, f'callbacksBuilder.hiddenValueCallback("route", "{name}");')
     for g in want:
-        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun}[g]()
+        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume}[g]()
 finally:
     bad = [line for line in fx.cleanup() if "get-after=404" not in line]
     log("--- cleanup:", len(fx.created), "objects,", len(bad), "not confirmed gone")

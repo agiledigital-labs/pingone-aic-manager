@@ -29,3 +29,5 @@ export type {
 export { JourneyLogs, RequestLog, isoMillis, isoNanos } from "./emit.ts";
 export type { JourneyLogOptions, ScriptThrow } from "./emit.ts";
 export { journeyHttp } from "./http.ts";
+export type { HttpRequest, HttpResponse } from "../aic/http.ts";
+export type { WireCallback } from "./callbacks.ts";

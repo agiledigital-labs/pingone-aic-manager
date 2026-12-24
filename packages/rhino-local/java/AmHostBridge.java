@@ -1086,13 +1086,15 @@ final class AmHostBridge extends BaseFunction {
   /**
    * The next-gen script's own global {@code outcome}, which AM reads when the script made no
    * {@code goTo} (measured 2026-12-24, docs/api/25-journey-runtime.md): a string primitive, or a
-   * Java string. A boolean, a number, a {@code new String(...)} and a {@code const} route
-   * nowhere, and so answer null here.
+   * Java string. An empty string, a boolean, a number, a {@code new String(...)} and a
+   * {@code const} route nowhere, and so answer null here.
    */
   private String globalOutcome() {
     Object value = ScriptableObject.getProperty(top, "outcome");
     if (value instanceof Wrapper) value = ((Wrapper) value).unwrap();
-    return value instanceof CharSequence ? value.toString() : null;
+    return value instanceof CharSequence && ((CharSequence) value).length() > 0
+        ? value.toString()
+        : null;
   }
 
   /** action.withLockoutMessage: measured to have no visible effect. */

@@ -7,6 +7,7 @@ never printed. Session tokens are reported only as their length.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -82,7 +83,8 @@ class Fixture:
         self.run = uuid.uuid4().hex
 
     def name(self, suffix):
-        return f"{PREFIX}-{self.label}-{self.run}-{suffix}"
+        # AM refuses a tree name holding any of \\ / + ; , % [ ] | ?
+        return f"{PREFIX}-{self.label}-{self.run}-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", suffix)
 
     def put(self, kind, path, body):
         """PUT, and register the object for deletion only if this run created it.
@@ -103,6 +105,8 @@ class Fixture:
                 break
             st, b, _ = call("PUT", path, body)
         if st not in (200, 201):
+            # The last write may have landed too: let cleanup look for it.
+            self.created.append((kind, path))
             raise RuntimeError(f"PUT {kind} {path} -> {st}: {json.dumps(b)[:600]}")
         if st == 201:
             self.created.append((kind, path))
@@ -174,10 +178,14 @@ class Fixture:
         order = {"tree": 0, "node": 1, "script": 2, "user": 3}
         for kind, path in sorted(reversed(self.created), key=lambda kp: order.get(kp[0], 9)):
             api = "resource=1.0" if kind == "user" else CFG
+            st = st2 = "none"
             for wait in (0, 2, 5):
                 time.sleep(wait)
-                st, _, _ = call("DELETE", path, api=api)
-                st2, _, _ = call("GET", path, api=api)
+                try:
+                    st, _, _ = call("DELETE", path, api=api)
+                    st2, _, _ = call("GET", path, api=api)
+                except OSError as e:  # one lost connection must not skip the remaining objects
+                    st2 = type(e).__name__
                 if st2 == 404:
                     break
             report.append(f"{kind} {path.rsplit('/', 1)[-1]} delete={st} get-after={st2}")
