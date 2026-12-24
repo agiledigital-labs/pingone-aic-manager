@@ -61,6 +61,7 @@ impl Project {
                         "tenants": ["stub"], "cached_tokens": [],
                         "idle_remaining_secs": 100, "idle_timeout_secs": 3600
                     }),
+                    "shutdown" => serde_json::json!({"type": "ok"}),
                     _ => serde_json::json!({"type": "pong", "version": "test", "pid": 1}),
                 };
                 writeln!(&stream, "{reply}").unwrap();
@@ -307,12 +308,18 @@ fn a_config_that_cannot_be_read_does_not_stop_a_session_command() {
     };
     for command in ["status", "stop"] {
         let plain = run(&["session", command]);
+        assert!(plain.status.success(), "{plain:?}");
         let traced = run(&["session", command, "--trace-http"]);
-        assert_eq!(traced.status, plain.status, "{traced:?}");
+        assert!(traced.status.success(), "{traced:?}");
         assert_eq!(traced.stdout, plain.stdout);
-        let said = String::from_utf8_lossy(&traced.stderr);
-        assert!(!said.contains("config.toml"), "{said}");
     }
+    // Nor does it change what a command that fails says is wrong.
+    let args = ["--bearer-env", "AIC_TEST_UNSET_BEARER", "role", "list"];
+    let plain = run(&args);
+    assert!(!plain.status.success(), "{plain:?}");
+    let traced = run(&[&args[..], &["--trace-http"]].concat());
+    assert_eq!(traced.status, plain.status, "{traced:?}");
+    assert_eq!(traced.stderr, plain.stderr);
 }
 
 #[test]

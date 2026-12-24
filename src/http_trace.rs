@@ -390,7 +390,7 @@ fn is_hidden(text: &str) -> bool {
 
 /// A JWT, a session token, a URL or one of `hosts`, wherever it sits in the
 /// text, encoded or not. Base64url of `{"` begins every JWT. A SAML entity's id
-/// in a path is base64url of a URL or a URN, so runs are decoded. A
+/// in a path is base64url of a URL or a URN, so runs are decoded, and what they hold may be percent-encoded. A
 /// session token has no mark but its length, which no id here comes near.
 fn is_token_or_url(text: &str, hosts: &[String]) -> bool {
     let names = |text: &str| {
@@ -408,7 +408,7 @@ fn is_token_or_url(text: &str, hosts: &[String]) -> bool {
             let whole = run.len() - usize::from(run.len() % 4 == 1);
             LENIENT
                 .decode(&run[..whole])
-                .is_ok_and(|bytes| names(&String::from_utf8_lossy(&bytes)))
+                .is_ok_and(|bytes| names(&decode(&String::from_utf8_lossy(&bytes))))
         });
     long || encoded_name || decoded.contains("eyJ") || names(&decoded)
 }
@@ -481,6 +481,7 @@ mod tests {
                 "b\u{fc}cher.example.com",
                 "xn--bcher-kva.example.com",
                 "B\u{dc}CHER.example.com",
+                "b%C3%BCcher.example.com",
             ] {
                 let id = format!("urn:example:{host}:idp");
                 assert!(

@@ -134,8 +134,8 @@ http #1 < 2xx in 130 ms
   `2xx`. Its own gateway retries and token requests are not listed, and a status
   `reported by the agent` may be the token request's. Requests
   `aic` sends itself (`--bearer-env`, the log API, SAML metadata export) show the
-  exact status, every retry `aic` makes and the transaction id. Of these, log API
-  requests and the token exchange of `aic auth` follow a redirect, inside one pair of
+  exact status, every retry `aic` makes and the transaction id. Of these, log reads
+  (`aic logs tail`, `sources`) and the token exchange of `aic auth` follow a redirect, inside one pair of
   lines: the hops are not listed, and the status is given with the path that answered.
 - A call a command stops waiting for ends in `given up waiting`. Other lines on
   stderr are the command's own messages.

@@ -459,14 +459,10 @@ pub async fn run(cli: Cli) -> Result<()> {
                 "--trace-http traces a command's own calls; the agent does not take it".into(),
             ));
         }
-        let config = match ProjectConfig::load() {
-            Ok(config) => config,
-            // A command that reaches a tenant loads the config too, and fails
-            // on it; `session stop` does not, and has to work. Only a bearer
-            // from the environment could send with these hosts unread.
-            Err(_) if cli.bearer_env.is_none() => None,
-            Err(error) => return Err(error),
-        };
+        // Not this flag's error to report: a command that reaches a tenant
+        // loads the config too, and fails on it before it sends anything.
+        // `session stop` does not load it, and has to work.
+        let config = ProjectConfig::load().unwrap_or_default();
         crate::http_trace::enable(
             config
                 .iter()
