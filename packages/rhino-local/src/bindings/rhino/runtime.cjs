@@ -1701,8 +1701,9 @@ action.toString = function () {
 
 action.goTo = function (name) {
   __rhinoLocalExpectArity("action.goTo", arguments, 1);
+  // The script's own global `outcome` is untouched: after goTo it still reads
+  // undefined on AIC (measured 2026-12-24, docs/api/25-journey-runtime.md).
   __rhinoLocal.outcome = String(name);
-  outcome = __rhinoLocal.outcome;
   return action;
 };
 
@@ -2258,12 +2259,12 @@ callbacksBuilder.redirectCallback = function (
   var a = arguments;
   var redirectFields = {
     redirectUrl: String(redirectUrl),
-    redirectData: redirectData,
     redirectMethod: String(method),
     // Follows the argument; the status parameter and redirect-back cookie are
     // not rendered (both measured).
     trackingCookie:
       a.length === 4 ? Boolean(fourth) : a.length === 6 ? Boolean(sixth) : false,
+    redirectData: redirectData,
   };
   if (a.length >= 3 && a.length <= 6) {
     __rhinoLocalCallback("RedirectCallback", redirectFields);
@@ -5547,10 +5548,14 @@ function __rhinoLocalHarvestNow() {
     );
   }
   var recordedOutcome = __rhinoLocal.outcome;
+  // AIC routes by a string primitive or a Java string only. A boolean, a number
+  // or a String object routes nowhere there (401, measured 2026-12-24,
+  // docs/api/25-journey-runtime.md), so it is no outcome here either.
   if (
     recordedOutcome === null &&
-    typeof outcome !== "undefined" &&
-    outcome !== null
+    (typeof outcome === "string" ||
+      (typeof outcome === "object" && outcome !== null &&
+        Object.prototype.toString.call(outcome) === "[object JavaObject]"))
   ) {
     recordedOutcome = String(outcome);
   }

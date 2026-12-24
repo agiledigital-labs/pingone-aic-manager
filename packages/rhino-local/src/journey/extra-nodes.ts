@@ -34,6 +34,7 @@ export const EXTRA_OUTCOMES: Readonly<Record<string, readonly string[]>> = Objec
   "product-CaptchaNode": ["true", "false"],
   AnonymousUserNode: ["outcome"],
   SetSuccessUrlNode: ["outcome"],
+  SetFailureUrlNode: ["outcome"],
   SetStateNode: ["outcome"],
   ModifyAuthLevelNode: ["outcome"],
   AuthLevelDecisionNode: ["true", "false"],
@@ -138,6 +139,8 @@ export function validateExtraNode(type: string, node: NodeDocument): void {
         "400 Data validation failed for the attribute, Retry Limit. Reason: The value must be greater than zero",
       );
   }
+  if (type === "SetFailureUrlNode" && node.failureUrl === "")
+    throw new RangeError("400 Values for Failure URL is required.");
   if (type === "SetSessionPropertiesNode") {
     const props = node.properties;
     const named = isDocument(props) ? Object.keys(props) : [];
@@ -488,6 +491,23 @@ export class ExtraNodes {
     this.ctx.evidence.measured(
       "SetSuccessUrlNode writes shared successUrl, which the success response carries; with none configured the response says null",
       SOURCE,
+    );
+    return { outcome: "outcome", callbacks: [] };
+  }
+
+  private failureUrl(config: NodeDocument, shared: Document): NodeResult {
+    if (config.failureUrl === undefined) {
+      this.ctx.evidence.assumed(
+        "SetFailureUrlNode with no URL configured writes nothing; the plain 401 that follows is measured, the state key is not",
+      );
+      return { outcome: "outcome", callbacks: [] };
+    }
+    if (typeof config.failureUrl !== "string")
+      this.ctx.missing("SetFailureUrlNode failureUrl type");
+    setOwn(shared, "failureUrl", config.failureUrl);
+    this.ctx.evidence.measured(
+      "SetFailureUrlNode writes shared failureUrl, which the 401 body of a journey that reaches Failure carries",
+      "docs/api/25-journey-runtime.md (Failure URL, 2026-12-24)",
     );
     return { outcome: "outcome", callbacks: [] };
   }
@@ -848,6 +868,8 @@ export class ExtraNodes {
     switch (type) {
       case "AnonymousUserNode":
         return this.anonymous(config, shared);
+      case "SetFailureUrlNode":
+        return this.failureUrl(config, shared);
       case "SetSuccessUrlNode":
         return this.successUrl(config, shared);
       case "SetStateNode":

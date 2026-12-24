@@ -44,6 +44,8 @@ import type {
   TreeDocument,
 } from "./types.ts";
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
+const RESPONSE_SOURCE =
+  "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
 const HTTP_BODY_SOURCE =
   "docs/api/12-script-bindings-matrix.md (httpClient.send body serialization; §4 string escaping, 2026-11-04)";
 type Frame = {
@@ -405,6 +407,27 @@ export class JourneyEmulator {
       return { ...value, provenance };
     });
   }
+  private measuredResponse(name: string): void {
+    this.evidence.measured(name, RESPONSE_SOURCE);
+  }
+  /**
+   * The 401 of a journey that reached its Failure node. Shared `failureUrl`, whoever wrote it, goes
+   * out as `detail.failureUrl`. A throw or an undeclared outcome never gets here: AM sends those
+   * without a `detail`.
+   */
+  private failed(state: State): Omit<AuthenticateResult, "provenance"> {
+    const url = Object.hasOwn(state.shared, "failureUrl") ? state.shared.failureUrl : undefined;
+    const reply = this.error(401, state.errorMessage ?? "Login failure");
+    if (url === undefined) return reply;
+    this.measuredResponse(
+      "shared failureUrl (from SetFailureUrlNode or a script's putShared) is sent verbatim as detail.failureUrl on the 401 of a journey that reached Failure; null sends no detail and a number is 400 Bad Request",
+    );
+    if (url === null) return reply;
+    if (typeof url === "number") return this.error(400, "Bad Request");
+    if (typeof url !== "string" || url === "")
+      this.missing("shared failureUrl that is an empty string, a boolean, a list or a map");
+    return { ...reply, body: { ...(reply.body as Document), detail: { failureUrl: url } } };
+  }
   private error(status: number, message: string): Omit<AuthenticateResult, "provenance"> {
     return {
       status,
@@ -448,12 +471,48 @@ export class JourneyEmulator {
     const snapshot = this.snapshots.get(id);
     return snapshot ? structuredClone(snapshot) : undefined;
   }
+  /**
+   * AM's answer to a new request whose session came from this same journey: it does not run.
+   * `mustRun` on the tree or `ForceAuth=true` on the request makes it run; so does a session from
+   * another journey. Undefined when the journey runs.
+   */
+  private alreadyAuthenticated(
+    name: string,
+    tree: TreeDocument,
+    session: Readonly<Record<string, string>>,
+    request: AuthenticateRequest,
+  ): Omit<AuthenticateResult, "provenance"> | undefined {
+    this.tree(name);
+    if (session.Service === undefined) {
+      this.evidence.assumed(
+        "a session snapshot with no Service came from another journey, so this one runs; the tenant's own sessions always name theirs",
+      );
+      return undefined;
+    }
+    this.measuredResponse(
+      "a request carrying a session this same journey made does not run the journey unless its tree sets mustRun or the request says ForceAuth=true, and answers 200 with an empty tokenId; a session from another journey never stops it",
+    );
+    if (session.Service !== name || tree.mustRun === true) return undefined;
+    const force = request.query.ForceAuth;
+    if (force === "true") return undefined;
+    if (force !== undefined)
+      this.missing(`ForceAuth value with an existing session: ${String(force)}`);
+    if (this.config.realm !== "alpha") this.missing(`session success realm: ${this.config.realm}`);
+    return {
+      status: 200,
+      body: { tokenId: "", successUrl: "/enduser/?realm=/alpha", realm: "/alpha" },
+    };
+  }
   private tree(name: string): TreeDocument {
     const tree = this.config.tree(name);
     if (!tree) this.missing(`inner tree configuration: ${name}`);
-    for (const flag of ["noSession", "transactionalOnly", "mustRun"])
+    // `staticNodes` is the editor's layout and has no runtime meaning; `mustRun` matters only to a
+    // request that carries a session (see `authenticate`).
+    if (tree.mustRun !== undefined && typeof tree.mustRun !== "boolean")
+      this.missing("tree mustRun that is not a boolean");
+    for (const flag of ["noSession", "transactionalOnly"])
       if (tree[flag]) this.missing(`tree ${flag}`);
-    for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout", "staticNodes"])
+    for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
     if (tree.enabled === false) this.missing("disabled tree behavior");
     return tree;
@@ -538,6 +597,8 @@ export class JourneyEmulator {
         this.evidence.assumed(
           "existingSession is the caller-supplied complete cookie session snapshot",
         );
+        const reply = this.alreadyAuthenticated(name, tree, state.existingSession, request);
+        if (reply) return reply;
       }
       if (body.callbacks !== undefined) {
         // Doc 25 measured this with a scripted entry node only.
@@ -557,6 +618,16 @@ export class JourneyEmulator {
     }
     const rootTree = state.frames[0]?.tree ?? name;
     let submitted = fromWire(body.callbacks, (name) => this.missing(name));
+    if (
+      state.pending?.some((callback) => callback.type === "RedirectCallback") &&
+      body.callbacks === undefined
+    ) {
+      // The browser that followed the redirect has only the authId to come back with.
+      this.measuredResponse(
+        "an authId sent back without callbacks after a RedirectCallback re-runs the node as on its first pass",
+      );
+      delete state.pending;
+    }
     if (state.pending) {
       const raw = body.callbacks;
       if (!Array.isArray(raw) || raw.length !== state.pending.length)
@@ -614,7 +685,7 @@ export class JourneyEmulator {
         );
         if (!success) {
           log?.treeFailed(rootTree, state.shared.authLevel);
-          return this.error(401, state.errorMessage ?? "Login failure");
+          return this.failed(state);
         }
         // UNMEASURED: an empty 500 writes no tree record here; the tenant's is unread.
         if (!state.shared.username) return this.empty();
@@ -836,6 +907,7 @@ export class JourneyEmulator {
           callbacks: submitted,
           tree: frame.tree,
           inner,
+          mustRun: currentTree.mustRun === true,
           identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
           realm: this.config.realm,
           scriptName: script.name ?? config.script ?? "script",
@@ -933,20 +1005,37 @@ export class JourneyEmulator {
         );
       return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
     }
-    // AM discards the Action when callbacks are queued; whether a message set
-    // alongside them survives is unmeasured.
-    if (result.errorMessage !== null && result.effects.callbacks.length)
-      this.missing("action.withErrorMessage with queued callbacks");
-    const sessionAbort = this.scriptSessionProperties(result.effects.sessionProperties, state);
-    if (sessionAbort) {
-      if (inner) this.missing("inner tree script exception");
-      return { outcome: null, callbacks: [], abort: sessionAbort };
+    const queued = result.effects.callbacks.length > 0;
+    if (result.assignedOutcome)
+      this.measuredResponse(
+        "a script that makes no goTo routes by its global outcome when that is a string (var, bare assignment or this.outcome; not const, a boolean, a number or a String object), and the Action it built is not used: its error message and session properties are dropped",
+      );
+    else {
+      const sessionAbort = this.scriptSessionProperties(result.effects.sessionProperties, state);
+      if (sessionAbort) {
+        if (inner) this.missing("inner tree script exception");
+        return { outcome: null, callbacks: [], abort: sessionAbort };
+      }
     }
     this.applyEffects(result, state, frame);
-    if (result.errorMessage !== null) state.errorMessage = result.errorMessage;
+    if (result.errorMessage !== null && queued) {
+      this.measuredResponse(
+        "withErrorMessage beside queued callbacks does not appear in the response",
+      );
+      this.evidence.assumed(
+        "withErrorMessage beside queued callbacks is dropped for good: a later 401 that would show it was not measured",
+      );
+    } else if (result.errorMessage !== null && !result.assignedOutcome)
+      state.errorMessage = result.errorMessage;
+    const text = Object.keys(result.responseText).length > 0;
+    if (text)
+      this.measuredResponse(
+        "withHeader, withStage and withDescription are sent as top-level header, stage and description beside the callbacks queued on the same pass, whether or not goTo was called; without callbacks they go nowhere, they do not reach the next pass, and a Page ignores its child's",
+      );
     return {
       outcome: result.effects.outcome,
       callbacks: result.effects.callbacks,
+      ...(queued ? result.responseText : {}),
       ...(result.auditEntryDetail?.value === undefined
         ? {}
         : { audit: result.auditEntryDetail.value }),
@@ -1176,6 +1265,8 @@ export class JourneyEmulator {
         this.evidence.assumed(
           "a Page child's auditEntryDetail is dropped (no node record for the child); assignment inside a Page child is unmeasured",
         );
+      if (result.callbacks.some((callback) => callback.type === "RedirectCallback"))
+        this.missing("RedirectCallback from a PageNode child");
       counts.push(result.callbacks.length);
       collected.push(...result.callbacks);
       outcome = result.outcome;
@@ -1461,6 +1552,10 @@ type Harvest = {
     javaMapObjectAttributes: { shared: boolean; transient: boolean };
   };
   errorMessage: string | null;
+  /** The outcome is the script's global `outcome`, not a `goTo`. */
+  assignedOutcome: boolean;
+  /** What withHeader / withStage / withDescription left. */
+  responseText: { header?: string; stage?: string; description?: string };
   auditEntryDetail?: { value?: JsonValue; invalid?: "array" | "other" };
   /** A custom node's route as the runner decided it (CustomNodeScope.route); null for none. */
   customRoute?: string | null;

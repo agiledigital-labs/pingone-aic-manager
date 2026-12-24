@@ -2125,13 +2125,16 @@ A failed call uses an error reply instead of `result`:
 
 ## Experimental IDM emulator core
 
-`src/idm/index.ts` exposes `IdmConfig`, `IdmEmulator` and their REST/config types
-inside the workspace. There is deliberately no new npm export yet: cross-tenant
-conformance should settle this contract before it becomes a package entry point.
+`@agiledigital/pingone-aic-script-tester/experimental/idm` exports `IdmConfig`,
+`IdmEmulator` and their REST/config types. The `experimental` in the path is the
+contract: these types and results can change in any release.
 The core has no dependency on a test framework.
 
 ```ts
-import { IdmConfig, IdmEmulator } from "./src/idm/index.ts";
+import {
+  IdmConfig,
+  IdmEmulator,
+} from "@agiledigital/pingone-aic-script-tester/experimental/idm";
 
 const config = new IdmConfig({
   sync: { mappings: [] }, // required: the tenant's config/sync, or [] for none
@@ -2915,10 +2918,10 @@ directly. Scalar bindings (`realm`, `scriptName`, `cookieName`) start as
 
 ### Experimental journey emulator core (J1/J2)
 
-`src/journey/index.ts` exposes `JourneyConfig`, `JourneyEmulator` and
-`journeyHttp` inside the checkout. They are not package exports yet: the
-framework-free core now includes Page, collectors and identity nodes; harness
-selection follows in later slices. Use the mandatory Vitest setup/runner/reporter
+`@agiledigital/pingone-aic-script-tester/experimental/journey` exports
+`JourneyConfig`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
+`FAILURE_NODE_ID` and their types; as with `experimental/idm`, they can change in
+any release. Use the mandatory Vitest setup/runner/reporter
 described above when testing it. Its requests, runner evaluations and shared IDM
 calls use the same append-only emulation audit and verdict guard as IDM.
 
@@ -2941,6 +2944,16 @@ const result = await journey.request({
   body: {},
 });
 ```
+
+A scripted decision routes by `action.goTo` or, when it never calls it, by its
+global `outcome`, which must be a string: `outcome = false` fails the journey, as
+on the tenant. `withHeader`, `withStage` and `withDescription` go out beside the
+callbacks queued on the same pass, a shared `failureUrl` (from
+`SetFailureUrlNode` or a script) goes out as the 401's `detail.failureUrl`, and a
+`RedirectCallback` carries no `input`. A tree's `mustRun` decides only whether a
+request whose `sessions` fixture has `Service` equal to that tree's name runs the
+journey or gets the empty-`tokenId` 200; `staticNodes` is ignored (doc 25, the
+2026-12-24 sections).
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
@@ -3077,8 +3090,9 @@ journey, and shared `pageNodeCallbacks` is the measured map of callback `_id` to
 child index, accumulating over re-sends and revisits (doc 25).
 Page discovery evaluates every script child once for real and retains its state
 effects, ignoring its goTo (measured); submission evaluates each child again.
-`withErrorMessage` in a discovery run, or alongside queued callbacks, is missing:
-AM discards that Action, and whether the message survives is unmeasured.
+`withErrorMessage` in a discovery run is missing: AM discards that Action, and
+whether the message survives is unmeasured. Beside queued callbacks it does not
+appear in the response (measured), and is assumed not to survive to a later one.
 
 IdentifyExistingUser queries the same IDM emulator and writes shared _id,
 username and the identifier in shared objectAttributes. When
@@ -3158,7 +3172,7 @@ createDate}`), the tenant takes them from a realm service. The accept
   `reCaptchaV3` is not modelled. `JourneyOptions.now` replaces the clock.
 
 Also implemented from the second batch (doc 25 sections of the same date):
-`AnonymousUserNode`, `SetSuccessUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
+`AnonymousUserNode`, `SetSuccessUrlNode`, `SetFailureUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
 `AuthLevelDecisionNode`, `MessageNode`, `ChoiceCollectorNode` (new
 `ConfirmationCallback` and `ChoiceCallback` support),
 `ValidatedUsernameNode` (`validateInput: false` only; `true` must be declared),

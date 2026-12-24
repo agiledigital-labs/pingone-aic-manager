@@ -1399,17 +1399,6 @@ it.each([
   );
   expect(result).toMatchObject({ status: 501, emulation: { missing: [cause] } });
 });
-it("withErrorMessage alongside queued callbacks is missing", async () => {
-  const cause = "action.withErrorMessage with queued callbacks";
-  expectEmulationFailure(cause);
-  expect(
-    await request(
-      make(
-        "callbacksBuilder.nameCallback('Name');action.goTo('false').withErrorMessage('discarded');",
-      ),
-    ),
-  ).toMatchObject({ status: 501, emulation: { missing: [cause] } });
-});
 it("a non-array ScriptedDecisionNode outcomes configuration is missing, not a substring match", async () => {
   const cause = "ScriptedDecisionNode outcomes configuration";
   expectEmulationFailure(cause);

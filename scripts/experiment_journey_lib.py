@@ -91,6 +91,17 @@ class Fixture:
         not own, so deleting it at cleanup would take another run's (or someone's) object.
         """
         st, b, _ = call("PUT", path, body)
+        for wait in (1, 3, 6):
+            if st in (200, 201):
+                break
+            # Under load the tenant refuses a node whose script it has not seen yet, or answers
+            # 500 for a write that landed. The path carries this run's own id, so an object found
+            # there is ours.
+            time.sleep(wait)
+            if call("GET", path)[0] == 200:
+                st = 201
+                break
+            st, b, _ = call("PUT", path, body)
         if st not in (200, 201):
             raise RuntimeError(f"PUT {kind} {path} -> {st}: {json.dumps(b)[:600]}")
         if st == 201:
@@ -163,8 +174,12 @@ class Fixture:
         order = {"tree": 0, "node": 1, "script": 2, "user": 3}
         for kind, path in sorted(reversed(self.created), key=lambda kp: order.get(kp[0], 9)):
             api = "resource=1.0" if kind == "user" else CFG
-            st, _, _ = call("DELETE", path, api=api)
-            st2, _, _ = call("GET", path, api=api)
+            for wait in (0, 2, 5):
+                time.sleep(wait)
+                st, _, _ = call("DELETE", path, api=api)
+                st2, _, _ = call("GET", path, api=api)
+                if st2 == 404:
+                    break
             report.append(f"{kind} {path.rsplit('/', 1)[-1]} delete={st} get-after={st2}")
         return report
 

@@ -564,7 +564,9 @@ pages send `referrer-policy: origin`, so do not rely on the Referer _path_
 
 The hosted login SPA handles that type: `handleRedirectCallback` reads
 `redirectUrl` and calls `location.assign` (GET) or auto-submits a form (POST).
-Verified by reading the live `/login/js/*.js` chunks.
+Verified by reading the live `/login/js/*.js` chunks. The wire details, and how
+a client answers the callback, are in `25-journey-runtime.md`, "Redirect
+callback".
 
 An origin-gated first node, invoked three ways against `AIC-Rhino-Let-Probe`:
 

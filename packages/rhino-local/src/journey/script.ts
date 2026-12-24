@@ -11,6 +11,8 @@ export type ScriptState = {
   callbacks: CallbackEffect[];
   tree: string;
   inner: boolean;
+  /** The executing tree's own `mustRun`, which `journey.mustRun()` answers. */
+  mustRun: boolean;
   identityResource: string;
   realm: string;
   scriptName: string;
@@ -187,8 +189,11 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
     });
   }
   refuse(action, 'action', ['goTo', 'withErrorMessage', 'withLockoutMessage', 'putSessionProperty',
-    'removeSessionProperty', 'toString']);
+    'removeSessionProperty', 'withHeader', 'withStage', 'withDescription', 'toString']);
   action.withErrorMessage = host('errorMessage');
+  action.withHeader = host('responseText', 'withHeader', 'header');
+  action.withStage = host('responseText', 'withStage', 'stage');
+  action.withDescription = host('responseText', 'withDescription', 'description');
   action.withLockoutMessage = host('chain');
   // The measured next-gen factory does not expose the legacy bucket getters.
   delete nodeState.getShared;
@@ -250,7 +255,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
         name: state.tree,
         innerJourney: state.inner,
         identityResource: state.identityResource,
-        mustRun: false,
+        mustRun: state.mustRun,
       },
     },
   };
