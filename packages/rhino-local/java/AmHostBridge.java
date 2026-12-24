@@ -11,6 +11,7 @@ import org.mozilla.javascript.Function;
 import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.NativeArray;
 import org.mozilla.javascript.NativeJSON;
+import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
@@ -39,6 +40,8 @@ final class AmHostBridge extends BaseFunction {
   private Scriptable runtime;
   private Scriptable action;
   private String errorMessage;
+  /** What the Action's withHeader / withStage / withDescription left, by response field. */
+  private final Map<String, String> responseText = new LinkedHashMap<String, String>();
   /** Script logger lines, held in Java so they survive a throw and cannot be rebound by author code. */
   private final java.util.List<String[]> logs = new ArrayList<String[]>();
 
@@ -121,6 +124,9 @@ final class AmHostBridge extends BaseFunction {
         return expose(new ErrorMessage());
       case "chain":
         return expose(new Chain());
+      case "responseText":
+        return expose(
+            new ResponseText(Context.toString(arg(args, 1)), Context.toString(arg(args, 2))));
       case "log":
         return expose(new LogPush());
       case "unsupported":
@@ -1040,6 +1046,76 @@ final class AmHostBridge extends BaseFunction {
     }
   }
 
+  /**
+   * action.withHeader / withStage / withDescription. The last call wins, a script value is sent as
+   * its text ("NaN", "undefined", "[object Object]" and "a" for ["a"] included), and null or ""
+   * sends nothing (all measured, docs/api/25-journey-runtime.md). A function and a date were measured
+   * to be sent as text too; their text is not reproduced here, so they are refused.
+   */
+  private final class ResponseText extends BaseFunction {
+    /** new String, new Number and a regular expression: measured to be sent as their text too. */
+    private boolean boxedOrRegExp(Object value) {
+      if (!(value instanceof Scriptable) || value instanceof Wrapper) {
+        return false;
+      }
+      String name = ((Scriptable) value).getClassName();
+      return name.equals("String") || name.equals("Number") || name.equals("RegExp");
+    }
+
+    private final String method;
+    private final String field;
+
+    ResponseText(String method, String field) {
+      this.method = method;
+      this.field = field;
+    }
+
+    @Override
+    public Object call(Context cx, Scriptable scope, Scriptable thisObj, Object[] args) {
+      if (args.length != 1) {
+        throw missing("action." + method + " called with " + args.length + " arguments");
+      }
+      Object value = args[0];
+      boolean plain =
+          value == null
+              || value instanceof CharSequence
+              || value instanceof Number
+              || value instanceof Boolean
+              || value instanceof Undefined
+              || value instanceof NativeObject
+              || value instanceof NativeArray
+              || boxedOrRegExp(value);
+      if (!plain) {
+        value = value instanceof Wrapper ? ((Wrapper) value).unwrap() : value;
+        if (!(value instanceof CharSequence)) {
+          throw missing(
+              "action." + method + " value whose text is not modelled, such as a function or a date");
+        }
+      }
+      String text = value == null ? "" : Context.toString(value);
+      if (text.isEmpty()) {
+        responseText.remove(field);
+      } else {
+        responseText.put(field, text);
+      }
+      return action;
+    }
+  }
+
+  /**
+   * The next-gen script's own global {@code outcome}, which AM reads when the script made no
+   * {@code goTo} (measured 2026-12-24, docs/api/25-journey-runtime.md): a string primitive, or a
+   * Java string. An empty string, a boolean, a number, a {@code new String(...)} and a
+   * {@code const} route nowhere, and so answer null here.
+   */
+  private String globalOutcome() {
+    Object value = ScriptableObject.getProperty(top, "outcome");
+    if (value instanceof Wrapper) value = ((Wrapper) value).unwrap();
+    return value instanceof CharSequence && ((CharSequence) value).length() > 0
+        ? value.toString()
+        : null;
+  }
+
   /** action.withLockoutMessage: measured to have no visible effect. */
   private final class Chain extends BaseFunction {
     @Override
@@ -1080,6 +1156,12 @@ final class AmHostBridge extends BaseFunction {
     if (outcome != null && !(outcome instanceof CharSequence)) {
       throw missing("journey outcome value");
     }
+    // Without goTo the script's Action is not used at all: the outcome is the script's own global.
+    boolean assigned = false;
+    if (outcome == null && !custom && ((NativeArray) queued).getLength() == 0) {
+      outcome = globalOutcome();
+      assigned = outcome != null;
+    }
     StringBuilder out = new StringBuilder("{\"effects\":{\"outcome\":");
     out.append(outcome == null ? "null" : Json.quote(outcome.toString()));
     StringBuilder maps = new StringBuilder();
@@ -1111,11 +1193,26 @@ final class AmHostBridge extends BaseFunction {
         session == Scriptable.NOT_FOUND
             ? "{}"
             : new Encoder(cx, "journey session property: ", null).write(session, "").text());
+    out.append(",\"sessionWrites\":");
+    Object written = ScriptableObject.getProperty(runtime, "sessionWrites");
+    out.append(
+        written == Scriptable.NOT_FOUND
+            ? "{}"
+            : new Encoder(cx, "journey session write: ", null).write(written, "").text());
     out.append(",\"callbacks\":");
     out.append(new Encoder(cx, "journey callbacks value: ", null).write(queued, "callbacks").text());
     out.append(",\"javaMapObjectAttributes\":{").append(maps).append("}}");
     out.append(",\"errorMessage\":");
     out.append(errorMessage == null ? "null" : Json.quote(errorMessage));
+    out.append(",\"assignedOutcome\":").append(assigned);
+    out.append(",\"responseText\":{");
+    String comma = "";
+    for (Map.Entry<String, String> entry : responseText.entrySet()) {
+      out.append(comma).append(Json.quote(entry.getKey())).append(':');
+      out.append(Json.quote(entry.getValue()));
+      comma = ",";
+    }
+    out.append('}');
     // AM reads the top-level variable `auditEntryDetail` after the node evaluates (measured
     // 2026-11-25, docs/api/25-journey-runtime.md). Absent, undefined and null mean no entry; a
     // string or a map is kept; anything else (an array, a number, a boolean) fails the tree.

@@ -15,6 +15,9 @@ var __rhinoLocal = {
   initialSecure: {},
   sessionProperties: {},
   initialSessionProperties: {},
+  // Keys putSessionProperty wrote, which the values alone do not show when a
+  // write repeats what the incoming session already holds.
+  sessionWrites: {},
   managed: {},
   esv: {},
   esvProvided: false,
@@ -1701,8 +1704,9 @@ action.toString = function () {
 
 action.goTo = function (name) {
   __rhinoLocalExpectArity("action.goTo", arguments, 1);
+  // The script's own global `outcome` is untouched: after goTo it still reads
+  // undefined on AIC (measured 2026-12-24, docs/api/25-journey-runtime.md).
   __rhinoLocal.outcome = String(name);
-  outcome = __rhinoLocal.outcome;
   return action;
 };
 
@@ -1744,12 +1748,14 @@ action.withLockoutMessage = function (lockoutMessage) {
 action.putSessionProperty = function (key, value) {
   __rhinoLocalExpectArity("action.putSessionProperty", arguments, 2);
   __rhinoLocal.sessionProperties[String(key)] = String(value);
+  __rhinoLocal.sessionWrites[String(key)] = true;
   return action;
 };
 
 action.removeSessionProperty = function (key) {
   __rhinoLocalExpectArity("action.removeSessionProperty", arguments, 1);
   delete __rhinoLocal.sessionProperties[String(key)];
+  delete __rhinoLocal.sessionWrites[String(key)];
   return action;
 };
 
@@ -2247,6 +2253,15 @@ callbacksBuilder.pollingWaitCallback = function (waitTime, message) {
   });
 };
 
+function __rhinoLocalIsText(value) {
+  return (
+    typeof value === "string" ||
+    (typeof value === "object" &&
+      value !== null &&
+      __rhinoLocalScriptSignature([value]) === "java.lang.String")
+  );
+}
+
 callbacksBuilder.redirectCallback = function (
   redirectUrl,
   redirectData,
@@ -2256,14 +2271,49 @@ callbacksBuilder.redirectCallback = function (
   sixth
 ) {
   var a = arguments;
+  // A tracking argument that is not a boolean failed the journey on AIC ("false",
+  // 1 and "true", 2026-12-24, docs/api/25-journey-runtime.md); what the script
+  // itself sees there was not measured.
+  if (
+    (a.length === 4 && typeof fourth !== "boolean") ||
+    (a.length === 6 && typeof sixth !== "boolean")
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback tracking cookie argument that is not a boolean"
+    );
+  }
+  // A number, string, boolean, list or undefined as the data failed the journey
+  // the same way (same measurement); a Java map was not tried. The status and
+  // back-URL arguments may be anything, and are not rendered.
+  if (
+    a.length >= 3 &&
+    a.length <= 6 &&
+    redirectData !== null &&
+    Object.prototype.toString.call(redirectData) !== "[object Object]"
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback data that is not an object or null"
+    );
+  }
+  if (
+    a.length >= 3 &&
+    a.length <= 6 &&
+    (!__rhinoLocalIsText(redirectUrl) ||
+      (method !== null && !__rhinoLocalIsText(method)))
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback URL or method that is not a string"
+    );
+  }
   var redirectFields = {
     redirectUrl: String(redirectUrl),
-    redirectData: redirectData,
-    redirectMethod: String(method),
+    // Any text goes out as written, "PUT" included, and null as "" (measured).
+    redirectMethod: method === null ? "" : String(method),
     // Follows the argument; the status parameter and redirect-back cookie are
     // not rendered (both measured).
     trackingCookie:
-      a.length === 4 ? Boolean(fourth) : a.length === 6 ? Boolean(sixth) : false,
+      a.length === 4 ? fourth : a.length === 6 ? sixth : false,
+    redirectData: redirectData,
   };
   if (a.length >= 3 && a.length <= 6) {
     __rhinoLocalCallback("RedirectCallback", redirectFields);
@@ -5497,7 +5547,9 @@ function __rhinoLocalSeed(given) {
           " collides with the tenant session cookie"
       );
     }
-    cookies[String(cookieName)] = "rhino-local-session-token";
+    cookies[String(cookieName)] = given.sessionCookie === undefined
+      ? "rhino-local-session-token"
+      : given.sessionCookie; // the journey emulator knows the value the request carried
   }
   requestCookies = __rhinoLocalRequestMap(cookies, {
     caseInsensitive: false,
@@ -5524,6 +5576,15 @@ function __rhinoLocalHarvest() {
   }
 }
 
+// The script's global `outcome`, or undefined. Read off the global object, because
+// a `const` or `let` of that name is not it: both fail the journey on AIC
+// (measured 2026-12-24, docs/api/25-journey-runtime.md).
+function __rhinoLocalGlobalOutcome() {
+  return (function () {
+    return this;
+  })().outcome;
+}
+
 function __rhinoLocalHarvestNow() {
   if (__rhinoLocal.faults.length > 0) {
     // The wording answers for every fault, not only the first one named
@@ -5547,12 +5608,23 @@ function __rhinoLocalHarvestNow() {
     );
   }
   var recordedOutcome = __rhinoLocal.outcome;
+  // AIC routes by a string primitive or a Java string only. An empty string, a
+  // boolean, a number or a String object routes nowhere there (401, measured
+  // 2026-12-24, docs/api/25-journey-runtime.md), so it is no outcome here either.
+  var sessionProperties = __rhinoLocal.sessionProperties;
+  var globalOutcome = __rhinoLocalGlobalOutcome();
   if (
     recordedOutcome === null &&
-    typeof outcome !== "undefined" &&
-    outcome !== null
+    __rhinoLocalIsText(globalOutcome) &&
+    String(globalOutcome) !== ""
   ) {
-    recordedOutcome = String(outcome);
+    recordedOutcome = String(globalOutcome);
+    // Without goTo AIC does not use the script's Action, so its session
+    // properties go nowhere (same measurement). Beside a queued callback they
+    // are kept: the node has not routed yet.
+    if (__rhinoLocal.callbacks.length === 0) {
+      sessionProperties = __rhinoLocal.initialSessionProperties;
+    }
   }
   // Queued next-gen callbacks suspend the node even after goTo. Preserve the
   // discarded decision as diagnostic evidence without judging it as an effect.
@@ -5578,7 +5650,7 @@ function __rhinoLocalHarvestNow() {
     },
     sessionProperties: {
       initial: __rhinoLocal.initialSessionProperties,
-      final: __rhinoLocalClone(__rhinoLocal.sessionProperties),
+      final: __rhinoLocalClone(sessionProperties),
     },
     callbacks: __rhinoLocal.callbacks,
     openidm: __rhinoLocal.openidm,

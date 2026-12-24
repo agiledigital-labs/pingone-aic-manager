@@ -1,3 +1,4 @@
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { RhinoRunner } from "../../src/runner.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
@@ -23,7 +24,7 @@ afterAll(async () => {
 
 type Step = { source: string; routes?: Record<string, string>; outcomes?: string[] };
 /** A tree of generic scripted decision nodes: `routes` maps an outcome to the next node id. */
-function make(steps: Record<string, Step>, entry: string, options: JourneyOptions = {}) {
+function make(steps: Record<string, Step>, entry: string, options: JourneyOptions = {}, idm?: IdmEmulator) {
   const nodes: Record<string, TreeNode> = {};
   const configs: Record<string, { script: string; outcomes: string[] }> = {};
   const scripts: Record<string, unknown> = {};
@@ -49,7 +50,7 @@ function make(steps: Record<string, Step>, entry: string, options: JourneyOption
       scripts: scripts as never,
     }),
     runner,
-    new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
+    idm ?? new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
     options,
   );
 }
@@ -500,6 +501,155 @@ it("a value assigned in one node does not leak into the next node's record", asy
   const [one, two] = nodeRecords(records);
   expect(info(one!).nodeExtraLogging).toEqual({ auditInfo: "ONE" });
   expect(Object.keys(info(two!))).not.toContain("nodeExtraLogging");
+});
+
+const ALICE = { Service: "x", UserToken: "alice", UserId: "id-1" };
+const underSession = (source: string, session: Record<string, string>) => {
+  const { records, options } = sinkAndClock();
+  const emu = make({ a: { source: `${source} action.goTo("true");` } }, "a", {
+    ...options,
+    cookieName: "sid",
+    sessions: { s: session },
+  });
+  return { records, send: () => post(emu, {}, { cookies: { sid: "s" } }) };
+};
+it("a success under a session names that session's user, whatever shared _id holds", async () => {
+  const { records, send } = underSession(`nodeState.putShared("_id", "id-2");`, ALICE);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual(["alice"]);
+  expect(tree.userId).toContain("id=id-1,");
+  expect(JSON.stringify(records)).not.toContain("id-2");
+});
+it.each([
+  ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId, and the IDM records have no such user"],
+])("a logged success with %s is missing behaviour and leaves the session alone", async (_name, source, session, cause) => {
+  expectEmulationFailure(cause);
+  const { records, send } = underSession(source, session as Record<string, string>);
+  // The second answer is the same: the first did not end the session.
+  for (const _ of [1, 2])
+    expect(await send()).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  expect(treeRecords(records)).toEqual([]);
+});
+
+const CAPITALS = { ...ALICE, UserToken: "ALICE" };
+it.each([
+  ["a login in capitals", CAPITALS, "", "ALICE"],
+  ["a login by _id", { ...ALICE, UserToken: "id-1" }, "", "id-1"],
+  ["the name in capitals put by a script", ALICE, `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["the _id put by a script", ALICE, `nodeState.putShared("username", "id-1");`, "id-1"],
+  ["the plain name over a login in capitals", CAPITALS, `nodeState.putShared("username", "alice");`, "alice"],
+])("the log spells the principal as shared username does: %s", async (_name, session, put, principal) => {
+  const { records, send } = underSession(put, session);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain("id=id-1,");
+});
+
+const OTHERS = "the log of a success for a username that is not the user shared _id names, and is not in the IDM records";
+it.each([
+  ["nothing else", "", "alice"],
+  ["another user's _id", `nodeState.putShared("_id", "id-2");`, "alice"],
+  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["her _id as the username and another user's _id", `nodeState.putShared("username", "id-1"); nodeState.putShared("_id", "id-2");`, "id-1"],
+  ["another username and her _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, undefined],
+])("a success without the cookie that named its user, with %s in shared state", async (_name, put, principal) => {
+  const cause = principal === undefined ? OTHERS : undefined;
+  if (cause) expectEmulationFailure(cause);
+  const { records, options } = sinkAndClock();
+  const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
+  const emu = make({ a: { source } }, "a", { ...options, cookieName: "sid", sessions: { s: ALICE } });
+  const first = await post(emu, {}, { cookies: { sid: "s" } });
+  const last = await post(emu, first.body as never);
+  if (cause) {
+    expect(last).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+    expect(treeRecords(records)).toEqual([]);
+    return;
+  }
+  expect(last.status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain("id=id-1,");
+});
+
+const A_ID = "00000000-0000-4000-8000-00000000000a", B_ID = "00000000-0000-4000-8000-00000000000b";
+/** Alice and Bob in the IDM records. A hook that throws proves the log's lookup is not an IDM read. */
+async function people(hook = "throw { code: 500, message: 'read by IDM' };"): Promise<IdmEmulator> {
+  const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{
+    name: "alpha_user", schema: { type: "object", properties: { userName: { type: "string" } } },
+    onRetrieve: { type: "text/javascript", source: hook },
+  }] } } as never), runner);
+  for (const [id, userName] of [[A_ID, "alice"], [B_ID, "bob"]] as const)
+    expect((await idm.request({ method: "PUT", path: `managed/alpha_user/${id}`, body: { userName } })).status).toBe(201);
+  return idm;
+}
+const named = (username: string, id?: string) =>
+  `nodeState.putShared("username", "${username}");${id ? ` nodeState.putShared("_id", "${id}");` : ""}`;
+const BY_NAME = { Service: "x", UserToken: "alice", UserId: A_ID }, BY_ID = { ...BY_NAME, UserToken: A_ID };
+// Group `audit`: the log's userId is the _id of whoever the shared username names, in the user store.
+it.each([
+  ["no session, her name alone", undefined, named("alice"), "alice", A_ID],
+  ["no session, capitals", undefined, named("ALICE"), "ALICE", A_ID],
+  ["no session, her _id", undefined, named(A_ID), A_ID, A_ID],
+  ["no session, bob beside her _id", undefined, named("bob", A_ID), "bob", B_ID],
+  ["a session by name, bob beside her _id", BY_NAME, named("bob", A_ID), "bob", B_ID],
+  ["a session by _id, her name", BY_ID, named("alice"), "alice", A_ID],
+  ["a session by _id, bob's _id", BY_ID, `nodeState.putShared("_id", "${B_ID}");`, A_ID, A_ID],
+])("the log finds the user in the IDM records: %s, answered without the cookie", async (_name, session, put, principal, id) => {
+  const { records, options } = sinkAndClock();
+  const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
+  const emu = make({ a: { source } }, "a", { ...options, cookieName: "sid", sessions: session ? { s: session } : {} }, await people());
+  const first = await post(emu, {}, session ? { cookies: { sid: "s" } } : {});
+  expect((await post(emu, first.body as never)).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain(`id=${id},`);
+});
+it.each([
+  ["her name", "alice", 200],
+  ["her name in capitals", "ALICE", 200],
+  ["bob", "bob", 401],
+])("a session from a login by _id is known by its user's record: %s", async (_name, username, status) => {
+  const { records, options } = sinkAndClock();
+  const emu = make({ a: { source: `${named(username)} action.goTo("true");` } }, "a", { ...options, cookieName: "sid", sessions: { s: BY_ID } }, await people());
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+  const tree = payload(treeRecords(records)[0]!);
+  if (status === 200) expect(tree).toMatchObject({ principal: [username], userId: expect.stringContaining(`id=${A_ID},`) });
+  else expect(tree.result).toBe("FAILED");
+});
+// Group `renamed`: AM looks the username up, so what UserToken still says is no help.
+it.each([
+  ["the new name", BY_NAME, named("alicia"), 200],
+  ["the new name in capitals", BY_NAME, named("ALICIA"), 200],
+  ["her _id", BY_NAME, named(A_ID), 200],
+  ["the old name", BY_NAME, named("alice"), 401],
+  ["no username, so the old name of a login by name", BY_NAME, "", 401],
+  ["no username, so the _id of a login by _id", BY_ID, "", 200],
+  ["the new name after a login by _id", BY_ID, named("alicia"), 200],
+  ["the old name after a login by _id", BY_ID, named("alice"), 401],
+])("a user renamed since their login finishes under the old session with %s", async (_name, session, put, status) => {
+  const idm = await people("");
+  const renamed = [{ operation: "replace", field: "/userName", value: "alicia" }];
+  expect((await idm.request({ method: "PATCH", path: `managed/alpha_user/${A_ID}`, body: renamed })).status).toBe(200);
+  const emu = make({ a: { source: `${put} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: session } }, idm);
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+});
+it("the old name, once another user has it, is that user's", async () => {
+  const idm = await people("");
+  for (const [id, value] of [[A_ID, "alicia"], [B_ID, "alice"]] as const)
+    expect((await idm.request({ method: "PATCH", path: `managed/alpha_user/${id}`, body: [{ operation: "replace", field: "/userName", value }] })).status).toBe(200);
+  const emu = make({ a: { source: `${named("alice")} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: BY_NAME } }, idm);
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(401);
+});
+it.each([
+  ["her own name", "alice", 501],
+  ["another user", "bob", 401],
+  ["a name not on record that UserToken does not say", "carol", 401],
+])("a fixture whose UserId is not the record's _id, finishing as %s", async (_name, username, status) => {
+  if (status === 501) expectEmulationFailure(/^whose session it is: the sessions fixture's UserId is not the _id of the IDM record its UserToken names .*$/);
+  const emu = make({ a: { source: `${named(username)} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: { ...BY_NAME, UserId: "id-1" } } }, await people());
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
 });
 
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {

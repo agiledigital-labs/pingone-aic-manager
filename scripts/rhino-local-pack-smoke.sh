@@ -127,6 +127,12 @@ import { mockPreamble, withHarvest, parseHarvest, runCase } from "$name/bindings
 import { tokenCallbackProvider } from "$name/aic";
 import { readFailures, runShowLog } from "$name/diagnostics";
 import { profilePath } from "$name/profile";
+import { Evidence, IdmConfig, IdmEmulator } from "$name/experimental/idm";
+import type { HttpRequest, HttpResponse, WireCallback } from "@agiledigital/pingone-aic-script-tester/experimental/journey";
+import type { Hook, JsonStorage, PropertyConfig, StorageKind } from "@agiledigital/pingone-aic-script-tester/experimental/idm";
+// The names the public signatures use must be importable by those names.
+export type Named = [HttpRequest, HttpResponse, WireCallback, Hook, JsonStorage, PropertyConfig, StorageKind];
+import { JourneyConfig, JourneyEmulator, SUCCESS_NODE_ID, type TreeDocument } from "$name/experimental/journey";
 
 const suite = defineSuite({
   name: "consumer-smoke",
@@ -293,6 +299,31 @@ describe("installed rhino-local", () => {
         expect: { returns: { status: "returned", value: 1 } },
       }));
       expect(run.verdict.summary, run.verdict.summary).toBe("");
+    } finally { await runner.close(); }
+  });
+
+  // The emulators are packaged entries; the journey reaches the IDM emulator.
+  it("runs a journey over the packaged emulators", async () => {
+    const runner = await RhinoRunner.spawn();
+    try {
+      const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner);
+      const tree: TreeDocument = {
+        entryNodeId: "ask",
+        nodes: { ask: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS_NODE_ID } } },
+        mustRun: false,
+      };
+      const script = 'callbacksBuilder.textOutputCallback(0, "hello"); action.withHeader("Smoke");';
+      const journey = new JourneyEmulator(new JourneyConfig({
+        realm: "alpha",
+        trees: { Smoke: tree },
+        nodes: { ScriptedDecisionNode: { ask: { script: "s", outcomes: ["true"] } } },
+        scripts: { s: { evaluatorVersion: "2.0", script: Buffer.from(script).toString("base64") } },
+      }), runner, idm);
+      const result = await journey.request({
+        method: "POST", path: "authenticate",
+        query: { authIndexType: "service", authIndexValue: "Smoke" }, body: {},
+      });
+      expect(result).toMatchObject({ status: 200, body: { header: "Smoke", callbacks: [{ type: "TextOutputCallback" }] } });
     } finally { await runner.close(); }
   });
 

@@ -1,4 +1,7 @@
-/** Experimental journey core; deliberately not a package export until harness integration. */
+/**
+ * The journey emulator, exported as `./experimental/journey`: its options and result shapes can
+ * change in any release, unlike the entries outside `experimental/`.
+ */
 export { JourneyConfig } from "./config.ts";
 export type {
   JourneyConfigInput,
@@ -15,6 +18,16 @@ export type {
 } from "./types.ts";
 export { JourneyEmulator } from "./engine.ts";
 export type { JourneyOptions } from "./engine.ts";
+export { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
+export type { CustomNodeType } from "./extra-nodes.ts";
+export type {
+  AttributePolicy,
+  PasswordPolicy,
+  SetCookie,
+  TermsAndConditions,
+} from "./types.ts";
 export { JourneyLogs, RequestLog, isoMillis, isoNanos } from "./emit.ts";
 export type { JourneyLogOptions, ScriptThrow } from "./emit.ts";
 export { journeyHttp } from "./http.ts";
+export type { HttpRequest, HttpResponse } from "../aic/http.ts";
+export type { WireCallback } from "./callbacks.ts";

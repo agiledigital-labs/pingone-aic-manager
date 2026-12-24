@@ -44,6 +44,8 @@ import type {
   TreeDocument,
 } from "./types.ts";
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
+const RESPONSE_SOURCE =
+  "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
 const HTTP_BODY_SOURCE =
   "docs/api/12-script-bindings-matrix.md (httpClient.send body serialization; §4 string escaping, 2026-11-04)";
 type Frame = {
@@ -62,7 +64,12 @@ type State = {
   pending?: WireCallback[];
   /** Callbacks each Page child sent at discovery, and the callbacks themselves. */
   page?: { counts: number[]; effects: CallbackEffect[] };
+  /** The session whose cookie the current request carries; each request decides it afresh. */
   existingSession?: Record<string, string>;
+  /** The session shared `username` was filled from, which a later request need not carry. */
+  sessionUser?: Record<string, string>;
+  /** The first request carried a session and ForceAuth=true, which its answers need not repeat. */
+  forced?: boolean;
   /** What nodes have asked of the session the journey creates on success. */
   session?: SessionDelta;
   /** Evidence gathered before a round trip; the eventual result depends on it too. */
@@ -230,6 +237,28 @@ function resolveEsv(
   };
   return walk(config) as NodeDocument;
 }
+/** Callbacks a script was waiting on when an authId without callbacks re-ran it: every list of one, two or three. */
+const RERUN_MEASURED: ReadonlySet<string> = new Set([
+  "RedirectCallback",
+  "NameCallback",
+  "HiddenValueCallback",
+  "TextOutputCallback",
+  "TextInputCallback",
+  "PasswordCallback",
+  "ChoiceCallback",
+  "ConfirmationCallback",
+]);
+/** Collectors, alone or in a Page, that an authId without callbacks showed again blank, a rejected answer included. */
+const RERUN_COLLECTORS: ReadonlySet<string> = new Set([
+  "UsernameCollectorNode",
+  "PasswordCollectorNode",
+  "ValidatedUsernameNode",
+  "ValidatedPasswordNode",
+  "PageNode, UsernameCollectorNode",
+  "PageNode, PasswordCollectorNode",
+  "PageNode, UsernameCollectorNode, PasswordCollectorNode",
+  "PageNode, ValidatedUsernameNode, ValidatedPasswordNode",
+]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
 const SESSION_OWNED_MEASURED = ["UserId", "AuthLevel", "Service", "Locale"];
 /**
@@ -270,6 +299,8 @@ const OTP_PAGE_SOURCE =
  * with empty failedPolicies, on a mixed page) differs from a policy failure (non-empty
  * failedPolicies, measured only on a lone Attribute Collector).
  */
+const BLANK_COLLECTOR_RETRY =
+  "a blank username or password re-sends the whole page, with the accepted username echoed and the password never";
 const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly source: string }> = {
   AttributeCollectorNode: {
     behavior: "required empty attribute re-sends the whole page with echoed values and empty failedPolicies",
@@ -283,10 +314,12 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
     behavior: "an empty one-time password answer sends the same page again, with no outcome",
     source: OTP_PAGE_SOURCE,
   },
+  UsernameCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
+  PasswordCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
 };
 /** The rejection key for an Attribute Collector whose re-sent callbacks carry a failed policy. */
 const ATTRIBUTE_POLICY_FAILURE = "AttributeCollectorNode policy failure";
-const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode"]);
+const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode", "PasswordCollectorNode"]);
 
 export class JourneyEmulator {
   readonly config: JourneyConfig;
@@ -300,7 +333,8 @@ export class JourneyEmulator {
   private snapshots = new Map<string, State>();
   /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
   private readonly libraries: Record<string, string>;
-  private completed = new Set<string>();
+  /** Cookies whose session a completed journey replaced; AM no longer knows them. */
+  private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
   constructor(
     config: JourneyConfig,
@@ -357,7 +391,7 @@ export class JourneyEmulator {
     const fork = new JourneyEmulator(this.config, this.runner, this.idm.fork(), this.options);
     fork.key = Buffer.from(this.key);
     fork.snapshots = structuredClone(this.snapshots);
-    fork.completed = new Set(this.completed);
+    fork.ended = new Set(this.ended);
     fork.failures = this.failures;
     fork.logs = this.logs;
     return fork;
@@ -405,6 +439,27 @@ export class JourneyEmulator {
       return { ...value, provenance };
     });
   }
+  private measuredResponse(name: string): void {
+    this.evidence.measured(name, RESPONSE_SOURCE);
+  }
+  /**
+   * The 401 of a journey that reached its Failure node. Shared `failureUrl`, whoever wrote it, goes
+   * out as `detail.failureUrl`. A throw or an undeclared outcome never gets here: AM sends those
+   * without a `detail`.
+   */
+  private failed(state: State): Omit<AuthenticateResult, "provenance"> {
+    const url = Object.hasOwn(state.shared, "failureUrl") ? state.shared.failureUrl : undefined;
+    const reply = this.error(401, state.errorMessage ?? "Login failure");
+    if (url === undefined) return reply;
+    this.measuredResponse(
+      "shared failureUrl (from SetFailureUrlNode or a script's putShared) is sent verbatim as detail.failureUrl on the 401 of a journey that reached Failure; null sends no detail and a number is 400 Bad Request",
+    );
+    if (url === null) return reply;
+    if (typeof url === "number") return this.error(400, "Bad Request");
+    if (typeof url !== "string" || url === "")
+      this.missing("shared failureUrl that is an empty string, a boolean, a list or a map");
+    return { ...reply, body: { ...(reply.body as Document), detail: { failureUrl: url } } };
+  }
   private error(status: number, message: string): Omit<AuthenticateResult, "provenance"> {
     return {
       status,
@@ -448,12 +503,181 @@ export class JourneyEmulator {
     const snapshot = this.snapshots.get(id);
     return snapshot ? structuredClone(snapshot) : undefined;
   }
+  /**
+   * The session of the request's own cookie, on a first request and on each answer alike: a cookie
+   * dropped, replaced or first presented on an answer is dropped, replaced or presented to the
+   * script (doc 25, 2026-12-24). Returns AM's answer when the journey does not run.
+   */
+  private session(
+    name: string,
+    tree: TreeDocument,
+    state: State,
+    request: AuthenticateRequest,
+    resumed: boolean,
+  ): Omit<AuthenticateResult, "provenance"> | undefined {
+    delete state.existingSession;
+    const cookieName = this.options.cookieName;
+    // Cookies reach nodes and scripts whatever their names. Without `cookieName` the emulator cannot say
+    // which one is the session's, so it refuses only a request that carries a known session's value.
+    const sessionValues = Object.keys(this.options.sessions ?? {});
+    if (
+      !cookieName &&
+      Object.values(request.cookies ?? {}).some((value) => sessionValues.includes(value))
+    )
+      this.missing("session cookie name not supplied");
+    const cookie = cookieName ? request.cookies?.[cookieName] : undefined;
+    if (!cookie) return undefined;
+    if (this.ended.has(cookie)) {
+      this.measuredResponse(
+        "the cookie of a session that a completed journey replaced is as good as none: existingSession is undeclared",
+      );
+      return undefined;
+    }
+    const sessions = this.options.sessions;
+    if (!sessions || !Object.hasOwn(sessions, cookie))
+      this.missing("existingSession cookie not supplied in session fixtures");
+    const session = structuredClone(sessions[cookie]) as Record<string, string>;
+    state.existingSession = session;
+    this.evidence.assumed(
+      "existingSession is the caller-supplied complete cookie session snapshot",
+    );
+    const reply = this.alreadyAuthenticated(name, tree, session, request, state, resumed);
+    if (!reply) this.sessionUser(session, state);
+    return reply;
+  }
+  /**
+   * AM puts the session's user into shared state on every request that carries a session, where the
+   * journey has no `username` key of its own; one that is null or blank stays (doc 25, 2026-12-24).
+   */
+  private sessionUser(session: Readonly<Record<string, string>>, state: State): void {
+    if (Object.hasOwn(state.shared, "username")) return;
+    if (session.UserToken === undefined)
+      this.missing("shared username under a session: the sessions fixture needs UserToken");
+    this.measuredResponse(
+      "a request that carries a session puts the session's UserToken in shared username when the journey has not set one, first request and answer alike, and later requests keep it",
+    );
+    state.shared.username = session.UserToken;
+    state.sessionUser = { ...session };
+  }
+  /**
+   * AM's answer to a request whose session came from this same journey: it does not run, or run on.
+   * `mustRun` on the tree or `ForceAuth=true` makes it run; so does a session from another journey.
+   * Nothing is read from an answer it ends, whose `authId` stays good. Undefined when the journey runs.
+   */
+  private alreadyAuthenticated(
+    name: string,
+    tree: TreeDocument,
+    session: Readonly<Record<string, string>>,
+    request: AuthenticateRequest,
+    state: State,
+    resumed: boolean,
+  ): Omit<AuthenticateResult, "provenance"> | undefined {
+    this.tree(name);
+    // Only "true", in any case, forces: "false", "", "1", "yes" and " true" do not (measured).
+    const sent = request.query.ForceAuth;
+    if (sent !== undefined && typeof sent !== "string") this.missing("ForceAuth that is not one value");
+    const value = sent?.toLowerCase();
+    const asked = value === undefined ? undefined : value === "true";
+    if (!resumed && asked) state.forced = true;
+    if (session.Service === undefined) {
+      this.evidence.assumed(
+        "a session snapshot with no Service came from another journey, so this one runs; the tenant's own sessions always name theirs",
+      );
+      return undefined;
+    }
+    this.measuredResponse(
+      "a request, first or answering, that carries a session this same journey made does not run the journey and answers 200 with an empty tokenId, unless its tree sets mustRun or ForceAuth is true: on the request itself or, for an answer that sends none, on a first request that carried a session; a session from another journey never stops it",
+    );
+    // A session that several journeys made names them all, "/alpha:second|first", and stops each.
+    const makers = session.Service.split("|").map((maker) =>
+      maker.startsWith(`/${this.config.realm}:`) ? maker.slice(this.config.realm.length + 2) : maker,
+    );
+    if (!makers.includes(name) || tree.mustRun === true) return undefined;
+    if (resumed && state.forced && value !== undefined && value !== "true" && value !== "false")
+      this.missing(`ForceAuth value on an answer to a forced journey: ${sent}`);
+    if (asked ?? state.forced ?? false) return undefined;
+    if (this.config.realm !== "alpha") this.missing(`session success realm: ${this.config.realm}`);
+    return {
+      status: 200,
+      body: { tokenId: "", successUrl: "/enduser/?realm=/alpha", realm: "/alpha" },
+    };
+  }
+  /**
+   * Whether a journey that succeeds under a session does so as that session's user. AM reads only the
+   * shared `username`, which it filled from a session itself if no script did (see `sessionUser`);
+   * `_id` is never looked at.
+   */
+  private sameUser(tree: string, session: Readonly<Record<string, string>>, shared: Document): boolean {
+    this.measuredResponse(
+      "a journey that succeeds under an existing session must have that session's user in shared username, and fails with 401 Login failure when it names another; shared _id is not compared",
+    );
+    const fold = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : undefined);
+    const username = fold(shared.username);
+    const [name, id] = [fold(session.UserToken), fold(session.UserId)];
+    const [is, sent] = [session.UserId ?? session.UserToken, shared.username].map((one) => this.identity(tree, one));
+    // The records are asked first: UserToken keeps the login's text, and a user renamed since then
+    // passes with the new name and not with that one.
+    if (is !== undefined) {
+      this.measuredResponse(
+        "after a rename the old session's user is named by the new userName or the _id; the old name, which UserToken still holds, is a 401",
+      );
+      return is === sent;
+    }
+    if (sent !== undefined && id !== undefined) {
+      if (fold(sent) !== id && username === name)
+        this.missing(`whose session it is: the sessions fixture's UserId is not the _id of the IDM record its UserToken names (${sent})`);
+      return fold(sent) === id;
+    }
+    // Neither is on record, so the fixture says it: the userName is UserToken and the _id is UserId.
+    if (username !== undefined && (username === name || username === id)) return true;
+    // A login by `_id` leaves the `_id` in UserToken too, and then only the user's record says the name.
+    if (name === undefined || id === undefined || name === id)
+      this.missing("whose session it is: the sessions fixture needs both UserToken and UserId, or the user must be in the IDM records");
+    return false;
+  }
+  /** The `_id` of the user a name or `_id` belongs to, or undefined when the IDM emulator holds no such user. */
+  private identity(tree: string, name: unknown): string | undefined {
+    if (typeof name !== "string") return undefined;
+    const ids = this.idm.identities(this.config.tree(tree)?.identityResource ?? `managed/${this.config.realm}_user`, name);
+    if (ids.length > 1) this.missing(`a username that several users answer to: ${name}`);
+    return ids[0];
+  }
+  /** The scripted decision or collector the journey waits at, or the Page and its children. */
+  private waitingAt(state: State): readonly string[] | undefined {
+    const frame = state.frames.at(-1);
+    const type = frame && this.config.tree(frame.tree)?.nodes[frame.node]?.nodeType;
+    if (!frame || !type) return undefined;
+    if (type === "ScriptedDecisionNode" || RERUN_COLLECTORS.has(type)) return [type];
+    const children = type === "PageNode" ? this.config.node(type, frame.node)?.nodes : undefined;
+    return Array.isArray(children)
+      ? [type, ...children.map((child) => (isDocument(child) ? String(child.nodeType) : ""))]
+      : undefined;
+  }
+  /**
+   * An inner tree's script failing fails the whole journey with 401 (doc 25, 2026-12-24), measured
+   * for an evaluator without its error outcome.
+   */
+  private innerFailure(state: State): void {
+    for (const frame of state.frames.slice(0, -1)) {
+      const type = this.config.tree(frame.tree)?.nodes[frame.node]?.nodeType;
+      if (type && this.config.node(type, frame.node)?.displayErrorOutcome)
+        this.missing("inner tree failure with displayErrorOutcome");
+    }
+    if (state.frames.length > 1)
+      this.measuredResponse(
+        "a throw or an undeclared outcome in an inner tree's script fails the whole journey with 401 Login failure",
+      );
+  }
   private tree(name: string): TreeDocument {
     const tree = this.config.tree(name);
     if (!tree) this.missing(`inner tree configuration: ${name}`);
-    for (const flag of ["noSession", "transactionalOnly", "mustRun"])
+    // `staticNodes` is the editor's layout and has no runtime meaning; `mustRun` matters only to a
+    // request that carries a session (see `authenticate`).
+    if (tree.mustRun !== undefined && typeof tree.mustRun !== "boolean")
+      this.missing("tree mustRun that is not a boolean");
+    for (const flag of ["noSession", "transactionalOnly"])
       if (tree[flag]) this.missing(`tree ${flag}`);
-    for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout", "staticNodes"])
+    for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
     if (tree.enabled === false) this.missing("disabled tree behavior");
     return tree;
@@ -494,13 +718,14 @@ export class JourneyEmulator {
       this.measured("corrupted authId returns Invalid AuthId Signature");
       if (!restored || restored.frames[0]?.tree !== name)
         return this.error(400, "Authentication Error: Invalid AuthId Signature");
-      if (this.completed.has(body.authId)) this.missing("authId replay after session success");
       state = restored;
       for (const entry of restored.provenance ?? [])
         this.evidence.add(entry.kind, entry.behavior, entry.source);
       delete state.provenance;
+      const reply = this.session(name, tree, state, request, true);
+      if (reply) return reply;
       this.measured(
-        "stale callback authId replay is accepted; shared state survives and transient is dropped",
+        "stale callback authId replay is accepted, one whose answer logged in included, with or without the session that answer replaced; it starts from the shared state its authId was issued with, and transient is dropped",
       );
       this.evidence.assumed(
         "authId uses a random snapshot id and HMAC-SHA256; forks copy snapshots and share signing credentials",
@@ -520,25 +745,8 @@ export class JourneyEmulator {
       this.evidence.assumed(
         "initial ambient state assumes shared realm/authLevel 0 and transient maxAuthenticationSessionDuration 300000; duration value and bucket are unmeasured",
       );
-      const cookieName = this.options.cookieName;
-      // Cookies reach nodes and scripts whatever their names. Without `cookieName` the emulator cannot say
-      // which one is the session's, so it refuses only a request that carries a known session's value.
-      const sessionValues = Object.keys(this.options.sessions ?? {});
-      if (
-        !cookieName &&
-        Object.values(request.cookies ?? {}).some((value) => sessionValues.includes(value))
-      )
-        this.missing("session cookie name not supplied");
-      const cookie = cookieName ? request.cookies?.[cookieName] : undefined;
-      if (cookie) {
-        const sessions = this.options.sessions;
-        if (!sessions || !Object.hasOwn(sessions, cookie))
-          this.missing("existingSession cookie not supplied in session fixtures");
-        state.existingSession = structuredClone(sessions[cookie]) as Record<string, string>;
-        this.evidence.assumed(
-          "existingSession is the caller-supplied complete cookie session snapshot",
-        );
-      }
+      const reply = this.session(name, tree, state, request, false);
+      if (reply) return reply;
       if (body.callbacks !== undefined) {
         // Doc 25 measured this with a scripted entry node only.
         const entry = tree.nodes[tree.entryNodeId]?.nodeType;
@@ -557,6 +765,31 @@ export class JourneyEmulator {
     }
     const rootTree = state.frames[0]?.tree ?? name;
     let submitted = fromWire(body.callbacks, (name) => this.missing(name));
+    const senders =
+      state.pending && body.callbacks === undefined ? this.waitingAt(state) : undefined;
+    if (state.pending && senders) {
+      // The browser that followed a RedirectCallback has only the authId to come back with.
+      const rerun =
+        "an authId sent back without callbacks re-runs a scripted decision, a collector or a Page as on its first pass, with shared state, an error message and session properties kept, and transient state and rejected answers gone";
+      const sent = state.pending.map((callback) => callback.type);
+      const from = senders.join(", ");
+      const collected = from === "PageNode, UsernameCollectorNode, ScriptedDecisionNode" ? 1 : 0;
+      const root = state.frames.length === 1;
+      const tried =
+        (root && RERUN_COLLECTORS.has(from)) ||
+        ((from === "ScriptedDecisionNode" ||
+          (root && (collected || from === "PageNode, ScriptedDecisionNode"))) &&
+          (sent.every((type) => RERUN_MEASURED.has(type))
+            ? sent.length <= (root && senders.length === 1 ? 3 : 2 + collected)
+            : root && senders.length === 1 && sent.join() === "PollingWaitCallback"));
+      if (!tried)
+        this.evidence.assumed(
+          `${rerun}; measured for a script sending up to three callbacks (two in an inner tree), a Page of one with or without a Username Collector before it, and a few collectors, not for ${sent.join(", ")} from ${from}`,
+        );
+      else this.measuredResponse(rerun);
+      delete state.pending;
+      delete state.page;
+    }
     if (state.pending) {
       const raw = body.callbacks;
       if (!Array.isArray(raw) || raw.length !== state.pending.length)
@@ -610,25 +843,65 @@ export class JourneyEmulator {
           continue;
         }
         this.measured(
-          "failure is 401 with action error message; success requires shared username or returns empty 500",
+          "failure is 401 with action error message; success without a shared username, or with a null or blank one, returns empty 500, under a session too",
         );
         if (!success) {
           log?.treeFailed(rootTree, state.shared.authLevel);
-          return this.error(401, state.errorMessage ?? "Login failure");
+          return this.failed(state);
         }
         // UNMEASURED: an empty 500 writes no tree record here; the tenant's is unread.
-        if (!state.shared.username) return this.empty();
+        const incoming = state.existingSession;
+        const username = state.shared.username;
+        if (incoming && !Object.hasOwn(state.shared, "username"))
+          this.missing("success under a session after a script removed the shared username");
+        if (!username || (typeof username === "string" && !username.trim())) return this.empty();
+        if (incoming && !this.sameUser(rootTree, incoming, state.shared)) {
+          log?.treeFailed(rootTree, state.shared.authLevel);
+          return this.error(401, "Login failure");
+        }
         this.evidence.assumed(
-          "session tokenId is a local random UUID; principal existence and session properties are not modeled",
+          "session tokenId is a local random UUID; principal existence is not modeled",
         );
         if (this.config.realm !== "alpha")
           this.missing(`session success realm: ${this.config.realm}`);
-        if (typeof body.authId === "string") this.completed.add(body.authId);
+        // The log gives the shared username as it is spelt, and the id of whoever that names. A script
+        // may have named somebody other than the session's user when this request has no session.
+        const user = incoming ?? state.sessionUser;
+        let userId = log && this.identity(rootTree, username);
+        if (log) {
+          this.measuredResponse(
+            "the log of a success has the shared username as its principal, as written, and in userId the _id of the user it names, whatever shared _id holds",
+          );
+          const named = String(username).toLowerCase();
+          if (!userId && [user?.UserToken, user?.UserId].some((one) => one?.toLowerCase() === named)) {
+            if (user?.UserId === undefined)
+              this.missing("the user a success is logged for: the sessions fixture has no UserId, and the IDM records have no such user");
+            userId = user.UserId;
+          }
+          if (!userId && typeof state.shared._id === "string") {
+            if (state.shared._id === user?.UserId)
+              this.missing("the log of a success for a username that is not the user shared _id names, and is not in the IDM records");
+            this.evidence.assumed(
+              "the IDM records have no user of the shared username, so the log takes the user's _id from shared _id",
+            );
+            userId = state.shared._id;
+          }
+        }
+        const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
+        if (replaced) {
+          // Two requests racing under one session: the tenant answered the loser with a 500 once.
+          if (this.ended.has(replaced))
+            this.missing("a session that another journey replaced while this one was running");
+          this.ended.add(replaced);
+          this.evidence.assumed(
+            "the new session keeps the properties of the one it replaces and names both journeys in Service, as on the tenant, but `session` lists only what this journey put and the new token is no session fixture",
+          );
+        }
         log?.treeSucceeded(
           rootTree,
           state.shared.authLevel,
-          String(state.shared.username),
-          typeof state.shared._id === "string" ? state.shared._id : undefined,
+          String(username),
+          userId,
         );
         const tokenId = randomUUID();
         const session = state.session;
@@ -724,6 +997,7 @@ export class JourneyEmulator {
       const outcome = result.outcome;
       const allowed = this.outcomes(node.nodeType, config);
       if (outcome === null || (allowed !== undefined && !allowed.includes(outcome))) {
+        this.innerFailure(state);
         this.measured("undeclared node outcome returns 401 Login failure");
         // UNMEASURED: no node record, and a plain "Login failure" tree record, for an outcome the
         // node does not declare.
@@ -836,11 +1110,21 @@ export class JourneyEmulator {
           callbacks: submitted,
           tree: frame.tree,
           inner,
+          mustRun: currentTree.mustRun === true,
           identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
           realm: this.config.realm,
           scriptName: script.name ?? config.script ?? "script",
           scriptId: config.script ?? "script",
           ...(state.existingSession ? { existingSession: state.existingSession } : {}),
+          ...(this.options.cookieName
+            ? {
+                cookieName: this.options.cookieName,
+                sessionCookie: {
+                  name: this.options.cookieName,
+                  value: request.cookies?.[this.options.cookieName] ?? "",
+                },
+              }
+            : {}),
           ...(state.session?.properties ? { priorSessionProperties: state.session.properties } : {}),
           javaMaps: {
             shared: Boolean(state.javaMap),
@@ -881,7 +1165,8 @@ export class JourneyEmulator {
       return { outcome: result.customRoute, callbacks: [] };
     }
     if (response.outcome !== "ok") {
-      if (inner) this.missing("inner tree script exception");
+      if (inner && custom) this.missing("inner tree script exception");
+      this.innerFailure(state);
       this.measured("thrown scripted decision error returns 401 Login failure");
       if (log)
         log.treeFailed(
@@ -933,20 +1218,36 @@ export class JourneyEmulator {
         );
       return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
     }
-    // AM discards the Action when callbacks are queued; whether a message set
-    // alongside them survives is unmeasured.
-    if (result.errorMessage !== null && result.effects.callbacks.length)
-      this.missing("action.withErrorMessage with queued callbacks");
-    const sessionAbort = this.scriptSessionProperties(result.effects.sessionProperties, state);
-    if (sessionAbort) {
-      if (inner) this.missing("inner tree script exception");
-      return { outcome: null, callbacks: [], abort: sessionAbort };
+    const queued = result.effects.callbacks.length > 0;
+    if (result.assignedOutcome)
+      this.measuredResponse(
+        "a script that makes no goTo routes by its global outcome when that is a string (var, bare assignment or this.outcome; not const, a boolean, a number or a String object), and the Action it built is not used: its error message and session properties are dropped",
+      );
+    else {
+      const sessionAbort = this.scriptSessionProperties(result.effects, state);
+      if (sessionAbort) {
+        if (inner) this.missing("inner tree script exception");
+        return { outcome: null, callbacks: [], abort: sessionAbort };
+      }
     }
     this.applyEffects(result, state, frame);
-    if (result.errorMessage !== null) state.errorMessage = result.errorMessage;
+    if (result.errorMessage !== null && !result.assignedOutcome) {
+      state.errorMessage = result.errorMessage;
+      // A Page loses it instead (see page()).
+      if (queued && this.waitingAt(state)?.join() === "ScriptedDecisionNode")
+        this.measuredResponse(
+          "withErrorMessage beside queued callbacks is not in the 200 that carries them, and is the message of a later 401 that sets no other",
+        );
+    }
+    const text = Object.keys(result.responseText).length > 0;
+    if (text)
+      this.measuredResponse(
+        "withHeader, withStage and withDescription are sent as top-level header, stage and description beside the callbacks queued on the same pass, whether or not goTo was called; without callbacks they go nowhere, they do not reach the next pass, and a Page ignores its child's",
+      );
     return {
       outcome: result.effects.outcome,
       callbacks: result.effects.callbacks,
+      ...(queued ? result.responseText : {}),
       ...(result.auditEntryDetail?.value === undefined
         ? {}
         : { audit: result.auditEntryDetail.value }),
@@ -965,14 +1266,15 @@ export class JourneyEmulator {
    * Returns the abort when the script put a property AM owns.
    */
   private scriptSessionProperties(
-    final: Record<string, string>,
+    { sessionProperties: final, sessionWrites: written }: Harvest["effects"],
     state: State,
   ): Omit<AuthenticateResult, "provenance"> | undefined {
     const incoming = state.existingSession ?? {};
     const prior = state.session?.properties ?? {};
     const next: Record<string, string> = {};
     for (const [key, value] of Object.entries(final)) {
-      if (incoming[key] === value && prior[key] === undefined) continue;
+      const repeated = Object.hasOwn(written, key);
+      if (incoming[key] === value && prior[key] === undefined && !repeated) continue;
       if (prior[key] === value) {
         next[key] = value;
         continue;
@@ -1168,14 +1470,21 @@ export class JourneyEmulator {
           this.measured("a throw in a Page child's discovery run fails the first POST with 401");
         return result;
       }
-      // Discovery ignores the child's Action (doc 25); whether a message set there survives is unmeasured.
-      if (!previous && state.errorMessage !== message)
+      if (state.errorMessage !== message && result.callbacks.length) {
+        if (previous) this.missing("action.withErrorMessage in a re-sent PageNode child");
+        this.measuredResponse(
+          "a Page child's withErrorMessage beside its own callbacks at discovery is lost: a later 401 does not carry it",
+        );
+        state.errorMessage = message;
+      } else if (!previous && state.errorMessage !== message)
         this.missing("action.withErrorMessage in a PageNode discovery run");
       if (previous && result.callbacks.length) rejected = true;
       if (result.audit !== undefined)
         this.evidence.assumed(
           "a Page child's auditEntryDetail is dropped (no node record for the child); assignment inside a Page child is unmeasured",
         );
+      if (result.callbacks.some((callback) => callback.type === "RedirectCallback"))
+        this.missing("RedirectCallback from a PageNode child");
       counts.push(result.callbacks.length);
       collected.push(...result.callbacks);
       outcome = result.outcome;
@@ -1186,8 +1495,8 @@ export class JourneyEmulator {
     if (!previous) {
       if (!collected.length) {
         // Doc 25 (2026-11-25): a page whose children queue no callbacks runs each child once and leaves
-        // by the last child's outcome, with nothing sent to the client.
-        if (outcome === null) this.missing("PageNode without callbacks and without an outcome");
+        // by the last child's outcome, with nothing sent to the client. No outcome is the 401 it is
+        // anywhere else (2026-12-24).
         this.measured(
           "a PageNode whose children queue no callbacks runs them once and passes through by the last child's outcome",
         );
@@ -1283,14 +1592,14 @@ export class JourneyEmulator {
           );
         else
           this.evidence.assumed(
-            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the attribute collector, terms and one-time password children only`,
+            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the username, password and attribute collectors, terms and one-time password children only`,
           );
       }
-      // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute and a declined
-      // terms child; with any other rejecting child the echo is carried over, not measured.
+      // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute, a blank
+      // password and a declined terms child; with any other rejecting child the echo is carried over, not measured.
       if (echoed && [...rejecting].some((type) => !ECHO_MEASURED_WITH.has(type)))
         this.evidence.assumed(
-          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute or declined terms child only",
+          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute, blank password or declined terms child only",
         );
       return { outcome: null, callbacks: retry, ...texts, pageChildren: children };
     }
@@ -1456,11 +1765,17 @@ type Harvest = {
     sharedState: { final: Document };
     transientState: { final: Document };
     sessionProperties: Record<string, string>;
+    /** Keys `putSessionProperty` wrote on this pass, an unchanged value included. */
+    sessionWrites: Record<string, true>;
     callbacks: CallbackEffect[];
     outcome: string | null;
     javaMapObjectAttributes: { shared: boolean; transient: boolean };
   };
   errorMessage: string | null;
+  /** The outcome is the script's global `outcome`, not a `goTo`. */
+  assignedOutcome: boolean;
+  /** What withHeader / withStage / withDescription left. */
+  responseText: { header?: string; stage?: string; description?: string };
   auditEntryDetail?: { value?: JsonValue; invalid?: "array" | "other" };
   /** A custom node's route as the runner decided it (CustomNodeScope.route); null for none. */
   customRoute?: string | null;

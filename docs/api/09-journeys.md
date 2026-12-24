@@ -564,7 +564,9 @@ pages send `referrer-policy: origin`, so do not rely on the Referer _path_
 
 The hosted login SPA handles that type: `handleRedirectCallback` reads
 `redirectUrl` and calls `location.assign` (GET) or auto-submits a form (POST).
-Verified by reading the live `/login/js/*.js` chunks.
+Verified by reading the live `/login/js/*.js` chunks. The wire details, and how
+a client answers the callback, are in `25-journey-runtime.md`, "Redirect
+callback".
 
 An origin-gated first node, invoked three ways against `AIC-Rhino-Let-Probe`:
 
@@ -597,8 +599,9 @@ the custom host, so the same node must not redirect again.
 
 - **`RequestHeaderNode`** (`allowedHeaders`) can copy `origin` into shared state
   if you would rather keep the test out of the first script.
-- **`SetSuccessUrlNode` / `SetFailureUrlNode`** fire only at journey end, not on
-  first paint.
+- **`SetSuccessUrlNode` / `SetFailureUrlNode`** only write shared state; the
+  browser gets the URL with the journey's final response, not on first paint, and
+  a journey that ends in a script's throw sends no failure URL (doc 25).
 - **Theme `journeyFooterScriptTag`** (see `#user-theme-script-container` in
   `/login/` HTML) runs only inside hosted pages, so it can redirect without
   reading Origin — but it applies to every journey that uses that theme unless

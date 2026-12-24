@@ -11,11 +11,17 @@ export type ScriptState = {
   callbacks: CallbackEffect[];
   tree: string;
   inner: boolean;
+  /** The executing tree's own `mustRun`, which `journey.mustRun()` answers. */
+  mustRun: boolean;
   identityResource: string;
   realm: string;
   scriptName: string;
   scriptId: string;
   existingSession?: Record<string, string>;
+  /** The session cookie the request carried. */
+  sessionCookie?: { name: string; value: string };
+  /** The tenant's session cookie name, the script's `cookieName` binding. */
+  cookieName?: string;
   /** Properties earlier nodes of this journey put on the session being built. */
   priorSessionProperties?: Record<string, string>;
   headers?: Record<string, string[]>;
@@ -187,8 +193,11 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
     });
   }
   refuse(action, 'action', ['goTo', 'withErrorMessage', 'withLockoutMessage', 'putSessionProperty',
-    'removeSessionProperty', 'toString']);
+    'removeSessionProperty', 'withHeader', 'withStage', 'withDescription', 'toString']);
   action.withErrorMessage = host('errorMessage');
+  action.withHeader = host('responseText', 'withHeader', 'header');
+  action.withStage = host('responseText', 'withStage', 'stage');
+  action.withDescription = host('responseText', 'withDescription', 'description');
   action.withLockoutMessage = host('chain');
   // The measured next-gen factory does not expose the legacy bucket getters.
   delete nodeState.getShared;
@@ -226,7 +235,10 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
 
 /** The case preamble plus the journey overlay; only the overlay is new per step. */
 export function journeyPreamble(state: ScriptState): CasePreamble {
-  const given: Given = {
+  const cookies = { ...state.cookies };
+  // The runtime adds the session's cookie itself.
+  if (state.existingSession && state.sessionCookie) delete cookies[state.sessionCookie.name];
+  const given: Given & { sessionCookie?: string } = {
     engine: "next-gen",
     sharedState: state.shared,
     transientState: state.transient,
@@ -235,7 +247,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     scriptName: state.scriptName,
     loggerScriptId: state.scriptId,
     requestHeaders: state.headers ?? {},
-    requestCookies: state.cookies ?? {},
+    requestCookies: cookies,
     requestParameters: state.parameters ?? {},
     // An ESV the environment does not define reads as null (docs/api/12, library section).
     esv: state.esv ?? {},
@@ -243,14 +255,18 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     ...(state.libraries && Object.keys(state.libraries).length
       ? { libraries: state.libraries }
       : {}),
+    ...(state.cookieName === undefined ? {} : { cookieName: state.cookieName }),
     ...(state.existingSession ? { existingSession: state.existingSession } : {}),
+    ...(state.existingSession && state.sessionCookie
+      ? { sessionCookie: state.sessionCookie.value }
+      : {}),
     ...(state.priorSessionProperties ? { priorSessionProperties: state.priorSessionProperties } : {}),
     bindings: {
       journey: {
         name: state.tree,
         innerJourney: state.inner,
         identityResource: state.identityResource,
-        mustRun: false,
+        mustRun: state.mustRun,
       },
     },
   };

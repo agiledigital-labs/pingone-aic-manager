@@ -208,7 +208,9 @@ describe("persistent cookie", () => {
     const value = await issued(emu);
     const [head, payload] = value.split(".") as [string, string];
     const inner = Buffer.from(payload, "base64url").toString().split(".");
-    inner[3] = `${(inner[3] as string).slice(0, -2)}AA`;
+    // The ciphertext is random, so the replacement depends on it: a fixed one is sometimes what was there.
+    const text = inner[3] as string;
+    inner[3] = `${text.slice(0, -2)}${text.at(-2) === "A" ? "QQ" : "AA"}`;
     expect(dump((await read(emu, sign(head, part(inner.join("."))))).body).branch).toBe("false");
     expect(dump((await read(emu, `${head}.${payload}`)).body).branch).toBe("false");
     expect(dump((await read(emu, sign(head, payload, OTHER_KEY))).body).branch).toBe("false");

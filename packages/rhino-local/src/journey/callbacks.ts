@@ -22,7 +22,10 @@ const SUPPORTED = [
   "ConfirmationCallback",
   "ChoiceCallback",
   "ValidatedCreatePasswordCallback",
+  "RedirectCallback",
 ];
+/** Callbacks AM sends with no `input` key, so nothing answers them (doc 25). */
+const NO_INPUT = ["TextOutputCallback", "RedirectCallback"];
 export function toWire(
   callbacks: CallbackEffect[],
   absent: (name: string) => never,
@@ -30,10 +33,16 @@ export function toWire(
   return callbacks.map((callback, index) => {
     if (!SUPPORTED.includes(callback.type)) absent(`callback wire type: ${callback.type}`);
     const output = Object.entries(callback)
-      .filter(([key]) => key !== "type" && !(callback.type === "NameCallback" && key === "value"))
+      .filter(
+        ([key, value]) =>
+          key !== "type" &&
+          !(callback.type === "NameCallback" && key === "value") &&
+          // Measured: null redirect data sends no redirectData output at all.
+          !(callback.type === "RedirectCallback" && key === "redirectData" && value === null),
+      )
       .map(([name, value]) => ({ name, value }));
     const out: WireCallback = { type: callback.type, output };
-    if (callback.type !== "TextOutputCallback")
+    if (!NO_INPUT.includes(callback.type))
       out.input = [
         {
           name: `IDToken${index + 1}`,
@@ -75,7 +84,7 @@ export function fromWire(
       absent("authenticate callback shape");
     if (!SUPPORTED.includes(callback.type)) absent(`callback wire type: ${callback.type}`);
     if (
-      callback.type !== "TextOutputCallback" &&
+      !NO_INPUT.includes(callback.type) &&
       (!Array.isArray(callback.input) ||
         !isDocument(callback.input[0]) ||
         (typeof callback.input[0].value !== "string" &&

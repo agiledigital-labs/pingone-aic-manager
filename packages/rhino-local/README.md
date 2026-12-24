@@ -2125,13 +2125,16 @@ A failed call uses an error reply instead of `result`:
 
 ## Experimental IDM emulator core
 
-`src/idm/index.ts` exposes `IdmConfig`, `IdmEmulator` and their REST/config types
-inside the workspace. There is deliberately no new npm export yet: cross-tenant
-conformance should settle this contract before it becomes a package entry point.
+`@agiledigital/pingone-aic-script-tester/experimental/idm` exports `IdmConfig`,
+`IdmEmulator` and their REST/config types. The `experimental` in the path is the
+contract: these types and results can change in any release.
 The core has no dependency on a test framework.
 
 ```ts
-import { IdmConfig, IdmEmulator } from "./src/idm/index.ts";
+import {
+  IdmConfig,
+  IdmEmulator,
+} from "@agiledigital/pingone-aic-script-tester/experimental/idm";
 
 const config = new IdmConfig({
   sync: { mappings: [] }, // required: the tenant's config/sync, or [] for none
@@ -2915,10 +2918,10 @@ directly. Scalar bindings (`realm`, `scriptName`, `cookieName`) start as
 
 ### Experimental journey emulator core (J1/J2)
 
-`src/journey/index.ts` exposes `JourneyConfig`, `JourneyEmulator` and
-`journeyHttp` inside the checkout. They are not package exports yet: the
-framework-free core now includes Page, collectors and identity nodes; harness
-selection follows in later slices. Use the mandatory Vitest setup/runner/reporter
+`@agiledigital/pingone-aic-script-tester/experimental/journey` exports
+`JourneyConfig`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
+`FAILURE_NODE_ID` and their types; as with `experimental/idm`, they can change in
+any release. Use the mandatory Vitest setup/runner/reporter
 described above when testing it. Its requests, runner evaluations and shared IDM
 calls use the same append-only emulation audit and verdict guard as IDM.
 
@@ -2942,6 +2945,26 @@ const result = await journey.request({
 });
 ```
 
+A scripted decision routes by `action.goTo` or, when it never calls it, by its
+global `outcome`, which must be a string: `outcome = false` fails the journey, as
+on the tenant. `withHeader`, `withStage` and `withDescription` go out beside the
+callbacks queued on the same pass, a shared `failureUrl` (from
+`SetFailureUrlNode` or a script) goes out as the 401's `detail.failureUrl`, and a
+`RedirectCallback` carries no `input`. A tree's `mustRun` decides only whether a
+request whose `sessions` fixture names that tree in `Service` (alone, or among the
+journeys of `/alpha:second|first`) runs the journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
+request's own cookie decides the session, so send it with every answer, as a
+browser does. A request that carries a session puts the fixture's `UserToken` in
+shared `username` when the journey has none of its own, as AM does, so a step-up
+script reads the user with `nodeState.get("username")`; a session fixture without
+`UserToken` is a fault. A journey that succeeds under a session must still have
+that user there. The IDM records say who a name is now, so after a rename the new
+name passes and the old one does not. For a user they do not hold, the fixture says:
+`username` must be its `UserToken` or `UserId`, and it needs both. Another user is a 401, and a blank or `null` one the empty 500. Success ends that
+session, and the emulator treats the cookie as unknown to AM from there on.
+`fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
+ignored.
+
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
 JavaException the tenant throws (doc 25, "httpClient connection failures").
@@ -2960,8 +2983,9 @@ the node runs again on resume. Shared state survives, transient survives
 callback-free edges and is dropped at a round trip. Inner trees share shared
 state, isolate their transient state and restore outer transient state. Callbacks
 inside an inner tree resume there and inner trees nest; a Page inside an inner
-tree works like any Page, with its own header/description/stage (doc 25), and inner
-exceptions remain missing. Unsupported bindings, session-property actions, `noSession`, unsupported tree
+tree works like any Page, with its own header/description/stage (doc 25). A throw in
+an inner tree's script fails the whole journey with 401, and is missing under an
+evaluator with `displayErrorOutcome`. Unsupported bindings, `noSession`, unsupported tree
 flags and unmocked HTTP are fatal missing behavior, even if script catches or
 `finally` tries to hide the failure. So is every `rhino-local:` diagnostic the
 binding runtime raises for behaviour it does not model (an argument count whose
@@ -3025,9 +3049,13 @@ reads the runtime object handed to Java before author code, not a global.
 AuthIds use signed immutable local snapshot references (assumed format).
 Suspended snapshots may be replayed; tampering returns the measured 400. A fork
 accepts snapshots present when it forked; a parent's later snapshots are not
-present there. Replay after a previous submission minted a session is explicitly
-missing: doc 25 lists that case as unmeasured. Session tokenIds are local UUIDs;
-principal existence and session properties are not modeled. Success is currently
+present there. An answer that logged in may be replayed too, as on the tenant. The
+replay starts from the shared state its `authId` was issued with, and mints another
+token if that state, or the replay's own session, names the user. If only the ended
+session did, the replay is the empty 500. Session tokenIds are local UUIDs;
+principal existence is not modeled; the session properties a script or node put
+are on `result.session`, without the ones the tenant also carries over from a
+session it replaces. Success is currently
 measured only for realm alpha. `existingSession` can be supplied as complete flat
 string-map fixtures under `sessions: { [cookieValue]: properties }` with an
 explicit `cookieName`; unknown cookies fail missing instead of inventing session
@@ -3077,8 +3105,9 @@ journey, and shared `pageNodeCallbacks` is the measured map of callback `_id` to
 child index, accumulating over re-sends and revisits (doc 25).
 Page discovery evaluates every script child once for real and retains its state
 effects, ignoring its goTo (measured); submission evaluates each child again.
-`withErrorMessage` in a discovery run, or alongside queued callbacks, is missing:
-AM discards that Action, and whether the message survives is unmeasured.
+`withErrorMessage` beside queued callbacks is not in the response, and is the
+message of a later 401 that sets no other; a Page loses its child's (measured).
+In a discovery run whose child queues no callbacks it is missing.
 
 IdentifyExistingUser queries the same IDM emulator and writes shared _id,
 username and the identifier in shared objectAttributes. When
@@ -3156,6 +3185,8 @@ createDate}`), the tenant takes them from a realm service. The accept
   measured, but the provider verdict could not be reproduced on the tenant, so
   the outcome must come from `declaredOutcomes` (undeclared is `missing`).
   `reCaptchaV3` is not modelled. `JourneyOptions.now` replaces the clock.
+
+`SetFailureUrlNode` (doc 25, "Failure URL", 2026-12-24) is implemented too.
 
 Also implemented from the second batch (doc 25 sections of the same date):
 `AnonymousUserNode`, `SetSuccessUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
@@ -3242,7 +3273,8 @@ a Page or beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
 sources for Patch, a null identity source for Patch, `httpClient.send` with no URL, Patch with neither an
 identity value nor objectAttributes, a non-object shared objectAttributes under
 AttributeCollector or Identify, `ValidatedPasswordNode` over an existing
-transient objectAttributes, a `ValidatedUsernameNode` Page child, callbacks
+transient objectAttributes, a `ValidatedUsernameNode` Page child with
+`validateInput: true`, callbacks
 posted without an authId to an entry node other than a scripted decision, a
 non-array `outcomes` configuration and Patch patchAsObject (and `ignoredFields` that is not a list of plain attribute names)
 remain fatal missing behavior when

@@ -22,7 +22,7 @@ and never print a `tokenId`.** Read the fields an experiment needs by name.
 
 ## Verified against
 
-Sandbox tenant, realm `alpha`, **2026-11-02 to 2026-11-04** and, for "Built-in node types" and the sections after it, **2026-11-25**, next-gen scripted decisions
+Sandbox tenant, realm `alpha`, **2026-11-02 to 2026-11-04** and, for "Built-in node types" and the sections after it, **2026-11-25**, and for the sections marked so **2026-12-24**, next-gen scripted decisions
 (`evaluatorVersion: "2.0"`). A section measured by a committed
 `scripts/experiment-journey-*.sh` probe names it; those scripts create their
 own throwaway trees, nodes, scripts and users and delete them on exit (set
@@ -178,7 +178,7 @@ failure node (`fail`).
 | Outer transient, after the inner tree                              | **Visible again** (`zzOuterTransient = "ot"` on the dump's first pass, gone after its round trip) — the inner tree runs with its own transient state and the outer one is restored | —                                                                                                                                                              |
 | `journey.name()`                                                   | The tree **currently executing**: the inner tree's name inside, the outer's outside                                                                                                | —                                                                                                                                                              |
 | `journey.innerJourney()`                                           | `true` inside, `false` in the outer tree                                                                                                                                           | —                                                                                                                                                              |
-| `journey.mustRun()` / `identityResource()`                         | `false` / `managed/alpha_user` in both                                                                                                                                             | —                                                                                                                                                              |
+| `journey.mustRun()` / `identityResource()`                         | `false` / `managed/alpha_user` in both, neither tree setting `mustRun` ("Existing session and `mustRun`")                                                                          | —                                                                                                                                                              |
 | An `innerTreeOnly: true` tree invoked directly by `authIndexValue` | `400 {"code":400,"reason":"Bad Request","message":"No Configuration found"}`                                                                                                       | The outer trees (`innerTreeOnly: false`) in the same run started normally                                                                                      |
 
 Callbacks and nesting (measured 2026-11-25, sandbox, `kdemo-g-` trees; **no committed probe**, the driver was a
@@ -459,7 +459,7 @@ is the control the message variants are compared against.
 | `goTo("true").withErrorMessage("x")`, no `username`                                      | 500     | empty body — same as the row above                                                                                                                                                                                           |
 | `goTo("true").withErrorMessage("x")` with `username`                                     | 200     | a normal success; the message is ignored                                                                                                                                                                                     |
 | `authIndexValue` naming no tree                                                          | 400     | `{"code":400,"reason":"Bad Request","message":"No Configuration found"}` — identical to invoking an `innerTreeOnly` tree                                                                                                     |
-| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission                                                                                                                                |
+| Resubmitting an **earlier** response (stale `authId`) after it was already answered once | **200** | Accepted: the node ran again from that point and gave the same result as the first submission; an answer that logged in mints a second, different token (2026-12-24, group `edges`)                                          |
 | `authId` with its last 8 characters altered                                              | 400     | `{"code":400,"reason":"Bad Request","message":"Authentication Error: Invalid AuthId Signature"}`                                                                                                                             |
 | The callbacks resubmitted **without** `authId`                                           | 200     | A **new** journey starts, and its first node receives the submitted callbacks as if resuming (the probe node took its `callbacks`-non-empty branch, with the first-pass-only key `maxAuthenticationSessionDuration` present) |
 
@@ -604,6 +604,15 @@ TREE-LOGIN-COMPLETED, ACCESS-OUTCOME; rhino-local emits the same.
 A journey that reaches Success with no identified user returns `500` with an
 empty body and was not read back.
 
+**Whom that record names** (measured 2026-12-24, `scripts/experiment-journey-outcome-response.sh`
+group `audit`, 56 journeys read back): `principal` is the shared `username` exactly as
+it is written there, be it the `userName`, that name in other letter case, or the
+`_id`. `userId` always holds the `_id` of the user it names. This is so without a
+session, under one, and when only the first request carried it. A session puts its own
+`UserToken` in `username`, so a login in capitals is logged in capitals again. Shared
+`_id` is not used: with another user's `_id` there the record is the same, and with
+Bob's name beside Alice's `_id` both fields are Bob's.
+
 **Not measured.**
 Assignment inside a Page node child, or in a node that suspends or sends
 callbacks. A size limit on the value. Whether any other script context (OAuth2,
@@ -744,6 +753,8 @@ All measured on the sandbox with `kdemo-nt-` trees, deleted afterwards.
   with `200`, `successUrl` `/enduser/?realm=/alpha`.
 - `SetSuccessUrlNode` writes shared `successUrl`, which the success body
   carries; with an empty config the response `successUrl` is `null`.
+- `SetFailureUrlNode` is its counterpart for a failed journey: see "Failure
+  URL" below.
 
 ### Validated Username (2026-11-25)
 
@@ -1046,7 +1057,8 @@ the journey succeeded, and a second journey given the first's session cookie dum
 
 Not measured: the other AM-owned names for a script (the emulator refuses them as `missing`; the 24-name list is
 `SetSessionPropertiesNode`'s validation above), `removeSessionProperty` of a property on the incoming session (`missing`),
-`withMaxIdleTime` / `withMaxSessionTime` on the action (still refused), and a property put in an inner tree.
+and `withMaxIdleTime` / `withMaxSessionTime` on the action (still refused). In an inner tree or a Page: "Global
+`outcome` and response text" below.
 
 ## httpClient connection failures (2026-11-25)
 
@@ -1099,6 +1111,228 @@ Generator `length` as `{"$int": "&{esv.…}"}` is refused when the config loads,
 as not modelled (whether the tenant accepts it is unmeasured); a bare placeholder in a BOOLEAN or NUMBER
 property, and a property holding another type than it declares, are `missing`.
 
+## Global `outcome` and response text (2026-12-24)
+
+Measured with `scripts/experiment-journey-outcome-response.sh` (groups
+`outcome` and `response`), next-gen scripted decisions. Each outcome leads to a
+node that names itself, so the route is read from the response.
+
+**A script that never calls `goTo` routes by its own global `outcome`.**
+
+| Script                                                                                                         | Result                                                           |
+| -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `outcome = "false"`: bare, `var`, inside a function, `this.outcome`, a concatenation, a Java string            | routes `false`                                                   |
+| `let` or `const`; a boolean; a number; `new String("false")`; `""`; `null`; nothing; only the completion value | `401 Login failure`                                              |
+| an undeclared name; a throw after the assignment                                                               | `401 Login failure`                                              |
+| `goTo("false")` with `outcome = "true"` before or after it, or `outcome = null` after it                       | `goTo` wins                                                      |
+| `goTo` of an undeclared outcome beside a good assignment                                                       | `401`: `goTo` still wins                                         |
+| `typeof outcome` before any assignment, and after `goTo`                                                       | `"undefined"`                                                    |
+| `action.withErrorMessage("x")` or `putSessionProperty(…)` without `goTo`, then `outcome = "…"`                 | routes, but the **Action is discarded**: no message, no property |
+| `action.withErrorMessage("x")`, then `action.goTo("false")` as a separate statement                            | the message is used                                              |
+| a queued callback and `outcome = "…"`                                                                          | the callback is sent; the next pass routes by the global         |
+
+So `outcome = false` is a failed journey, not a route to `"false"`.
+
+The same holds for a scripted child of a Page (with no callbacks queued, or on
+the page's submission) and for a script in an inner tree (group `nested`). There
+too (group `gaps` for the Page) `goTo` keeps the Action's session properties and the global drops them. A
+throw, an undeclared outcome or no outcome in an inner tree's script is a
+`401 Login failure` for the whole journey, not the evaluator's `false`; the
+evaluator had no error outcome.
+
+A session property put on a pass that also queues callbacks is kept, whatever
+that pass does with `goTo` or `outcome`, and so is one put by a Page's child
+while the page is first built.
+
+**`withHeader`, `withStage` and `withDescription`** put top-level `header`,
+`stage` and `description` in the 200 that carries callbacks queued on the same
+pass:
+
+- only the ones set appear, in any call order and with or without `goTo`; the
+  last call wins;
+- `""` and `null` are omitted; every other value tried is sent as its text: `5`,
+  `1.5`, `true`, `NaN`, `Infinity`, `undefined`, `[object Object]` for `{a: 1}`,
+  `a` for `["a"]`, `0` for `-0`, `1e+21` (group `gaps`), `new String("x")`,
+  `new Number(5)`, a regular expression, a date and a function's source (group
+  `edges`); a stage holding JSON text goes out verbatim;
+- without a queued callback they appear nowhere, and they do not carry over to
+  the node's next pass or to the next node;
+- a Page ignores its scripted child's and sends only its own.
+
+`withErrorMessage` beside queued callbacks does not appear in that 200, but it is
+the message of the 401 if a later pass routes to Failure without setting another
+(by `goTo` or by the global; group `resume`). A Page loses its child's: the later
+401 says `Login failure`.
+
+## Failure URL (2026-12-24)
+
+Same probe, group `failure`. A journey that reaches the Failure node with a
+shared `failureUrl` answers
+
+```json
+{
+  "code": 401,
+  "reason": "Unauthorized",
+  "message": "Login failure",
+  "detail": { "failureUrl": "https://app.example.com/failed" }
+}
+```
+
+- `SetFailureUrlNode` (`listOutcomes`: `["outcome"]`; config `failureUrl`, a
+  string) writes it, and so does a script's `putShared("failureUrl", …)`, which
+  overrides the node. `putTransient` has no effect.
+- The value is sent verbatim, beside any `withErrorMessage` text, and one set in
+  an inner tree reaches the outer tree's failure.
+- A 401 from a throw or an undeclared outcome carries **no** `detail`, although
+  the state holds a URL. Success is unaffected. The `gotoOnFail` request
+  parameter changed nothing.
+- `null` sends no `detail`; a number is
+  `400 {"code":400,"reason":"Bad Request","message":"Bad Request"}`.
+- A node config of `{}` leaves the plain 401, even after an earlier node set a
+  URL, so it clears that one: a later script sees the key `failureUrl` holding
+  `null` (group `gaps`; `SetSuccessUrlNode` does the same with `successUrl`);
+  `""` is refused on `PUT` with
+  `400 Values for Failure URL is required.`
+
+## Redirect callback (2026-12-24)
+
+Same probe, group `redirect`. `callbacksBuilder.redirectCallback(url, data,
+method, …)` goes out with **no `input` key** and these outputs in this order:
+`redirectUrl`, `redirectMethod`, `trackingCookie`, `redirectData`.
+
+- `redirectData` is omitted when the script passed `null`, and nested objects,
+  lists and nulls inside the object go out as they are. A number, string, boolean,
+  list or `undefined` as the data fails the journey with 401 (group `gaps`). The
+  method is sent as
+  written (`"get"` stays lower case, `"PUT"` is accepted) and `null` as `""`.
+- `trackingCookie` is `true` for a `true` fourth argument of four or sixth of
+  six, and `false` for the five-argument (status parameter) form. The status
+  parameter and back URL are not on the wire, accept a number or `null` (the
+  status) and `null` or an object (the back URL), and there is no `Set-Cookie`. A
+  tracking argument that is not a boolean (`"false"`, `1`, `"true"`) fails the
+  journey with 401.
+- It still takes a number: a hidden callback after it is `IDToken2`.
+- Sending the callbacks back resumes the node with `callbacks.isEmpty()`
+  `false`. Sending **only the `authId`** runs it as a first pass, with shared
+  state kept and transient state gone, so a script that queues its redirect whenever
+  `callbacks.isEmpty()` sends it again. What the script had queued does not matter
+  (group `alone`): redirect, name, hidden value, text output, text input, password,
+  choice and confirmation were tried in every list of one, two and three at the root, and
+  of one and two in an inner tree; a polling callback was tried alone
+  (group `edges`). A message set beside the callback and a `putSessionProperty` are kept, as
+  when the callbacks come back. A Page starts over too, resending its collectors: tried with one
+  scripted child, and with a Username Collector before it. So do collectors (group `again`):
+  a Page of Username and Password collectors, of either, or of the two validated ones, and each
+  of the four on its own, the validated ones with `validateInput` on and off. All come back blank with no
+  `failedPolicies`, even after a rejected answer whose retry had echoed the name. `callbacks.getRedirectCallbacks` does not exist
+  (`TypeError`).
+
+## Existing session and `mustRun` (2026-12-24)
+
+Same probe, groups `session` and `mustrun`. A new `authenticate` request that
+carries a session cookie:
+
+| The session came from | Tree `mustRun` | Request          | Result                                                                               |
+| --------------------- | -------------- | ---------------- | ------------------------------------------------------------------------------------ |
+| the **same** journey  | `false`        |                  | not run: `200 {"tokenId":"","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
+| the same journey      | `false`        | `ForceAuth=true` | runs (`TRUE` too; `false`, `1`, `yes` and empty do not count)                        |
+| the same journey      | `true`         |                  | runs with `existingSession` present; completing it gives a new token                 |
+| a different journey   | either         |                  | runs                                                                                 |
+| none                  | either         |                  | runs                                                                                 |
+
+Each request's **own** cookie decides, answers included (group `resume`):
+
+| First request | Answer    | On the answer the script sees                    |
+| ------------- | --------- | ------------------------------------------------ |
+| session A     | none      | no `existingSession` (undeclared)                |
+| session A     | session B | B                                                |
+| none          | session A | A                                                |
+| none          | its own   | not run on: the same 200 with an empty `tokenId` |
+
+**`ForceAuth` and the journey's own session** (group `gaps`, a fresh session per
+case). An answer's own `ForceAuth` decides. Without one, the first request's
+counts, if that request carried a session, whichever journey made it:
+
+| First request                          | Answer, with the journey's own session | Result                             |
+| -------------------------------------- | -------------------------------------- | ---------------------------------- |
+| its own session, `ForceAuth=true`      | no `ForceAuth`, or `true`              | runs on; success gives a new token |
+| its own session, `ForceAuth=true`      | `ForceAuth=false`                      | the empty-`tokenId` 200            |
+| another journey's, `ForceAuth=true`    | no `ForceAuth`                         | runs on                            |
+| no session, `ForceAuth=true`           | no `ForceAuth`                         | the empty-`tokenId` 200            |
+| no session, `ForceAuth=true` or absent | `ForceAuth=true`                       | runs on                            |
+| no session, or another journey's       | no `ForceAuth`, or `false`             | the empty-`tokenId` 200            |
+
+The empty-`tokenId` answer reads nothing of the submission: `callbacks: "bad"`
+and `[]` get it too, at a script and at a Page alike, and the first of them inside an
+inner tree. It does not use the
+`authId` up: the same answer sent afterwards without the cookie logs in.
+
+**The session's user in shared state** (group `edges`). A request that carries a
+session puts that session's user in shared `username` before anything runs, when
+the journey has no `username` key there. This holds on an answer as on a first
+request, so a script reads the user with `nodeState.get("username")`, first pass
+included. No `_id` and no `objectAttributes` come with it.
+
+- The value is the session's `UserToken`, which is the text the login used: the
+  `userName`, that name in capitals, or the `_id`, whichever `username` held then.
+- A key that is there stays, `""` and `null` included. One the script removed is
+  filled again on the next request.
+- It is ordinary shared state from there on, so later requests keep it. "Reads" is
+  what a script saw on the first and second request:
+
+| Sessions of three requests | Reads   | Success on the third      |
+| -------------------------- | ------- | ------------------------- |
+| none, A, none              | null, A | A's user                  |
+| A, none, none              | A, A    | A's user; session A stays |
+| A, B, none                 | A, A    | A's user; both stay       |
+| A, B, A                    | A, A    | A's user, replacing A     |
+| none, A, B                 | null, A | `401`                     |
+| A, none, B                 | A, A    | `401`                     |
+
+**Finishing under a session replaces it** (groups `upgrade` and `edges`). When a
+journey succeeds on a request that carries a session:
+
+- shared `username` must be that session's user: its `userName`, in any case, or
+  its `_id`. Another user is `401 Login failure`, and the session is left as it was;
+- the name is looked up now, not at the login (group `renamed`). After the user is
+  renamed, the new `userName` and the `_id` pass and the old name is the 401, whether
+  or not another user has taken it. `UserToken` still holds the old name, so a
+  journey that never touches `username` is the 401 too, unless the login was by `_id`;
+- a journey that never touches `username` succeeds as the session's user, by the
+  rule above, if that user has not been renamed (without a session that is the empty 500);
+- a `username` that is `""`, `" "` or `null` is the empty 500, with or without a
+  session, and the session is left as it was;
+- shared `_id` is not looked at: another user's `_id` alone, or beside the right
+  `username`, still succeeds, and the right `_id` beside another `username` is the 401;
+- when it succeeds the response has a new token, and the old session is gone:
+  sent again, it leaves `existingSession` undeclared;
+- the new session keeps the old one's properties, with the script's own
+  `putSessionProperty` values over them. A write that repeats the old value still
+  counts: it is on the new session even when the answer came without the cookie;
+- its `Service` names both journeys, `/alpha:second|first`, and either of them
+  then answers with the empty `tokenId`; a third journey makes three names, and all
+  three answer so. The same journey forced again keeps the
+  plain name.
+
+A journey that fails, or whose last request carries no session, leaves the old
+one alone. On a session, `UserId` is the `_id` and `UserToken` the name the login used
+(see above).
+
+`existingSession.get("Service")` is otherwise the name of the outermost journey
+that made the session.
+
+**Races.** Two journeys finishing at the same moment under one session: one got a
+token, the other `500` with `message` "Invalid session ID…" in five runs, and both got
+a token in a sixth, so the emulator refuses the second. An answer that ended its
+session can be sent again and starts from the shared state its `authId` was issued
+with. If the first request carried the session, the user is in there, and the replay
+logs in with that cookie or none. If only the answer carried it, the replay is the
+empty 500 with that cookie or none, and logs in with another session of the same user. Two copies of one answer sent
+together, with no session, both logged in.
+
+`journey.mustRun()` answers the flag of the tree currently executing, so inside
+an inner tree it is the inner tree's.
+
 ## Not yet measured
 
 None of these was exercised; do not build on them as measured:
@@ -1110,14 +1344,15 @@ None of these was exercised; do not build on them as measured:
 - A Page node holding a node other than the collectors, a scripted decision,
   Terms and Conditions, Captcha and the nodes in "Nodes as Page children"; a
   scripted child that calls
-  `action.suspend()` or `withHeader` inside a page; a `pageHeader` with
+  `action.suspend()` or queues a `RedirectCallback` inside a page; a `pageHeader` with
   several locales under an `Accept-Language` request.
 - `withLockoutMessage` on an account that is actually locked out.
+- A shared `failureUrl` that is `""`, a boolean, a list or a map; a `ForceAuth`
+  value other than `true` and `false` on the answer to a forced journey; whether a
+  script can catch `redirectCallback`'s refusal of a tracking or data argument.
 - Inner Tree with `displayErrorOutcome: true` when the inner tree throws; an
   inner-tree Page whose child is not a collector, a scripted decision, Terms and
   Conditions, Captcha, a one-time-password collector or a choice collector; an inner Page after a rejection by a non-collector child.
-- Replaying the `authId` of a step that led to **success** (whether a second
-  session is minted).
 - Polling Wait's runtime behaviour (its outcome vocabulary is in "Stub node
   vocabularies"), Email Suspend and other node types not named above or in
   "Built-in node types" (Message and Choice are measured there).

@@ -49,6 +49,14 @@
       "types": "./dist/src/diagnostics.d.ts",
       "default": "./dist/src/diagnostics.js"
     },
+    "./experimental/journey": {
+      "types": "./dist/src/journey/index.d.ts",
+      "default": "./dist/src/journey/index.js"
+    },
+    "./experimental/idm": {
+      "types": "./dist/src/idm/index.d.ts",
+      "default": "./dist/src/idm/index.js"
+    },
     "./package.json": "./package.json",
     "./vitest-runner": {
       "types": "./dist/src/harness/vitest-runner.d.ts",

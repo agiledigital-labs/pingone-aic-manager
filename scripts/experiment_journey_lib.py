@@ -5,8 +5,10 @@ and deletes everything it created. Reads TENANT_BASE_URL and AIC_REPO from the
 environment (set by the calling .sh); the bearer comes from the aic agent and is
 never printed. Session tokens are reported only as their length.
 """
+import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -70,6 +72,10 @@ def b64(s):
     return base64.b64encode(s.encode()).decode()
 
 
+# What `call` raises when a reply never came or stopped partway.
+LOST = (OSError, http.client.HTTPException)
+
+
 class Fixture:
     """Track created objects; delete in reverse on exit."""
 
@@ -82,7 +88,8 @@ class Fixture:
         self.run = uuid.uuid4().hex
 
     def name(self, suffix):
-        return f"{PREFIX}-{self.label}-{self.run}-{suffix}"
+        # AM refuses a tree name holding any of \\ / + ; , % [ ] | ?
+        return f"{PREFIX}-{self.label}-{self.run}-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", suffix)
 
     def put(self, kind, path, body):
         """PUT, and register the object for deletion only if this run created it.
@@ -90,10 +97,33 @@ class Fixture:
         A 201 is the only create signal. A 200 means the PUT replaced an object this run does
         not own, so deleting it at cleanup would take another run's (or someone's) object.
         """
-        st, b, _ = call("PUT", path, body)
+        def send():
+            try:
+                return call("PUT", path, body)
+            except LOST as e:  # the write may have landed and only its answer been lost
+                return type(e).__name__, str(e), {}
+        st, b, _ = send()
+        unsure = False  # an earlier attempt may have landed, so a 200 replaces our own object
+        for wait in (1, 3, 6):
+            if st in (200, 201):
+                break
+            unsure = unsure or not isinstance(st, int) or st >= 500
+            # Under load the tenant refuses a node whose script it has not seen yet, or answers
+            # 500 for a write that landed. The path carries this run's own id, so an object found
+            # there is ours.
+            time.sleep(wait)
+            try:
+                if call("GET", path)[0] == 200:
+                    st = 201
+                    break
+            except LOST:
+                pass
+            st, b, _ = send()
         if st not in (200, 201):
+            # The last write may have landed too: let cleanup look for it.
+            self.created.append((kind, path))
             raise RuntimeError(f"PUT {kind} {path} -> {st}: {json.dumps(b)[:600]}")
-        if st == 201:
+        if st == 201 or unsure:
             self.created.append((kind, path))
         else:
             print(f"warning: PUT {kind} {path} -> 200 replaced an existing object; "
@@ -146,8 +176,12 @@ class Fixture:
 
     def idm_user(self, attrs):
         uid = str(uuid.uuid4())
-        st, b, _ = call("PUT", f"/openidm/managed/{REALM}_user/{uid}", attrs,
-                        api="resource=1.0", headers={"If-None-Match": "*"})
+        try:
+            st, b, _ = call("PUT", f"/openidm/managed/{REALM}_user/{uid}", attrs,
+                            api="resource=1.0", headers={"If-None-Match": "*"})
+        except LOST:  # it may have landed, and the id is this run's own
+            self.created.append(("user", f"/openidm/managed/{REALM}_user/{uid}"))
+            raise
         if st != 201:
             # If-None-Match: * makes anything but a create an error; never register a 200.
             raise RuntimeError(f"create user -> {st}: {json.dumps(b)[:400]}")
@@ -163,8 +197,16 @@ class Fixture:
         order = {"tree": 0, "node": 1, "script": 2, "user": 3}
         for kind, path in sorted(reversed(self.created), key=lambda kp: order.get(kp[0], 9)):
             api = "resource=1.0" if kind == "user" else CFG
-            st, _, _ = call("DELETE", path, api=api)
-            st2, _, _ = call("GET", path, api=api)
+            st = st2 = "none"
+            for wait in (0, 2, 5):
+                time.sleep(wait)
+                try:
+                    st, _, _ = call("DELETE", path, api=api)
+                    st2, _, _ = call("GET", path, api=api)
+                except LOST as e:  # one lost connection must not skip the remaining objects
+                    st2 = type(e).__name__
+                if st2 == 404:
+                    break
             report.append(f"{kind} {path.rsplit('/', 1)[-1]} delete={st} get-after={st2}")
         return report
 
@@ -192,6 +234,8 @@ def safe(body):
     for k in ("tokenId", "authId"):
         if k in out and isinstance(out[k], str):
             out[k] = f"<{k} len={len(out[k])}>"
+    if isinstance(out.get("message"), str):  # a 500 here can quote the session id it lost
+        out["message"] = re.sub(r"(Invalid session ID).+", r"\1 <redacted>", out["message"], flags=re.S)
     return out
 
 
