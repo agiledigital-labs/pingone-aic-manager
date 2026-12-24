@@ -289,7 +289,7 @@ export async function download(
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(url);
     if (response.ok) return new Uint8Array(await response.arrayBuffer());
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined); // The status is what matters.
     const wait = retryMs[attempt];
     if ((response.status !== 429 && response.status < 500) || wait === undefined) {
       throw new Error(`rhino-local: GET ${url} returned ${response.status}`);

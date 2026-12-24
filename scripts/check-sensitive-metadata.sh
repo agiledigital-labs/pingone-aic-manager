@@ -262,7 +262,7 @@ candidates() {
   grep "$GREP_BINARY" -niE "$CANDIDATE_RE" -- "$tmp/in" >"$tmp/shape"
   status=$?
   [ "$status" -le 1 ] || { rm -rf "$tmp"; scan_failed "grep exited $status"; }
-  in_caller_locale grep "$GREP_BINARY" -niE "$DENY_RE" -- "$tmp/in" >"$tmp/deny"
+  in_caller_locale grep "$GREP_BINARY" -niE -e "$DENY_RE" -- "$tmp/in" >"$tmp/deny"
   status=$?
   [ "$status" -le 1 ] || { rm -rf "$tmp"; scan_failed "denylist grep exited $status"; }
   sort -t: -k1,1n -u "$tmp/shape" "$tmp/deny" \
@@ -347,7 +347,8 @@ files_matching() {
 # The blobs worth scanning, one per line. All of them go through grep as one
 # `git cat-file --batch` stream: a header line, the content, a newline, per
 # blob. grep gives each matching line's byte offset, and the blobs' sizes say
-# whose bytes those are.
+# whose bytes those are. git reports a blob it cannot find in the stream and
+# exits 0, so the sizes are asked for again afterwards and must not have changed.
 history_candidates() {
   local tmp status
   tmp=$(mktemp -d) || return 1
@@ -356,6 +357,8 @@ history_candidates() {
       <"$tmp/blobs" >"$tmp/sizes" \
     && blob_offsets "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
     && { [ -z "$DENY_RE" ] || blob_offsets "$DENY_RE" in_caller_locale <"$tmp/blobs" >>"$tmp/offsets"; } \
+    && git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' \
+      <"$tmp/blobs" | cmp -s - "$tmp/sizes" \
     && sort -nu "$tmp/offsets" >"$tmp/sorted" \
     && blobs_at "$tmp/sorted" "$tmp/sizes"
   status=$?
@@ -369,8 +372,10 @@ blob_offsets() {
 # `blobs_at OFFSETS SIZES`: the blob each offset falls in. An offset past the
 # last blob means the layout is not what this expects, and fails.
 blobs_at() {
-  awk -v offsets="$1" '
+  # Not `-v`, which reads a backslash in the path as an escape.
+  OFFSETS="$1" awk '
     BEGIN {
+      offsets = ENVIRON["OFFSETS"]
       n = i = end = 0
       while ((got = (getline line <offsets)) > 0) at[n++] = line + 0
       if (got < 0) { unread = 1; exit 1 }
@@ -702,7 +707,7 @@ scan_text() {
     # Rule 5 — literal deny patterns held outside the repo (compiled once
     # into DENY_RE at startup, never echoed, so a finding does not reprint
     # the very name it is protecting).
-    if [ -n "$DENY_RE" ] && in_caller_locale grep -qiE "$DENY_RE" <<<"$content"; then
+    if [ -n "$DENY_RE" ] && in_caller_locale grep -qiE -e "$DENY_RE" <<<"$content"; then
       report "$file" "$line" "denylist" "matched an external deny pattern" \
         "remove the value; see \$SENSITIVE_DENYLIST"
     fi
@@ -865,6 +870,17 @@ case "$MODE" in
       echo "ok    denylist folds non-ASCII case in the caller's locale"
     else
       echo "FAIL  denylist folds non-ASCII case in the caller's locale"
+      fails=$((fails + 1))
+    fi
+    # An entry that starts with a dash is a pattern, not an option of grep's.
+    if (
+      DENY_RE='--synthetic'
+      out=$(findings=0; scan_text "selftest" < <(printf 'a --synthetic\n' | candidates -n); echo "F=$findings")
+      [ "${out##*F=}" = 1 ]
+    ); then
+      echo "ok    a denylist entry may start with a dash"
+    else
+      echo "FAIL  a denylist entry may start with a dash"
       fails=$((fails + 1))
     fi
     # A pre-filter that cannot run must fail the scan, not empty it: in a
@@ -1204,13 +1220,19 @@ case "$MODE" in
       printf 'zebracorp first' >a1 && printf 'x\nlast zebracorp' >a2
       : >a3 && printf 'clean' >a4 && printf '\0\1\n\2clean' >a5
       printf 'x\n\nzebracorp\n\n' >a6 && printf 'tail\n' >a7
-      git add a? && git commit -qm shapes >/dev/null
-      got=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" \
-        bash "$script" --history "$tip..HEAD" 2>&1 | grep -c 'rule:')
-      if [ "$got" = 3 ]; then
+      # Enough small ones that an offset one byte out per blob lands elsewhere.
+      for n in {1..40}; do
+        printf 'zebracorp %s' "$n" >"a-leak$n" && printf '%s' "$n" >"a-clean$n"
+      done
+      git add a? a-* && git commit -qm shapes >/dev/null
+      out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" \
+        bash "$script" --history "$tip..HEAD" 2>&1)
+      status=$?
+      got=$(grep -c 'rule:' <<<"$out")
+      if [ "$got/$status" = 43/1 ]; then
         echo "ok    a leak is found wherever it sits among the blobs"
       else
-        echo "FAIL  a leak is found wherever it sits among the blobs — $got of 3"
+        echo "FAIL  a leak is found wherever it sits among the blobs — $got of 43, exit $status"
         fails=$((fails + 1))
       fi
       exit "$fails"
