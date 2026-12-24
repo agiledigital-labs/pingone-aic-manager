@@ -154,16 +154,14 @@ describe("P2-1 ValidatedUsernameNode merges into shared objectAttributes", () =>
     const done = await req(e, fill(first.body, { 0: "G", 1: "neo" }));
     expect(dumped(done.body).objectAttributes).toEqual({ givenName: "G", userName: "neo" });
   });
-  it("refuses a non-object shared objectAttributes rather than replacing it", async () => {
+  it("fails the login over a non-object shared objectAttributes, as AIC does", async () => {
     const e = emu(
       { ValidatedUsernameNode: { node: VU } },
       "ValidatedUsernameNode",
       "nodeState.putShared('objectAttributes','text')",
     );
-    const name = "ValidatedUsernameNode over non-object shared objectAttributes";
-    expectEmulationFailure(name);
     const first = await req(e);
-    refused(await req(e, fill(first.body, { 0: "neo" })), name);
+    expect(await req(e, fill(first.body, { 0: "neo" }))).toMatchObject({ status: 401, body: { message: "Login failure" } });
   });
 });
 

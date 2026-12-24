@@ -83,6 +83,10 @@ const types = [
   type("need", { other: S, req: S, reqDef: { type: "boolean", default: false }, reqMail: { ...S, policies: pol("valid-email-address-format", "not-empty") } }, ["req", "reqDef", "reqMail"]),
   type("lengths", lengths, Object.keys(lengths).filter((name) => name.startsWith("req"))),
   type("nested", nested),
+  type("made", {
+    plain: S, enc: { ...S, encryption: { purpose: "idm.password.encryption" } },
+    calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["roles"], referencedObjectFields: ["*"] } },
+  }),
 ];
 
 let runner: RhinoRunner;
@@ -126,7 +130,7 @@ describe("what a create of a property's value answers", () => {
     ["hidden", "not an address", 201], ["hidden", null, 201],
     ["minLen", "ab", "MIN_LENGTH"], ["minLen", "", "REQUIRED MIN_LENGTH"], ["minLen", null, "REQUIRED MIN_LENGTH"],
     ["patt", "bbb", "MATCH_REGEXP"], ["patt", "", 201], ["patt", null, 201],
-    ["box", { a: "1" }, 201], ["strs", [2], 201],
+    ["box", { a: "1" }, 201], ["oneF", 5, "VALID_TYPE"], ["manyF", "x", "VALID_TYPE"],
     ["pMin", "ab", "MIN_LENGTH"], ["pMin", "abc", 201], ["pMin", null, 201], ["pMin", "", "MIN_LENGTH"], ["pMin", 5, "VALID_TYPE"],
     ["pMax", "abcd", "MAX_LENGTH"], ["pMax", "abc", 201], ["pMax", null, 201], ["pMax", "", 201],
     ["pNotEmpty", "", "REQUIRED"], ["pNotEmpty", null, "REQUIRED"], ["pNotEmpty", " ", 201],
@@ -147,6 +151,9 @@ describe("what a create of a property's value answers", () => {
     const body = { patt: "b", pMin: "a", pChars: "a/b$", enumStr: "zz", nstr: 5 };
     const { detail } = (await put(emu.fork(), "thing/x", body, true)).body as { detail: Document };
     const one = (property: string, requirement: Document) => ({ policyRequirements: [requirement], property });
+    const types = async (name: string, value: JsonValue) =>
+      JSON.stringify((await put(emu.fork(), "thing/x", { [name]: value }, true)).body).match(/"validTypes":(\[[^\]]*\])/)?.[1];
+    expect([await types("oneF", 5), await types("manyF", "x")]).toEqual(['["object"]', '["array"]']);
     // Schema order, whatever the body's.
     expect(detail.failedPolicyRequirements).toEqual([
       one("nstr", { params: { invalidType: "number", validTypes: ["string", "null"] }, policyRequirement: "VALID_TYPE" }),
@@ -172,6 +179,34 @@ describe("what a create of a property's value answers", () => {
     expect(verdict(await put(own, "thing/c", { pUser: "nAME" }, true))).toEqual(["pUser VALID_USERNAME"]);
     expect(verdict(await patch(own, "thing/b", ["replace", "/pUser", "name"]))).toEqual(["pUser VALID_USERNAME"]);
     expect(verdict(await patch(own, "thing/a", ["replace", "/pUser", "NAME"]))).toBe(200);
+  });
+});
+
+describe("what a write stores", () => {
+  it("an array's items whatever items.type says", async () => {
+    const own = emu.fork();
+    expect(verdict(await put(own, "thing/a", { strs: [2] }, true))).toBe(201);
+    expect(await get(own, "thing/a", "strs")).toEqual({ _id: "a", strs: [2] });
+  });
+  it.each<[JsonValue]>([[null], [[]], [["x"]]])("nothing a create or a PUT sends for a computed property: %j", async (calc) => {
+    const own = emu.fork();
+    expect(await put(own, "made/a", { calc }, true)).toMatchObject({ status: 201, body: { calc: [] } });
+    expect(await put(own, "made/a", { calc, plain: "p" })).toMatchObject({ status: 200, body: { calc: [], plain: "p" } });
+    expect(await get(own, "made/a")).toEqual({ _id: "a", plain: "p", calc: [] });
+  });
+  it("a null for an encrypted property, and faults on a PATCH of a computed one", async () => {
+    expectEmulationFailure(/^.*queryConfig: made\/calc.*$/);
+    const own = emu.fork();
+    expect(verdict(await put(own, "made/a", { enc: null }, true))).toBe(201);
+    expect(await get(own, "made/a")).toEqual({ _id: "a", enc: null, calc: [] });
+    expect((await patch(own, "made/a", ["replace", "/calc", ["x"]])).status).toBe(501);
+  });
+  it("only one of two creates sent together with the same valid-username", async () => {
+    expectEmulationFailure(/^.*valid-username thing\.pUser: another record took the name.*$/);
+    const own = emu.fork();
+    const both = await Promise.all(["a", "b"].map((id) => put(own, `thing/${id}`, { pUser: "same" }, true)));
+    expect(both.map((one) => one.status).sort()).toEqual([201, 501]);
+    expect(await send(own, { method: "GET", path: "managed/thing", query: { _queryFilter: "true" } })).toMatchObject({ resultCount: 1 });
   });
 });
 
@@ -282,12 +317,27 @@ describe("who sees what", () => {
     const { oneT: _oneT, ...rest } = shown;
     expect(body).toEqual({ ...rest, plain: "q" });
   });
+  it.each<[string, Document]>([
+    ["oneF", { oneF: null }], ["oneF,plain", { oneF: null, plain: "q" }], ["oneT", { oneT: null }],
+    ["*_ref", { oneF: null, oneT: null, manyF: [], manyT: [] }], ["*", { ...shown, plain: "q" }], ["*,oneF", { ...shown, plain: "q", oneF: null }],
+  ])("unless the PATCH has _fields: %s", async (_fields, expected) => {
+    const { _rev, ...body } = (await (await seeded()).request({ method: "PATCH", path: "managed/thing/a", query: { _fields },
+      body: [{ operation: "replace", field: "/plain", value: "q" }] })).body as Document;
+    expect(body).toEqual({ _id: "a", ...expected });
+  });
 
   const kept = `var r = openidm.read("managed/thing/a", null, ["priv", "virt", "plain", "zready"]); [r.priv, r.virt, r.plain, r.zready].map(function (v) { return v === undefined ? null : v; })`;
   it("a PUT that omits them keeps virtual and private values and drops the rest", async () => {
     const own = await seeded();
     expect((await put(own, "thing/a", { hidden: "h" })).status).toBe(200);
     expect(await script(own, kept)).toEqual(["pv", "v", null, null]);
+  });
+  it("a PUT keeps a virtual property whatever its name", async () => {
+    const props = JSON.parse('{ "plain": { "type": "string" }, "__proto__": { "type": "string", "isVirtual": true } }') as Document;
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("named", props)] } }), runner);
+    await put(own, "named/a", JSON.parse('{ "__proto__": "v" }') as Document, true);
+    await put(own, "named/a", { plain: "p" });
+    expect(Object.entries(await get(own, "named/a", "__proto__"))).toContainEqual(["__proto__", "v"]);
   });
   it.each([["an IDM script's", false, null], ["a journey's", true, "pv"]] as const)("%s openidm.update: the private value", async (_name, journey, priv) => {
     const own = await seeded();

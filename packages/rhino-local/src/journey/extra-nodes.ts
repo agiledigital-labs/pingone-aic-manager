@@ -15,6 +15,7 @@ import {
 } from "./shared.ts";
 import { mintCookie, readCookie } from "./cookie.ts";
 import type { CallbackEffect } from "../case/types.ts";
+import { checkWrite } from "../idm/capabilities.ts";
 import { isDocument, own, setOwn } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
 import { POLICY_SOURCE, policyDocument } from "../idm/policy.ts";
@@ -731,7 +732,7 @@ export class ExtraNodes {
     if (typeof validate !== "boolean" || typeof attribute !== "string" || !attribute || attribute.includes("/"))
       this.ctx.missing("ValidatedUsernameNode configuration");
     const [answer] = submitted;
-    if (submitted.length > 1 || (answer && typeof answer.value !== "string"))
+    if (submitted.length > 1 || (answer && typeof answer.value !== "string" && answer.value !== null))
       this.ctx.missing("ValidatedUsernameNode callback submission");
     if (validate) {
       const again = this.checkUsername(attribute, resource, answer);
@@ -745,9 +746,23 @@ export class ExtraNodes {
         return { outcome: null, callbacks: [{ type: "NameCallback", prompt: "User Name" }] };
       if (answer.type !== "NameCallback")
         this.ctx.missing("ValidatedUsernameNode callback submission");
+      if (answer.value === null) {
+        this.ctx.evidence.measured("a null answering an unvalidated username fails the journey with 401 Login failure", USERNAME_SOURCE);
+        return { outcome: null, callbacks: [], abort: loginFailure() };
+      }
     }
-    const value = answer!.value as string;
+    const value = answer!.value;
+    if (typeof value !== "string")
+      this.ctx.missing("ValidatedUsernameNode with a null answer that fails no policy");
     if (value !== "") {
+      const attributes = own(shared, "objectAttributes");
+      if (typeof attributes === "string" || Array.isArray(attributes)) {
+        this.ctx.evidence.measured(
+          "ValidatedUsernameNode over a shared objectAttributes that is a string or a list fails the journey with 401 Login failure",
+          USERNAME_SOURCE,
+        );
+        return { outcome: null, callbacks: [], abort: loginFailure() };
+      }
       setOwn(shared, "username", value);
       mergeSharedAttributes(shared, { [attribute]: value }, "ValidatedUsernameNode", this.ctx.missing);
     }
@@ -782,15 +797,16 @@ export class ExtraNodes {
       );
     const prompt = type.schema.properties[attribute]!.title;
     if (typeof prompt !== "string") unmodelled(`${attribute} has no title`);
+    // The declarations an IDM write of the property faults for are no better known here.
+    checkWrite(type, { [attribute]: "" }, [attribute], evidence);
     const policies = policyDocument(type, attribute);
     if (typeof policies === "string") unmodelled(policies);
     evidence.measured(
       "ValidatedUsernameNode with validateInput true sends a ValidatedCreateUsernameCallback (the property's policies, failedPolicies, validateOnly, its title as the prompt) and sends it again, with the answer in its input, for an answer that fails a policy or only asks to be validated",
       USERNAME_SOURCE,
     );
-    if (!["managed/alpha_user", "managed/bravo_user"].includes(resource))
-      evidence.assumed("ValidatedUsernameNode reads the schema of the tree's identity resource; only a realm's user type was tried");
-    const callback = (value: string, failed: readonly JsonValue[], validateOnly: boolean): NodeResult => ({
+    evidence.measured("ValidatedUsernameNode reads the schema of its own tree's identityResource, an inner tree's included", USERNAME_SOURCE);
+    const callback = (value: string | null, failed: readonly JsonValue[], validateOnly: boolean): NodeResult => ({
       outcome: null,
       callbacks: [
         {
@@ -806,7 +822,7 @@ export class ExtraNodes {
     if (!answer) return callback("", [], false);
     if (answer.type !== "ValidatedCreateUsernameCallback" || typeof answer.validateOnly !== "boolean")
       this.ctx.missing("ValidatedUsernameNode callback submission");
-    const value = answer.value as string;
+    const value = answer.value as string | null;
     const verdict = idm.judgeNewValue(type, attribute, value);
     if (verdict.kind === "fault") return unmodelled(verdict.reason);
     for (const behavior of verdict.measured) evidence.measured(behavior, POLICY_SOURCE);

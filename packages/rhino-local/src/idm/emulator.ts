@@ -82,7 +82,7 @@ export class IdmEmulator {
   verifyPassword(token: string, candidate: string): boolean { return this.managed.verifyPassword(token, candidate); }
 
   /** What the property's policies say of a value for a new record of `type`: AM asks before it creates one. */
-  judgeNewValue(type: ManagedType, name: string, value: string): ValueVerdict { return this.managed.judgeNewValue(type, name, value); }
+  judgeNewValue(type: ManagedType, name: string, value: string | null): ValueVerdict { return this.managed.judgeNewValue(type, name, value); }
 
   /**
    * The `_id` of each stored record of `resource` that `name` names, by `userName` in any letter case or by `_id`.

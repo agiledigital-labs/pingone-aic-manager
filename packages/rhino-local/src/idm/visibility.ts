@@ -59,7 +59,7 @@ export type View = {
   readonly lane: Lane;
   /** `alpha_user`-like storage, where an unset property reads `null` or `[]` instead of being omitted. */
   readonly wide: boolean;
-  /** The response of a PATCH that changed something, which leaves an unset has-one relationship out. */
+  /** The response of a PATCH that changed something, which without `_fields` leaves an unset has-one relationship out. */
   readonly changedByPatch?: boolean;
 };
 
@@ -94,8 +94,8 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     const returned = heads.has(name) || (everything && !byName.has(name));
     if (!returned || Object.hasOwn(source, name)) continue;
     if (kind) {
-      if (kind === "one" && options.changedByPatch && !heads.has(name)) {
-        evidence.measured("the response of a PATCH that changed something omits an unset has-one relationship", SOURCE);
+      if (kind === "one" && options.changedByPatch && selectors.length === 0) {
+        evidence.measured("the response of a PATCH that changed something, without _fields, omits an unset has-one relationship", SOURCE);
         continue;
       }
       evidence.measured("an unset relationship reads null (has-one) or [] (has-many) where it is returned", SOURCE);

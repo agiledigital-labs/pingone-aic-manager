@@ -24,6 +24,7 @@ const PROPERTIES = {
   frIndexedString1: { ...S, title: "Generic Indexed String 1" },
   coded: { ...S, title: "Code", pattern: "^a" },
   untitled: S,
+  cond: { ...S, title: "Conditional", conditionalPolicies: [] },
   odd: { ...S, title: "Odd", policies: [{ policyId: "own-rule" }] },
 };
 async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> {
@@ -35,7 +36,7 @@ async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> 
 
 const b64 = (source: string) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") });
 const SHOW = `callbacksBuilder.hiddenValueCallback("state", JSON.stringify({ username: nodeState.get("username"), attributes: nodeState.get("objectAttributes") }));`;
-type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode"; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
+type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
 async function journey({ node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
   const config = new JourneyConfig({
     realm: "alpha",
@@ -69,7 +70,7 @@ const sent = (value: string, failed: string[] = [], only = false) => ({
   type: "ValidatedCreateUsernameCallback", failed, validateOnly: only,
   input: [{ name: "IDToken1", value }, { name: "IDToken1validateOnly", value: only }],
 });
-function fill(reply: { body: unknown }, value: string, { only = false, password }: { only?: boolean; password?: string } = {}): JsonValue {
+function fill(reply: { body: unknown }, value: JsonValue, { only = false, password }: { only?: boolean; password?: string | undefined } = {}): JsonValue {
   const body = structuredClone(reply.body) as { callbacks: Callback[] };
   body.callbacks[0]!.input[0]!.value = value;
   if (body.callbacks[0]!.input[1]) body.callbacks[0]!.input[1].value = only;
@@ -81,6 +82,7 @@ const REQUIRED = '{ "policyRequirement": "REQUIRED" }';
 const MIN = '{ "params": { "minLength": 1 }, "policyRequirement": "MIN_LENGTH" }';
 const MAX = '{ "params": { "maxLength": 255 }, "policyRequirement": "MAX_LENGTH" }';
 const SLASH = '{ "params": { "forbiddenChars": "/" }, "policyRequirement": "CANNOT_CONTAIN_CHARACTERS" }';
+const TYPE = '{ "params": { "invalidType": "null", "validTypes": [ "string" ] }, "policyRequirement": "VALID_TYPE" }';
 const TAKEN = '{ "policyRequirement": "VALID_USERNAME" }';
 const EMAIL = '{ "policyRequirement": "VALID_EMAIL_ADDRESS_FORMAT" }';
 
@@ -155,6 +157,41 @@ describe("validated username", () => {
     expect(state(await post(emu, fill(refused, "good", { password: "x" })))).toEqual({ username: "good", attributes: { userName: "good" } });
   });
 
+  it.each([true, false])("keeps a name accepted before its page came back (validateInput %s)", async (validateInput) => {
+    const emu = await journey({ page: "PasswordCollectorNode", node: { usernameAttribute: "frIndexedString1", validateInput } });
+    const first = await post(emu);
+    const again = await post(emu, fill(first, "old", { password: "" }));
+    expect(callbacks(again)[0]!.input[0]!.value).toBe("old");
+    const blank = await post(emu, { authId: (again.body as { authId: string }).authId });
+    expect(callbacks(blank)[0]!.input[0]!.value).toBe("");
+    const named = (name: string) => ({ username: name, attributes: { frIndexedString1: name } });
+    for (const page of [again, blank]) {
+      expect(state(await post(emu, fill(page, "", { password: "x" })))).toEqual(named("old"));
+      expect(state(await post(emu, fill(page, "new", { password: "x" })))).toEqual(named("new"));
+    }
+    // The first authId never saw the name.
+    expect(state(await post(emu, fill(first, "", { password: "x" })))).toEqual({ username: null, attributes: null });
+  });
+
+  it("writes nothing for a validate-only answer", async () => {
+    const emu = await journey({ node: { usernameAttribute: "frIndexedString1" } });
+    const asked = await post(emu, fill(await post(emu), "asked", { only: true }));
+    expect(state(await post(emu, fill(asked, "")))).toEqual({ username: null, attributes: null });
+  });
+
+  it.each([true, false])("answered with something other than text (validateInput %s)", async (validateInput) => {
+    for (const page of [undefined, "PasswordCollectorNode"] as const) {
+      const emu = await journey({ page, node: { validateInput } });
+      const first = await post(emu);
+      const password = page && "x";
+      for (const value of [5, true])
+        expect(await post(emu, fill(first, value, { password }))).toMatchObject({ status: 400, body: { code: 400, reason: "Bad Request", message: "Bad Request" } });
+      const none = await post(emu, fill(first, null, { password }));
+      if (validateInput) expect(brief(none)).toEqual(sent("", [REQUIRED, MIN, TYPE, MIN, MAX]));
+      else expect(none).toMatchObject({ status: 401, body: { message: "Login failure" } });
+    }
+  });
+
   it("collects the property usernameAttribute names", async () => {
     const mail = await journey({ node: { usernameAttribute: "mail" } });
     const first = await post(mail);
@@ -174,6 +211,8 @@ describe("validated username", () => {
   it.each([
     ["a pattern", { node: { usernameAttribute: "coded" } }, "alpha_user.coded declares pattern"],
     ["no title", { node: { usernameAttribute: "untitled" } }, "untitled has no title"],
+    ["a key an IDM write faults for", { node: { usernameAttribute: "cond" } }, "conditionalPolicies"],
+    ["an ESV nothing names", { node: { usernameAttribute: "&{esv.zz.none}" } }, "esv.zz.none"],
     ["a policy of another kind", { node: { usernameAttribute: "odd" } }, 'alpha_user.odd lists the policy {"policyId":"own-rule"}'],
   ])("faults for %s, until its outcome is declared", async (_name, setup, reason) => {
     expectEmulationFailure(new RegExp(`^.*${reason.replace(/[{}.]/g, "\\$&")}.*$`));

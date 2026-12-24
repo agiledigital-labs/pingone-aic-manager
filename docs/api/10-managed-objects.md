@@ -684,8 +684,9 @@ does. A top-level array's `items.type` is not enforced either: `{strs: [2]}` is 
   with that message in an IDM script and in a journey. Sorting by one is a 200. A filter on
   a virtual property matches its stored value.
 - An unset relationship that is returned reads `null` (has-one) or `[]` (has-many), and so
-  does `rel/child` or `rel/*` below it. The response of a PATCH that changed something
-  leaves the has-one `null` out; a PATCH that changed nothing, a PUT and a DELETE include it.
+  does `rel/child` or `rel/*` below it. The response of a PATCH that changed something and
+  has no `_fields` leaves the has-one `null` out. With `_fields` (`*`, `*_ref` or the name) it
+  is there, as it is for a PATCH that changed nothing, a PUT and a DELETE.
 - `pr` is false for a stored `null` and true for a stored `[]`.
 - `alpha_user` differs in one thing: an unset ordinary property reads `null` or `[]`. Its
   `cn`, `lastSync` and `password` are private.
@@ -751,9 +752,15 @@ breaks them: all were stored and returned as sent, to REST and to an IDM script,
 default was applied. The one exception is a top-level array's `items.enum`.
 
 **Relationships on a write.** `null` for a has-one and `[]` for a has-many are accepted. A
-has-many `null` is `400 Relationship collection cannot be null: <property>`, a string is
-`403 VALID_TYPE` (`validTypes: ["object"]`), and a target that does not exist is `400`. A link
+has-many `null` is `400 Relationship collection cannot be null: <property>`. A string or a
+number is `403 VALID_TYPE`, with `validTypes` `["object"]` for a has-one and `["array"]` for a
+has-many, and a target that does not exist is `400`. A link
 without `_refProperties` is accepted.
+
+**Encrypted and computed properties on a write.** A `null` for a property with `encryption`
+is accepted, stored and read as `null`. For a virtual array with a `queryConfig`, a create or a
+PUT accepts `null`, `[]` or `["x"]` and drops it: the property reads `[]`. A PATCH of one was
+not tried.
 
 ### Relationship cardinality + bidirectional writes (verified 2026-07-27, corrected 2026-08-04)
 

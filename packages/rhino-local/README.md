@@ -2310,8 +2310,9 @@ stale revisions. The stale-case ordering is explicitly assumed until measured;
 a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
-stored; `null` and `[]` are accepted), `encryption` or `secureHash`, a property AIC computes
-from `queryConfig`, `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
+stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
+`secureHash`, a PATCH of a property AIC computes from `queryConfig` (a create or a PUT drops
+the value, as on AIC), `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
 a key the emulator does not know. Reading `_meta` or a notifications property by name is
 missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
@@ -2557,8 +2558,8 @@ where they were measured, and faults where they were not (E15a,
     as `3.5`. Schemas under `properties` and `items` are **not** enforced, but for a
     top-level array's `items.enum`, and nested values are stored as sent;
   - a `null` on a property with a non-null `default` is `NOT_NULL`;
-  - a `null` passes the type check only when the schema's `required` key
-    exists and does not name the property. With no `required` key it is `VALID_TYPE`,
+  - a `null` passes the type check where `type` is a list with `"null"` in it, and
+    otherwise only when the schema's `required` key exists and does not name the property. With no `required` key it is `VALID_TYPE`,
     `invalidType "null"`, after any `NOT_NULL` for the same property;
     otherwise an undefaulted property's `null` is stored as `null`;
   - a `default: null` is applied on create, and a `null` sent to such a
@@ -2576,6 +2577,8 @@ where they were measured, and faults where they were not (E15a,
   `required` array (`idm-policy/valid-type`); a policy id nothing measured, or an email
   address of a shape no probe covered (`idm-policy/unmeasured`); and a property that fails only
   after a hook of a PATCH changed it (`idm-policy/not-null`, `idm-policy/unmeasured`).
+- A `valid-username` value that another record took between this write's policy and its
+  commit is `missing`: what AIC does with two such writes at once is unmeasured.
 - A PATCH is checked only on the properties its operations name or whose value
   changed, as AIC's enum check is measured to do.
 
@@ -3142,7 +3145,8 @@ with a `RangeError` carrying the measured `400 Invalid config: Only the last
 node in a page can have more than one outcome` diagnostic. Construction is the
 local config-loading boundary; this core does not expose node PUT. Declaring an
 outcome for any emulated node (including a Page child) throws `TypeError` when
-constructing `JourneyEmulator`, so declarations cannot bypass its implementation.
+constructing `JourneyEmulator`, so declarations cannot bypass its implementation. The one
+exception is a standalone `ValidatedUsernameNode` (below).
 
 Username/Password collectors write shared username/transient password.
 AttributeCollector (`validateInputs: false`) uses string-property titles from
@@ -3486,7 +3490,8 @@ scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes
 value is an outcome or `{ outcome, shared, transient }`, and its
 id must name a node in the journeys (a tree's node, or any node in the `nodes`
 buckets, which is where a page's children are), and one for a node type the emulator
-implements stops the start (the engine refuses it). Unknown keys and wrong types
+implements, other than a `ValidatedUsernameNode` outside a page, stops the start (the engine
+refuses it). Unknown keys and wrong types
 are refused with their path in the file, all at once. The driver's own hooks
 (`http`, `logSink`, `now`, `origin`, `latencyMs`, `failAt`) are not settings and
 are refused here, as are `sessions` (a per-request fixture) and the engine

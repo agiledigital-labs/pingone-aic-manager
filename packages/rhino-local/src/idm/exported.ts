@@ -12,7 +12,7 @@ function inline(value: unknown, directory: string): unknown {
   if (Array.isArray(value)) return value.map((one) => inline(one, directory));
   if (value === null || typeof value !== "object") return value;
   const out = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, inline(child, directory)]));
-  if (typeof out.type !== "string" || typeof out.file !== "string" || out.source !== undefined || !existsSync(join(directory, out.file))) return out;
+  if (out.type !== "text/javascript" || typeof out.file !== "string" || out.source !== undefined || !existsSync(join(directory, out.file))) return out;
   const { file, ...rest } = out;
   return { ...rest, source: source(join(directory, file as string)) };
 }

@@ -10,7 +10,7 @@
 # Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
 # plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
 # script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
-# before anything counts. PARTS picks among reads, policies, updates, lengths and nested. The types are removed on exit and the document compared with the original.
+# before anything counts. PARTS picks among reads, policies, updates, lengths, nested and edges. The types are removed on exit and the document compared with the original.
 
 set -uo pipefail
 export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
@@ -111,6 +111,9 @@ props = {
     "oneU": rel("one unset", None),
     "manyF": many("many false", False),
     "manyT": many("many true", True),
+    "enc": {"type": "string", "encryption": {"purpose": "idm.password.encryption"}},
+    "calc": {"type": "array", "items": S, "isVirtual": True, "returnByDefault": True,
+             "queryConfig": {"referencedRelationshipFields": ["oneF"], "referencedObjectFields": ["label"], "flattenProperties": True}},
 }
 types = [
     {"name": TGT, "schema": {"type": "object", "title": TGT, "properties": {"label": S, "zready": {"type": "boolean", "default": True}},
@@ -207,7 +210,7 @@ def install():
     doc["objects"] += types
     log(f"install {put_config(doc)}")
     stored = next(o for o in config()["objects"] if o["name"] == SRC)
-    log("declarations stored verbatim:", stored["schema"]["properties"] == props)
+    log("the type stored verbatim, root keys included:", stored == next(t for t in types if t["name"] == SRC))
     for i in range(40):
         a = create(SRC, f"warm{i}", {"plain": "w"})
         b = create(SRC, f"cold{i}", {"plain": 5})
@@ -519,6 +522,23 @@ def fifth():
         log("    script PUT null:", show(ev(f"openidm.update('{p}/d-{n}', null, {{plain: 'c', {n}: null}})")))
 
 
+def sixth():
+    """An unset or empty value where a declaration is behaviour of its own, and a selector on a PATCH that changes something."""
+    p = f"managed/{SRC}"
+    for name, body in {"enc null": {"enc": None}, "calc null": {"calc": None}, "calc empty": {"calc": []}, "calc value": {"calc": ["x"]},
+                       "manyF string": {"manyF": "x"}, "manyF number": {"manyF": 5}, "oneF number": {"oneF": 5}}.items():
+        rid = "e" + name.replace(" ", "")
+        log(f"[create {name}]", show(create(SRC, rid, {"plain": "p", **body})))
+        log("    then script read:", show(ev(f"var r = openidm.read('{p}/{rid}', null, ['*', 'calc', 'enc']); r === null ? 'absent' : {{calc: r.calc, enc: 'enc' in r ? r.enc : 'ABSENT'}}")))
+    create(SRC, "eput", {"plain": "p"})
+    for name, body in {"enc null": {"enc": None}, "calc null": {"calc": None}, "calc empty": {"calc": []}}.items():
+        log(f"[PUT {name}]", show(idm("PUT", f"{p}/eput", {"plain": name, **body}, {"If-Match": "*"})))
+    create(SRC, "epat", {"plain": "p"})
+    for i, fields in enumerate(("oneF", "oneF,plain", "*,oneF", "*_ref", "oneT", "*")):
+        log(f"[changed PATCH _fields={fields}]", show(idm("PATCH", f"{p}/epat?_fields={fields}", [{"operation": "replace", "field": "/plain", "value": f"c{i}"}])))
+    log("[unchanged PATCH _fields=oneF]", show(idm("PATCH", f"{p}/epat?_fields=oneF", [{"operation": "replace", "field": "/plain", "value": "c5"}])))
+
+
 def cleanup():
     for typ in MINE:
         st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
@@ -531,10 +551,10 @@ def cleanup():
     log("config equals the original:", config() == original)
 
 
-PARTS = os.environ.get("PARTS", "reads policies updates lengths nested").split()
+PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges").split()
 try:
     if install():
-        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth)):
+        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth)):
             if part in PARTS:
                 run()
 finally:

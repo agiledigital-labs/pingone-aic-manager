@@ -252,7 +252,7 @@ function failures(context: Context, name: string, config: PropertyConfig, value:
     if (unsetRelationship(kind, value)) return [];
     if (kind === "one" && !isDocument(value)) {
       measured.add(POLICY_MEASURED.topLevelType);
-      if (typeof value !== "string") assumed.add("any scalar on a has-one relationship is refused as a string is");
+      if (typeof value === "boolean") assumed.add("a boolean on a has-one relationship is refused as a string or a number is");
       return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
     }
     // A has-many null passes policy here; the store refuses it (managed.ts).
@@ -349,7 +349,7 @@ export type ValueVerdict =
   | { readonly kind: "judged"; readonly failed: readonly Requirement[]; readonly measured: readonly string[]; readonly assumed: readonly string[] }
   | { readonly kind: "fault"; readonly reason: string };
 
-export function judgeValue(type: ManagedType, name: string, value: string, usernameTaken: UsernameTaken): ValueVerdict {
+export function judgeValue(type: ManagedType, name: string, value: string | null, usernameTaken: UsernameTaken): ValueVerdict {
   const context: Context = { type, write: { creating: true, usernameTaken }, measured: new Set(), assumed: new Set() };
   try {
     const failed = failures(context, name, type.schema.properties[name] ?? {}, value);

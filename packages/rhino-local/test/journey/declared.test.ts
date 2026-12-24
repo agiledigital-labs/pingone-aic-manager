@@ -57,7 +57,7 @@ describe("declared outcomes with state", () => {
     // The first journey changed its attributes; the declaration is what the next one gets.
     expect(seen((await post(emu)).body)).toBe("a@example.com|s-1|t-1");
   });
-  it("a captcha leaves its state only with an accepted answer", async () => {
+  it("a captcha's state arrives with an accepted answer", async () => {
     const node = { apiUri: "https://captcha.example.com", divClass: "g", scoreThreshold: 0.5, siteKey: "k", secretKey: "x", reCaptchaV3: false, disableSubmission: true, jsUri: "https://captcha.example.com/js" };
     const emu = make("product-CaptchaNode", node, ["true"], { declaredOutcomes: { n: { outcome: "true", ...PROFILE } } });
     const first = (await post(emu)).body as { callbacks: { input: { value: string }[] }[] };
@@ -85,6 +85,30 @@ describe("declared outcomes with state", () => {
       { declaredOutcomes: { n: { outcome: "outcome", shared: PROFILE.shared } } },
     );
     expect(JSON.parse(seen((await post(emu)).body))).toEqual([null, "a@example.com", "k"]);
+  });
+  it("declared objectAttributes read as a node's own, even when a script had put the same object there", async () => {
+    // A node leaves a Java map, a script the object it put.
+    const seed = (declared: JsonValue) => new JourneyEmulator(
+      new JourneyConfig({
+        realm: "alpha",
+        trees: { t: { entryNodeId: "before", nodes: {
+          before: { nodeType: "ScriptedDecisionNode", connections: { true: "n" } },
+          n: { nodeType: "ConfigProviderNode", connections: { outcome: "after" } },
+          after: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+        } } },
+        nodes: { ConfigProviderNode: { n: {} }, ScriptedDecisionNode: { before: { script: "b", outcomes: ["true"] }, after: { script: "a", outcomes: ["true"] } } },
+        scripts: Object.fromEntries(Object.entries({
+          b: `nodeState.putShared("objectAttributes", { sn: "X" }); outcome = "true";`,
+          a: `callbacksBuilder.hiddenValueCallback("seen", String(typeof nodeState.get("objectAttributes").keySet));`,
+        }).map(([id, source]) => [id, { evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") }])),
+      }),
+      runner,
+      new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
+      { declaredOutcomes: { n: { outcome: "outcome", shared: { objectAttributes: declared } } } },
+    );
+    const same = seen((await post(seed({ sn: "X" }))).body);
+    expect(same).toBe(seen((await post(seed({ sn: "Y" }))).body));
+    expect(same).toBe("function");
   });
   it("an undeclared node names itself and the option", async () => {
     expectEmulationFailure("node type: SocialProviderHandlerNodeV2");

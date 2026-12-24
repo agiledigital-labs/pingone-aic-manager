@@ -79,9 +79,13 @@ export function toWire(
     return out;
   });
 }
+/** The callbacks whose text a Validated Username collects. */
+export const USERNAME_CALLBACKS: readonly string[] = ["NameCallback", "ValidatedCreateUsernameCallback"];
 export function fromWire(
   raw: JsonValue | undefined,
   absent: (name: string) => never,
+  /** Whether a Validated Username is waiting, whose answer was measured as `null` too. */
+  username = false,
 ): CallbackEffect[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) absent("authenticate callbacks shape");
@@ -94,6 +98,7 @@ export function fromWire(
       (!Array.isArray(callback.input) ||
         !isDocument(callback.input[0]) ||
         (typeof callback.input[0].value !== "string" &&
+          !(username && USERNAME_CALLBACKS.includes(callback.type) && callback.input[0].value === null) &&
           !(
             (callback.type === "TermsAndConditionsCallback" ||
               callback.type === "BooleanAttributeInputCallback") &&

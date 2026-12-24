@@ -150,7 +150,7 @@ class Fixture:
         return self.node("ScriptedDecisionNode", {
             "script": sid, "outcomes": outcomes, "outputs": ["*"], "inputs": ["*"]})
 
-    def tree(self, suffix, entry, nodes, inner_only=False):
+    def tree(self, suffix, entry, nodes, inner_only=False, resource=f"managed/{REALM}_user"):
         """nodes: {id: (nodeType, displayName, {outcome: target})}"""
         name = self.name(suffix)
         tn = {}
@@ -168,7 +168,7 @@ class Fixture:
             "entryNodeId": entry, "nodes": tn, "enabled": True,
             "innerTreeOnly": inner_only, "noSession": False, "mustRun": False,
             "transactionalOnly": False,
-            "identityResource": f"managed/{REALM}_user",
+            "identityResource": resource,
             "description": "zzemu journey runtime probe. Safe to delete.",
             "uiConfig": {"categories": "[]"},
         })

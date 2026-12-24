@@ -91,6 +91,11 @@ it("names the path of anything it cannot read", () => {
   expect(() => readExportedJourneys(root)).toThrow(/Name - x\.json has no _type/);
   put(`${REALM}/journeys/Log In/nodes/Name - x.json`, "{");
   expect(() => readExportedJourneys(root)).toThrow(/cannot read .*Name - x\.json/);
+  // One node of a type and id in a realm: the same file twice is fine, two versions are not.
+  put(`${REALM}/journeys/Log In/nodes/Name - x.json`, node(CHILD, "UsernameCollectorNode"));
+  expect(() => readExportedJourneys(root)).not.toThrow();
+  put(`${REALM}/journeys/Log In/nodes/Name - x.json`, node(CHILD, "UsernameCollectorNode", { more: true }));
+  expect(() => readExportedJourneys(root)).toThrow(/differs from another file for the same node/);
   rmSync(join(root, `${REALM}/journeys/Log In/nodes/Name - x.json`));
   rmSync(join(root, `${REALM}/scripts/scripts-content/LIBRARY/greeting.js`));
   expect(() => readExportedJourneys(root)).toThrow(/cannot read .*greeting\.js/);

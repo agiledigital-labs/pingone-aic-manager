@@ -5,10 +5,10 @@ import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
-import { checkRead, checkWrite } from "./capabilities.ts";
+import { checkRead, checkWrite, computed } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
-import { applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
+import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
 import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
@@ -334,7 +334,7 @@ export class ManagedStore {
       throw new IdmError(400, `Request content includes undeclared attributes: ${JSON.stringify(undeclared)}`);
     }
     const patch = op.request.method === "PATCH" && oldObject ? this.patched(type, op.request.body) : undefined;
-    checkWrite(type, object, patch ?? Object.keys(object), this.evidence);
+    checkWrite(type, object, patch ?? Object.keys(object), this.evidence, patch !== undefined);
     const applied: string[] = [];
     if (method === "create") {
       this.evidence.measured("declared defaults apply on create before policy", "docs/api/10-managed-objects.md");
@@ -392,7 +392,7 @@ export class ManagedStore {
     await this.scripts.properties(type, "onStore", invocation);
     await this.scripts.hook(type, "onStore", invocation);
     checkWrite(type, object, patch && oldObject ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], oldObject[name])) : Object.keys(object),
-      this.evidence);
+      this.evidence, Boolean(patch && oldObject));
     return object;
   }
 
@@ -435,14 +435,31 @@ export class ManagedStore {
   }
 
   /** Judges a value no record holds yet by the property's policies, as AM has IDM do for a validated username. */
-  judgeNewValue(type: ManagedType, name: string, value: string): ValueVerdict {
+  judgeNewValue(type: ManagedType, name: string, value: string | null): ValueVerdict {
     if (this.policy) return { kind: "fault", reason: "the caller's PolicyEvaluator judges whole writes, not one value" };
     return judgeValue(type, name, value, (property, text) => this.taken(type, "", property, text));
   }
 
-  /** Relationship values that only say "none" are not stored. */
-  private dropUnset(type: ManagedType, object: Document): void {
+  /** Faults when another record took a `valid-username` value after this write's policy let it through. */
+  private checkClaims(type: ManagedType, id: string, object: Document, before?: Document): void {
+    if (this.policy) return;
     for (const [name, config] of Object.entries(type.schema.properties)) {
+      const value = object[name];
+      if (typeof value !== "string" || value === "" || value === before?.[name]) continue;
+      const unique = Array.isArray(config.policies) && config.policies.some((one) => isDocument(one) && one.policyId === "valid-username");
+      if (unique && this.taken(type, id, name, value) !== false) {
+        missing(this.evidence, `valid-username ${type.name}.${name}: another record took the name after this write's policy passed (two writes at once, or an onStore script)`);
+      }
+    }
+  }
+
+  /** Relationship values that only say "none" are not stored, and neither is what a write sends for a computed property. */
+  private dropUnset(type: ManagedType, object: Document, stored?: Document): void {
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      if (computed(config) && Object.hasOwn(object, name)) {
+        if (stored && Object.hasOwn(stored, name)) setOwn(object, name, structuredClone(stored[name]) as JsonValue);
+        else delete object[name];
+      }
       const kind = relationship(config);
       if (kind && Object.hasOwn(object, name) && unsetRelationship(kind, object[name])) delete object[name];
     }
@@ -463,6 +480,7 @@ export class ManagedStore {
     this.evidence.measured("server-assigned managed ids are UUIDs", "docs/api/10-managed-objects.md");
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.evidence.assumed("recreated records restart revision at 0");
+    this.checkClaims(type, id, object);
     this.implicitSync(type, "create");
     this.dropUnset(type, object);
     this.encodePassword(type, object);
@@ -498,9 +516,10 @@ export class ManagedStore {
       throw new IdmError(412, "Revision mismatch");
     }
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
+    this.checkClaims(type, id, object, oldObject);
     this.implicitSync(type, "update");
-    if (op.request.method !== "PATCH") Object.assign(object, this.keptValues(type, object, oldObject, op));
-    this.dropUnset(type, object);
+    if (op.request.method !== "PATCH") for (const [name, value] of Object.entries(this.keptValues(type, object, oldObject, op))) setOwn(object, name, value as JsonValue);
+    this.dropUnset(type, object, oldObject);
     this.encodePassword(type, object, oldObject);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: String(Number(oldObject._rev) + 1) }, injected);

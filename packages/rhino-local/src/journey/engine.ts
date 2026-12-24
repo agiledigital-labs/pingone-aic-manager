@@ -15,7 +15,7 @@ import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
 import { decisionNodeClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
-import { fromWire, toWire, type WireCallback } from "./callbacks.ts";
+import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
 import { JourneyConfig } from "./config.ts";
 import { customBlocked, journeyPreamble } from "./script.ts";
@@ -337,6 +337,13 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
 /** The rejection key for an Attribute Collector whose re-sent callbacks carry a failed policy. */
 const ATTRIBUTE_POLICY_FAILURE = "AttributeCollectorNode policy failure";
 const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode", "PasswordCollectorNode"]);
+
+/** Whether a username callback is answered with a number or a boolean. */
+function notText(callback: unknown): boolean {
+  if (!isDocument(callback) || !USERNAME_CALLBACKS.includes(String(callback.type)) || !Array.isArray(callback.input)) return false;
+  const [first] = callback.input;
+  return isDocument(first) && (typeof first.value === "number" || typeof first.value === "boolean");
+}
 
 export class JourneyEmulator {
   readonly config: JourneyConfig;
@@ -786,7 +793,12 @@ export class JourneyEmulator {
       log.tracking = state.tracking;
     }
     const rootTree = state.frames[0]?.tree ?? name;
-    let submitted = fromWire(body.callbacks, (name) => this.missing(name));
+    const username = state.pending !== undefined && this.waitingAt(state)?.includes("ValidatedUsernameNode") === true;
+    if (username && Array.isArray(body.callbacks) && body.callbacks.some(notText)) {
+      this.evidence.measured("a number or a boolean answering a validated username is 400 Bad Request", "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)");
+      return this.error(400, "Bad Request");
+    }
+    let submitted = fromWire(body.callbacks, (name) => this.missing(name), username);
     const senders =
       state.pending && body.callbacks === undefined ? this.waitingAt(state) : undefined;
     if (state.pending && senders) {
@@ -1365,7 +1377,9 @@ export class JourneyEmulator {
       );
     }
     if (EMULATED.includes(type)) {
-      const resolved = resolveEsv(config, this.esv, (name) => this.missing(name));
+      // A declared outcome stands in for the whole node, its configuration included.
+      const stand = type === "ValidatedUsernameNode" && Object.hasOwn(this.declared, id);
+      const resolved = stand ? config : resolveEsv(config, this.esv, (name) => this.missing(name));
       const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
       const result = await this.nodes.run(
         type,
@@ -1396,6 +1410,9 @@ export class JourneyEmulator {
     const { shared, transient } = this.declared[id]!;
     for (const [bucket, values] of [[state.shared, shared], [frame.transient, transient]] as const)
       for (const [key, value] of Object.entries(values ?? {})) setOwn(bucket, key, structuredClone(value));
+    // Written by a node even when an equal object was already there.
+    if (shared && Object.hasOwn(shared, "objectAttributes")) state.javaMap = isDocument(shared.objectAttributes);
+    if (transient && Object.hasOwn(transient, "objectAttributes")) frame.javaMap = isDocument(transient.objectAttributes);
   }
   /**
    * A Page's localized `pageHeader` / `pageDescription` map as the wire string (doc 25, 2026-11-25): the

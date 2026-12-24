@@ -794,7 +794,12 @@ holding the same boolean as the output.
 - An answer that fails is sent back with the value, and so is **every
   validate-only answer**, passing or not. The callback then says
   `validateOnly: true` in its input too, so a client must set it back to `false`.
-- An `authId` alone after a refusal shows the callback blank, as first sent.
+- An `authId` alone after a refusal shows the callback blank, as first sent, beside a
+  `PasswordCollectorNode` or a `ValidatedPasswordNode` in a Page too. The same answer sent
+  twice to the same `authId` is accepted both times.
+- The schema is that of the node's **own** tree's `identityResource`. An inner tree on
+  `managed/alpha_role` offers `name` as `Name` under an outer tree on `managed/alpha_user`, and
+  the reverse; a property the inner tree's type lacks is the `401` below.
 - A number or a boolean for the value is `400 Bad Request` in both modes. A `null`
   with `validateInput: false` is `401`.
 - With `usernameAttribute` naming no property, the first request is `401 Login
@@ -807,7 +812,11 @@ that is a string or a list is `401`. An existing `username` is not offered.
 
 **Beside a password collector in a Page**, the callback and the rules are the
 same. A failed or validate-only username, or a blank password, sends the whole
-page again; an accepted username comes back with its value and nothing failed.
+page again; an accepted username comes back with its value and nothing failed. **It has
+already been written**: with an optional `usernameAttribute`, `old` beside a blank password and
+then a blank name with the password leaves `username` as `old`, on the page sent back and on the
+one an `authId` alone shows. A new name replaces it, and the first `authId` knows neither.
+This holds in both modes.
 
 ### One Time Password Collector Decision (2026-11-25)
 

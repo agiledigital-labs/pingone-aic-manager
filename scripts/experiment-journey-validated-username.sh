@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-validated-username.sh [answers|state|attributes|page|names ...]
+# experiment-journey-validated-username.sh [answers|state|attributes|page|names|resume|inner ...]
 #
 # ValidatedUsernameNode with validateInput true (docs/api/25-journey-runtime.md):
 #   - the callback it sends, whole;
@@ -8,7 +8,9 @@
 #   - what it leaves in shared and transient state, and over existing state;
 #   - the same beside a password collector on a Page;
 #   - usernameAttribute naming another property;
-#   - which spellings of a taken name are taken.
+#   - which spellings of a taken name are taken;
+#   - what an accepted name leaves when its Page is refused and resumed by authId alone;
+#   - whose schema an inner tree reads: its own identityResource or the outer tree's.
 #
 # Controls: every answer is also given with validateInput false, which accepts all of them.
 # Objects are zzr6-*, deleted on exit, deletion confirmed by a GET.
@@ -18,7 +20,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-answers state attributes page names}"
+GROUPS_WANTED="${*:-answers state attributes page names resume inner}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, time, uuid
@@ -41,15 +43,15 @@ def authenticate(tree, *a, **k):
     return r
 
 
-def tree(tag, config, before=None, page=False):
+def tree(tag, config, before=None, page=False, password=(PW, {})):
     show = fx.scripted("show-" + tag, SHOW, ["true"])
     nid = fx.node(VU, config)
     nodes = {}
     entry = nid
     if page:
-        pw = fx.node(PW, {})
+        pw = fx.node(*password)
         entry = fx.node(PAGE, {"nodes": [{"_id": nid, "nodeType": VU, "displayName": "u"},
-                                         {"_id": pw, "nodeType": PW, "displayName": "p"}],
+                                         {"_id": pw, "nodeType": password[0], "displayName": "p"}],
                                "pageHeader": {}, "pageDescription": {}})
         nodes[entry] = (PAGE, "page", {"outcome": show})
     else:
@@ -200,8 +202,58 @@ def names():
             log("    created over REST:", st, json.dumps(b.get("detail")) if st != 201 else "")
 
 
+def resume():
+    log("=== an accepted name after its page is refused and resumed")
+    text = {"usernameAttribute": "frIndexedString1", "validateInput": True}
+    for label, config in (("validated", text), ("validateInput false", {**text, "validateInput": False})):
+        tr = tree("resume-" + label[-5:], config, page=True)
+        first = authenticate(tr)
+        log(f"[{label}: untouched page, blank name]", brief(authenticate(tr, answer(first, "", password="x"))))
+        refused = authenticate(tr, answer(first, "old", password=""))
+        log(f"[{label}: old, no password]", brief(refused))
+        log("    then blank name and a password:", brief(authenticate(tr, answer(refused, "", password="x"))))
+        log("    then new name and a password:", brief(authenticate(tr, answer(refused, "new", password="x"))))
+        again = authenticate(tr, {"authId": refused[1]["authId"]})
+        log("    then authId alone:", brief(again))
+        log("        then blank name and a password:", brief(authenticate(tr, answer(again, "", password="x"))))
+        log("        then new name and a password:", brief(authenticate(tr, answer(again, "new", password="x"))))
+        log("    the first authId, blank name and a password:", brief(authenticate(tr, answer(first, "", password="x"))))
+    log("=== replay")
+    tr = tree("replay", on)
+    first = authenticate(tr)
+    for i in (1, 2):
+        log(f"[the same answer to the same authId, {i}]", brief(authenticate(tr, answer(first, "again"))))
+    log("=== with a validated password")
+    vpw = ("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": False})
+    tr = tree("vpw", on, page=True, password=vpw)
+    r = authenticate(tr)
+    log("[first]", brief(r)[:600])
+    r = authenticate(tr, answer(r, "a/b", password="x"))
+    log("[refused]", brief(r)[:600])
+    log("    then authId alone:", brief(authenticate(tr, {"authId": r[1]["authId"]}))[:600])
+
+
+def inner():
+    log("=== whose schema an inner tree reads")
+    IT = "InnerTreeEvaluatorNode"
+    role = f"managed/{REALM}_role"
+    user_type = f"managed/{REALM}_user"
+    for attribute in ("name", "userName"):  # `name` is a role's property, `userName` a user's
+        config = {"usernameAttribute": attribute, "validateInput": True}
+        nid = fx.node(VU, config)
+        root = fx.tree(f"root-role-{attribute}", nid, {nid: (VU, "u", {"outcome": SUCCESS})}, resource=role)
+        log(f"[role tree, {attribute}]", brief(authenticate(root))[:300])
+        for outer, own in ((user_type, role), (role, user_type)):
+            tag = f"{attribute}-{outer[-4:]}-{own[-4:]}"
+            nid = fx.node(VU, config)
+            child = fx.tree("in-" + tag, nid, {nid: (VU, "u", {"outcome": SUCCESS})}, resource=own)
+            it = fx.node(IT, {"tree": child})
+            tr = fx.tree("out-" + tag, it, {it: (IT, "i", {"true": SUCCESS, "false": SUCCESS})}, resource=outer)
+            log(f"[outer {outer[-4:]}, inner {own[-4:]}, {attribute}]", brief(authenticate(tr))[:300])
+
+
 try:
-    for group in (answers, state, attributes, page, names):
+    for group in (answers, state, attributes, page, names, resume, inner):
         if group.__name__ in want:
             group()
 finally:
