@@ -470,7 +470,7 @@ export class ExtraNodes {
         "product-CaptchaNode verification outcome; declare it in JourneyOptions.declaredOutcomes",
       );
     evidence.assumed(`declared by test: product-CaptchaNode/${id} -> ${outcome}`);
-    return { outcome, callbacks: [] };
+    return { outcome, callbacks: [], declared: true };
   }
 
   private anonymous(config: NodeDocument, shared: Document): NodeResult {
@@ -717,7 +717,7 @@ export class ExtraNodes {
           "ValidatedUsernameNode validateInput: true; declare its outcome in JourneyOptions.declaredOutcomes",
         );
       this.ctx.evidence.assumed(`declared by test: ValidatedUsernameNode/${id} -> ${outcome}`);
-      return { outcome, callbacks: [] };
+      return { outcome, callbacks: [], declared: true };
     }
     if (config.usernameAttribute !== "userName")
       this.ctx.missing("ValidatedUsernameNode usernameAttribute other than userName");
@@ -852,7 +852,7 @@ export class ExtraNodes {
         `${type} needs infrastructure the harness cannot model; declare its outcome in JourneyOptions.declaredOutcomes`,
       );
     this.ctx.evidence.assumed(`declared by test: ${type}/${id} -> ${outcome}`);
-    return { outcome, callbacks: [] };
+    return { outcome, callbacks: [], declared: true };
   }
 
   async run(

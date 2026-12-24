@@ -8,7 +8,7 @@ import {
   responseFailure,
 } from "../emulation.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
-import { isDocument } from "../idm/document.ts";
+import { isDocument, setOwn } from "../idm/document.ts";
 import { Evidence } from "../idm/provenance.ts";
 import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
@@ -31,6 +31,7 @@ import {
   type CustomNodeType,
   extraOutcomes,
 } from "./extra-nodes.ts";
+import { declaredOutcomes, esvByFullName, type DeclaredOutcome } from "./options.ts";
 import type {
   AuthenticateRequest,
   AuthenticateResult,
@@ -55,6 +56,13 @@ type Frame = {
   /** transient.objectAttributes is a Java map in AM, not a JS object. */
   javaMap?: boolean;
 };
+/** Doc 25 probes: objectAttributes a node writes prints in Java-map form in the next script. */
+function wroteObjectAttributes(state: State, frame: Frame, before: readonly unknown[]): void {
+  if (JSON.stringify(state.shared.objectAttributes) !== JSON.stringify(before[0]))
+    state.javaMap = isDocument(state.shared.objectAttributes);
+  if (JSON.stringify(frame.transient.objectAttributes) !== JSON.stringify(before[1]))
+    frame.javaMap = isDocument(frame.transient.objectAttributes);
+}
 type State = {
   shared: Document;
   /** shared.objectAttributes is a Java map in AM, not a JS object. */
@@ -80,8 +88,11 @@ type State = {
   tracking?: string;
 };
 export type JourneyOptions = {
-  /** Outcomes by node id, for otherwise unimplemented node types only. */
-  declaredOutcomes?: Readonly<Record<string, string>>;
+  /**
+   * What a node did, by node id, for otherwise unimplemented node types only: its outcome, or with
+   * the shared and transient state it left (`{ outcome, shared, transient }`).
+   */
+  declaredOutcomes?: Readonly<Record<string, string | DeclaredOutcome>>;
   http?: HttpMock;
   /** Complete existing-session snapshots supplied by cookie value; not fabricated from tokenId. */
   sessions?: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -121,7 +132,8 @@ export type JourneyOptions = {
    */
   failAt?: (node: { tree: string; nodeId: string }) => boolean;
   /**
-   * The environment's ESVs by full name (`esv.some.name`). `systemEnv.getProperty` reads them, and
+   * The environment's ESVs, by full name (`esv.some.name`) or, as in `defineSuite`, by what follows
+   * `esv.`. `systemEnv.getProperty` reads them, and
    * so do `&{esv.…}` placeholders in the node configuration the emulator reads. A name that is
    * not here reads as `null` in a script, as on the tenant.
    */
@@ -326,6 +338,8 @@ export class JourneyEmulator {
   readonly idm: IdmEmulator;
   private readonly runner: RhinoRunner;
   private readonly options: JourneyOptions;
+  private readonly declared: Readonly<Record<string, DeclaredOutcome>>;
+  private readonly esv: Readonly<Record<string, string | null>>;
   private readonly evidence = new Evidence();
   private readonly nodes: JourneyNodes;
   private failures = new EmulationFailureJournal();
@@ -346,16 +360,18 @@ export class JourneyEmulator {
     this.runner = runner;
     this.idm = idm;
     this.libraries = libraryBodies(config);
+    this.declared = declaredOutcomes(options.declaredOutcomes);
+    this.esv = esvByFullName(options.esv);
     const nowNs = options.now;
     this.nodes = new JourneyNodes(idm, this.evidence, (name) => this.missing(name), {
       now: nowNs ? () => Number(nowNs() / 1_000_000n) : Date.now,
-      declared: (nodeId) => options.declaredOutcomes?.[nodeId],
+      declared: (nodeId) => (Object.hasOwn(this.declared, nodeId) ? this.declared[nodeId]!.outcome : undefined),
       ...(options.termsAndConditions ? { terms: options.termsAndConditions } : {}),
     }, options.passwordPolicy, options.attributePolicies);
     for (const tree of Object.values(config.trees))
       for (const [id, node] of Object.entries(tree.nodes)) {
         if (
-          Object.hasOwn(options.declaredOutcomes ?? {}, id) &&
+          Object.hasOwn(this.declared, id) &&
           EMULATED.includes(node.nodeType) &&
           !STUB_TYPES.includes(node.nodeType)
         )
@@ -364,7 +380,7 @@ export class JourneyEmulator {
     for (const [type, configs] of Object.entries(config.nodes))
       if (EMULATED.includes(type) && !STUB_TYPES.includes(type))
         for (const id of Object.keys(configs)) {
-          if (Object.hasOwn(options.declaredOutcomes ?? {}, id))
+          if (Object.hasOwn(this.declared, id))
             throw new TypeError(`declared outcome for emulated node: ${type}/${id}`);
         }
     if (options.logSink)
@@ -376,7 +392,8 @@ export class JourneyEmulator {
       });
     this.options = {
       ...options,
-      declaredOutcomes: Object.freeze(structuredClone(options.declaredOutcomes ?? {})),
+      declaredOutcomes: this.declared,
+      esv: this.esv,
       sessions: structuredClone(options.sessions ?? {}),
     };
     if (!Number.isSafeInteger(options.timeoutMs ?? 10000) || (options.timeoutMs ?? 10000) < 0)
@@ -399,11 +416,11 @@ export class JourneyEmulator {
   get emulationFailures() {
     return this.failures.entries;
   }
-  private missing(name: string): never {
+  private missing(name: string, hint = ""): never {
     this.evidence.add("missing", name);
     throw new EmulationFailure({
       kind: "missing",
-      message: `Missing journey behavior: ${name}`,
+      message: `Missing journey behavior: ${name}${hint}`,
       missing: [name],
     });
   }
@@ -1119,7 +1136,7 @@ export class JourneyEmulator {
             transient: Boolean(frame.javaMap),
           },
           libraries: this.libraries,
-          esv: { ...this.options.esv },
+          esv: { ...this.esv },
           ...(synthetic ? { customNode: true } : {}),
           ...(request.headers ? { headers: { ...request.headers } } : {}),
           ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
@@ -1304,7 +1321,7 @@ export class JourneyEmulator {
     if (type.startsWith("designer-")) {
       const def = this.config.customNodeTypes[type];
       if (!def) this.missing(`custom node type: ${type}`);
-      const resolved = resolveEsv(config, this.options.esv ?? {}, (name) => this.missing(name));
+      const resolved = resolveEsv(config, this.esv, (name) => this.missing(name));
       const built = customNodeProperties(def, resolved, (name) => this.missing(name));
       this.evidence.measured(
         "a custom node runs its type's script with the instance's properties bound; a throw, an outcome the type does not list or an unset outcome takes Script Error when the type has an error outcome; without one a throw fails the journey with 401 Login failure; a missing required property fails it with 401; an outputs list does not restrict its writes",
@@ -1331,7 +1348,7 @@ export class JourneyEmulator {
       );
     }
     if (EMULATED.includes(type)) {
-      const resolved = resolveEsv(config, this.options.esv ?? {}, (name) => this.missing(name));
+      const resolved = resolveEsv(config, this.esv, (name) => this.missing(name));
       const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
       const result = await this.nodes.run(
         type,
@@ -1345,18 +1362,23 @@ export class JourneyEmulator {
         acceptsLanguage(request),
       );
       if (result.session) state.session = mergeSession(state.session, result.session);
-      // Doc 25 probes: objectAttributes a node writes prints in Java-map form in the next script.
-      if (JSON.stringify(state.shared.objectAttributes) !== JSON.stringify(before[0]))
-        state.javaMap = isDocument(state.shared.objectAttributes);
-      if (JSON.stringify(frame.transient.objectAttributes) !== JSON.stringify(before[1]))
-        frame.javaMap = isDocument(frame.transient.objectAttributes);
+      if (result.declared) this.declaredState(state, frame, id);
+      wroteObjectAttributes(state, frame, before);
       return result;
     }
-    const declarations = this.options.declaredOutcomes;
-    if (!declarations || !Object.hasOwn(declarations, id)) this.missing(`node type: ${type}`);
-    const outcome = declarations[id] ?? null;
-    this.evidence.assumed(`declared by test: ${frame.tree}/${id} -> ${String(outcome)}`);
+    if (!Object.hasOwn(this.declared, id)) this.missing(`node type: ${type}`, `; declare what ${id} does in JourneyOptions.declaredOutcomes`);
+    const { outcome } = this.declared[id]!;
+    this.evidence.assumed(`declared by test: ${frame.tree}/${id} -> ${outcome}`);
+    const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
+    this.declaredState(state, frame, id);
+    wroteObjectAttributes(state, frame, before);
     return { outcome, callbacks: [] };
+  }
+  /** Puts the state a declared node is said to have left. The values are copies: later nodes write to them. */
+  private declaredState(state: State, frame: Frame, id: string): void {
+    const { shared, transient } = this.declared[id]!;
+    for (const [bucket, values] of [[state.shared, shared], [frame.transient, transient]] as const)
+      for (const [key, value] of Object.entries(values ?? {})) setOwn(bucket, key, structuredClone(value));
   }
   /**
    * A Page's localized `pageHeader` / `pageDescription` map as the wire string (doc 25, 2026-11-25): the

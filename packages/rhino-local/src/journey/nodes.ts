@@ -33,6 +33,8 @@ export type NodeResult = {
   session?: SessionDelta;
   outcome: string | null;
   callbacks: CallbackEffect[];
+  /** The outcome is the test's own, so the state declared beside it is written too. */
+  declared?: true;
   /** A Page's resolved `pageHeader` / `pageDescription`, sent beside its callbacks. */
   header?: string;
   description?: string;

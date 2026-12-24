@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { JourneyConfig } from "../journey/config.ts";
 import type { JourneyOptions } from "../journey/engine.ts";
+import { declaredOutcomeProblem, type DeclaredOutcome } from "../journey/options.ts";
 import type { AttributePolicy, JourneyConfigInput, PasswordPolicy } from "../journey/types.ts";
 import type { ConfigInput } from "../idm/types.ts";
 import { Check } from "./check.ts";
@@ -41,13 +42,13 @@ export class JourneysError extends Error {
 const REQUIREMENTS = ["REQUIRED", "VALID_EMAIL_ADDRESS_FORMAT"];
 type Requirement = AttributePolicy["requirements"][number];
 
-function stringMap(c: Check, value: unknown, path: string, nullable: boolean): Record<string, string | null> | undefined {
+function esvMap(c: Check, value: unknown, path: string): Record<string, string | null> | undefined {
   const rec = c.object(value, path, Object.keys((value ?? {}) as object));
   if (rec === undefined) return undefined;
   const out: Record<string, string | null> = {};
   for (const [k, v] of Object.entries(rec)) {
-    if (typeof v === "string" || (nullable && v === null)) out[k] = v;
-    else c.bad(`${path}[${JSON.stringify(k)}]`, nullable ? "must be a string or null" : "must be a string");
+    if (typeof v === "string" || v === null) out[k] = v;
+    else c.bad(`${path}[${JSON.stringify(k)}]`, "must be a string or null");
   }
   return out;
 }
@@ -106,18 +107,20 @@ export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<st
   if (rec === undefined) return {};
   const out: { -readonly [K in keyof EngineSettings]: EngineSettings[K] } = {};
   if (rec["esv"] !== undefined) {
-    const esv = stringMap(c, rec["esv"], `${path}.esv`, true);
+    const esv = esvMap(c, rec["esv"], `${path}.esv`);
     for (const name of Object.keys(esv ?? {})) {
       if (!/^esv\.[a-z0-9][a-z0-9.-]*$/.test(name)) c.bad(`${path}.esv[${JSON.stringify(name)}]`, 'must be a full ESV name such as "esv.my.variable"');
     }
     if (esv !== undefined) out.esv = esv;
   }
   if (rec["declaredOutcomes"] !== undefined) {
-    const declared = stringMap(c, rec["declaredOutcomes"], `${path}.declaredOutcomes`, false);
-    for (const id of Object.keys(declared ?? {})) {
+    const declared = c.object(rec["declaredOutcomes"], `${path}.declaredOutcomes`, Object.keys((rec["declaredOutcomes"] ?? {}) as object));
+    for (const [id, outcome] of Object.entries(declared ?? {})) {
+      const wrong = declaredOutcomeProblem(outcome);
+      if (wrong) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]${wrong.at}`, wrong.problem);
       if (!nodeIds.has(id)) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]`, "names no node in the journeys");
     }
-    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, string>;
+    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, string | DeclaredOutcome>;
   }
   if (rec["passwordPolicy"] !== undefined) {
     const policy = passwordPolicy(c, rec["passwordPolicy"], `${path}.passwordPolicy`);

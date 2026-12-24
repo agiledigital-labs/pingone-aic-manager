@@ -22,6 +22,10 @@ describe("journeys file engine settings", () => {
   it("passes every setting through as given", () => {
     expect(parseJourneys(file(settings)).engine).toEqual(settings);
   });
+  it("takes the state a declared node leaves", () => {
+    const declaredOutcomes = { check: { outcome: "true", shared: { a: 1 }, transient: { b: "x" } } };
+    expect(parseJourneys(file({ declaredOutcomes })).engine).toEqual({ declaredOutcomes });
+  });
   it("is empty without the key, and the key is not part of the journey config", () => {
     expect(parseJourneys(JSON.stringify(configInput())).engine).toEqual({});
     expect(parseJourneys(file(settings)).config.realm).toBe("alpha");
@@ -36,6 +40,7 @@ describe("journeys file engine settings", () => {
     ["an ESV named without its prefix", { esv: { "demo.flag": "x" } }, /engine\.esv\["demo\.flag"\]: must be a full ESV name/],
     ["esv as an array", { esv: [] }, /engine\.esv: must be an object/],
     ["a declared outcome that is not a string", { declaredOutcomes: { check: true } }, /engine\.declaredOutcomes\["check"\]: must be a string/],
+    ["declared state that is not an object", { declaredOutcomes: { check: { outcome: "true", shared: "x" } } }, /engine\.declaredOutcomes\["check"\]\.shared: must be an object/],
     ["a declared outcome for no node", { declaredOutcomes: { nowhere: "true" } }, /engine\.declaredOutcomes\["nowhere"\]: names no node/],
     ["a fractional minLength", { passwordPolicy: { minLength: 2.5 } }, /engine\.passwordPolicy\.minLength: must be a whole number/],
     ["a character set without a count", { passwordPolicy: { characterSets: ["abc"] } }, /engine\.passwordPolicy\.characterSets\[0\]/],

@@ -2924,7 +2924,15 @@ const config = new JourneyConfig({
   scripts: { [scriptId]: scriptDocument }, // script is REST base64, evaluatorVersion "2.0"
 });
 const journey = new JourneyEmulator(config, runner, idm, {
-  declaredOutcomes: { [unimplementedNodeId]: "true" },
+  declaredOutcomes: {
+    [protectNodeId]: "true",
+    // What the node did to state, for the nodes after it to read.
+    [socialNodeId]: {
+      outcome: "ACCOUNT_EXISTS",
+      shared: { objectAttributes: { mail: "a@example.com" } },
+      transient: { socialToken: "t-1" },
+    },
+  },
   // wire.bodyText is the body as AIC would send it: `1` goes out as `1.0`.
   http: async (url, options, wire) => mockResponse(url, options, wire.bodyText),
 });
@@ -2954,6 +2962,17 @@ neither is a fault). Another user is a 401, and a blank or `null` one the empty 
 session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
+
+A node type the emulator does not run (`SocialProviderHandlerNodeV2`, the PingOne
+Protect nodes, `ConfigProviderNode`, any other) is a fault until
+`declaredOutcomes` says what it did: its outcome, or `{ outcome, shared,
+transient }` with the state it left. Each key given replaces the whole value that
+was there, `objectAttributes` included. The node sends no callbacks, and the
+result's `provenance` labels the declaration `assumed`. What your tenant's node
+writes is for you to find out: log `nodeState` in a script after it once.
+
+`JourneyOptions.esv` takes an ESV's full name (`esv.my.flag`) or, as `defineSuite`
+does, what follows `esv.` (`my.flag`), so both can be given the same map.
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
@@ -3409,6 +3428,7 @@ the tenant settings every engine the driver makes is given, the same ones a
 
 `esv` names are full (`esv.` first) and feed both `systemEnv.getProperty` in
 scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes`
+value is an outcome or `{ outcome, shared, transient }`, and its
 id must name a node in the journeys (a tree's node, or any node in the `nodes`
 buckets, which is where a page's children are), and one for a node type the emulator
 implements stops the start (the engine refuses it). Unknown keys and wrong types
