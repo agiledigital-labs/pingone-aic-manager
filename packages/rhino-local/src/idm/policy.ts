@@ -1,78 +1,57 @@
 /**
- * IDM's implicit schema policies, for a write the caller supplied no `PolicyEvaluator` for (E15a).
+ * IDM's schema policies, for a write the caller supplied no `PolicyEvaluator` for (E15a, E17).
  *
- * On AIC every managed write runs `policy.js`, which builds implicit policies from the schema:
- * `not-null` for a property with a non-null `default`, `valid-type` from `type`, and the explicit
- * `required`/`enum`/`policies` that `checkCapabilities` already refuses without an evaluator. The
- * emulator does not run `policy.js` (it is not supplied, and it reads `config/policy`, which the
- * emulator does not take), so this module emulates what was measured and faults the rest.
+ * On AIC every managed write runs `policy.js`, which builds its policies from the schema and from
+ * each property's `policies` list. The emulator does not run `policy.js` (it is not supplied, and it
+ * reads `config/policy`, which the emulator does not take), so this module emulates what was measured
+ * and faults the rest, naming the property.
  *
- * Measured on a create of a new record (docs/api/10-managed-objects.md; the 2026-11-08 probe over
- * REST and from an IDM script, plus 2026-08-05 and 2026-11-04 for `NOT_NULL`):
+ * Measured over REST and from an IDM script on create, PUT and PATCH alike (docs/api/10-managed-objects.md:
+ * the 2026-11-08 probes, and "What each schema key does", 2026-12-24):
  *
- * - **Only the top-level property's `type` is checked.** A top-level mismatch is
- *   `403 Policy validation failed`, `VALID_TYPE` with `{invalidType, validTypes:[type]}`, measured
- *   for declared `string`, `object` and `array` (zzemu_pol) and `boolean`, `number` and `integer`
- *   (zzemu_nd, 2026-11-08). Every JSON number is `"number"` to the check, so a declared `integer`
- *   refuses `3` and `3.5` alike (`invalidType "number"`) and admits only `null`. Schemas under `properties` and `items` are stored
- *   and **not** enforced: `{box:{tags:[2]}}` and `{rows:[{inner:"bad"}]}` were 201, stored as sent.
+ * - **Every failing requirement is an entry of its own.** Properties are listed in schema order on a
+ *   create or PUT, and in operation order on a PATCH.
+ * - **Within a property the order is** `NOT_NULL`, the schema's `minLength` (`REQUIRED` for a null or
+ *   empty string, then `MIN_LENGTH`), `pattern`, `enum`, `VALID_TYPE`, then `policies` as listed.
+ * - **Only the top-level property's `type` is checked.** Every JSON number is `"number"` to the
+ *   check, so a declared `integer` refuses `3`. Nothing under `properties` or `items` is enforced but
+ *   a top-level array's `items.enum`.
  * - **A null passes the type check only when `schema.required` exists and does not name the
- *   property.** `required: []` (or a list omitting it) and an undefaulted property: 201, stored and
- *   read back as `null`. No `required` key: `VALID_TYPE` with `invalidType "null"`.
- * - **A null on a property with a non-null `default` is `NOT_NULL`**, plus a separate `VALID_TYPE`
- *   entry, after it, when the null fails the type check too. `NOT_NULL` keys on the non-null
- *   default, not on the type: an object defaulting to `{x:1}` gets it, a string declaring
- *   `default: null` does not (zzemu_def probe, 2026-11-08).
- * - **`default: null` is a valid declaration, applied as a stored `null`** on a create that omits
- *   the property, and an explicit `null` is accepted with no `NOT_NULL` (measured with
- *   `required: []` on every type, 2026-11-08). **On an `array` both are stored as `[]`.** With no
- *   `required` key, a string's omitted null is stored and an explicit one is `VALID_TYPE`
- *   `invalidType "null"`, as for an undefaulted property.
- * - **A PATCH `remove` of an undefaulted, non-required property is accepted** (200), the key gone.
- *
- * Faulted, because unmeasured: a mismatch against any other declared type (`relationship`, …) or
- * on any write but a new record's create (`idm-policy/valid-type`);
- * a value or null for a property with no `type`; a null on an undefaulted property outside a create
- * when the schema has no `required` array; a null (sent or applied from `default: null`) on a
- * null-defaulted non-string property when the schema has no `required` array, which the
- * null-default probes did not cover (`idm-policy/valid-type`); a null on an array declaring
- * `default: null` outside a create (on create it becomes `[]`); any defaulted null outside a create
- * (`idm-policy/not-null`); a refusal naming more than one property, whose order is unmeasured; a
- * PATCH removing a property that declares a `default` (`idm-policy/required`); and an item of a
- * top-level array whose JSON type is not `items.type` (`idm-policy/valid-array-items`): only
- * *nested* `items` were measured unenforced, never a top-level array's.
- *
- * Assumed, with its reason: a null on an undefaulted property outside a create, when the schema has
- * a `required` array not naming it, is accepted as on create (the probe measured create only); and
- * an array's null becomes `[]` before the create hooks run (the probe saw only the stored value).
+ *   property**, or the type list includes `"null"`. A null on a property with a non-null `default` is
+ *   `NOT_NULL` as well.
+ * - **An absent property named in `schema.required` is one `REQUIRED`**, and none of its other policies
+ *   run. On a PUT, one that declares a `default` may be left out (the default isn't applied again).
+ * - **A PATCH `remove` is `REQUIRED`** on a required property and on any that declares a `default`, a
+ *   null one included, and accepted on every other.
+ * - **`default: null`** is applied as a stored null and gives no `NOT_NULL`. On an array the null, sent
+ *   or applied, is stored as `[]`.
  *
  * Pure: the caller decides what an outcome does to the request.
  */
 import { isDeepStrictEqual } from "node:util";
 import type { JsonValue } from "../protocol.ts";
 import { isDocument } from "./document.ts";
+import { validEmail } from "./email.ts";
 import { pointerParts } from "./filter.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
+import { relationship, unsetRelationship } from "./visibility.ts";
 
-export type PolicyFaultId = "idm-policy/not-null" | "idm-policy/valid-type" | "idm-policy/valid-array-items" | "idm-policy/required";
+export type PolicyFaultId = "idm-policy/not-null" | "idm-policy/valid-type" | "idm-policy/required" | "idm-policy/unmeasured";
 
-/** One `failedPolicyRequirements` entry, keys in the order AIC serialises them. */
-export type FailedRequirement = {
-  readonly policyRequirements: readonly [
-    { readonly params?: { readonly invalidType: string; readonly validTypes: readonly string[] }; readonly policyRequirement: "NOT_NULL" | "VALID_TYPE" },
-  ];
-  readonly property: string;
-};
+/** One failing requirement, its keys in the order AIC serialises them. */
+export type Requirement = Document & { readonly policyRequirement: string };
+/** One `failedPolicyRequirements` entry. */
+export type FailedRequirement = { readonly policyRequirements: readonly [Requirement]; readonly property: string };
 
 export type ImplicitPolicyVerdict =
   /** The write passes. `measured`/`assumed` name the policy outcomes it relied on. */
   | { readonly kind: "pass"; readonly measured: readonly string[]; readonly assumed: readonly string[] }
   /** The measured refusal: emulate it with {@link policyRefusalDetail}. */
-  | { readonly kind: "refuse"; readonly failed: readonly FailedRequirement[]; readonly measured: readonly string[] }
+  | { readonly kind: "refuse"; readonly failed: readonly FailedRequirement[]; readonly measured: readonly string[]; readonly assumed: readonly string[] }
   | { readonly kind: "fault"; readonly id: PolicyFaultId; readonly reason: string };
 
 export type PolicyWrite = {
-  /** `create` only when no record exists at the id: an upsert over one is not the measured case. */
+  /** A create, whose omitted properties have had their defaults applied. */
   readonly creating: boolean;
   /** The PATCH's previous record. PATCH policy covers only what it writes (doc 10, enum table). */
   readonly patchedFrom?: Document;
@@ -80,34 +59,48 @@ export type PolicyWrite = {
   readonly operations?: JsonValue;
   /** Properties whose value this create took from their `default`, not from the request. */
   readonly applied?: readonly string[];
+  /**
+   * Whether another record of the type holds this value in the property, ignoring case; undefined
+   * where that turns on spaces or Unicode forms. `valid-username` asks it on any type.
+   */
+  readonly usernameTaken?: (name: string, value: string) => boolean | undefined;
+  /** Omitted properties the PUT leaves as they were stored. */
+  readonly kept?: readonly string[];
 };
 
-/** True: with no evaluator, `checkCapabilities` has already refused every explicit policy. */
+/** Assumed for every write judged here. */
 export const ASSUMED_POLICY = "policy.js not run: no config/policy resource policies apply to this write";
 
 /** Evidence lines, one per measured outcome (source: {@link POLICY_SOURCE}). */
 export const POLICY_MEASURED = {
-  topLevelType: "policy checks a top-level property's type on create: a mismatch is 403 VALID_TYPE",
-  nestedUnchecked: "schemas under properties and items are stored and not enforced",
+  topLevelType: "policy checks a top-level property's type: a mismatch is 403 VALID_TYPE",
+  nestedUnchecked: "schemas under properties and items are stored and not enforced, but for a top-level array's items.enum",
   nullAccepted: "a null on an undefaulted property is accepted and stored as null when schema.required exists and omits it",
-  nullRefused: "a null fails VALID_TYPE when the schema has no required array",
-  notNull: "explicit null on a property with a non-null default is refused NOT_NULL on create",
+  nullRefused: "a null fails VALID_TYPE when schema.required is missing or names the property",
+  notNull: "explicit null on a property with a non-null default is refused NOT_NULL",
   nullDefault: "default: null is applied as a stored null, and a null on that property is accepted with no NOT_NULL, when schema.required exists",
   optionalRemove: "PATCH remove of an undefaulted, non-required property is accepted and the key removed",
+  removeRequired: "PATCH remove of a required property, or of one that declares a default, is refused REQUIRED",
+  required: "an absent property named in schema.required is refused with one REQUIRED",
+  requiredDefaultPut: "a PUT may omit a required property that declares a default, which is not applied again",
   nullDefaultNoRequired: "with no required array, a string declaring default: null stores null when omitted and refuses an explicit null VALID_TYPE",
-  arrayNullDefault: "an array declaring default: null stores [] on create, whether the null is omitted or sent",
+  arrayNullDefault: "an array declaring default: null stores [] for a null sent on a create or PUT, and for one omitted on a create",
+  schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
+  policies: "a property's policies are enforced in the order they are listed",
+  username: "valid-username refuses a value another record of the type holds in that property, ignoring case, on any type",
+  lengthAfterRequired: "minimum-length and maximum-length refuse a null or empty string only once the property has failed REQUIRED (minimum-length refuses an empty string anyway)",
 } as const;
 
-/** Assumed with {@link POLICY_MEASURED.arrayNullDefault}: when, relative to the create hooks, the null becomes `[]`. */
-export const ARRAY_NULL_TIMING = "an array's null default becomes [] before the create hooks run (only the stored value was measured)";
+/** Assumed with {@link POLICY_MEASURED.arrayNullDefault}: when, relative to the hooks, the null becomes `[]`. */
+export const ARRAY_NULL_TIMING = "an array's null default becomes [] before the hooks run (only the stored value was measured)";
 
-/** An array property whose null is stored as `[]` on create (measured with a `required` array only). */
+/** An array property whose null is stored as `[]` (measured with a `required` array only). */
 export function emptyOnNull(type: ManagedType, config: PropertyConfig): boolean {
   return config.type === "array" && Object.hasOwn(config, "default") && config.default === null && Array.isArray(type.schema.required);
 }
 export const POLICY_SOURCE = "docs/api/10-managed-objects.md";
 
-/** Declared types a top-level mismatch was measured for (zzemu_pol and zzemu_nd, 2026-11-08). */
+/** Declared types a top-level mismatch was measured for. */
 const MEASURED_TYPES = new Set(["string", "object", "array", "boolean", "number", "integer"]);
 
 /** The refusal body's `detail`: the measured envelope, one entry per failing requirement. */
@@ -115,147 +108,252 @@ export function policyRefusalDetail(failed: readonly FailedRequirement[]): Docum
   return { result: false, failedPolicyRequirements: failed as unknown as JsonValue[] };
 }
 
-function jsonType(value: JsonValue): string {
+export function jsonType(value: JsonValue): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
   return typeof value;
 }
 
-const requirement = (property: string, policyRequirement: "NOT_NULL" | "VALID_TYPE", invalidType?: string, declared?: string): FailedRequirement =>
-  ({ policyRequirements: [policyRequirement === "VALID_TYPE"
-    ? { params: { invalidType: invalidType!, validTypes: [declared!] }, policyRequirement }
-    : { policyRequirement }], property });
-
-/** Top-level properties this write submits to policy, in schema order. */
-function written(type: ManagedType, object: Document, write: PolicyWrite): string[] {
+/** Top-level properties this write submits to policy, in the order AIC lists their refusals. */
+function written(type: ManagedType, object: Document, write: PolicyWrite): { names: string[]; byHook: ReadonlySet<string> } {
   const declared = Object.keys(type.schema.properties);
-  if (write.patchedFrom === undefined) return declared.filter((name) => Object.hasOwn(object, name));
+  const before = write.patchedFrom;
+  if (before === undefined) return { names: declared, byHook: new Set() };
   const named = new Set<string>();
   if (Array.isArray(write.operations)) for (const op of write.operations) {
     if (isDocument(op) && typeof op.field === "string") {
-      named.add(op.field.startsWith("/") ? pointerParts(op.field)[0] ?? "" : op.field);
+      const name = op.field.startsWith("/") ? pointerParts(op.field)[0] ?? "" : op.field;
+      if (declared.includes(name)) named.add(name);
     }
   }
-  const before = write.patchedFrom;
-  return declared.filter((name) => named.has(name) ||
-    Object.hasOwn(object, name) !== Object.hasOwn(before, name) || !isDeepStrictEqual(object[name], before[name]));
+  const byHook = declared.filter((name) => !named.has(name) &&
+    (Object.hasOwn(object, name) !== Object.hasOwn(before, name) || !isDeepStrictEqual(object[name], before[name])));
+  return { names: [...named, ...byHook], byHook: new Set(byHook) };
 }
 
-/** The probe sent wrong-typed nested values, never a nested null; it is accepted on the same rule. */
-export const NESTED_NULL = "a null nested in an object or array property is not enforced either (the probe sent wrong-typed nested values, not a null)";
+/** Raised inside this module where a rule reaches something unmeasured, and returned as a fault verdict. */
+class Unmeasured extends Error {
+  readonly id: PolicyFaultId;
+  constructor(id: PolicyFaultId, reason: string) { super(reason); this.id = id; }
+}
+const unmeasured = (id: PolicyFaultId, reason: string): never => { throw new Unmeasured(id, reason); };
 
-function holdsNull(value: JsonValue): boolean {
-  if (value === null) return true;
-  if (Array.isArray(value)) return value.some(holdsNull);
-  return isDocument(value) && Object.values(value).some((child) => holdsNull(child as JsonValue));
+type Context = {
+  readonly type: ManagedType;
+  readonly write: PolicyWrite;
+  readonly measured: Set<string>;
+  readonly assumed: Set<string>;
+};
+
+const lengthOf = (path: string, key: string, value: unknown): number => {
+  const length = typeof value === "number" || typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(length) && length >= 0 ? length : unmeasured("idm-policy/unmeasured", `${path} declares ${key} ${JSON.stringify(value)}, which is not a length`);
+};
+
+/** The schema's `pattern`, a search with JavaScript's own syntax. */
+function matches(path: string, pattern: unknown, value: string): boolean {
+  // Rhino compiles it on AIC, and has none of these.
+  if (typeof pattern !== "string" || /\(\?<|\\[pPk]/.test(pattern)) return unmeasured("idm-policy/unmeasured", `${path} declares a pattern the tenant's script engine may not read: ${JSON.stringify(pattern)}`);
+  try { return new RegExp(pattern).test(value); }
+  catch { return unmeasured("idm-policy/unmeasured", `${path} declares an invalid pattern: ${JSON.stringify(pattern)}`); }
 }
 
-function itemFault(path: string, config: PropertyConfig, value: JsonValue): string | undefined {
-  if (!Array.isArray(value) || !isDocument(config.items) || typeof config.items.type !== "string") return undefined;
-  const expected = config.items.type;
-  const index = value.findIndex((item) => jsonType(item) !== expected);
-  if (index < 0) return undefined;
-  return `${path}[${index}] is ${jsonType(value[index] as JsonValue)} and items are declared ${expected}. Nested items ` +
-    "schemas were measured unenforced, but a top-level array's items were not tested, so what AIC does here is unmeasured";
+const isScalar = (value: unknown): boolean => value === null || typeof value !== "object";
+
+function enumFails(path: string, allowed: unknown, value: JsonValue): boolean {
+  if (!Array.isArray(allowed) || !allowed.every(isScalar) || !isScalar(value)) {
+    return unmeasured("idm-policy/unmeasured", `${path} is checked against the enum ${JSON.stringify(allowed)}; an object or list as a value is unmeasured`);
+  }
+  return !allowed.includes(value);
+}
+
+/** The requirements an explicit `policies` entry fails, given whether the property has already failed `REQUIRED`. */
+function explicitPolicy(context: Context, name: string, path: string, declaration: unknown, value: JsonValue, refused: boolean): Requirement[] {
+  const policy = isDocument(declaration) ? declaration : {};
+  const id = String(policy.policyId);
+  const other = Object.keys(policy).filter((key) => key !== "policyId" && key !== "params");
+  if (other.length > 0) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id} with ${other.join(", ")}, which no probe covered`);
+  const params = isDocument(policy.params) ? policy.params : {};
+  const text = typeof value === "string" ? value : undefined;
+  const known = ["not-empty", "minimum-length", "maximum-length", "cannot-contain-characters", "valid-email-address-format", "valid-username"];
+  if (!known.includes(id)) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id}, whose rule is not measured`);
+  // A number under `minimum-length` failed VALID_TYPE and nothing else.
+  if (value !== null && text === undefined) {
+    if (id !== "minimum-length" && id !== "maximum-length") context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
+    return [];
+  }
+  context.measured.add(POLICY_MEASURED.policies);
+  switch (id) {
+    case "not-empty":
+      return text === undefined || text === "" ? [{ policyRequirement: "REQUIRED" }] : [];
+    case "minimum-length":
+    case "maximum-length": {
+      const key = id === "minimum-length" ? "minLength" : "maxLength";
+      const length = lengthOf(`${path} policy ${id}`, key, params[key]);
+      if (!text && refused) context.measured.add(POLICY_MEASURED.lengthAfterRequired);
+      else if (text === undefined) return [];
+      const fails = !text && refused || (key === "minLength" ? text!.length < length : text!.length > length);
+      return fails ? [{ params: { [key]: params[key] as JsonValue }, policyRequirement: key === "minLength" ? "MIN_LENGTH" : "MAX_LENGTH" }] : [];
+    }
+    case "cannot-contain-characters": {
+      const forbidden = params.forbiddenChars;
+      if (!Array.isArray(forbidden) || !forbidden.every((character) => typeof character === "string")) return unmeasured("idm-policy/unmeasured", `${path} declares ${id} without a list of forbiddenChars`);
+      return text !== undefined && forbidden.some((character) => text.includes(character as string))
+        ? [{ params: { forbiddenChars: forbidden.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
+    }
+    case "valid-email-address-format": {
+      if (text === undefined || text === "") return [];
+      const valid = validEmail(text);
+      if (valid === undefined) return unmeasured("idm-policy/unmeasured", `${path} holds an address of a shape valid-email-address-format was not measured on`);
+      return valid ? [] : [{ policyRequirement: "VALID_EMAIL_ADDRESS_FORMAT" }];
+    }
+    default: {
+      if (!text) return [];
+      context.measured.add(POLICY_MEASURED.username);
+      const taken = context.write.usernameTaken ? context.write.usernameTaken(name, text) : false;
+      if (taken === undefined) return unmeasured("idm-policy/unmeasured", `${path} differs from another record's value only in spaces or Unicode form, and whether valid-username treats those as the same name is unmeasured`);
+      return taken ? [{ policyRequirement: "VALID_USERNAME" }] : [];
+    }
+  }
+}
+
+/** Whether a null passes the type check, or a fault where nothing measured it. */
+function nullPasses(context: Context, name: string, config: PropertyConfig, path: string): boolean {
+  if (Array.isArray(config.type) && config.type.includes("null")) return true;
+  const required = context.type.schema.required;
+  const listed = Array.isArray(required);
+  if (Object.hasOwn(config, "default") && config.default === null && !listed) {
+    if (config.type !== "string") {
+      return unmeasured("idm-policy/valid-type", `${path} declares default: null and the schema has no required array. A null ` +
+        "default is measured accepted only with a required array, and an undefaulted null with none is a VALID_TYPE refusal " +
+        "(docs/api/10-managed-objects.md); which applies here is unmeasured for a non-string type");
+    }
+    context.measured.add(POLICY_MEASURED.nullDefaultNoRequired);
+    return (context.write.applied ?? []).includes(name);
+  }
+  return listed && !required.includes(name);
+}
+
+/** Every requirement a present value fails, in AIC's order. */
+function failures(context: Context, name: string, config: PropertyConfig, value: JsonValue): Requirement[] {
+  const { type, write, measured, assumed } = context;
+  const path = `${type.name}.${name}`;
+  const failed: Requirement[] = [];
+  const kind = relationship(config);
+  if (kind) {
+    if (unsetRelationship(kind, value)) return [];
+    if (kind === "one" && !isDocument(value)) {
+      measured.add(POLICY_MEASURED.topLevelType);
+      if (typeof value !== "string") assumed.add("any scalar on a has-one relationship is refused as a string is");
+      return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
+    }
+    // A has-many null passes policy here; the store refuses it (managed.ts).
+    if (value === null || kind === "one") return [];
+  }
+  const types = typeof config.type === "string" ? [config.type] : Array.isArray(config.type) ? config.type as string[] : [];
+  if (types.length === 0) unmeasured("idm-policy/valid-type", `${path} declares no type; what AIC does with a write to an untyped property is unmeasured`);
+  const actual = jsonType(value);
+  if (value === null) {
+    if (write.patchedFrom !== undefined) {
+      unmeasured("idm-policy/not-null", `${path} is null after a hook of this PATCH. A PATCH that sends null is a measured 400 refused ` +
+        "before policy (docs/api/10-managed-objects.md), so what policy answers here is unmeasured");
+    }
+    if (Object.hasOwn(config, "default") && config.default !== null) {
+      measured.add(POLICY_MEASURED.notNull);
+      failed.push({ policyRequirement: "NOT_NULL" });
+    }
+  }
+  const text = typeof value === "string" ? value : undefined;
+  if (Object.hasOwn(config, "minLength") && (text !== undefined || value === null)) {
+    const length = lengthOf(path, "minLength", config.minLength);
+    if (value === null && length === 0) unmeasured("idm-policy/unmeasured", `${path} is null under minLength 0`);
+    measured.add(POLICY_MEASURED.schemaKeys);
+    if (length > 0 && !text) failed.push({ policyRequirement: "REQUIRED" });
+    if ((text ?? "").length < length) failed.push({ params: { minLength: config.minLength as JsonValue }, policyRequirement: "MIN_LENGTH" });
+  }
+  if (Object.hasOwn(config, "pattern") && value !== null && text !== "") {
+    measured.add(POLICY_MEASURED.schemaKeys);
+    if (text === undefined) unmeasured("idm-policy/unmeasured", `${path} declares a pattern and the write sends ${actual}`);
+    const regexp = config.pattern as string;
+    if (!matches(path, regexp, text!)) failed.push({ flags: null, params: { regexp }, policyRequirement: "MATCH_REGEXP", regexp });
+  }
+  if (Object.hasOwn(config, "enum") && value !== null) {
+    measured.add(POLICY_MEASURED.schemaKeys);
+    if (failed.length > 0) assumed.add("an enum refusal follows the property's minLength and pattern refusals");
+    if (enumFails(path, config.enum, value)) failed.push({ params: { enumValues: structuredClone(config.enum) as JsonValue }, policyRequirement: "VALID_ENUM_VALUE" });
+  }
+  if (Array.isArray(value) && isDocument(config.items) && Object.hasOwn(config.items, "enum")) {
+    const { enum: allowed } = config.items;
+    measured.add(POLICY_MEASURED.schemaKeys);
+    if (value.includes(null)) unmeasured("idm-policy/unmeasured", `${path} holds a null item under items.enum`);
+    if (value.map((item) => enumFails(`${path} items`, allowed, item)).includes(true)) {
+      failed.push({ params: { enumValues: structuredClone(allowed) as JsonValue }, policyRequirement: "VALID_ENUM_VALUE" });
+    }
+  }
+  if (value === null) {
+    if (nullPasses(context, name, config, path)) {
+      if (config.default === null && Array.isArray(type.schema.required)) measured.add(POLICY_MEASURED.nullDefault);
+      else if (failed.length === 0) measured.add(POLICY_MEASURED.nullAccepted);
+    } else {
+      measured.add(POLICY_MEASURED.nullRefused);
+      failed.push({ params: { invalidType: "null", validTypes: types }, policyRequirement: "VALID_TYPE" });
+    }
+  } else if (!types.includes(actual)) {
+    for (const declared of types) if (declared !== "null" && !MEASURED_TYPES.has(declared)) unmeasured("idm-policy/valid-type", `${path} is declared ${declared} and the write sends ${actual}`);
+    measured.add(POLICY_MEASURED.topLevelType);
+    failed.push({ params: { invalidType: actual, validTypes: types }, policyRequirement: "VALID_TYPE" });
+  }
+  if (Array.isArray(config.policies)) for (const policy of config.policies) {
+    failed.push(...explicitPolicy(context, name, path, policy, value, failed.some((one) => one.policyRequirement === "REQUIRED")));
+  }
+  if (failed.length === 0 && ((actual === "object" && isDocument(config.properties)) || (actual === "array" && isDocument(config.items)))) {
+    measured.add(POLICY_MEASURED.nestedUnchecked);
+  }
+  return failed;
+}
+
+/** The requirement an absent property fails, if any. */
+function absent(context: Context, name: string, config: PropertyConfig): Requirement[] {
+  const { type, write, measured } = context;
+  const path = `${type.name}.${name}`;
+  const required = Array.isArray(type.schema.required) && type.schema.required.includes(name);
+  const defaulted = Object.hasOwn(config, "default");
+  if (write.patchedFrom !== undefined) {
+    if (required || defaulted) {
+      measured.add(POLICY_MEASURED.removeRequired);
+      return [{ policyRequirement: "REQUIRED" }];
+    }
+    measured.add(POLICY_MEASURED.optionalRemove);
+    return [];
+  }
+  if (!required) return [];
+  if (write.kept?.includes(name)) unmeasured("idm-policy/required", `${path} is required, and the PUT omits it while AIC keeps its stored value; whether policy still refuses it is unmeasured`);
+  if (defaulted && !write.creating) {
+    measured.add(POLICY_MEASURED.requiredDefaultPut);
+    return [];
+  }
+  measured.add(POLICY_MEASURED.required);
+  return [{ policyRequirement: "REQUIRED" }];
 }
 
 export function implicitPolicy(type: ManagedType, object: Document, write: PolicyWrite): ImplicitPolicyVerdict {
-  const hasRequired = Array.isArray(type.schema.required);
-  const newRecord = write.creating && write.patchedFrom === undefined;
+  const measured = new Set<string>(), assumed = new Set<string>();
+  const context: Context = { type, write, measured, assumed };
   const failed: FailedRequirement[] = [];
-  const measured = new Set<string>();
-  const assumed = new Set<string>();
-  const fault = (id: PolicyFaultId, reason: string): ImplicitPolicyVerdict => ({ kind: "fault", id, reason });
-  for (const name of written(type, object, write)) {
-    const config = type.schema.properties[name] ?? {};
-    const path = `${type.name}.${name}`;
-    if (!Object.hasOwn(object, name)) {
-      // Absent after the write: a PATCH removed it. A required-named property never gets here (the
-      // capability gate faults it).
-      if (Object.hasOwn(config, "default")) {
-        return fault("idm-policy/required", `${path} declares a default and the write removes it. ` +
-          "AIC's 403 REQUIRED for a PATCH remove was measured only with the property also named in schema.required " +
-          "(docs/api/10-managed-objects.md); without it, what AIC answers is unmeasured");
+  try {
+    const { names, byHook } = written(type, object, write);
+    for (const property of names) {
+      const config = type.schema.properties[property] ?? {};
+      const requirements = Object.hasOwn(object, property) ? failures(context, property, config, object[property] as JsonValue) : absent(context, property, config);
+      if (requirements.length > 0 && byHook.has(property)) {
+        unmeasured("idm-policy/unmeasured", `${type.name}.${property} fails policy after a hook of this PATCH changed it, and whether AIC checks a property the PATCH did not name is unmeasured`);
       }
-      measured.add(POLICY_MEASURED.optionalRemove);
-      continue;
+      failed.push(...requirements.map((requirement): FailedRequirement => ({ policyRequirements: [requirement], property })));
     }
-    const value = object[name] as JsonValue;
-    if (typeof config.type !== "string") {
-      return fault("idm-policy/valid-type", `${path} declares no type; what AIC does with a write ` +
-        "to an untyped property is unmeasured");
-    }
-    if (value === null) {
-      const defaulted = Object.hasOwn(config, "default") && config.default !== null;
-      const nullDefault = Object.hasOwn(config, "default") && config.default === null;
-      if (!newRecord) {
-        if (emptyOnNull(type, config)) {
-          return fault("idm-policy/valid-type", `${path} declares default: null on an array and the write sends null. AIC ` +
-            "stores [] for that on a create of a new record (docs/api/10-managed-objects.md); this write is not one, so " +
-            "what AIC stores is unmeasured");
-        }
-        if (defaulted) {
-          return fault("idm-policy/not-null", `${path} has a default and the write sends null. AIC's NOT_NULL is measured only ` +
-            "on a create of a new record, and a PATCH replace with null is a measured 400 refused before policy " +
-            "(docs/api/10-managed-objects.md); this write is neither, so what AIC does with it is unmeasured");
-        }
-        if (!hasRequired) {
-          return fault("idm-policy/valid-type", `${path} is null, has no default, and the schema has no required array. ` +
-            "That is a measured VALID_TYPE refusal on a create of a new record (docs/api/10-managed-objects.md); this write " +
-            "is not one, so what AIC does with it is unmeasured");
-        }
-        assumed.add("a null on an undefaulted property not in a present required array is accepted outside a create, " +
-          "as measured on create");
-        continue;
-      }
-      if (nullDefault && !hasRequired && config.type === "string") {
-        measured.add(POLICY_MEASURED.nullDefaultNoRequired);
-        if (!(write.applied ?? []).includes(name)) failed.push(requirement(name, "VALID_TYPE", "null", config.type));
-        continue;
-      }
-      if (nullDefault && !hasRequired) {
-        return fault("idm-policy/valid-type", `${path} declares default: null and the schema has no required array. A null ` +
-          "default is measured accepted only with a required array, and an undefaulted null with none is a VALID_TYPE " +
-          "refusal (docs/api/10-managed-objects.md); which applies here is unmeasured for a non-string type");
-      }
-      if (defaulted) {
-        measured.add(POLICY_MEASURED.notNull);
-        failed.push(requirement(name, "NOT_NULL"));
-      }
-      if (hasRequired) {
-        if (nullDefault) measured.add(POLICY_MEASURED.nullDefault);
-        else if (!defaulted) measured.add(POLICY_MEASURED.nullAccepted);
-      } else {
-        measured.add(POLICY_MEASURED.nullRefused);
-        failed.push(requirement(name, "VALID_TYPE", "null", config.type));
-      }
-      continue;
-    }
-    const actual = jsonType(value);
-    if (actual !== config.type) {
-      if (!newRecord || !MEASURED_TYPES.has(config.type)) {
-        return fault("idm-policy/valid-type", `${path} is declared ${config.type} and the write sends ${actual}. AIC's ` +
-          "VALID_TYPE refusal is measured on a create of a new record for declared string, object, array, boolean, number " +
-          "and integer " +
-          "(docs/api/10-managed-objects.md); this write is not that case, so what AIC does is unmeasured");
-      }
-      measured.add(POLICY_MEASURED.topLevelType);
-      failed.push(requirement(name, "VALID_TYPE", actual, config.type));
-      continue;
-    }
-    const items = itemFault(path, config, value);
-    if (items) return fault("idm-policy/valid-array-items", items);
-    if ((actual === "object" && isDocument(config.properties)) || (actual === "array" && isDocument(config.items))) {
-      measured.add(POLICY_MEASURED.nestedUnchecked);
-      if (holdsNull(value)) assumed.add(NESTED_NULL);
-    }
+  } catch (error) {
+    if (error instanceof Unmeasured) return { kind: "fault", id: error.id, reason: error.message };
+    throw error;
   }
-  const properties = [...new Set(failed.map((entry) => entry.property))];
-  if (properties.length > 1) {
-    return fault(failed.some((entry) => entry.policyRequirements[0].policyRequirement === "NOT_NULL") ? "idm-policy/not-null" : "idm-policy/valid-type",
-      `${type.name} create fails policy on ${properties.join(", ")}; each refusal is measured on one property, and the ` +
-      "order AIC lists several in is unmeasured");
-  }
-  if (failed.length > 0) return { kind: "refuse", failed, measured: [...measured] };
+  if (failed.length > 0) return { kind: "refuse", failed, measured: [...measured], assumed: [...assumed] };
   return { kind: "pass", measured: [...measured], assumed: [...assumed] };
 }

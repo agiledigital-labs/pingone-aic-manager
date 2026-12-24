@@ -50,8 +50,7 @@ const bad: Array<[string, unknown, string]> = [
     `nested ${hook}`, { type: "object", properties: { secret: { type: "string", [hook]: js("throw 'not measured'") } } }, `nested property behavior ${hook}: widget/box/secret`,
   ]),
   ["nested file", { type: "object", properties: { secret: { type: "string", onStore: { type: "text/javascript", file: "unimplemented-nested.js" } } } }, "nested script file reference: widget/box/secret/onStore: unimplemented-nested.js"],
-  ["nested default", { type: "object", properties: { secret: { type: "string", default: "ignored" } } }, "nested property behavior default: widget/box/secret"],
-  ["item default", { type: "array", items: { type: "string", default: "ignored" } }, "nested property behavior default: widget/box/items"],
+  ["nested default of another type", { type: "object", properties: { secret: { type: "string", default: 7 } } }, "nested invalid default: widget/box/secret"],
 ];
 it.each(bad)("A2 #3 %s declaration is missing before scripts can catch it", async (_label, box, cause) => {
   expectEmulationFailure(cause);
@@ -84,11 +83,6 @@ it("A2 #4 malformed declarations still precede the measured unknown-action rejec
   const emu = make({ properties: { box: { type: "array", items: [] } } });
   const result = await runner.eval({ engine: "idm", source: "try {openidm.action('managed/widget','unknown',{})} catch(e) {400}" }, { onCall: emu.onCall });
   expect(result.emulation?.missing).toContain("schema declaration shape: widget/box/items (expected object)");
-});
-it("A2 #4 schema id remains refused once storage is reached", async () => {
-  expectEmulationFailure("property behavior id: widget");
-  const result = await runner.eval({ engine: "idm", source: "openidm.query('managed/widget',{_queryFilter:'true'})" }, { onCall: make({ id: "urn:example:Widget", properties: {} }).onCall });
-  expect(result.emulation?.missing).toContain("property behavior id: widget");
 });
 it.each(["{}", "{_queryExpression:'x'}"])("A2 #4 query rejection %s precedes storage capabilities", async (params) => {
   const result = await runner.eval({ engine: "idm", source: `try {openidm.query('managed/widget',${params})} catch(e) {e.javaException.getCode()}` }, { onCall: make({ properties: { text: { type: "string", viewable: false } } }).onCall });

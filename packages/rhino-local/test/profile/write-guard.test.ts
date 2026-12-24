@@ -584,7 +584,7 @@ describe("an invalid default anywhere in the profile faults every managed call (
       return "valid";
     } catch (error) {
       const text = String(error);
-      if (/nested property behavior default/.test(text)) return "unmeasured";
+      if (/nested (invalid|unmeasured) default/.test(text)) return "unmeasured";
       // The IDM emulator refuses a type list as a type it does not take: unmeasured, the lane's verdict too.
       if (/property behavior type: gizmo\/flag/.test(text)) return "unmeasured";
       const match = /openidm-managed-(invalid|unmeasured)-default\/gizmo\.flag: (invalid|unmeasured) default: gizmo\/flag/.exec(text);
@@ -630,7 +630,7 @@ describe("an invalid default anywhere in the profile faults every managed call (
     ["a repeated null in a type list (not probed)", { type: ["string", "null", "null"], default: "a" }, "unmeasured"],
     ["a singleton items type list (not probed)", { type: "array", items: { type: ["string"] }, default: ["a"] }, "unmeasured"],
     ["a default under object properties (not probed)", { type: "object", properties: { x: { type: "boolean", default: "nope" } } }, "unmeasured"],
-    ["a valid-looking default under object properties (not probed)", { type: "object", properties: { x: { type: "string", default: "a" } } }, "unmeasured"],
+    ["measured: a valid default under object properties", { type: "object", properties: { x: { type: "string", default: "a" } } }, "valid"],
     ["measured: array of strings (D3 control)", { type: "array", items: { type: "string" }, default: ["a", "b"] }, "valid"],
     // Discriminating for the item check: the outer value is an array, an item is not a string.
     ["measured: array with a wrong-typed item (D3)", { type: "array", items: { type: "string" }, default: ["a", 2] }, "invalid"],
@@ -641,7 +641,7 @@ describe("an invalid default anywhere in the profile faults every managed call (
     ["measured: object with a nested mismatch (D4)", { type: "object", properties: { x: { type: "string" } }, default: { x: 1 } }, "valid"],
     ["object as a string", { type: "object", default: "s" }, "invalid"],
     ["a relationship default (no JSON shape here)", { type: "relationship", default: { _ref: "managed/x/1" } }, "unmeasured"],
-    ["a default nested inside items", { type: "array", items: { type: "string", default: "a" } }, "unmeasured"],
+    ["a valid default on an array's items", { type: "array", items: { type: "string", default: "a" } }, "valid"],
     ["no default", { type: "boolean" }, "valid"],
   ] as const)("%s", async (_name, flag, verdict) => {
     expect(await idmVerdict(flag)).toBe(verdict);
@@ -943,8 +943,8 @@ describe("on the real JVM the fault fails the run and is tallied", () => {
     expect(ok.effects.managedStore?.["managed/gizmo"]).toEqual([{ _id: "g1", _rev: "local-rev", ...controlBody }]);
   });
   // astra-r1 P2-1, the cross-lane matrix: the same raw declaration of `box`, a create through the AM
-  // lane's public runCase and through the IDM emulator. A nested hook, enum, policy or required is
-  // unmeasured, so both lanes must fault; neither emulates a hook run or a 403. At d7212ed every AM
+  // lane's public runCase and through the IDM emulator. A nested hook is unmeasured, so both lanes must
+  // fault; neither emulates a hook run. At d7212ed every AM
   // row but the control returned pass: true with the record stored.
   const hook = { type: "text/javascript", source: 'throw "reject";' };
   const boxed = (box: unknown) => ({ objects: [{ name: "gizmo", schema: { required: [], properties: { box } } }] });
@@ -953,12 +953,6 @@ describe("on the real JVM the fault fails the run and is tallied", () => {
       "openidm-managed-unmeasured-hook/gizmo.box.p.onValidate", "nested property behavior onValidate: gizmo/box/p"],
     ["a hook under array items", { type: "array", items: { type: "string", onValidate: hook } }, ["no"],
       "openidm-managed-unmeasured-hook/gizmo.box[].onValidate", "nested property behavior onValidate: gizmo/box/items"],
-    ["an enum under properties", { type: "object", properties: { p: { type: "string", enum: ["yes"] } } }, { p: "no" },
-      "openidm-managed-policy/gizmo", "schema policy enum: gizmo/box/p"],
-    ["policies under properties", { type: "object", properties: { p: { type: "string", policies: [{ policyId: "minimum-length", params: { minLength: 10 } }] } } },
-      { p: "no" }, "openidm-managed-policy/gizmo", "schema policy policies: gizmo/box/p"],
-    ["a required list on an object property", { type: "object", required: ["p"], properties: { p: { type: "string" } } }, {},
-      "openidm-managed-policy/gizmo", "schema policy required: gizmo/box"],
   ] as const)("%s: both lanes fault", async (_name, box, value, amId, idmMissing) => {
     expectHarnessFault(amId);
     expectEmulationFailure(idmMissing);
@@ -970,6 +964,23 @@ describe("on the real JVM the fault fails the run and is tallied", () => {
       .request({ method: "POST", path: "managed/gizmo", query: { _action: "create" }, body: { box: value } as never });
     expect(idm.status).toBe(501);
     expect(idm.emulation?.missing).toContain(idmMissing);
+  });
+  // Measured 2026-12-24: AIC enforces none of these below the top level, and the IDM emulator stores the
+  // record. The AM lane still refuses to answer.
+  it.each([
+    ["an enum under properties", { type: "object", properties: { p: { type: "string", enum: ["yes"] } } }, { p: "no" }],
+    ["policies under properties", { type: "object", properties: { p: { type: "string", policies: [{ policyId: "minimum-length", params: { minLength: 10 } }] } } },
+      { p: "no" }],
+    ["a required list on an object property", { type: "object", required: ["p"], properties: { p: { type: "string" } } }, {}],
+  ] as const)("%s: the AM lane faults, the IDM emulator stores it", async (_name, box, value) => {
+    expectHarnessFault("openidm-managed-policy/gizmo");
+    const caught = `${catching(`openidm.create("managed/gizmo", "g1", ${JSON.stringify({ box: value })})`)} action.goTo("true");`;
+    await expect(runCase(runner, caseWith({ script: caught, expect: expectAll }), { profile: normaliseManagedConfig(boxed(box), META) }))
+      .rejects.toThrow(/openidm-managed-policy\/gizmo/);
+    const idm = await new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: boxed(box) } as never), runner)
+      .request({ method: "POST", path: "managed/gizmo", query: { _action: "create" }, body: { box: value } as never });
+    expect(idm.status).toBe(201);
+    expect(idm.body).toMatchObject({ box: value });
   });
   it("control: a nested type mismatch alone is stored by both lanes (measured unenforced)", async () => {
     const box = { type: "object", properties: { p: { type: "string" } } };

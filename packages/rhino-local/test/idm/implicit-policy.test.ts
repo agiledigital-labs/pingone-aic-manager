@@ -1,12 +1,11 @@
 /**
- * E15a: a write with no PolicyEvaluator. The measured NOT_NULL is emulated, unmeasured implicit
- * policy outcomes fault under `idm-policy/*`, and only type-valid writes keep the assumption.
+ * E15a: a write with no PolicyEvaluator. The measured refusals are emulated and unmeasured outcomes
+ * fault under `idm-policy/*`. The keys of an exported schema are in exported-schema.test.ts.
  * Schemas are invented.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
-import { IdmConfig, IdmEmulator, type Document, type ManagedType } from "../../src/idm/index.ts";
-import { ASSUMED_POLICY, type ImplicitPolicyVerdict, implicitPolicy, NESTED_NULL, POLICY_MEASURED, type PolicyWrite } from "../../src/idm/policy.ts";
+import { IdmConfig, IdmEmulator, type Document, type ManagedType, type RestRequest } from "../../src/idm/index.ts";
+import { ASSUMED_POLICY, type ImplicitPolicyVerdict, implicitPolicy, POLICY_MEASURED, type PolicyWrite } from "../../src/idm/policy.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 import { create, trace, traced } from "./fixtures.ts";
 
@@ -40,7 +39,7 @@ describe("implicitPolicy decides from the real schema", () => {
     ["undefaulted null, required: []", gadget([]), { text: null }, creating, "pass"],
     ["undefaulted null, no required array", gadget(), { text: null }, creating, "refuse", [vt("text", "null", "string")]],
     // A non-empty list that omits the property behaves like the empty one (zzemu_pol3).
-    ["undefaulted null, required names another property", gadget(["count"]), { text: null }, creating, "pass"],
+    ["undefaulted null, required names another property", gadget(["count"]), { text: null, count: 1 }, creating, "pass"],
     // With no required key a defaulted null is both entries, NOT_NULL first (measured order).
     ["defaulted null, no required array", gadget(), { flag: null }, creating, "refuse", [nn("flag"), vt("flag", "null", "boolean")]],
     // sol-r1c, zzemu_def probe D1: NOT_NULL keys on a non-null default, so default: null gives none.
@@ -51,19 +50,20 @@ describe("implicitPolicy decides from the real schema", () => {
     // Unmeasured: N6 covered a string only.
     ["a boolean's default: null with no required array", widget(), { flag: null }, { creating: true, applied: ["flag"] }, "fault", "idm-policy/valid-type"],
     ["a boolean's default: null, required: [] (N1)", widget([]), { flag: null }, creating, "pass"],
-    // An array's null default is [] on create (the emulator coerces it before policy); elsewhere a null faults.
-    ["an array's null default over an existing record", widget([]), { list: null }, { creating: false }, "fault", "idm-policy/valid-type"],
+    // The emulator coerces an array's null default to [] before policy; only a hook puts the null back.
+    ["an array's null default over an existing record", widget([]), { list: null }, { creating: false }, "pass"],
     // Discriminating for sol-r2 P2-2: every JSON number is "number" to IDM, so 3 is refused on an integer.
     ["3 on an integer (N3)", widget([]), { i: 3 }, creating, "refuse", [vt("i", "number", "integer")]],
     ["3.5 on an integer (N3)", widget([]), { i: 3.5 }, creating, "refuse", [vt("i", "number", "integer")]],
     ["3 on a number (N2 control)", widget([]), { n: 3 }, creating, "pass"],
     ["null on an integer (N3)", widget([]), { i: null }, creating, "pass"],
-    ["defaulted null over an existing record", gadget([]), { count: null }, { creating: false }, "fault", "idm-policy/not-null"],
-    ["undefaulted null over an existing record, no required array", gadget(), { text: null }, { creating: false }, "fault", "idm-policy/valid-type"],
+    ["defaulted null over an existing record", gadget([]), { count: null }, { creating: false }, "refuse", [nn("count")]],
+    ["undefaulted null over an existing record, no required array", gadget(), { text: null }, { creating: false }, "refuse", [vt("text", "null", "string")]],
     ["undefaulted null over an existing record, required: []", gadget([]), { text: null }, { creating: false }, "pass"],
-    ["two failing properties", gadget([]), { count: null, flag: null }, creating, "fault", "idm-policy/not-null"],
-    ["a null and a mismatch on two properties", gadget([]), { count: null, text: 5 }, creating, "fault", "idm-policy/not-null"],
-    ["two mismatches", gadget([]), { text: 5, tags: {} }, creating, "fault", "idm-policy/valid-type"],
+    ["two failing properties", gadget([]), { count: null, flag: null }, creating, "refuse", [nn("count"), nn("flag")]],
+    // Schema order, whatever order the body has.
+    ["a null and a mismatch on two properties", gadget([]), { count: null, text: 5 }, creating, "refuse", [vt("text", "number", "string"), nn("count")]],
+    ["two mismatches", gadget([]), { text: 5, tags: {} }, creating, "refuse", [vt("text", "number", "string"), vt("tags", "object", "array")]],
     // Measured top-level VALID_TYPE for declared string, object and array.
     ["string sent as number", gadget([]), { text: 5 }, creating, "refuse", [vt("text", "number", "string")]],
     ["array sent as object", gadget([]), { tags: {} }, creating, "refuse", [vt("tags", "object", "array")]],
@@ -71,27 +71,28 @@ describe("implicitPolicy decides from the real schema", () => {
     // Measured for number and boolean too (zzemu_nd N1/N2).
     ["number sent as string", gadget([]), { count: "7" }, creating, "refuse", [vt("count", "string", "number")]],
     ["boolean sent as string", gadget([]), { flag: "x" }, creating, "refuse", [vt("flag", "string", "boolean")]],
-    // Unmeasured writes still fault.
-    ["mismatch over an existing record", gadget([]), { text: 5 }, { creating: false }, "fault", "idm-policy/valid-type"],
+    ["mismatch over an existing record", gadget([]), { text: 5 }, { creating: false }, "refuse", [vt("text", "number", "string")]],
     ["untyped property written", gadget([]), { loose: "x" }, creating, "fault", "idm-policy/valid-type"],
     // P2-1, measured: nested schemas are not enforced, through objects and through array items.
     ["nested mismatch in an object", gadget([]), { box: { inner: "x" } }, creating, "pass"],
     ["nested array item in an object", gadget([]), { box: { tags: [2] } }, creating, "pass"],
     ["object property in array items", gadget([]), { rows: [{ inner: "bad" }] }, creating, "pass"],
     ["nested null", gadget([]), { box: { inner: null } }, creating, "pass"],
-    // A top-level array's own items were not tested: still a fault.
-    ["top-level array item mismatch", gadget([]), { tags: ["a", 2] }, creating, "fault", "idm-policy/valid-array-items"],
-    ["top-level array item null", gadget([]), { tags: [null] }, creating, "fault", "idm-policy/valid-array-items"],
+    ["top-level array item mismatch", gadget([]), { tags: ["a", 2] }, creating, "pass"],
+    ["top-level array item null", gadget([]), { tags: [null] }, creating, "pass"],
     ["type-valid write", gadget(), { text: "a", count: 1, flag: true, tags: ["a"], box: { inner: 2 }, rows: [{ inner: 1 }] }, creating, "pass"],
     // PATCH policy covers what the patch writes (doc 10's enum table): a stale bad value elsewhere passes.
     ["patch leaves a stale value alone", gadget([]), { text: 5, count: 2 },
       { creating: false, patchedFrom: { text: 5, count: 1 }, operations: [{ operation: "replace", field: "/count", value: 2 }] }, "pass"],
     ["patch writes a bad value", gadget([]), { text: 6, count: 1 },
-      { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "replace", field: "/text", value: 6 }] }, "fault", "idm-policy/valid-type"],
-    ["patch names a property it leaves equal", gadget(), { text: null },
-      { creating: false, patchedFrom: { text: null }, operations: [{ operation: "replace", field: "/text", value: null }] }, "fault", "idm-policy/valid-type"],
-    ["a hook's change counts as written", gadget([]), { text: 7 },
-      { creating: false, patchedFrom: { text: "a" }, operations: [] }, "fault", "idm-policy/valid-type"],
+      { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "replace", field: "/text", value: 6 }] }, "refuse", [vt("text", "number", "string")]],
+    ["patch refusals follow the operations", gadget([]), { text: 6, count: "x" }, { creating: false, patchedFrom: { text: "a", count: 1 },
+      operations: [{ operation: "replace", field: "/count", value: "x" }, { operation: "replace", field: "/text", value: 6 }] },
+    "refuse", [vt("count", "string", "number"), vt("text", "number", "string")]],
+    ["a hook of the patch nulls a property", gadget(), { text: null },
+      { creating: false, patchedFrom: { text: "a" }, operations: [{ operation: "replace", field: "/text", value: "b" }] }, "fault", "idm-policy/not-null"],
+    ["a hook's change counts as written, and its failure is unmeasured", gadget([]), { text: 7 },
+      { creating: false, patchedFrom: { text: "a" }, operations: [] }, "fault", "idm-policy/unmeasured"],
     // Measured 2026-11-08: removing an undefaulted, non-required property is 200, both required shapes.
     ["patch removes an undefaulted optional property", gadget([]), { count: 1 },
       { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "remove", field: "/text" }] }, "pass"],
@@ -99,11 +100,11 @@ describe("implicitPolicy decides from the real schema", () => {
       { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "remove", field: "/text" }] }, "pass"],
     ["patch removes an untyped property", gadget([]), { count: 1 },
       { creating: false, patchedFrom: { loose: "x", count: 1 }, operations: [{ operation: "remove", field: "/loose" }] }, "pass"],
-    // Fix round 2, P3-1: AIC's 403 REQUIRED was measured only with schema.required; unmeasured without it.
+    // Measured whether or not schema.required names it, and for a null default too.
     ["patch removes a defaulted property", gadget([]), { text: "a" },
-      { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "remove", field: "/count" }] }, "fault", "idm-policy/required"],
+      { creating: false, patchedFrom: { text: "a", count: 1 }, operations: [{ operation: "remove", field: "/count" }] }, "refuse", [{ policyRequirements: [{ policyRequirement: "REQUIRED" }], property: "count" }]],
     ["patch removes a null-defaulted property", gadget([]), { text: "a" },
-      { creating: false, patchedFrom: { text: "a", nothing: "x" }, operations: [{ operation: "remove", field: "/nothing" }] }, "fault", "idm-policy/required"],
+      { creating: false, patchedFrom: { text: "a", nothing: "x" }, operations: [{ operation: "remove", field: "/nothing" }] }, "refuse", [{ policyRequirements: [{ policyRequirement: "REQUIRED" }], property: "nothing" }]],
   ];
   it.each(cases)("%s", (_name, type, object, write, kind, expected) => {
     const verdict = implicitPolicy(type, object, write);
@@ -124,10 +125,10 @@ describe("implicitPolicy decides from the real schema", () => {
     ["an accepted null", gadget([]), { text: null }, creating, [POLICY_MEASURED.nullAccepted], []],
     ["a null on a null-defaulted property", gadget([]), { nothing: null }, creating, [POLICY_MEASURED.nullDefault], []],
     ["nested values", gadget([]), { rows: [{ inner: "bad" }] }, creating, [POLICY_MEASURED.nestedUnchecked], []],
-    ["a nested null", gadget([]), { box: { inner: null } }, creating, [POLICY_MEASURED.nestedUnchecked], [NESTED_NULL]],
+    ["a nested null", gadget([]), { box: { inner: null } }, creating, [POLICY_MEASURED.nestedUnchecked], []],
     ["an optional remove", gadget([]), {}, { creating: false, patchedFrom: { text: "a" }, operations: [{ operation: "remove", field: "/text" }] },
       [POLICY_MEASURED.optionalRemove], []],
-    ["a null outside a create", gadget([]), { text: null }, { creating: false }, [], [expect.stringContaining("as measured on create")]],
+    ["a null outside a create", gadget([]), { text: null }, { creating: false }, [POLICY_MEASURED.nullAccepted], []],
   ] as const)("a pass records its evidence: %s", (_name, type, object, write, measured, assumed) => {
     expect(implicitPolicy(type, object as Document, write as PolicyWrite)).toEqual({ kind: "pass", measured, assumed });
   });
@@ -264,14 +265,21 @@ describe("the emulator applies it to writes without a policy evaluator", () => {
     expect(JSON.stringify(result.provenance)).not.toContain("were checked");
     expect((await emu.request({ method: "GET", path: "managed/gadget/n4" })).body).toMatchObject(body);
   });
-  it("a mismatch over an existing record is the harness fault idm-policy/valid-type", async () => {
-    expectHarnessFault("idm-policy/valid-type");
+  // P3-3: the create chain runs before the collision (doc 24), so a create on a taken id is refused by policy, not 412.
+  it.each([
+    ["a mismatch in a PUT", { method: "PUT", path: "managed/gadget/g5", body: { count: "x" } }, [vt("count", "string", "number")]],
+    ["a null in a PUT with If-Match", { method: "PUT", path: "managed/gadget/g5", headers: { "If-Match": "*" }, body: { count: null } }, [nn("count")]],
+    ["a null in an unconditional PUT", { method: "PUT", path: "managed/gadget/g5", body: { count: null } }, [nn("count")]],
+    ["a null in a create on a taken id", { ...createPath, body: { _id: "g5", count: null } }, [nn("count")]],
+    ["a PATCH that removes a defaulted property", { method: "PATCH", path: "managed/gadget/g5", body: [{ operation: "remove", field: "/count" }] },
+      [{ policyRequirements: [{ policyRequirement: "REQUIRED" }], property: "count" }]],
+  ] as const)("%s over an existing record is a 403 that stores nothing", async (_name, request, failed) => {
     const emu = make(gadget([]));
-    await emu.request({ ...createPath, body: { _id: "g5", text: "a" } });
-    const result = await emu.request({ method: "PUT", path: "managed/gadget/g5", body: { text: 5 } });
-    expect(result.status).toBe(501);
-    expect(JSON.stringify(result.body)).toContain("idm-policy/valid-type");
-    expect((await emu.request({ method: "GET", path: "managed/gadget/g5" })).body).toMatchObject({ text: "a" });
+    expect((await emu.request({ ...createPath, body: { _id: "g5", count: 1 } })).status).toBe(201);
+    const result = await emu.request(request as unknown as RestRequest);
+    expect(result.status).toBe(403);
+    expect((result.body as Document).detail).toEqual({ result: false, failedPolicyRequirements: failed });
+    expect((await emu.request({ method: "GET", path: "managed/gadget/g5" })).body).toMatchObject({ count: 1 });
   });
 
   // sol-r2 P2-2 (zzemu_nd N3): IDM types every JSON number "number", so an integer refuses 3.
@@ -297,33 +305,12 @@ describe("the emulator applies it to writes without a policy evaluator", () => {
     expect((await emu.request({ method: "GET", path: "managed/widget/a1" })).body).toMatchObject({ list: [] });
   });
 
-  it("an array item mismatch is the harness fault idm-policy/valid-array-items", async () => {
-    expectHarnessFault("idm-policy/valid-array-items");
-    const result = await make(gadget([])).request({ ...createPath, body: { tags: ["a", 1] } });
-    expect(result.status).toBe(501);
-  });
-
-  it("a null over an existing record is the harness fault idm-policy/not-null", async () => {
-    expectHarnessFault("idm-policy/not-null");
-    const emu = make(gadget([]));
-    expect((await emu.request({ method: "PUT", path: "managed/gadget/g3", body: { count: 1 } })).status).toBe(201);
-    const result = await emu.request({ method: "PUT", path: "managed/gadget/g3", headers: { "If-Match": "*" }, body: { count: null } });
-    expect(result.status).toBe(501);
-  });
-
-  // P3-3: the create chain runs before the collision (doc 24), but the measured NOT_NULL was a new
-  // record; a create-first write over an existing one is not that case, whichever route reaches it.
-  it.each([
-    ["an unconditional PUT", { method: "PUT", path: "managed/gadget/g4", body: { count: null } }],
-    ["a create on an existing id", { ...createPath, body: { _id: "g4", count: null } }],
-  ] as const)("a defaulted null through %s over an existing record faults rather than emulating the 403", async (_name, request) => {
-    expectHarnessFault("idm-policy/not-null");
-    const emu = make(gadget([]));
-    expect((await emu.request({ method: "PUT", path: "managed/gadget/g4", body: { count: 1 } })).status).toBe(201);
-    const result = await emu.request(request);
-    expect(result.status).toBe(501);
-    expect(JSON.stringify(result.body)).toContain("idm-policy/not-null");
-    expect((await emu.request({ method: "GET", path: "managed/gadget/g4" })).body).toMatchObject({ count: 1 });
+  it("an array with a null default stores [] for a null in a PUT, and drops an omitted one", async () => {
+    const emu = make(widget([]));
+    const at = { method: "PUT", path: "managed/widget/a1" } as const;
+    expect((await emu.request({ ...at, body: { list: ["x"] } })).status).toBe(201);
+    expect((await emu.request({ ...at, headers: { "If-Match": "*" }, body: { list: null } })).body).toMatchObject({ list: [] });
+    expect((await emu.request({ ...at, headers: { "If-Match": "*" }, body: { n: 1 } })).body).not.toHaveProperty("list");
   });
 
   it("a type-valid write keeps the reworded assumption and commits", async () => {
@@ -355,6 +342,7 @@ describe("PATCH replace with null is the measured 400, whatever the property (P2
     // Discriminating: undefaulted, required: [] is the path that used to store null and answer 200.
     ["an undefaulted property with a required array", [], [{ operation: "replace", field: "/text", value: null }]],
     ["an undefaulted property with no required array", undefined, [{ operation: "replace", field: "/text", value: null }]],
+    ["an add", [], [{ operation: "add", field: "/text", value: null }]],
     ["a defaulted property", [], [{ operation: "replace", field: "/count", value: null }]],
     ["an array element", [], [{ operation: "replace", field: "/tags/0", value: null }]],
     // A parse-time refusal judges the whole patch before applying any of it.
@@ -366,16 +354,8 @@ describe("PATCH replace with null is the measured 400, whatever the property (P2
     expect(result.status).toBe(400);
     expect(String((result.body as Document).message)).toContain("not a valid JSON patch");
     expect(result.provenance).toContainEqual(expect.objectContaining({ kind: "measured",
-      behavior: "PATCH replace with null is refused 400 as an invalid JSON patch, before policy" }));
+      behavior: "PATCH replace or add with null is refused 400 as an invalid JSON patch, before policy" }));
     expect((await emu.request({ method: "GET", path: "managed/gadget/p1" })).body).toMatchObject({ text: "a", count: 1 });
-  });
-
-  it("add with null is unmeasured and faults idm-patch/add-null", async () => {
-    expectHarnessFault("idm-patch/add-null");
-    const emu = await seeded([]);
-    const result = await emu.request(patch([{ operation: "add", field: "/text", value: null }]));
-    expect(result.status).toBe(501);
-    expect(JSON.stringify(result.body)).toContain("idm-patch/add-null");
   });
 
   // Fix round 2, P2-1: a script's undefined reaches IDM as null (docs/api/12).
@@ -433,15 +413,9 @@ describe("PATCH replace with null is the measured 400, whatever the property (P2
     const emu = traced(runner);
     await create(emu);
     const before = (await trace(emu)).length;
-    if (operation === "add") expectHarnessFault("idm-patch/add-null");
     const result = await emu.request({ method: "PATCH", path: `managed/widget/${id}`, body: [{ operation, field: "/text", ...extra } as Document] });
-    if (operation === "replace") {
-      expect(result.status).toBe(400);
-      expect(String((result.body as Document).message)).toContain("not a valid JSON patch: replace /text with null");
-    } else {
-      expect(result.status).toBe(501);
-      expect(JSON.stringify(result.body)).toContain("idm-patch/add-null");
-    }
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ message: "The request could not be processed because the provided content is not a valid JSON patch." });
     expect((await trace(emu)).length).toBe(before);
     expect((await emu.request({ method: "GET", path: "managed/widget/one" })).body).toMatchObject({ text: "a" });
   });
@@ -453,39 +427,24 @@ describe("PATCH replace with null is the measured 400, whatever the property (P2
     const emu = traced(runner);
     await create(emu);
     const before = (await trace(emu)).length;
-    if (operation === "add") expectHarnessFault("idm-patch/add-null");
     const result = await runner.eval({ engine: "idm", source:
       `var out; try { openidm.patch('managed/widget/${id}', null, [{operation: '${operation}', field: '/text'${literal}}]); out = 'patched'; } ` +
       "catch (e) { out = String(e); } out;" }, { onCall: emu.onCall });
-    if (operation === "replace") {
-      expect(result.outcome).toBe("ok");
-      expect(String(result.value)).toContain("not a valid JSON patch: replace /text with null");
-    } else {
-      expect(result.outcome).toBe("runtime_error");
-      expect(JSON.stringify(result.emulation)).toContain("idm-patch/add-null");
-    }
+    expect(result.outcome).toBe("ok");
+    expect(String(result.value)).toContain("not a valid JSON patch");
     expect((await trace(emu)).length).toBe(before);
   });
 
   // Fix round 2, P3-3 end to end: removing an optional undefaulted property commits.
-  // Measured 2026-11-08 under both required shapes. The tenant then reads the key as absent; this
-  // emulator's generic materialization still reads it back as null (open: see the gaps doc).
+  // Measured 2026-11-08 under both required shapes. The key then reads as absent.
   it.each([["required: []", []], ["no required key", undefined]] as const)("remove of an undefaulted optional property commits (measured), %s", async (_name, required) => {
     const emu = await seeded(required as string[] | undefined);
     const result = await emu.request(patch([{ operation: "remove", field: "/text" }]));
     expect(result.status).toBe(200);
     expect(result.provenance).toContainEqual({ kind: "measured", behavior: POLICY_MEASURED.optionalRemove, source: "docs/api/10-managed-objects.md" });
     expect(emu.emulationFailures).toEqual([]);
+    expect((await emu.request({ method: "GET", path: "managed/gadget/p1" })).body).not.toHaveProperty("text");
   });
-  it("remove of a defaulted property faults idm-policy/required", async () => {
-    expectHarnessFault("idm-policy/required");
-    const emu = await seeded([]);
-    const result = await emu.request(patch([{ operation: "remove", field: "/count" }]));
-    expect(result.status).toBe(501);
-    expect(JSON.stringify(result.body)).toContain("idm-policy/required");
-    expect((await emu.request({ method: "GET", path: "managed/gadget/p1" })).body).toMatchObject({ count: 1 });
-  });
-
   it("a script's openidm.patch gets the same 400", async () => {
     const emu = await seeded([]);
     const result = await runner.eval({ engine: "idm", source:

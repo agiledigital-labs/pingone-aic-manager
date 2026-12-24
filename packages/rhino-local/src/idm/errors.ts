@@ -10,9 +10,9 @@ export function escapeError(value: JsonValue): JsonValue {
   if (typeof value === "string") {
     const entities: Record<string, string> = {
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;",
-      "=": "&#61;", "`": "&#96;", "@": "&#64;",
+      "=": "&#61;", "`": "&#96;", "@": "&#64;", "+": "&#43;",
     };
-    return value.replace(/[&<>"'=`@]/g, (character) => entities[character] ?? character);
+    return value.replace(/[&<>"'=`@+]/g, (character) => entities[character] ?? character);
   }
   if (Array.isArray(value)) return value.map(escapeError);
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, escapeError(child)]));

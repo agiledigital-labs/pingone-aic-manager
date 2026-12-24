@@ -73,7 +73,7 @@ describe("review round 1 core", () => {
       expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
       const projection = await send(child, { method: "GET", path: "managed/widget/one", query: { _fields: `nested/${key}/round1Marker` } });
       expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
-      expect(projection.nested).toEqual(JSON.parse(`{"${key}":{"round1Marker":null}}`));
+      expect(projection.nested).toBeUndefined();
       await send(child, { method: "PATCH", path: "managed/widget/one", body: [
         { operation: "add", field: `/nested/${key}`, value: {} },
         { operation: "add", field: `/nested/${key}/round1Marker`, value: "data" },
@@ -169,8 +169,7 @@ it.each(["__proto__", "constructor", "prototype"])("#5 stores a literal top-leve
   expect(read[key]).toEqual({ round1Marker: "data" });
   expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
   const absent = await create(emu, {}, "empty");
-  expect(Object.hasOwn(absent, key)).toBe(true);
-  expect(absent[key]).toBeNull();
+  expect(Object.hasOwn(absent, key)).toBe(false);
 });
 
 

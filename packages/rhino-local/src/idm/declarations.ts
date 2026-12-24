@@ -5,6 +5,14 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 
+const TYPES = ["string", "number", "integer", "boolean", "object", "array", "relationship"];
+
+/** One known type, or a list of them that may include `"null"` (`["string", "null"]` in an export). */
+function knownType(type: unknown): boolean {
+  if (!Array.isArray(type)) return typeof type === "string" && TYPES.includes(type);
+  return type.some((name) => name !== "null") && type.every((name) => name === "null" || name !== "relationship" && TYPES.includes(name as string));
+}
+
 export function validateDeclarations(config: IdmConfig, evidence: Evidence): void {
   const reject = (path: string, expected: string): never => missing(evidence, `schema declaration shape: ${path} (expected ${expected})`);
   const object = (value: unknown, path: string): Record<string, unknown> => {
@@ -21,8 +29,10 @@ export function validateDeclarations(config: IdmConfig, evidence: Evidence): voi
   };
   const visit = (value: unknown, path: string, depth: number): void => {
     const declaration = object(value, path);
-    if (Object.hasOwn(declaration, "type") && (typeof declaration.type !== "string" || !["string", "number", "integer", "boolean", "object", "array", "relationship"].includes(declaration.type))) missing(evidence, `property behavior type: ${path}`);
+    if (Object.hasOwn(declaration, "type") && !knownType(declaration.type)) missing(evidence, `property behavior type: ${path}`);
     for (const key of ["enum", "required", "policies"]) if (Object.hasOwn(declaration, key)) {
+      // An export carries a boolean `required` on a property, which changes nothing (docs/api/10).
+      if (key === "required" && depth > 0 && typeof declaration[key] === "boolean") continue;
       if (!Array.isArray(declaration[key])) reject(`${path}/${key}`, "array");
       if (key === "required" && !(declaration[key] as unknown[]).every((name) => typeof name === "string")) reject(`${path}/${key}`, "string array");
     }
@@ -36,12 +46,13 @@ export function validateDeclarations(config: IdmConfig, evidence: Evidence): voi
     if (Object.hasOwn(declaration, "properties")) for (const [name, child] of Object.entries(object(declaration.properties, `${path}/properties`))) visit(child, `${path}/${name}`, depth + 1);
     if (Object.hasOwn(declaration, "items")) visit(object(declaration.items, `${path}/items`), `${path}/items`, depth + 1);
     if (Object.hasOwn(declaration, "default")) {
-      if (depth !== 1) missing(evidence, `nested property behavior default: ${path}`);
       // A default AIC refuses (or might) means the tenant keeps serving an earlier config/managed for
       // every type (measured 2026-11-08, docs/api/10), so no answer this config gives is trustworthy:
       // refused here, before any request, like every other declaration the emulator cannot serve.
       const verdict = judgeDefault(declaration.default, declaration);
-      if (verdict !== "valid") missing(evidence, `${verdict} default: ${path}`, `openidm-managed-${verdict}-default/${path.replace("/", ".")}`);
+      // Below the top level a default does nothing (docs/api/10); whether a bad one is refused is unmeasured.
+      if (depth !== 1) { if (verdict !== "valid") missing(evidence, `nested ${verdict} default: ${path}`); }
+      else if (verdict !== "valid") missing(evidence, `${verdict} default: ${path}`, `openidm-managed-${verdict}-default/${path.replace("/", ".")}`);
     }
   };
   for (const type of config.managed.objects) {

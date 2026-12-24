@@ -1,34 +1,77 @@
-/** Refuse behavior-bearing schemas the repository cannot faithfully execute. */
+/**
+ * Schema behaviour the store does not execute, refused when a value reaches it (E17).
+ *
+ * A schema is accepted as the tenant exports it. What an exported type declares and a test never
+ * touches costs nothing; a write that carries a value into a property whose behaviour is not
+ * modelled is the fault, naming that property.
+ */
+import type { JsonValue } from "../protocol.ts";
 import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
-import type { ManagedType } from "./types.ts";
+import type { Document, ManagedType, PropertyConfig } from "./types.ts";
+import { relationship, unsetRelationship } from "./visibility.ts";
 
-// These describe display/configuration or behavior handled by the core/policy seam.
-// Unknown declarations fail closed rather than silently becoming metadata.
-const supported = new Set(["type", "properties", "items", "default", "required", "enum", "policies",
-  "onValidate", "onStore", "onRetrieve", "title", "description", "order", "options", "iconClass", "searchable"]);
-export function checkCapabilities(type: ManagedType, writing: boolean, evidence: Evidence, hasPolicy: boolean): void {
-  const visit = (config: Record<string, unknown>, path: string): void => {
-    if (config.type === "relationship") missing(evidence, `managed relationship: ${path}`);
-    if (Object.hasOwn(config, "type") && (typeof config.type !== "string" || !["string", "number", "integer", "boolean", "object", "array"].includes(config.type))) {
-      missing(evidence, `property behavior type: ${path}`);
+/** Keys measured to change neither a write nor a read (docs/api/10-managed-objects.md, 2026-12-24). */
+const METADATA = new Set(["title", "description", "order", "options", "iconClass", "searchable", "viewable", "userEditable",
+  "isPersonal", "usageDescription", "isProtected", "nullable", "format", "label", "id", "propName"]);
+/** Keys the policy, projection, default and hook code reads. */
+const MODELLED = new Set(["type", "properties", "items", "default", "required", "enum", "policies", "minLength", "pattern",
+  "onValidate", "onStore", "onRetrieve", "scope", "isVirtual", "returnByDefault", "queryConfig"]);
+/** Relationship upkeep: nothing to do while no relationship is stored. `deleteQueryConfig` sits on ordinary properties too. */
+const RELATIONSHIP = new Set(["resourceCollection", "reverseRelationship", "reversePropertyName", "validate",
+  "notifyRelationships", "notifySelf", "notify", "deleteQueryConfig", "relationshipGrantTemporalConstraintsEnforced"]);
+/** Root keys that describe the type to the console. */
+const ROOT = new Set(["$schema", "id", "icon", "mat-icon", "type", "title", "description", "order", "viewable", "properties", "required"]);
+function flags(config: Record<string, unknown>, path: string, nested: boolean, evidence: Evidence): void {
+  for (const [key, setting] of Object.entries(config)) {
+    if (METADATA.has(key)) {
+      if (key === "searchable") evidence.measured("searchable is UI/schema metadata, not a repository index", "docs/api/10-managed-objects.md");
+      continue;
     }
-    for (const key of Object.keys(config)) {
-      if (["encryption", "secureHash"].includes(key) && !writing) continue;
-      if (writing && !hasPolicy && ["enum", "policies", "required"].includes(key) &&
-          (key !== "required" || !Array.isArray(config[key]) || (config[key] as unknown[]).length > 0)) {
-        missing(evidence, `schema policy ${key}: ${path}`);
-      }
-      if (supported.has(key)) continue;
-      // Even false-valued flags have unmeasured semantics; don't guess a no-op.
-      missing(evidence, `property behavior ${key}: ${path}`);
+    if (RELATIONSHIP.has(key)) {
+      if (key !== "deleteQueryConfig" || setting !== false) evidence.assumed(`${key} does nothing to a record with no relationships`);
+      continue;
     }
-    if (Object.hasOwn(config, "searchable")) evidence.measured("searchable is UI/schema metadata, not a repository index", "docs/api/10-managed-objects.md");
-    if (isDocument(config.properties)) for (const [name, child] of Object.entries(config.properties)) {
-      if (isDocument(child)) visit(child, `${path}/${name}`);
+    // A role's `isConditional` and `isTemporalConstraint` properties land here, with `encryption` and `secureHash`.
+    const known = MODELLED.has(key) &&
+      !(key === "scope" && setting !== "private" && setting !== "public") &&
+      !((key === "isVirtual" || key === "returnByDefault") && typeof setting !== "boolean");
+    if (nested && key === "scope" && setting === "private") evidence.assumed("a private scope below the top level hides nothing from a journey either (REST and IDM scripts return it)");
+    if (!known) missing(evidence, `property behavior ${key}: ${path}`);
+  }
+}
+
+function walk(config: Record<string, unknown>, value: JsonValue | undefined, path: string, depth: number, evidence: Evidence): void {
+  if (value === null || value === undefined) return;
+  if (config.type === "relationship") missing(evidence, `managed relationship: ${path}`, "idm-relationship/write");
+  flags(config, path, depth > 1, evidence);
+  if (isDocument(config.properties) && isDocument(value)) for (const [name, child] of Object.entries(config.properties)) {
+    if (isDocument(child) && Object.hasOwn(value, name)) walk(child, value[name], `${path}/${name}`, depth + 1, evidence);
+  }
+  if (isDocument(config.items) && Array.isArray(value)) for (const item of value) walk(config.items, item, `${path}[]`, depth + 1, evidence);
+}
+
+/** Root keys that nothing measured: a read goes on, a write does not. */
+export function checkRead(type: ManagedType, evidence: Evidence): void {
+  for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) evidence.assumed(`schema key ${key} of ${type.name} changes nothing about a read`);
+}
+
+/** Refuses a write that puts a value where the emulator does not know what AIC does with it. */
+export function checkWrite(type: ManagedType, object: Document, names: readonly string[], evidence: Evidence): void {
+  for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) missing(evidence, `schema behavior ${key}: ${type.name}`);
+  for (const name of names) {
+    const config: PropertyConfig | undefined = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name] : undefined;
+    const value = object[name];
+    if (!config || value === undefined || value === null) continue;
+    const path = `${type.name}/${name}`;
+    const kind = relationship(config);
+    // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
+    if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
+    if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
+    if (Object.hasOwn(config, "queryConfig") && !(Array.isArray(value) && value.length === 0)) {
+      missing(evidence, `property behavior queryConfig: ${path}: AIC computes this property, and what a written value does is unmeasured`);
     }
-    if (isDocument(config.items)) visit(config.items, `${path}/items`);
-  };
-  visit(type.schema, type.name);
+    walk(config, value, path, 1, evidence);
+  }
 }

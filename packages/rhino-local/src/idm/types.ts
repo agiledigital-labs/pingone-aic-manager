@@ -9,7 +9,8 @@ export type Script = {
   readonly globals?: Readonly<Document>;
 };
 export type PropertyConfig = {
-  readonly type?: string;
+  /** One JSON type, or a list such as `["string", "null"]`. */
+  readonly type?: string | readonly string[];
   readonly onValidate?: Script;
   readonly onStore?: Script;
   readonly onRetrieve?: Script;

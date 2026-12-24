@@ -39,9 +39,11 @@ export function fields(value: JsonValue | undefined): string[] {
   throw invalidInput("Invalid _fields parameter");
 }
 
-export function project(object: Document, selectors: string[], evidence: Evidence): Document {
+/** `omitUnset`: a selected property the record lacks is left out, as on a generic type, not read as null. */
+export function project(object: Document, selectors: readonly string[], evidence: Evidence, omitUnset = false): Document {
   if (selectors.length === 0 || selectors.includes("*")) return structuredClone(object);
-  evidence.measured("field projection preserves _id/_rev and materializes selected nulls", "docs/api/10-managed-objects.md");
+  evidence.measured(omitUnset ? "field projection preserves _id/_rev and omits an unset property of a generic type" :
+    "field projection preserves _id/_rev and materializes selected nulls", "docs/api/10-managed-objects.md");
   const result: Document = {};
   if (object._id !== undefined) result._id = object._id;
   if (object._rev !== undefined) result._rev = object._rev;
@@ -53,6 +55,7 @@ export function project(object: Document, selectors: string[], evidence: Evidenc
     }
     if (parts.includes("*")) missing(evidence, "nested wildcard field projection");
     if (parts.length > 1) evidence.assumed("nested field projection on ordinary JSON objects");
+    if (omitUnset && fieldValue(object, selector) === undefined) continue;
     let target = result;
     for (let i = 0; i < parts.length; i++) {
       const key = parts[i];
@@ -72,11 +75,9 @@ export function project(object: Document, selectors: string[], evidence: Evidenc
 }
 
 /**
- * AIC refuses a PATCH whose `replace` carries `value: null` as `400` "not a valid JSON patch", before
- * policy (docs/api/10-managed-objects.md: measured on a defaulted boolean and on an undefaulted has-one
- * relationship, so the rule is the patch parser's, not the property's). Only the status and that
- * phrase are measured; the rest of the message is local. `add` with `null` is unmeasured and faults.
- * An operation with no `value` key is treated as `value: null`, as the AM lane treats it.
+ * AIC refuses a PATCH whose `replace` or `add` carries `value: null` as `400`, before policy and
+ * whatever the property (docs/api/10-managed-objects.md). An operation with no `value` key is treated
+ * the same way, as the AM lane treats it.
  * Checked over every operation before any is applied, as a parse-time refusal would be, and called
  * by the managed dispatcher before the record lookup, the revision check, read hooks and the
  * capability gate: CREST parses a request body before routing it (structural over REST, assumed for
@@ -86,20 +87,13 @@ export function project(object: Document, selectors: string[], evidence: Evidenc
 export function refuseNullPatch(operations: JsonValue | undefined, evidence: Evidence): void {
   if (!Array.isArray(operations)) return;
   for (const op of operations) {
-    // An absent `value` (or an undefined one, from a host object) is the same null: the AM lane
-    // refuses it at the same point (runtime.cjs openidm.patch), and to the patch parser an
-    // operation without a value is a null value. Inferred, not measured (astra-r1 P2-3).
     if (!isDocument(op) || (op.value !== null && op.value !== undefined)) continue;
+    if (op.operation !== "replace" && op.operation !== "add") continue;
+    // An absent `value` (or an undefined one, from a host object) is the same null: the AM lane
+    // refuses it at the same point (runtime.cjs openidm.patch). Inferred, not measured (astra-r1 P2-3).
     if (op.value === undefined) evidence.assumed("a PATCH operation with no value is a null value to the patch parser");
-    if (op.operation === "replace") {
-      evidence.measured("PATCH replace with null is refused 400 as an invalid JSON patch, before policy", "docs/api/10-managed-objects.md");
-      throw new IdmError(400, `not a valid JSON patch: replace ${String(op.field)} with null`, undefined, undefined, false,
-        "the replace-null 400 message beyond the measured phrase \"not a valid JSON patch\" is local");
-    }
-    if (op.operation === "add") {
-      missing(evidence, `PATCH add ${String(op.field)} with null: AIC refuses replace with null as an invalid JSON patch ` +
-        "(docs/api/10), and what it does with add is unmeasured", "idm-patch/add-null");
-    }
+    evidence.measured("PATCH replace or add with null is refused 400 as an invalid JSON patch, before policy", "docs/api/10-managed-objects.md");
+    throw new IdmError(400, "The request could not be processed because the provided content is not a valid JSON patch.");
   }
 }
 

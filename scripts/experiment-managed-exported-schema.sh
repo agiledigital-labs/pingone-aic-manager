@@ -10,7 +10,7 @@
 # Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
 # plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
 # script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
-# before anything counts. PARTS picks among reads, policies and updates. The types are removed on exit and the document compared with the original.
+# before anything counts. PARTS picks among reads, policies, updates, lengths and nested. The types are removed on exit and the document compared with the original.
 
 set -uo pipefail
 export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
@@ -133,6 +133,42 @@ types.append({"name": BOTH, "schema": {"type": "object", "title": BOTH, "propert
     "reqMail": {"type": "string", "policies": [{"policyId": "valid-email-address-format"}, {"policyId": "not-empty"}]}},
     "required": ["reqDef", "reqLen", "reqMail"], "order": ["zready", "reqDef", "bare", "reqLen", "reqMail"]}})
 
+# Which nulls and empty strings the length policies refuse: by schema.required, by the schema's minLength, or by an earlier REQUIRED.
+LEN = "zzr6_lengths"
+pol = lambda *ids: [{"policyId": i, "params": {"minimum-length": {"minLength": 1}, "maximum-length": {"maxLength": 9},
+                                                "cannot-contain-characters": {"forbiddenChars": ["/"]}}.get(i, {})} for i in ids]
+lengths = {
+    "optMax": {"type": "string", "policies": pol("maximum-length")},
+    "optMin": {"type": "string", "policies": pol("minimum-length")},
+    "optSchema": {"type": "string", "minLength": 1, "policies": pol("minimum-length", "maximum-length")},
+    "optEmptyFirst": {"type": "string", "policies": pol("not-empty", "minimum-length", "maximum-length")},
+    "reqMax": {"type": "string", "policies": pol("maximum-length")},
+    "reqMin": {"type": "string", "policies": pol("minimum-length")},
+    "reqMaxEmpty": {"type": "string", "policies": pol("maximum-length", "not-empty")},
+    "reqChars": {"type": "string", "policies": pol("cannot-contain-characters", "valid-username", "valid-email-address-format")},
+    "reqUnion": {"type": ["string", "null"], "policies": pol("minimum-length", "maximum-length")},
+    "reqNum": {"type": "number", "policies": pol("minimum-length", "maximum-length")},
+}
+types.append({"name": LEN, "schema": {"type": "object", "title": LEN, "properties": {"zready": {"type": "boolean", "default": True}, **lengths},
+                                      "required": [n for n in lengths if n.startswith("req")], "order": ["zready", *lengths]}})
+
+# Declarations below the top level, each with a value that would fail it at the top.
+NEST = "zzr6_nested"
+obj = lambda p, **more: {"type": "object", "properties": {"p": p, "q": S}, **more}
+arr = lambda items: {"type": "array", "items": items}
+rules = {"min": {"type": "string", "minLength": 3}, "pat": {"type": "string", "pattern": "^b"}, "enum": {"type": "string", "enum": ["b"]},
+         "pol": {"type": "string", "policies": pol("cannot-contain-characters", "not-empty") + [{"policyId": "minimum-length", "params": {"minLength": 3}}]},
+         "priv": {"type": "string", "scope": "private"}, "virt": {"type": "string", "isVirtual": True}}
+nested = {**{f"o_{k}": obj(v) for k, v in rules.items()}, **{f"a_{k}": arr(v) for k, v in rules.items()}, **{f"i_{k}": arr(obj(v)) for k, v in rules.items()},
+          "o_req": obj(S, required=["p"]), "i_req": arr(obj(S, required=["p"])), "o_reqtrue": obj({"type": "string", "required": True}),
+          "o_def": obj({"type": "string", "default": "d"}), "i_def": arr(obj({"type": "string", "default": "d"}))}
+bad = {"min": "a", "pat": "a", "enum": "a", "pol": "/", "priv": "a", "virt": "a"}
+edges = {"nullDef": {"type": "string", "default": None}, "nullArr": {"type": "array", "items": S, "default": None}, "nullFlag": {"type": "boolean", "default": None},
+         "noEnum": {"type": "string", "enum": []}}
+types.append({"name": NEST, "schema": {"type": "object", "title": NEST, "properties": {"zready": {"type": "boolean", "default": True}, "plain": S, **nested, **edges},
+                                       "required": [], "order": ["zready", "plain", *nested, *edges]}})
+MINE = (SRC, TGT, REQ, BOTH, LEN, NEST)
+
 
 def config():
     st, b = idm("GET", "config/managed")
@@ -142,7 +178,7 @@ def config():
 
 
 original = config()
-if any(o["name"] in (SRC, TGT, REQ, BOTH) for o in original["objects"]):
+if any(o["name"] in MINE for o in original["objects"]):
     raise SystemExit("a probe type already exists; not overwriting it")
 
 
@@ -442,22 +478,63 @@ def third():
                 log("LEFT", line)
 
 
+def fourth():
+    """The length policies on null and "", on a create, a PUT and a PATCH."""
+    good = {n: 5 if n == "reqNum" else "a@example.com"[:9] if n != "reqChars" else "a@example.com" for n in lengths}
+    log("[lengths good]", show(create(LEN, "l1", good)))
+    log("[lengths second]", show(create(LEN, "l2", {**good, "reqChars": "b@example.com"})))
+    # valid-username on a type of our own: another record's value, the same in capitals, and the record's own.
+    log("[username taken]", show(create(LEN, "u1", good)))
+    log("[username taken, case]", show(create(LEN, "u2", {**good, "reqChars": "A@EXAMPLE.COM"})))
+    log("[username taken PATCH]", show(idm("PATCH", f"managed/{LEN}/l2", [{"operation": "replace", "field": "/reqChars", "value": "a@example.com"}])))
+    log("[username own PATCH]", idm("PATCH", f"managed/{LEN}/l2", [{"operation": "replace", "field": "/reqChars", "value": "B@example.com"}])[0])
+    for n in lengths:
+        for tag, value in (("null", None), ("empty", "")):
+            log(f"[lengths create {n} {tag}]", show(create(LEN, f"c{n}{tag}", {**good, "reqChars": f"{n}{tag}@example.com", n: value})))
+            log(f"[lengths PUT {n} {tag}]", show(idm("PUT", f"managed/{LEN}/l1", {**good, n: value}, {"If-Match": "*"})))
+        log(f"[lengths PATCH {n} empty]", show(idm("PATCH", f"managed/{LEN}/l2", [{"operation": "replace", "field": "/" + n, "value": ""}])))
+
+
+def fifth():
+    """What a schema below the top level does to a write and a read, and the null edges of a PATCH and a PUT."""
+    value = {**{f"o_{k}": {"p": v} for k, v in bad.items()}, **{f"a_{k}": [v] for k, v in bad.items()}, **{f"i_{k}": [{"p": v}] for k, v in bad.items()},
+             "o_req": {}, "i_req": [{}], "o_reqtrue": {}, "o_def": {}, "i_def": [{}]}
+    p = f"managed/{NEST}"
+    log("[nested base]", show(create(NEST, "n0", {"plain": "a"})))
+    for n, v in value.items():
+        log(f"[nested {n}] create", show(create(NEST, n, {n: v})))
+        log(f"    REST {json.dumps(idm('GET', f'{p}/{n}')[1].get(n, 'ABSENT'))} script {json.dumps(ev(f'openidm.read({chr(39)}{p}/{n}{chr(39)})[{chr(39)}{n}{chr(39)}]'))}")
+        log("    PATCH", show(idm("PATCH", f"{p}/n0", [{"operation": "add", "field": "/" + n, "value": v}]))[:300])
+    for n in ("o_min", "o_pol", "o_enum", "o_pat"):
+        log(f"[nested PATCH /{n}/p]", show(idm("PATCH", f"{p}/n0", [{"operation": "replace", "field": f"/{n}/p", "value": ""}]))[:200])
+        log(f"[nested null {n}]", show(create(NEST, n + "-null", {n: {"p": None}}))[:200])
+    log("[empty enum] create", show(create(NEST, "e1", {"noEnum": "x"})), "| omitted:", idm("GET", f"{p}/n0")[0])
+    for field in ("plain", "nullDef", "nullArr", "zready", "o_min", "a_min"):
+        log(f"[PATCH add null {field}]", show(idm("PATCH", f"{p}/n0", [{"operation": "add", "field": "/" + field, "value": None}]))[:400])
+    for n in ("nullDef", "nullArr", "nullFlag"):
+        kind = {"nullDef": "x", "nullArr": ["x"], "nullFlag": True}[n]
+        log(f"[null default {n}] create", create(NEST, "d-" + n, {n: kind})[0], "PATCH remove:", show(idm("PATCH", f"{p}/d-{n}", [{"operation": "remove", "field": "/" + n}])))
+        log("    PUT null:", show(idm("PUT", f"{p}/d-{n}", {"plain": "a", n: None}, {"If-Match": "*"})))
+        log("    PUT omitted:", show(idm("PUT", f"{p}/d-{n}", {"plain": "b"}, {"If-Match": "*"})))
+        log("    script PUT null:", show(ev(f"openidm.update('{p}/d-{n}', null, {{plain: 'c', {n}: null}})")))
+
+
 def cleanup():
-    for typ in (SRC, TGT, REQ, BOTH):
+    for typ in MINE:
         st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
         for row in (b.get("result", []) if st == 200 else []):
             idm("DELETE", f"managed/{typ}/{row['_id']}")
     now = config()
-    kept = [o for o in now["objects"] if o["name"] not in (SRC, TGT, REQ, BOTH)]
+    kept = [o for o in now["objects"] if o["name"] not in MINE]
     if len(kept) != len(now["objects"]):
         log("remove types", put_config({**now, "objects": kept}))
     log("config equals the original:", config() == original)
 
 
-PARTS = os.environ.get("PARTS", "reads policies updates").split()
+PARTS = os.environ.get("PARTS", "reads policies updates lengths nested").split()
 try:
     if install():
-        for part, run in (("reads", main), ("policies", second), ("updates", third)):
+        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth)):
             if part in PARTS:
                 run()
 finally:

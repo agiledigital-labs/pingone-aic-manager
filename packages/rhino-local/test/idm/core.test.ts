@@ -24,11 +24,11 @@ describe("repository and REST seam", () => {
     await send(emu, { method: "GET", path: "managed/widget/one" }, 404);
   });
 
-  it("projects id/rev and nulls, handles nested pointers and array patch operations", async () => {
+  it("projects id/rev, leaves out what was never set, handles nested pointers and array patch operations", async () => {
     const emu = emulator(runner);
     await create(emu, { text: "a", nested: { a: 1, b: 2 }, list: ["a", "c"] });
     const body = await send(emu, { method: "GET", path: "managed/widget/one", query: { _fields: "text,other" } });
-    expect(body).toEqual({ _id: "one", _rev: "0", text: "a", other: null });
+    expect(body).toEqual({ _id: "one", _rev: "0", text: "a" });
     const patched = await send(emu, { method: "PATCH", path: "managed/widget/one", body: [
       { operation: "replace", field: "/nested/a", value: 3 },
       { operation: "remove", field: "/nested/b" },

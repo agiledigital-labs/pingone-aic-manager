@@ -59,7 +59,7 @@ export class IdmEmulator {
         return ids === undefined ? fn : (...args) => this.ids.run(ids, () => fn(...args));
       });
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      (type) => config.syncMappings(type), () => (this.ids.getStore() ?? this.newId)());
+      (type) => config.syncMappings(type), (type) => config.storage(type), () => (this.ids.getStore() ?? this.newId)());
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
