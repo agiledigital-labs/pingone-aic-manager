@@ -14,14 +14,41 @@ pub(crate) fn transaction_id() -> String {
     format!("aic-{}", uuid::Uuid::new_v4())
 }
 
+/// Execute an already-built request, seen by `--trace-http`.
+pub(crate) async fn execute_traced(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+) -> reqwest::Result<reqwest::Response> {
+    let exchange = crate::http_trace::Exchange::direct(&request);
+    let reply = client.execute(request).await;
+    if let Some(exchange) = exchange {
+        exchange.finish(&reply.as_ref().map_or_else(
+            |_| "no response".into(),
+            |reply| reply.status().as_u16().to_string(),
+        ));
+    }
+    reply
+}
+
 /// Add a fresh, recognisably `aic` transaction id to one outbound request.
 pub(crate) trait RequestBuilderExt {
     fn aic_transaction_id(self) -> Self;
+
+    /// `send`, seen by `--trace-http`. Every request `aic` sends itself goes
+    /// through here, so that a trace is the whole list.
+    fn send_traced(
+        self,
+    ) -> impl std::future::Future<Output = reqwest::Result<reqwest::Response>> + Send;
 }
 
 impl RequestBuilderExt for reqwest::RequestBuilder {
     fn aic_transaction_id(self) -> Self {
         self.header(TRANSACTION_ID_HEADER, transaction_id())
+    }
+
+    async fn send_traced(self) -> reqwest::Result<reqwest::Response> {
+        let (client, request) = self.build_split();
+        execute_traced(&client, request?).await
     }
 }
 

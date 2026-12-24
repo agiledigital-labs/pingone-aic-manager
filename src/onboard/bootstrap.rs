@@ -95,7 +95,7 @@ struct CreateLogApiKeyResp {
 /// Discover the tenant-specific AM session cookie name.
 pub async fn discover_cookie_name(http: &reqwest::Client, base_url: &str) -> Result<String> {
     let url = format!("{base_url}/am/json/serverinfo/*");
-    let resp = http.get(&url).aic_transaction_id().send().await?;
+    let resp = http.get(&url).aic_transaction_id().send_traced().await?;
     if !resp.status().is_success() {
         return Err(Error::Api {
             status: resp.status().as_u16(),
@@ -142,7 +142,7 @@ pub async fn session_to_bearer(
             format!("{cookie_name}={session_value}; amlbcookie=01"),
         )
         .aic_transaction_id()
-        .send()
+        .send_traced()
         .await?;
 
     let status = resp.status();
@@ -181,7 +181,7 @@ pub async fn session_to_bearer(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .aic_transaction_id()
         .body(body)
-        .send()
+        .send_traced()
         .await?;
     if !resp.status().is_success() {
         return Err(Error::Api {
@@ -204,7 +204,7 @@ pub async fn resolve_admin_username(
         .get(&userinfo_url)
         .header("Authorization", format!("Bearer {bearer}"))
         .aic_transaction_id()
-        .send()
+        .send_traced()
         .await
         .ok()?;
     if !resp.status().is_success() {
@@ -221,7 +221,7 @@ pub async fn resolve_admin_username(
         .get(&teammember_url)
         .header("Authorization", format!("Bearer {bearer}"))
         .aic_transaction_id()
-        .send()
+        .send_traced()
         .await
         .ok()?;
     if !resp.status().is_success() {
@@ -292,7 +292,7 @@ pub async fn create_service_account(
         .header("Content-Type", "application/json")
         .aic_transaction_id()
         .json(&body)
-        .send()
+        .send_traced()
         .await?;
     if !resp.status().is_success() {
         return Err(Error::Api {
@@ -318,7 +318,7 @@ pub async fn create_log_api_key(
         .header("Content-Type", "application/json")
         .aic_transaction_id()
         .json(&serde_json::json!({ "name": name }))
-        .send()
+        .send_traced()
         .await?;
     if !resp.status().is_success() {
         return Err(Error::Api {

@@ -11,6 +11,9 @@ use crate::config::tenant::{Tenant, TenantTheme};
 use crate::http::RequestBuilderExt;
 use crate::{Error, Result};
 
+/// The `Accept-API-Version` a call goes out with when it names none.
+pub(crate) const DEFAULT_API_VERSION: &str = "resource=1.0";
+
 /// Internal-only: the in-process AIC HTTP client used by the agent daemon.
 /// Frontends (TUI + CLI) normally go through `aic::api` / feature API modules so
 /// tenant administration calls normally land on the daemon's token cache and
@@ -167,7 +170,10 @@ impl AicClient {
                     self.http
                         .get(&url)
                         .bearer_auth(&token)
-                        .header("Accept-API-Version", api_version.unwrap_or("resource=1.0"))
+                        .header(
+                            "Accept-API-Version",
+                            api_version.unwrap_or(DEFAULT_API_VERSION),
+                        )
                         .header("Accept", "application/json")
                         .aic_transaction_id(),
                 )
@@ -209,7 +215,7 @@ impl AicClient {
     pub async fn get_text_unauthenticated(&self, path: &str) -> Result<String> {
         let resp = self
             .unauthenticated_request(reqwest::Method::GET, path)
-            .send()
+            .send_traced()
             .await?;
         let status = resp.status();
         let body = resp.text().await?;
@@ -266,7 +272,7 @@ impl AicClient {
             .bearer_auth(token)
             .header(
                 "Accept-API-Version",
-                headers.api_version.unwrap_or("resource=1.0"),
+                headers.api_version.unwrap_or(DEFAULT_API_VERSION),
             )
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -407,7 +413,10 @@ impl AicClient {
             .get(crate::http::TRANSACTION_ID_HEADER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        Ok((self.http.execute(request).await?, transaction))
+        Ok((
+            crate::http::execute_traced(&self.http, request).await?,
+            transaction,
+        ))
     }
 
     /// `transactions` are the ids sent for this call, oldest first — more

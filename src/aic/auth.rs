@@ -216,7 +216,7 @@ pub async fn mint_token(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .aic_transaction_id()
         .body(body)
-        .send()
+        .send_traced()
         .await?;
 
     let status = resp.status();

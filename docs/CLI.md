@@ -108,6 +108,33 @@ aic <command> <subcommand> --help
   operator name is optional: non-interactive commands use the best fallback for
   that run and leave the setting unset for a later real terminal.
 
+### See the HTTP requests a command makes
+
+```bash
+aic sync queue --trace-http
+```
+
+The global `--trace-http` flag prints each request to the tenant on stderr as it
+leaves, and its status when it returns. Stdout is unchanged, so `--json` still
+parses. The number pairs the two lines when calls overlap:
+
+```text
+http #1 > GET /openidm/sync/queue?_queryFilter=true&_countOnly=true [accept-api-version: protocol=2.2,resource=1.0; authorization: [redacted]] via agent, tenant sandbox
+http #1 < 2xx in 130 ms
+```
+
+- Tokens, API keys, cookies and credential-like query values are redacted. A body
+  is counted, never shown, and neither is the host.
+- **Read a trace before sharing it.** Paths and query filters are printed as sent,
+  and may hold a user's name or a record id.
+- `via agent` lines are the call handed to the daemon, which adds the bearer and a
+  transaction id. The daemon reports a status only for a refusal, so a success is
+  `2xx`, and its own gateway retries and token requests are not listed. Requests
+  `aic` sends itself (`--bearer-env`, the log API, SAML metadata export) show the
+  exact status, every retry and the transaction id.
+- The TUI does not take the flag. `RUST_LOG` is not read: `AIC_EDIT_LOG` sets the
+  level of the log file in `~/.local/share/aic/`, which does not list requests.
+
 ### Use a bearer from your environment
 
 ```bash

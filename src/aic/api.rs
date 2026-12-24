@@ -40,7 +40,7 @@ use crate::{Error, Result};
 /// The content type the daemon uses — together with a `POST` method — to
 /// route a call down the form transport, which deliberately attaches no
 /// service-account bearer. See [`ApiCall::form_body`].
-pub(super) const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+pub(crate) const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
 pub async fn get(tenant: &str, path: &str) -> Result<serde_json::Value> {
     ApiCall::new(tenant, "GET", path).send().await
@@ -295,8 +295,13 @@ impl<'a> ApiCall<'a> {
             return client?.call(self.into_request()).await;
         }
         let agent = AgentClient::connect_or_spawn().await?;
-        let resp = agent.send(&Request::ApiCall(self.into_request())).await?;
-        match resp {
+        let call = self.into_request();
+        let exchange = crate::http_trace::Exchange::by_agent(&call);
+        let reply = agent.send(&Request::ApiCall(call)).await;
+        if let Some(exchange) = exchange {
+            exchange.finish(&crate::http_trace::agent_outcome(&reply));
+        }
+        match reply? {
             Response::Json { value } => Ok(value),
             Response::Locked => Err(Error::AgentLocked),
             Response::ProdConfirmRequired => Err(Error::ProdConfirmRequired),
