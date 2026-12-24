@@ -523,8 +523,6 @@ it("a success under a session names that session's user, whatever shared _id hol
 });
 it.each([
   ["no UserId", "", { Service: "x", UserToken: "alice" }, "the user a success is logged for: the sessions fixture has no UserId"],
-  ["the _id as username", `nodeState.putShared("username", "id-1");`, ALICE, "the log of a success whose shared username is not the session's userName"],
-  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, ALICE, "the log of a success whose shared username is not the session's userName"],
 ])("a logged success with %s is missing behaviour and leaves the session alone", async (_name, source, session, cause) => {
   expectEmulationFailure(cause);
   const { records, send } = underSession(source, session as Record<string, string>);
@@ -534,13 +532,30 @@ it.each([
   expect(treeRecords(records)).toEqual([]);
 });
 
+const CAPITALS = { ...ALICE, UserToken: "ALICE" };
 it.each([
-  ["nothing else", "", undefined],
-  ["another user's _id", `nodeState.putShared("_id", "id-2");`, "the log of a success as an earlier request's session user when shared _id is another's"],
-  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "the log of a success whose shared username is not the session's userName"],
-  ["her _id as the username and another user's _id", `nodeState.putShared("username", "id-1"); nodeState.putShared("_id", "id-2");`, "the log of a success whose shared username is not the session's userName"],
-  ["another username and her _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, "the log of a success whose shared username is not the session's userName"],
-])("a success without the cookie that named its user, with %s in shared state", async (_name, put, cause) => {
+  ["a login in capitals", CAPITALS, "", "ALICE"],
+  ["a login by _id", { ...ALICE, UserToken: "id-1" }, "", "id-1"],
+  ["the name in capitals put by a script", ALICE, `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["the _id put by a script", ALICE, `nodeState.putShared("username", "id-1");`, "id-1"],
+  ["the plain name over a login in capitals", CAPITALS, `nodeState.putShared("username", "alice");`, "alice"],
+])("the log spells the principal as shared username does: %s", async (_name, session, put, principal) => {
+  const { records, send } = underSession(put, session);
+  expect((await send()).status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual([principal]);
+  expect(tree.userId).toContain("id=id-1,");
+});
+
+const OTHERS = "the log of a success for a username that is not the user shared _id names";
+it.each([
+  ["nothing else", "", "alice"],
+  ["another user's _id", `nodeState.putShared("_id", "id-2");`, "alice"],
+  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "ALICE"],
+  ["her _id as the username and another user's _id", `nodeState.putShared("username", "id-1"); nodeState.putShared("_id", "id-2");`, "id-1"],
+  ["another username and her _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, undefined],
+])("a success without the cookie that named its user, with %s in shared state", async (_name, put, principal) => {
+  const cause = principal === undefined ? OTHERS : undefined;
   if (cause) expectEmulationFailure(cause);
   const { records, options } = sinkAndClock();
   const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
@@ -554,7 +569,7 @@ it.each([
   }
   expect(last.status).toBe(200);
   const tree = payload(treeRecords(records)[0]!);
-  expect(tree.principal).toEqual(["alice"]);
+  expect(tree.principal).toEqual([principal]);
   expect(tree.userId).toContain("id=id-1,");
 });
 

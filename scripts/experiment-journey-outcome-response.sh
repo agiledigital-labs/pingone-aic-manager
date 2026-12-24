@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun|nested|resume|gaps|upgrade|edges ...]
+# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun|nested|resume|gaps|upgrade|edges|alone|again|audit ...]
 #
 # Questions, for a next-gen scripted decision node:
 #   outcome   does the script's global `outcome` route the node, which values count, and what wins
@@ -18,6 +18,10 @@
 #   edges     whose session it is when `username` and `_id` are absent or disagree, sessions of three
 #             journeys, odd ForceAuth values, an inner tree under its own session, an authId alone at
 #             other callbacks, and an authId replayed after its session was minted
+#   alone     an authId without callbacks after every list of one or two callbacks (three at the root)
+#   again     an authId without callbacks at a Page of collectors, before and after a rejected
+#             answer, and after a script that set an error message
+#   audit     whom the am-authentication tree record of a success names (reads the tenant's logs)
 #
 # Method: throwaway trees whose outcomes `true` / `false` / `other` each lead to their own scripted
 # node that names itself in a HiddenValueCallback, so the route taken is read from the response and
@@ -29,10 +33,10 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges alone}"
+GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges alone again audit}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
-import json, os, re, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, subprocess, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from experiment_journey_lib import (AUTHN, BASE, FAILURE, NODES, REALM, SUCCESS, TREES, RP, Fixture,
                                     authenticate as authenticate_once, call, cbs, hidden, list_outcomes, log, safe, token)
@@ -988,7 +992,7 @@ def edges():
 
 
 def alone():
-    """An authId sent back without callbacks, after every list of one or two callbacks and some of three."""
+    """An authId sent back without callbacks, after every list of one or two callbacks, and of three from a script at the root."""
     log("=== alone")
     queue = {"R": 'redirectCallback("https://idp.example.com/a", {}, "GET")', "N": 'nameCallback("n")', "H": 'hiddenValueCallback("h", "v")',
              "O": 'textOutputCallback(0, "t")', "I": 'textInputCallback("i")', "P": 'passwordCallback("p", false)',
@@ -1019,14 +1023,14 @@ def alone():
     two = fx.tree("al-two", p, {p: ("PageNode", "p", {"true": SUCCESS})})
     ones = list(queue)
     pairs = [a + b for a in ones for b in ones]
-    threes = [ones[i % 8] + ones[(i * 3 + 1) % 8] + ones[(i * 5 + 2) % 8] for i in range(24)]
+    threes = [a + b for a in pairs for b in ones]
     paged = [q for q in ones + pairs if "R" not in q]
     for label, tree_, lists in (("root", root, ones + pairs + threes), ("inner tree", inner, ones + pairs), ("page", page, paged), ("page after a username collector", two, paged)):
         def one(q, tree_=tree_):
             r = authenticate(tree_, params={"zzq": q})
             sent = len(r[1].get("callbacks", [])) if r[0] == 200 else None
             return f"{sent} sent, then " + (brief(authenticate(tree_, {"authId": r[1]["authId"]})) if r[0] == 200 else brief(r))
-        with ThreadPoolExecutor(6) as ex:
+        with ThreadPoolExecutor(8) as ex:
             outs = dict(zip(lists, ex.map(lambda q: guarded(lambda k, v: one(v), q, q), lists)))
         kinds = {}
         for q, out in outs.items():
@@ -1035,11 +1039,167 @@ def alone():
             log(f"[{label}: {len(qs)} lists] {out}\n    {' '.join(qs)}")
 
 
+def again():
+    """An authId sent back without callbacks: Pages of collectors, and a message left by the first pass."""
+    log("=== again")
+    who = user("ag")
+
+    def values(b):
+        return [(c["type"], [i.get("value") for i in c.get("input", [])]) for c in b.get("callbacks", [])]
+
+    def tell(r):
+        extra = {k: v for k, v in safe(r[1]).items() if k not in ("callbacks", "authId", "tokenId")} if isinstance(r[1], dict) else r[1]
+        policies = [o["value"] for c in (r[1].get("callbacks", []) if isinstance(r[1], dict) else []) for o in c.get("output", []) if o["name"] == "failedPolicies" and o["value"]]
+        return hide_run(f"HTTP {r[0]} {json.dumps(values(r[1])) if isinstance(r[1], dict) else ''} rest={json.dumps(extra)} failedPolicies={json.dumps(policies)}")
+
+    def seen_after(tag):
+        s = fx.scripted("ag-s-" + tag, 'callbacksBuilder.hiddenValueCallback("s", "username=" + (nodeState.get("username") === null ? "null" : String(nodeState.get("username"))) + " password=" + (nodeState.get("password") === null ? "null" : "set"));', ["true"])
+        return s
+
+    kinds = {"username": ("UsernameCollectorNode", {}), "password": ("PasswordCollectorNode", {}),
+             "validated username": ("ValidatedUsernameNode", {"usernameAttribute": "userName", "validateInput": True}),
+             "validated password": ("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": True})}
+
+    def collectors(k, cfg):
+        children, answers, bare = cfg
+        ids = [(kinds[c][0], fx.node(*kinds[c])) for c in children]
+        end = seen_after(k)
+        if len(ids) == 1 and k.startswith("alone:"):
+            t = fx.tree("ag-" + k, ids[0][1], {ids[0][1]: (ids[0][0], "c", {"outcome": end}), end: (SD, "s", {"true": SUCCESS})})
+        else:
+            pg = fx.node("PageNode", {"nodes": [{"_id": i, "nodeType": ty, "displayName": ty} for ty, i in ids], "pageHeader": {}, "pageDescription": {}})
+            t = fx.tree("ag-" + k, pg, {pg: ("PageNode", "p", {"outcome": end}), end: (SD, "s", {"true": SUCCESS})})
+        r = authenticate(t)
+        out = ["shown: " + tell(r)]
+        for step in answers:
+            b = json.loads(json.dumps(r[1]))
+            for c, v in zip(b["callbacks"], step):
+                c["input"][0]["value"] = v
+            r = authenticate(t, b)
+            out.append(f"answered {hide_run(json.dumps(step))}: " + tell(r))
+        for _ in range(bare):
+            if r[0] != 200 or "authId" not in r[1]:
+                break
+            r = authenticate(t, {"authId": r[1]["authId"]})
+            out.append("authId alone: " + tell(r))
+        if r[0] == 200 and "callbacks" in r[1] and len(r[1]["callbacks"]) == len(children):
+            b = json.loads(json.dumps(r[1]))
+            for c, ty in zip(b["callbacks"], children):
+                c["input"][0]["value"] = "Zz-passw0rd-1!" if "password" in ty else who + ("x" if "validated" in ty else "")
+            out.append("then answered in full: " + tell(authenticate(t, b)))
+        return "\n    ".join(out)
+    pw = "Zz-passw0rd-1!"
+    run({"page U+P, first display": (["username", "password"], [], 1), "page U+P, blank password": (["username", "password"], [[who, ""]], 2),
+         "page U+P, blank username": (["username", "password"], [["", pw]], 1), "page U+P, both blank": (["username", "password"], [["", ""]], 1),
+         "page U, first display": (["username"], [], 1), "page U, blank": (["username"], [[""]], 1),
+         "page P, first display": (["password"], [], 1), "page P, blank": (["password"], [[""]], 1),
+         "page VU+VP, first display": (["validated username", "validated password"], [], 1),
+         "page VU+VP, taken and weak": (["validated username", "validated password"], [[who, "a"]], 2),
+         "page VU+VP, weak password": (["validated username", "validated password"], [[who + "y", "a"]], 2),
+         "alone: username, first display": (["username"], [], 1), "alone: username, blank": (["username"], [[""]], 1),
+         "alone: validated username, taken": (["validated username"], [[who]], 1), "alone: password, first display": (["password"], [], 1)}, collectors)
+
+    # A message the first pass set, when the browser comes back with the authId alone.
+    def message(k, cfg):
+        page, cb, then = cfg
+        s = fx.scripted("ag-" + k, 'if (nodeState.get("zzn") === null) { nodeState.putShared("zzn", 1); %s action.withErrorMessage("zz first"); } else { %s }' % (cb, then), ["true", "false"])
+        ends = {"true": SUCCESS, "false": FAILURE}
+        if page:
+            pg = fx.node("PageNode", {"nodes": [{"_id": s, "nodeType": SD, "displayName": "s"}], "pageHeader": {}, "pageDescription": {}})
+            t = fx.tree("ag-" + k, pg, {pg: ("PageNode", "p", ends)})
+        else:
+            t = fx.tree("ag-" + k, s, {s: (SD, "s", ends)})
+        r = authenticate(t)
+        return "answered: " + brief(authenticate(t, r[1])) + "\n    authId alone: " + brief(authenticate(t, {"authId": authenticate(t)[1]["authId"]}))
+    red, text = 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");', 'callbacksBuilder.textOutputCallback(0, "t");'
+    run({"message, redirect, goto false": (False, red, 'action.goTo("false");'), "message, text, goto false": (False, text, 'action.goTo("false");'),
+         "message, text, assign false": (False, text, 'outcome = "false";'), "message, page, goto false": (True, text, 'action.goTo("false");'),
+         "message, own message second": (False, text, 'action.goTo("false").withErrorMessage("zz second");'),
+         "message, session property too": (False, 'action.putSessionProperty("zza", "1"); ' + text, 'nodeState.putShared("username", "%s"); action.goTo("true");' % who)}, message)
+
+    # The first pass's session property, header and lifetimes, on the same return.
+    reader = fx.scripted("ag-reader", SHOW_SESSION, ["true"])
+    rt = fx.tree("ag-reader", reader, {reader: (SD, "s", {"true": SUCCESS})})
+
+    def prop(k, bare):
+        s = fx.scripted("ag-" + k, 'if (nodeState.get("zzn") === null) { nodeState.putShared("zzn", 1); action.putSessionProperty("zza", "1"); %s } else { nodeState.putShared("username", "%s"); action.goTo("true"); }' % (text, who), ["true"])
+        t = fx.tree("ag-" + k, s, {s: (SD, "s", {"true": SUCCESS})})
+        r = authenticate(t)
+        r = authenticate(t, {"authId": r[1]["authId"]} if bare else r[1])
+        return brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"]))) if r[1].get("tokenId") else brief(r)
+    run({"session property, answered": False, "session property, authId alone": True}, prop)
+
+
+def audit():
+    """Whom the tree record names. Shared `username` and `_id` hold alice's userName, capitals or _id, or bob's."""
+    log("=== audit")
+    begun = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
+    alice = user("Au-a")
+    aid = fx.created[-1][1].rsplit("/", 1)[-1]
+    bob = user("Au-b")
+    bid = fx.created[-1][1].rsplit("/", 1)[-1]
+    text = 'callbacksBuilder.textOutputCallback(0, "t");'
+    logins = {}
+    for k, v in {"name": alice, "capitals": alice.upper(), "small": alice.lower(), "_id": aid}.items():
+        s = fx.scripted("au-m-" + k, f'nodeState.putShared("username", "{v}"); action.goTo("true");', ["true"])
+        logins[k] = fx.tree("au-m-" + k, s, {s: (SD, "s", {"true": SUCCESS})})
+    puts = {"": "", "NAME": f'nodeState.putShared("username", "{alice.upper()}");', "_id": f'nodeState.putShared("username", "{aid}");',
+            "bob's _id": f'nodeState.putShared("_id", "{bid}");', "bob, alice's _id": f'nodeState.putShared("username", "{bob}"); nodeState.putShared("_id", "{aid}");',
+            "name": f'nodeState.putShared("username", "{alice}");', "_id, bob's _id": f'nodeState.putShared("username", "{aid}"); nodeState.putShared("_id", "{bid}");'}
+    cases = {f"no session, {k}": (None, k, None) for k in ("name", "NAME", "_id", "bob, alice's _id")}
+    for login in logins:
+        for k in ("", "name", "NAME", "_id", "bob's _id"):
+            cases[f"{login} login, {k or 'untouched'}"] = (login, k, True)
+        for k in puts:
+            cases[f"{login} login, {k or 'untouched'}, answered without the cookie"] = (login, k, False)
+    trees = {}
+
+    def one(k, cfg):
+        login, put, carry = cfg
+        n = str(list(cases).index(k))
+        s = fx.scripted("au-" + n, 'if (callbacks.isEmpty()) { %s %s } else { action.goTo("true"); }' % (puts[put], text), ["true"])
+        t = trees[k] = fx.tree("au-" + n, s, {s: (SD, "s", {"true": SUCCESS})})
+        src = cookie_for(authenticate(logins[login])[1]["tokenId"]) if login else None
+        r = authenticate(t, authenticate(t, headers=src)[1], headers=src if carry else None)
+        return brief(r)
+    answers = {}
+    with ThreadPoolExecutor(4) as ex:
+        for k, out in zip(cases, ex.map(lambda k: guarded(one, k, cases[k]), cases)):
+            answers[k] = out
+    names = {alice: "userName", alice.upper(): "CAPITALS", alice.lower(): "small", aid: "_id", bob: "bob", bid: "bob's _id"}
+
+    def spell(v):
+        return names.get(v, "none" if v is None else "other")
+    found = {}
+    for _ in range(12):
+        time.sleep(15)
+        got = subprocess.run(["aic", "--no-prompt", "logs", "query", '/payload/eventName eq "AM-TREE-LOGIN-COMPLETED"', "--begin", begun, "--source", "am-authentication"],
+                             cwd=os.environ["AIC_REPO"], capture_output=True, text=True)
+        rows = []
+        try:
+            doc = json.loads(got.stdout)
+            rows = doc if isinstance(doc, list) else doc.get("result", [])
+        except ValueError:
+            rows = [json.loads(line) for line in got.stdout.splitlines() if line.startswith("{")]
+        for row in rows:
+            pay = row.get("payload", row)
+            info = (pay.get("entries") or [{}])[0].get("info", {})
+            found[info.get("treeName")] = pay
+        if all(t in found for t in list(trees.values()) + list(logins.values())):
+            break
+    if not found:
+        log("no log rows:", got.stderr[-300:])
+    for k, t in {**{f"login by {k}": t for k, t in logins.items()}, **trees}.items():
+        pay = found.get(t)
+        row = "no record" if pay is None else f"{pay.get('result')} principal={[spell(p) for p in pay.get('principal') or []]} userId=" + spell(re.sub(r"^id=([^,]*),.*$", r"\1", pay.get("userId") or "") or None)
+        log(f"[{k}] {answers.get(k, '')[:60]} | {row}")
+
+
 try:
     for name in ("true", "false", "other", "next"):
         MARKS[name] = fx.script("mark-" + name, f'callbacksBuilder.hiddenValueCallback("route", "{name}");')
     for g in want:
-        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges, "alone": alone}[g]()
+        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges, "alone": alone, "again": again, "audit": audit}[g]()
 finally:
     bad = [line for line in fx.cleanup() if "get-after=404" not in line]
     log("--- cleanup:", len(fx.created), "objects,", len(bad), "not confirmed gone")

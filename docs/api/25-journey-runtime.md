@@ -604,6 +604,15 @@ TREE-LOGIN-COMPLETED, ACCESS-OUTCOME; rhino-local emits the same.
 A journey that reaches Success with no identified user returns `500` with an
 empty body and was not read back.
 
+**Whom that record names** (measured 2026-12-24, `scripts/experiment-journey-outcome-response.sh`
+group `audit`, 56 journeys read back): `principal` is the shared `username` exactly as
+it is written there, be it the `userName`, that name in other letter case, or the
+`_id`. `userId` always holds the `_id` of the user it names. This is so without a
+session, under one, and when only the first request carried it. A session puts its own
+`UserToken` in `username`, so a login in capitals is logged in capitals again. Shared
+`_id` is not used: with another user's `_id` there the record is the same, and with
+Bob's name beside Alice's `_id` both fields are Bob's.
+
 **Not measured.**
 Assignment inside a Page node child, or in a node that suspends or sends
 callbacks. A size limit on the value. Whether any other script context (OAuth2,
@@ -1208,10 +1217,14 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   state kept and transient state gone, so a script that queues its redirect whenever
   `callbacks.isEmpty()` sends it again. What the script had queued does not matter
   (group `alone`): redirect, name, hidden value, text output, text input, password,
-  choice and confirmation were tried alone and in every ordered pair, at the root and in
-  an inner tree, with eight lists of three at the root; a polling callback was tried alone
-  (group `edges`). A Page starts over too, resending its collectors: tried with one scripted
-  child, and with a Username Collector before it. `callbacks.getRedirectCallbacks` does not exist
+  choice and confirmation were tried in every list of one, two and three at the root, and
+  of one and two in an inner tree; a polling callback was tried alone
+  (group `edges`). A message set beside the callback and a `putSessionProperty` are kept, as
+  when the callbacks come back. A Page starts over too, resending its collectors: tried with one
+  scripted child, and with a Username Collector before it. So do collectors (group `again`):
+  a Page of Username and Password collectors, of either, or of the two validated ones, and a
+  Username, Password or Validated Username collector on its own. All come back blank with no
+  `failedPolicies`, even after a rejected answer whose retry had echoed the name. `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)

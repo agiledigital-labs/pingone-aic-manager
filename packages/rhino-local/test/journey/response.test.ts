@@ -658,7 +658,9 @@ describe("RedirectCallback", () => {
     ["a redirect and a hidden value", `callbacksBuilder.redirectCallback("/a", {}, "GET"); callbacksBuilder.hiddenValueCallback("h", "v");`],
     ["two hidden values", `callbacksBuilder.hiddenValueCallback("a", "1"); callbacksBuilder.hiddenValueCallback("b", "2");`],
     ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, true],
-    ["three text outputs", `${TEXT} ${TEXT} ${TEXT}`, false, "assumed"],
+    ["three text outputs", `${TEXT} ${TEXT} ${TEXT}`],
+    ["three text outputs in an inner tree", `${TEXT} ${TEXT} ${TEXT}`, true, "assumed"],
+    ["four text outputs", `${TEXT} ${TEXT} ${TEXT} ${TEXT}`, false, "assumed"],
   ] as const)("after %s, the pass on an authId alone is a first pass", async (_name, queue, inner: boolean = false, kind: string = "measured") => {
     const emu = make({
       ...(inner
@@ -713,6 +715,39 @@ describe("RedirectCallback", () => {
     const sent = (again.body as { callbacks: { type: string }[] }).callbacks;
     expect(sent.map((one) => one.type)).toEqual(["NameCallback", "HiddenValueCallback"]);
     expect(JSON.stringify(sent)).toContain("true 1 null");
+  });
+  it.each([
+    ["in a Page", true, ["UsernameCollectorNode", "PasswordCollectorNode"], ["alice", ""]],
+    ["on its own", false, ["UsernameCollectorNode"], [""]],
+  ] as const)("a collector %s is blank again on an authId alone, after a rejected answer too", async (_name, page, types, answers) => {
+    const ids = types.map((_, index) => `u${index}`);
+    const collectors = Object.fromEntries(types.map((type, index) => [ids[index]!, { type, node: {}, to: { outcome: SUCCESS } }]));
+    const emu = make(page
+      ? {
+          main: { steps: { p: { type: "PageNode", node: { nodes: types.map((nodeType, index) => ({ _id: ids[index]!, nodeType })) }, to: { outcome: SUCCESS } } } },
+          children: { steps: collectors },
+        }
+      : { main: { steps: collectors } });
+    type Wire = { authId: string; callbacks: { input: { value: string }[] }[] };
+    const shown = (await post(emu)).body as Wire;
+    const filled = structuredClone(shown);
+    filled.callbacks.forEach((callback, index) => { callback.input[0]!.value = answers[index]!; });
+    const rejected = await post(emu, filled as never);
+    expect(rejected.status).toBe(200);
+    if (page) expect(JSON.stringify(rejected.body)).toContain("alice");
+    const again = await post(emu, { authId: (rejected.body as Wire).authId });
+    const values = (body: unknown) => (body as Wire).callbacks.map((callback) => callback.input.map((one) => one.value));
+    expect(values(again.body)).toEqual(values(shown));
+    const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
+    expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
+  });
+  it("an error message of the first pass is still there on an authId alone", async () => {
+    const emu = make({ main: { steps: { one: {
+      node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); ${TEXT} action.withErrorMessage("first"); } else action.goTo("false");`,
+      to: { true: SUCCESS, false: FAILURE },
+    } } } });
+    const { authId } = (await post(emu)).body as { authId: string };
+    expect(await post(emu, { authId })).toMatchObject({ status: 401, body: { message: "first" } });
   });
   it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({

@@ -237,7 +237,7 @@ function resolveEsv(
   };
   return walk(config) as NodeDocument;
 }
-/** Callbacks a script was waiting on when an authId without callbacks re-ran it: each alone and every ordered pair. */
+/** Callbacks a script was waiting on when an authId without callbacks re-ran it: every list of one, two or three. */
 const RERUN_MEASURED: ReadonlySet<string> = new Set([
   "RedirectCallback",
   "NameCallback",
@@ -247,6 +247,16 @@ const RERUN_MEASURED: ReadonlySet<string> = new Set([
   "PasswordCallback",
   "ChoiceCallback",
   "ConfirmationCallback",
+]);
+/** Collectors, alone or in a Page, that an authId without callbacks showed again blank, a rejected answer included. */
+const RERUN_COLLECTORS: ReadonlySet<string> = new Set([
+  "UsernameCollectorNode",
+  "PasswordCollectorNode",
+  "ValidatedUsernameNode",
+  "PageNode, UsernameCollectorNode",
+  "PageNode, PasswordCollectorNode",
+  "PageNode, UsernameCollectorNode, PasswordCollectorNode",
+  "PageNode, ValidatedUsernameNode, ValidatedPasswordNode",
 ]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
 const SESSION_OWNED_MEASURED = ["UserId", "AuthLevel", "Service", "Locale"];
@@ -606,12 +616,12 @@ export class JourneyEmulator {
       this.missing("whose session it is: the sessions fixture needs both UserToken and UserId");
     return false;
   }
-  /** The scripted decision the journey waits at, or the Page and its children. */
+  /** The scripted decision or collector the journey waits at, or the Page and its children. */
   private waitingAt(state: State): readonly string[] | undefined {
     const frame = state.frames.at(-1);
     const type = frame && this.config.tree(frame.tree)?.nodes[frame.node]?.nodeType;
     if (!frame || !type) return undefined;
-    if (type === "ScriptedDecisionNode") return [type];
+    if (type === "ScriptedDecisionNode" || RERUN_COLLECTORS.has(type)) return [type];
     const children = type === "PageNode" ? this.config.node(type, frame.node)?.nodes : undefined;
     return Array.isArray(children)
       ? [type, ...children.map((child) => (isDocument(child) ? String(child.nodeType) : ""))]
@@ -734,20 +744,21 @@ export class JourneyEmulator {
     if (state.pending && senders) {
       // The browser that followed a RedirectCallback has only the authId to come back with.
       const rerun =
-        "an authId sent back without callbacks re-runs a scripted decision or a Page as on its first pass, with shared state kept and transient state gone";
+        "an authId sent back without callbacks re-runs a scripted decision, a collector or a Page as on its first pass, with shared state, an error message and session properties kept, and transient state and rejected answers gone";
       const sent = state.pending.map((callback) => callback.type);
       const from = senders.join(", ");
       const collected = from === "PageNode, UsernameCollectorNode, ScriptedDecisionNode" ? 1 : 0;
       const root = state.frames.length === 1;
       const tried =
-        (from === "ScriptedDecisionNode" ||
+        (root && RERUN_COLLECTORS.has(from)) ||
+        ((from === "ScriptedDecisionNode" ||
           (root && (collected || from === "PageNode, ScriptedDecisionNode"))) &&
-        (sent.every((type) => RERUN_MEASURED.has(type))
-          ? sent.length <= 2 + collected
-          : root && senders.length === 1 && sent.join() === "PollingWaitCallback");
+          (sent.every((type) => RERUN_MEASURED.has(type))
+            ? sent.length <= (root && senders.length === 1 ? 3 : 2 + collected)
+            : root && senders.length === 1 && sent.join() === "PollingWaitCallback"));
       if (!tried)
         this.evidence.assumed(
-          `${rerun}; measured for a script, and a Page of one with or without a Username Collector before it, sending one or two callbacks, not for ${sent.join(", ")} from ${from}`,
+          `${rerun}; measured for a script sending up to three callbacks (two in an inner tree), a Page of one with or without a Username Collector before it, and a few collectors, not for ${sent.join(", ")} from ${from}`,
         );
       else this.measuredResponse(rerun);
       delete state.pending;
@@ -827,23 +838,19 @@ export class JourneyEmulator {
         );
         if (this.config.realm !== "alpha")
           this.missing(`session success realm: ${this.config.realm}`);
-        // The log names the user twice, by name and by id; which text a session's own user gets when
-        // the journey spells them another way is unread. Checked before anything changes.
+        // The log gives the shared username as it is spelt, and the id of whoever that names. A script
+        // may have named somebody other than the session's user when this request has no session.
         const user = incoming ?? state.sessionUser;
-        const names = (value: unknown) => {
-          const text = String(value).toLowerCase();
-          return [user?.UserToken, user?.UserId].some((one) => one?.toLowerCase() === text);
-        };
-        // Without a cookie on this request a script may have made the user somebody else altogether.
-        const own = incoming !== undefined || names(username) || names(state.shared._id);
-        if (log && user && own) {
-          if (user.UserId === undefined)
+        const named = String(username).toLowerCase();
+        const own = [user?.UserToken, user?.UserId].some((one) => one?.toLowerCase() === named);
+        if (log && user) {
+          this.measuredResponse(
+            "the log of a success has the shared username as its principal, as written, and in userId the _id of the user it names, whatever shared _id holds",
+          );
+          if (own && user.UserId === undefined)
             this.missing("the user a success is logged for: the sessions fixture has no UserId");
-          if (username !== user.UserToken || username === user.UserId)
-            this.missing("the log of a success whose shared username is not the session's userName");
-          // A session on this request decides the user. Without one, a shared `_id` may say otherwise.
-          if (!incoming && Object.hasOwn(state.shared, "_id") && state.shared._id !== user.UserId)
-            this.missing("the log of a success as an earlier request's session user when shared _id is another's");
+          if (!own && typeof state.shared._id === "string" && state.shared._id === user.UserId)
+            this.missing("the log of a success for a username that is not the user shared _id names");
         }
         const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
         if (replaced) {
