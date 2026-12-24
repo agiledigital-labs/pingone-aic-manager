@@ -721,12 +721,14 @@ describe("RedirectCallback", () => {
     ["on its own", false, ["UsernameCollectorNode"], [""]],
     ["without validation", false, ["ValidatedUsernameNode"], undefined],
     ["for a password without validation", false, ["ValidatedPasswordNode"], undefined],
+    ["in a Page without validation", true, ["ValidatedUsernameNode", "ValidatedPasswordNode"], undefined],
+    ["for a weak password", false, ["ValidatedPasswordNode"], ["a"]],
   ] as const)("a collector %s is blank again on an authId alone, after a rejected answer too", async (_name, page, types, answers) => {
     const ids = types.map((_, index) => `u${index}`);
     const collectors = Object.fromEntries(types.map((type, index) => [ids[index]!, {
       type,
       node: type === "ValidatedUsernameNode" ? { usernameAttribute: "userName", validateInput: false }
-        : type === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: false } : {},
+        : type === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: answers !== undefined } : {},
       to: { outcome: SUCCESS },
     }]));
     const emu = make(page
@@ -734,7 +736,7 @@ describe("RedirectCallback", () => {
           main: { steps: { p: { type: "PageNode", node: { nodes: types.map((nodeType, index) => ({ _id: ids[index]!, nodeType })) }, to: { outcome: SUCCESS } } } },
           children: { steps: collectors },
         }
-      : { main: { steps: collectors } });
+      : { main: { steps: collectors } }, { passwordPolicy: { minLength: 8, characterSets: [], minCharacterSets: 0 } });
     type Wire = { authId: string; callbacks: { input: { value: string }[] }[] };
     const shown = (await post(emu)).body as Wire;
     let last = shown;
@@ -752,6 +754,9 @@ describe("RedirectCallback", () => {
     const again = await post(emu, { authId: last.authId });
     const values = (body: unknown) => (body as Wire).callbacks.map((callback) => callback.input.map((one) => one.value));
     expect(values(again.body)).toEqual(values(shown));
+    const failed = (body: unknown) => JSON.stringify(body).match(/"failedPolicies","value":\[[^\]]*\]/g);
+    expect(failed(again.body)).toEqual(failed(shown));
+    if (types.length === 1 && answers?.[0] === "a") expect(failed(last)).not.toEqual(failed(shown));
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
     expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
   });

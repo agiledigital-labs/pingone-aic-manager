@@ -1294,6 +1294,10 @@ journey succeeds on a request that carries a session:
 
 - shared `username` must be that session's user: its `userName`, in any case, or
   its `_id`. Another user is `401 Login failure`, and the session is left as it was;
+- the name is looked up now, not at the login (group `renamed`). After the user is
+  renamed, the new `userName` and the `_id` pass and the old name is the 401, whether
+  or not another user has taken it. `UserToken` still holds the old name, so a
+  journey that never touches `username` is the 401 too, unless the login was by `_id`;
 - a journey that never touches `username` succeeds as the session's user, by the
   rule above (without a session that is the empty 500);
 - a `username` that is `""`, `" "` or `null` is the empty 500, with or without a

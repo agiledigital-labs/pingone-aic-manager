@@ -33,7 +33,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges alone again audit}"
+GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges alone again audit renamed}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, re, subprocess, time, urllib.error, urllib.parse, urllib.request
@@ -1200,11 +1200,49 @@ def audit():
         log(f"[{k}] {answers.get(k, '')[:60]} | {row}")
 
 
+def renamed():
+    """A user renamed while their session lives: which username may the next journey finish with?"""
+    log("=== renamed")
+
+    def put(tag, value):
+        src = "" if value is None else f'nodeState.putShared("username", "{value}"); '
+        s = fx.scripted(tag, src + 'action.goTo("true");', ["true"])
+        return fx.tree(tag, s, {s: (SD, "s", {"true": SUCCESS})})
+    reader = fx.scripted("rn-r", 'callbacksBuilder.hiddenValueCallback("s", typeof existingSession === "undefined" ? "undeclared" : JSON.stringify([existingSession.get("UserToken"), existingSession.get("UserId"), nodeState.get("username")].map(String)));', ["true"])
+    rt = fx.tree("rn-r", reader, {reader: (SD, "s", {"true": SUCCESS})})
+
+    def one(k, cfg):
+        login, taken = cfg
+        tag = f"rn{'i' if login == '_id' else 'n'}{'t' if taken else ''}"
+        old = user(tag)
+        uid = fx.created[-1][1].rsplit("/", 1)[-1]
+        new = old + "-new"
+        spell = lambda text: str(text).replace(new, "NEW").replace(old, "OLD").replace(uid, "ID")
+        mt = put(tag + "-m", uid if login == "_id" else old)
+        made = {w: authenticate(mt)[1]["tokenId"] for w in ("old", "new", "CAPITALS", "_id", "untouched", "read")}
+        r = call("PATCH", f"/openidm/managed/alpha_user/{uid}", [{"operation": "replace", "field": "/userName", "value": new}], api="resource=1.0")
+        out = f"rename {r[0]}"
+        if taken:
+            fx.idm_user({"userName": old, "givenName": "Zz", "sn": "S", "mail": "zz-second@example.com"})
+        time.sleep(3)
+        sent = {"old": old, "new": new, "CAPITALS": new.upper(), "_id": uid, "untouched": None}
+        for w, value in sent.items():
+            t = put(f"{tag}-{w}", value)
+            head = cookie_for(made[w])
+            r = authenticate(t, headers=head)
+            out += f"\n    {w}: " + brief(r)
+            if r[0] == 200 and r[1].get("tokenId"):
+                out += " | new session " + spell(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"]))))
+            out += " | no session " + brief(authenticate(t))
+        return out + "\n    reads: " + spell(brief(authenticate(rt, headers=cookie_for(made["read"]))))
+    run({"by name": ("name", False), "by _id": ("_id", False), "by name, the old name taken": ("name", True)}, lambda k, cfg: hide_run(one(k, cfg)))
+
+
 try:
     for name in ("true", "false", "other", "next"):
         MARKS[name] = fx.script("mark-" + name, f'callbacksBuilder.hiddenValueCallback("route", "{name}");')
     for g in want:
-        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges, "alone": alone, "again": again, "audit": audit}[g]()
+        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges, "alone": alone, "again": again, "audit": audit, "renamed": renamed}[g]()
 finally:
     bad = [line for line in fx.cleanup() if "get-after=404" not in line]
     log("--- cleanup:", len(fx.created), "objects,", len(bad), "not confirmed gone")

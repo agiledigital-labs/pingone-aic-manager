@@ -575,10 +575,10 @@ it.each([
 
 const A_ID = "00000000-0000-4000-8000-00000000000a", B_ID = "00000000-0000-4000-8000-00000000000b";
 /** Alice and Bob in the IDM records. A hook that throws proves the log's lookup is not an IDM read. */
-async function people(): Promise<IdmEmulator> {
+async function people(hook = "throw { code: 500, message: 'read by IDM' };"): Promise<IdmEmulator> {
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{
     name: "alpha_user", schema: { type: "object", properties: { userName: { type: "string" } } },
-    onRetrieve: { type: "text/javascript", source: "throw { code: 500, message: 'read by IDM' };" },
+    onRetrieve: { type: "text/javascript", source: hook },
   }] } } as never), runner);
   for (const [id, userName] of [[A_ID, "alice"], [B_ID, "bob"]] as const)
     expect((await idm.request({ method: "PUT", path: `managed/alpha_user/${id}`, body: { userName } })).status).toBe(201);
@@ -617,6 +617,39 @@ it.each([
   const tree = payload(treeRecords(records)[0]!);
   if (status === 200) expect(tree).toMatchObject({ principal: [username], userId: expect.stringContaining(`id=${A_ID},`) });
   else expect(tree.result).toBe("FAILED");
+});
+// Group `renamed`: AM looks the username up, so what UserToken still says is no help.
+it.each([
+  ["the new name", BY_NAME, named("alicia"), 200],
+  ["the new name in capitals", BY_NAME, named("ALICIA"), 200],
+  ["her _id", BY_NAME, named(A_ID), 200],
+  ["the old name", BY_NAME, named("alice"), 401],
+  ["no username, so the old name of a login by name", BY_NAME, "", 401],
+  ["no username, so the _id of a login by _id", BY_ID, "", 200],
+  ["the new name after a login by _id", BY_ID, named("alicia"), 200],
+  ["the old name after a login by _id", BY_ID, named("alice"), 401],
+])("a user renamed since their login finishes under the old session with %s", async (_name, session, put, status) => {
+  const idm = await people("");
+  const renamed = [{ operation: "replace", field: "/userName", value: "alicia" }];
+  expect((await idm.request({ method: "PATCH", path: `managed/alpha_user/${A_ID}`, body: renamed })).status).toBe(200);
+  const emu = make({ a: { source: `${put} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: session } }, idm);
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+});
+it("the old name, once another user has it, is that user's", async () => {
+  const idm = await people("");
+  for (const [id, value] of [[A_ID, "alicia"], [B_ID, "alice"]] as const)
+    expect((await idm.request({ method: "PATCH", path: `managed/alpha_user/${id}`, body: [{ operation: "replace", field: "/userName", value }] })).status).toBe(200);
+  const emu = make({ a: { source: `${named("alice")} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: BY_NAME } }, idm);
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(401);
+});
+it.each([
+  ["her own name", "alice", 501],
+  ["another user", "bob", 401],
+  ["a name not on record that UserToken does not say", "carol", 401],
+])("a fixture whose UserId is not the record's _id, finishing as %s", async (_name, username, status) => {
+  if (status === 501) expectEmulationFailure(/^whose session it is: the sessions fixture's UserId is not the _id of the IDM record its UserToken names .*$/);
+  const emu = make({ a: { source: `${named(username)} action.goTo("true");` } }, "a", { cookieName: "sid", sessions: { s: { ...BY_NAME, UserId: "id-1" } } }, await people());
+  expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
 });
 
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {
