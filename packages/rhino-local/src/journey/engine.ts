@@ -630,15 +630,27 @@ export class JourneyEmulator {
     );
     const fold = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : undefined);
     const username = fold(shared.username);
-    // `username` may hold the userName (UserToken) or the _id (UserId).
-    const owner = [fold(session.UserToken), fold(session.UserId)];
-    if (username !== undefined && owner.includes(username)) return true;
-    if (!owner.includes(undefined) && owner[0] !== owner[1]) return false;
-    // A login by `_id` leaves the `_id` in UserToken too, and then only the user's record says the name.
+    const [name, id] = [fold(session.UserToken), fold(session.UserId)];
     const [is, sent] = [session.UserId ?? session.UserToken, shared.username].map((one) => this.identity(tree, one));
-    if (is === undefined || sent === undefined)
+    // The records are asked first: UserToken keeps the login's text, and a user renamed since then
+    // passes with the new name and not with that one.
+    if (is !== undefined) {
+      this.measuredResponse(
+        "after a rename the old session's user is named by the new userName or the _id; the old name, which UserToken still holds, is a 401",
+      );
+      return is === sent;
+    }
+    if (sent !== undefined && id !== undefined) {
+      if (fold(sent) !== id && username === name)
+        this.missing(`whose session it is: the sessions fixture's UserId is not the _id of the IDM record its UserToken names (${sent})`);
+      return fold(sent) === id;
+    }
+    // Neither is on record, so the fixture says it: the userName is UserToken and the _id is UserId.
+    if (username !== undefined && (username === name || username === id)) return true;
+    // A login by `_id` leaves the `_id` in UserToken too, and then only the user's record says the name.
+    if (name === undefined || id === undefined || name === id)
       this.missing("whose session it is: the sessions fixture needs both UserToken and UserId, or the user must be in the IDM records");
-    return is === sent;
+    return false;
   }
   /** The `_id` of the user a name or `_id` belongs to, or undefined when the IDM emulator holds no such user. */
   private identity(tree: string, name: unknown): string | undefined {
