@@ -242,6 +242,17 @@ scan_failed() {
   kill -TERM "$MAIN_PID"
   exit 2
 }
+# Every `grep` below: one that fails (2) stops the scan, because a rule's "no
+# match" and "could not look" otherwise read alike, and `scan_text` remembers
+# the line as clean. A grep a pipe cut short has a status above 128.
+grep() {
+  local status
+  command grep "$@"
+  status=$?
+  [ "$status" != 2 ] || scan_failed "grep exited 2"
+  return "$status"
+}
+
 # Binary handling differs by mode. Tracked and history scans skip binary
 # content (`-I`): they audit text, and a full read of images and archives
 # would only add noise. Staged mode reads everything (`-a`), because a
@@ -325,12 +336,19 @@ tracked_candidates() {
     | sed -z 's|^\./||'
 }
 
-# NUL-delimited paths in, those with a candidate line out, each once.
+# NUL-delimited paths in, those with a candidate line out, each once. A link to
+# a pipe can be read only once, so what is not a regular file is listed unread.
 with_candidates() {
-  local tmp status
+  local tmp status file
   tmp=$(mktemp -d) || return 1
-  cat >"$tmp/in" \
-    && files_matching "$CANDIDATE_RE" <"$tmp/in" >"$tmp/out" \
+  while IFS= read -r -d '' file; do
+    if [ -f "$file" ] || [ ! -e "$file" ]; then
+      printf '%s\0' "$file"
+    else
+      printf '%s\0' "$file" >&3
+    fi
+  done >"$tmp/in" 3>"$tmp/out" \
+    && files_matching "$CANDIDATE_RE" <"$tmp/in" >>"$tmp/out" \
     && { [ -z "$DENY_RE" ] || files_matching "$DENY_RE" in_caller_locale <"$tmp/in" >>"$tmp/out"; } \
     && sort -zu "$tmp/out"
   status=$?
@@ -347,27 +365,30 @@ files_matching() {
 # The blobs worth scanning, one per line. All of them go through grep as one
 # `git cat-file --batch` stream: a header line, the content, a newline, per
 # blob. grep gives each matching line's byte offset, and the blobs' sizes say
-# whose bytes those are. git reports a blob it cannot find in the stream and
-# exits 0, so the sizes are asked for again afterwards and must not have changed.
+# whose bytes those are. git reports a blob it cannot read in the stream and
+# exits 0, so the stream has to be as long as the sizes say.
 history_candidates() {
-  local tmp status
+  local tmp status bytes
   tmp=$(mktemp -d) || return 1
   history_blobs >"$tmp/blobs" \
     && git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' \
       <"$tmp/blobs" >"$tmp/sizes" \
-    && blob_offsets "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
-    && { [ -z "$DENY_RE" ] || blob_offsets "$DENY_RE" in_caller_locale <"$tmp/blobs" >>"$tmp/offsets"; } \
-    && git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' \
-      <"$tmp/blobs" | cmp -s - "$tmp/sizes" \
+    && bytes=$(awk '{ n += length($0) + 1 + $3 + 1 } END { print n + 0 }' "$tmp/sizes") \
+    && blob_offsets "$bytes" "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
+    && { [ -z "$DENY_RE" ] || blob_offsets "$bytes" "$DENY_RE" in_caller_locale <"$tmp/blobs" >>"$tmp/offsets"; } \
     && sort -nu "$tmp/offsets" >"$tmp/sorted" \
     && blobs_at "$tmp/sorted" "$tmp/sizes"
   status=$?
   rm -rf "$tmp"
   return "$status"
 }
-# `blob_offsets RE [in_caller_locale]`
+# `blob_offsets BYTES RE [in_caller_locale]`: fails unless the stream is BYTES
+# long, which the last line, one added to match, gives away by its offset.
 blob_offsets() {
-  git cat-file --batch | { "${@:2}" grep -abiE -e "$1"; [ $? -le 1 ]; } | cut -d: -f1
+  { git cat-file --batch && echo end-of-blobs; } \
+    | "${@:3}" grep -abiE -e "$2" -e '^end-of-blobs$' \
+    | cut -d: -f1 \
+    | awk -v bytes="$1" 'NR > 1 { print last } { last = $1 } END { exit last != bytes }'
 }
 # `blobs_at OFFSETS SIZES`: the blob each offset falls in. An offset past the
 # last blob means the layout is not what this expects, and fails.
@@ -707,9 +728,17 @@ scan_text() {
     # Rule 5 — literal deny patterns held outside the repo (compiled once
     # into DENY_RE at startup, never echoed, so a finding does not reprint
     # the very name it is protecting).
-    if [ -n "$DENY_RE" ] && in_caller_locale grep -qiE -e "$DENY_RE" <<<"$content"; then
-      report "$file" "$line" "denylist" "matched an external deny pattern" \
-        "remove the value; see \$SENSITIVE_DENYLIST"
+    if [ -n "$DENY_RE" ]; then
+      in_caller_locale grep -qiE -e "$DENY_RE" <<<"$content"
+      case $? in
+        0)
+          report "$file" "$line" "denylist" "matched an external deny pattern" \
+            "remove the value; see \$SENSITIVE_DENYLIST"
+          ;;
+        1) ;;
+        # Run through `env`, this is not the `grep` above that checks itself.
+        *) scan_failed "denylist grep failed" ;;
+      esac
     fi
 
     # Rule 7 — a client checkout's path, placeholder and all. Unlike every
@@ -995,6 +1024,34 @@ case "$MODE" in
       printf '# only comments\n\n' >"$repo/.git/empty"
       run "control: a denylist of comments only is empty, not an error" 0 \
         SENSITIVE_DENYLIST="$repo/.git/empty" bash "$script" --tracked
+      # A link to a pipe gives its content once.
+      ln -s /proc/self/fd/7 piped && git add piped
+      if [ -e /proc/self/fd/0 ]; then
+        run "a tracked link to a pipe is scanned" 1 \
+          bash -c 'bash "$1" --tracked 7< <(printf "%s\n" "$2")' _ "$script" "$leak"
+      else
+        echo "skip  a tracked link to a pipe is scanned (no /proc)"
+      fi
+      git rm -qf piped >/dev/null
+      # A rule's own grep that fails, on a line every rule finds clean. The
+      # denylist is matched in the caller's locale, by a grep of its own.
+      # With no LC_ALL to restore, that one runs through `env`.
+      printf 'https://<your-tenant>.forgeblocks.com/am\n' >clean.md && git add clean.md
+      real_grep=$(type -P grep)
+      mkdir "$repo/.git/grepshim"
+      # shellcheck disable=SC2016 # expanded by the shim
+      printf '#!/bin/sh\ncase "$1 $2 $3" in "-qiE entityid"* | "-qiE -e acme"*) exit 2 ;; esac\nexec %s "$@"\n' \
+        "$real_grep" >"$repo/.git/grepshim/grep"
+      chmod +x "$repo/.git/grepshim/grep"
+      run "control: the line is clean" 0 bash "$script" --tracked
+      run "a rule whose grep fails stops the scan" 2 \
+        PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/entityid/no-such-pattern/' "$repo/.git/grepshim/grep"
+      run "control: a denylist the line does not match" 0 \
+        SENSITIVE_DENYLIST_CONTENT=acme bash "$script" --tracked
+      run "a denylist grep that fails stops the scan" 2 \
+        -u LC_ALL SENSITIVE_DENYLIST_CONTENT=acme PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      git rm -qf clean.md >/dev/null
       # An awk that fails, ahead of the real one on PATH.
       mkdir "$repo/.git/shim" && printf '#!/bin/sh\nexit 3\n' >"$repo/.git/shim/awk"
       chmod +x "$repo/.git/shim/awk"
@@ -1233,6 +1290,23 @@ case "$MODE" in
         echo "ok    a leak is found wherever it sits among the blobs"
       else
         echo "FAIL  a leak is found wherever it sits among the blobs — $got of 43, exit $status"
+        fails=$((fails + 1))
+      fi
+      # A blob git can size and then cannot read: the stream says "missing" in
+      # its place, and git exits 0.
+      real_git=$(command -v git)
+      mkdir "$repo/.git/shim"
+      # shellcheck disable=SC2016 # expanded by the shim
+      printf '#!/bin/sh\n[ "$*" = "cat-file --batch" ] || exec %s "$@"\nsed s/%s/%s/ | %s "$@"\n' \
+        "$real_git" "$(git rev-parse "$unleak^:old.md")" "$gone" "$real_git" >"$repo/.git/shim/git"
+      chmod +x "$repo/.git/shim/git"
+      out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" PATH="$repo/.git/shim:$PATH" \
+        bash "$script" --history "$root..$tip" 2>&1)
+      status=$?
+      if [ "$status" = 2 ]; then
+        echo "ok    a blob missing from the stream stops the scan"
+      else
+        echo "FAIL  a blob missing from the stream stops the scan — exit $status"
         fails=$((fails + 1))
       fi
       exit "$fails"

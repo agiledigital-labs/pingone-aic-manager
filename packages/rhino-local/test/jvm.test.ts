@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_ENVIRONMENT,
   RHINO_JAR,
@@ -133,7 +133,15 @@ describe("download", () => {
     { name: "a 404 is final", statuses: [404, 200], result: "returned 404", requests: 1 },
     { name: "the retries run out", statuses: [429], result: "returned 429", requests: 3 },
   ])("$name", async ({ statuses, result, requests }) => {
-    expect(await against(statuses, [1, 1])).toEqual({ result, requests });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(await against(statuses, [1, 1])).toEqual({ result, requests });
+      expect(warn.mock.calls.map(([line]) => /returned (\d+); trying/.exec(String(line))?.[1])).toEqual(
+        Array.from({ length: requests - 1 }, (_, n) => String(statuses[Math.min(n, statuses.length - 1)]))
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

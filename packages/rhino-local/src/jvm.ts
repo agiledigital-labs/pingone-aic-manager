@@ -280,7 +280,8 @@ const DOWNLOAD_RETRY_MS: readonly number[] = [2_000, 8_000, 20_000];
 /**
  * A GET that tries again after a 429 or a 5xx: Maven Central rate-limits CI
  * runners, and one 429 failed a release. Anything else is final, a failed
- * connection included, so that working offline is an error straight away.
+ * connection included, so that working offline is an error straight away. Each
+ * wait is announced, since a caller's own time limit may end it unexplained.
  */
 export async function download(
   url: string,
@@ -294,6 +295,9 @@ export async function download(
     if ((response.status !== 429 && response.status < 500) || wait === undefined) {
       throw new Error(`rhino-local: GET ${url} returned ${response.status}`);
     }
+    console.warn(
+      `rhino-local: GET ${url} returned ${response.status}; trying again in ${wait / 1000} s`
+    );
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
@@ -388,10 +392,10 @@ async function compileRunner(
       javac,
       [
         // javac runs for about a second, so it never earns back the optimising
-        // JIT or the parallel collector: without them it takes 1.4 s of CPU
-        // rather than 6.2 s, and writes the same class files.
+        // JIT: without it javac takes 1.5 s of CPU rather than 6 s, and writes
+        // the same class files. No collector is named here, because a second
+        // one, from JAVA_TOOL_OPTIONS, stops the JVM.
         "-J-XX:TieredStopAtLevel=1",
-        "-J-XX:+UseSerialGC",
         "-encoding",
         "UTF-8",
         "--release",
