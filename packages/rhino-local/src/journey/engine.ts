@@ -269,6 +269,7 @@ const RERUN_COLLECTORS: ReadonlySet<string> = new Set([
   "PageNode, UsernameCollectorNode",
   "PageNode, PasswordCollectorNode",
   "PageNode, UsernameCollectorNode, PasswordCollectorNode",
+  "PageNode, ValidatedUsernameNode, PasswordCollectorNode",
   "PageNode, ValidatedUsernameNode, ValidatedPasswordNode",
 ]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
@@ -325,6 +326,10 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
   OneTimePasswordCollectorDecisionNode: {
     behavior: "an empty one-time password answer sends the same page again, with no outcome",
     source: OTP_PAGE_SOURCE,
+  },
+  ValidatedUsernameNode: {
+    behavior: "a validated username that fails a policy, or only asks to be validated, re-sends the whole page, the password never echoed",
+    source: "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)",
   },
   UsernameCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
   PasswordCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
@@ -1461,9 +1466,9 @@ export class JourneyEmulator {
         this.missing(`PageNode child type: ${child.nodeType}`);
       const childConfig = this.config.node(child.nodeType, child._id);
       if (!childConfig) this.missing(`PageNode child configuration: ${child._id}`);
-      // Measured with validateInput false only: the policy callback of `true` is not modelled anywhere.
-      if (child.nodeType === "ValidatedUsernameNode" && childConfig.validateInput !== false)
-        this.missing("ValidatedUsernameNode validateInput: true as a PageNode child");
+      // A declared outcome sends no callback, and AM's page would send this child's beside its siblings'.
+      if (child.nodeType === "ValidatedUsernameNode" && Object.hasOwn(this.declared, child._id))
+        this.missing("ValidatedUsernameNode with a declared outcome as a PageNode child", "; leave it out of JourneyOptions.declaredOutcomes");
       const count = previous?.counts[index] ?? 0;
       const own = previous ? submitted.slice(offset, offset + count) : [];
       offset += count;
@@ -1572,6 +1577,10 @@ export class JourneyEmulator {
         ) {
           retry.push(...answered.map((cb) => ({ ...cb })));
           echoed = true;
+        } else if (answered.length === 1 && answered[0]!.type === "ValidatedCreateUsernameCallback") {
+          // Measured beside a blank password: the accepted answer comes back with nothing failed.
+          retry.push({ ...structuredClone(sent[0]!), value: answered[0]!.value! });
+          echoed = true;
         } else {
           if (sent.some((cb) => cb.type !== "PasswordCallback")) firstShape = true;
           retry.push(...structuredClone(sent));
@@ -1614,7 +1623,7 @@ export class JourneyEmulator {
           );
         else
           this.evidence.assumed(
-            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the username, password and attribute collectors, terms and one-time password children only`,
+            `a Page re-sent for a rejected ${type} child; a page re-send is measured for the username, validated username, password and attribute collectors, terms and one-time password children only`,
           );
       }
       // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute, a blank

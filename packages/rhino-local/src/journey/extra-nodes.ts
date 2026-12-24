@@ -17,6 +17,7 @@ import { mintCookie, readCookie } from "./cookie.ts";
 import type { CallbackEffect } from "../case/types.ts";
 import { isDocument, own, setOwn } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
+import { POLICY_SOURCE, policyDocument } from "../idm/policy.ts";
 import type { Evidence } from "../idm/provenance.ts";
 import type { Document } from "../idm/types.ts";
 import type { JsonValue } from "../protocol.ts";
@@ -60,7 +61,7 @@ export const EXTRA_OUTCOMES: Readonly<Record<string, readonly string[]>> = Objec
 export const EXTRA_TYPES: readonly string[] = Object.keys(EXTRA_OUTCOMES);
 /**
  * Types whose outcome the harness cannot reproduce: they take it from `JourneyOptions.declaredOutcomes`.
- * `ValidatedUsernameNode` is one only with `validateInput: true`, whose policy callback is not modelled.
+ * `ValidatedUsernameNode` may; undeclared, it is emulated.
  */
 export const STUB_TYPES: readonly string[] = [
   "product-CaptchaNode",
@@ -96,6 +97,7 @@ export function extraOutcomes(type: string, node: NodeDocument): readonly string
 }
 
 const SOURCE = "docs/api/25-journey-runtime.md (built-in node types, 2026-11-25)";
+const USERNAME_SOURCE = "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)";
 const PAGE_CHILD_SOURCE = "docs/api/25-journey-runtime.md (Nodes as Page children, 2026-11-25)";
 const APP_MESSAGE = "Get the app from the {{appleLink}} or on {{googleLink}}";
 const APPLE_LINK = "https://apps.apple.com/app/pingid/id891247102";
@@ -153,6 +155,14 @@ export function validateExtraNode(type: string, node: NodeDocument): void {
         `400 Invalid config: Provided properties cannot include system session properties: [${SYSTEM_SESSION_PROPERTIES.join(", ")}]`,
       );
   }
+}
+
+/** A failed requirement as the text AM sends: JSON with a space inside every bracket. */
+function spacedJson(value: JsonValue): string {
+  if (Array.isArray(value)) return `[ ${value.map(spacedJson).join(", ")} ]`;
+  if (isDocument(value))
+    return `{ ${Object.entries(value).map(([key, one]) => `${JSON.stringify(key)}: ${spacedJson(one as JsonValue)}`).join(", ")} }`;
+  return JSON.stringify(value);
 }
 
 export type ExtraContext = {
@@ -708,47 +718,102 @@ export class ExtraNodes {
     shared: Document,
     id: string,
     submitted: CallbackEffect[],
+    resource: string,
   ): NodeResult {
-    if (config.validateInput !== false) {
-      // The policy callback carries the tenant's policy set and re-sends on policy failures; not modelled.
-      const outcome = this.ctx.declared?.(id);
-      if (outcome === undefined)
-        this.ctx.missing(
-          "ValidatedUsernameNode validateInput: true; declare its outcome in JourneyOptions.declaredOutcomes",
-        );
+    // A declared outcome stands in for the node, as it had to before validation was emulated.
+    const outcome = this.ctx.declared?.(id);
+    if (outcome !== undefined) {
       this.ctx.evidence.assumed(`declared by test: ValidatedUsernameNode/${id} -> ${outcome}`);
       return { outcome, callbacks: [], declared: true };
     }
-    if (config.usernameAttribute !== "userName")
-      this.ctx.missing("ValidatedUsernameNode usernameAttribute other than userName");
-    this.ctx.evidence.measured(
-      "ValidatedUsernameNode with validateInput false sends a NameCallback (prompt User Name), accepts any answer, and writes shared username and objectAttributes.userName; an empty answer writes nothing",
-      SOURCE,
-    );
-    if (!submitted.length)
-      return {
-        outcome: null,
-        callbacks: [{ type: "NameCallback", prompt: "User Name" }],
-      };
-    const answer = submitted.length === 1 ? submitted[0] : undefined;
-    if (answer?.type !== "NameCallback" || typeof answer.value !== "string")
+    const validate = config.validateInput ?? false;
+    const attribute = config.usernameAttribute;
+    if (typeof validate !== "boolean" || typeof attribute !== "string" || !attribute || attribute.includes("/"))
+      this.ctx.missing("ValidatedUsernameNode configuration");
+    const [answer] = submitted;
+    if (submitted.length > 1 || (answer && typeof answer.value !== "string"))
       this.ctx.missing("ValidatedUsernameNode callback submission");
-    if (answer.value !== "") {
-      setOwn(shared, "username", answer.value);
-      // Over existing keys, merge versus replace is unmeasured; merging is what every sibling does.
-      if (
-        mergeSharedAttributes(
-          shared,
-          { userName: answer.value },
-          "ValidatedUsernameNode",
-          this.ctx.missing,
-        )
-      )
-        this.ctx.evidence.assumed(
-          "ValidatedUsernameNode merges userName into existing shared objectAttributes",
-        );
+    if (validate) {
+      const again = this.checkUsername(attribute, resource, answer);
+      if (again) return again;
+    } else {
+      this.ctx.evidence.measured(
+        "ValidatedUsernameNode with validateInput false or absent sends a NameCallback (prompt User Name) and accepts any answer",
+        USERNAME_SOURCE,
+      );
+      if (!answer)
+        return { outcome: null, callbacks: [{ type: "NameCallback", prompt: "User Name" }] };
+      if (answer.type !== "NameCallback")
+        this.ctx.missing("ValidatedUsernameNode callback submission");
     }
+    const value = answer!.value as string;
+    if (value !== "") {
+      setOwn(shared, "username", value);
+      mergeSharedAttributes(shared, { [attribute]: value }, "ValidatedUsernameNode", this.ctx.missing);
+    }
+    this.ctx.evidence.measured(
+      "ValidatedUsernameNode writes an accepted answer to shared username and, beside the keys already there, to shared objectAttributes under usernameAttribute; an accepted empty answer writes nothing",
+      USERNAME_SOURCE,
+    );
     return { outcome: "outcome", callbacks: [] };
+  }
+
+  /** The validated callback to send, first or again; undefined once an answer passes. */
+  private checkUsername(
+    attribute: string,
+    resource: string,
+    answer: CallbackEffect | undefined,
+  ): NodeResult | undefined {
+    const { evidence, idm } = this.ctx;
+    const type = resource.startsWith("managed/")
+      ? idm.config.managedType(resource.slice("managed/".length))
+      : undefined;
+    if (!type) this.ctx.missing(`ValidatedUsernameNode schema: ${resource}`);
+    if (!Object.hasOwn(type.schema.properties, attribute)) {
+      evidence.measured(
+        "ValidatedUsernameNode with validateInput true fails the journey with 401 Login failure when the schema has no such property",
+        USERNAME_SOURCE,
+      );
+      return { outcome: null, callbacks: [], abort: loginFailure() };
+    }
+    const unmodelled = (reason: string): never =>
+      this.ctx.missing(
+        `ValidatedUsernameNode validateInput: true: ${reason}, which was not measured; JourneyOptions.declaredOutcomes can stand in for the node`,
+      );
+    const prompt = type.schema.properties[attribute]!.title;
+    if (typeof prompt !== "string") unmodelled(`${attribute} has no title`);
+    const policies = policyDocument(type, attribute);
+    if (typeof policies === "string") unmodelled(policies);
+    evidence.measured(
+      "ValidatedUsernameNode with validateInput true sends a ValidatedCreateUsernameCallback (the property's policies, failedPolicies, validateOnly, its title as the prompt) and sends it again, with the answer in its input, for an answer that fails a policy or only asks to be validated",
+      USERNAME_SOURCE,
+    );
+    if (!["managed/alpha_user", "managed/bravo_user"].includes(resource))
+      evidence.assumed("ValidatedUsernameNode reads the schema of the tree's identity resource; only a realm's user type was tried");
+    const callback = (value: string, failed: readonly JsonValue[], validateOnly: boolean): NodeResult => ({
+      outcome: null,
+      callbacks: [
+        {
+          type: "ValidatedCreateUsernameCallback",
+          policies: policies as Document,
+          failedPolicies: failed.map(spacedJson),
+          validateOnly,
+          prompt: prompt as string,
+          value,
+        },
+      ],
+    });
+    if (!answer) return callback("", [], false);
+    if (answer.type !== "ValidatedCreateUsernameCallback" || typeof answer.validateOnly !== "boolean")
+      this.ctx.missing("ValidatedUsernameNode callback submission");
+    const value = answer.value as string;
+    const verdict = idm.judgeNewValue(type, attribute, value);
+    if (verdict.kind === "fault") return unmodelled(verdict.reason);
+    for (const behavior of verdict.measured) evidence.measured(behavior, POLICY_SOURCE);
+    for (const behavior of verdict.assumed) evidence.assumed(behavior);
+    return answer.validateOnly || verdict.failed.length
+      ? callback(value, verdict.failed, answer.validateOnly)
+      : undefined;
   }
 
   private otpCollector(
@@ -887,7 +952,7 @@ export class ExtraNodes {
       case "ChoiceCollectorNode":
         return this.choice(config, submitted);
       case "ValidatedUsernameNode":
-        return this.validatedUsername(config, shared, id, submitted);
+        return this.validatedUsername(config, shared, id, submitted, defaultResource);
       case "OneTimePasswordCollectorDecisionNode":
         return this.otpCollector(config, shared, submitted);
       case "PersistentCookieDecisionNode":

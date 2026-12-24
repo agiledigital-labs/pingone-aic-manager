@@ -721,6 +721,12 @@ of its operations. Within a property the order is `NOT_NULL`, the schema's `minL
   with both policies answers `""` with `REQUIRED`, `MIN_LENGTH`, `MIN_LENGTH`, `MAX_LENGTH`,
   as `alpha_user.userName` does. `schema.required` plays no part in that.
 - `valid-username` works on any type and any property. A record may repeat its own value.
+- **For `alpha_user.userName` it also ignores spaces and Unicode form** (2026-12-24,
+  `scripts/experiment-journey-validated-username.sh names`): a name held as `zz x one` is
+  taken when sent with leading, trailing or doubled spaces, a tab or a no-break space, or
+  with a full-width letter, and `é` is taken by `e` plus a combining accent, in either case.
+  Without the space, or without the accent, the name is free. Five of these were tried as REST
+  creates too, each `403 VALID_USERNAME`. Other types and properties were not tried.
 - Addresses accepted: `a.b@`, `a+b@`, `a'b@`, `a%b@`, `a&b@`, `a#b@`, `a/b@`, `"a b"@`
   (all at `example.com`), capitals, an accented letter on either side, `xn--example.com`,
   `example.museumlong`. Refused: no dot in the domain, a dot first, last or doubled in the

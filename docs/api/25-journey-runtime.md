@@ -756,17 +756,58 @@ All measured on the sandbox with `kdemo-nt-` trees, deleted afterwards.
 - `SetFailureUrlNode` is its counterpart for a failed journey: see "Failure
   URL" below.
 
-### Validated Username (2026-11-25)
+### Validated Username (2026-12-24)
 
-With `validateInput: true` the node sends `ValidatedCreateUsernameCallback`
-carrying a large `policies` payload from the realm's `userName` policy set
-(`REQUIRED`, `MIN_LENGTH`, `VALID_TYPE`, `VALID_USERNAME`,
-`CANNOT_CONTAIN_CHARACTERS` `/`, `MAX_LENGTH`). An empty answer or an existing
-username re-sends it; "ab" and "has space!" are accepted. It writes shared
-`username` and `objectAttributes.userName`. With `validateInput: false` it
-sends a plain `NameCallback` "User Name" and accepts anything; an empty answer
-writes nothing and takes the outcome. The bucket of `objectAttributes` was not
-re-checked for the standalone node.
+Measured with `scripts/experiment-journey-validated-username.sh` on throwaway
+trees and `alpha_user` records (`zzr6-`, deleted), replacing a shorter probe of
+2026-11-25.
+
+**`validateInput: false`, or absent.** One `NameCallback`, prompt `User Name`
+whatever `usernameAttribute` names. Any text is accepted, and
+`usernameAttribute` need not exist in the schema.
+
+**`validateInput: true`.** One `ValidatedCreateUsernameCallback`:
+
+| Output           | Value                                                                  |
+| ---------------- | ---------------------------------------------------------------------- |
+| `policies`       | the property's policy document, below                                  |
+| `failedPolicies` | the failed requirements, each as JSON text; `[]` at first              |
+| `validateOnly`   | `false` at first, then what the last answer said                       |
+| `prompt`         | the property's schema title: `Username`, or `Email Address` for `mail` |
+
+Its inputs are `IDTokenN`, holding the last answer, and `IDTokenNvalidateOnly`,
+holding the same boolean as the output.
+
+- `policies` lists, in order: `required` when `schema.required` names the
+  property; `not-empty` and `minimum-length` for the schema's `minLength`;
+  `valid-type`; then the property's own `policies` with `policyRequirements`
+  added to each. `policyRequirements` at the top is their union,
+  `fallbackPolicies` and `conditionalPolicies` are `null`. A property with a
+  `pattern`, an `enum`, a `default` or no title was not tried.
+- **The answer is judged as an IDM write is** (doc 10, the policy tables), with the
+  same requirements in the same order. An empty `userName` fails `REQUIRED`,
+  `MIN_LENGTH`, `MIN_LENGTH`, `MAX_LENGTH`; a `null` adds `VALID_TYPE` before the
+  second `MIN_LENGTH`; `a/b` fails `CANNOT_CONTAIN_CHARACTERS`; 256 characters
+  fail `MAX_LENGTH`. `" "`, `ab`, `has space!`, `a"b\c` and an accented letter pass.
+  The text has a space inside every bracket:
+  `{ "params": { "minLength": 1 }, "policyRequirement": "MIN_LENGTH" }`.
+- An answer that fails is sent back with the value, and so is **every
+  validate-only answer**, passing or not. The callback then says
+  `validateOnly: true` in its input too, so a client must set it back to `false`.
+- An `authId` alone after a refusal shows the callback blank, as first sent.
+- A number or a boolean for the value is `400 Bad Request` in both modes. A `null`
+  with `validateInput: false` is `401`.
+- With `usernameAttribute` naming no property, the first request is `401 Login
+failure`.
+
+**State.** An accepted answer is written to shared `username`, and to shared
+`objectAttributes` under `usernameAttribute`, keeping the keys already there. The
+empty answer, where it is accepted, writes nothing. A shared `objectAttributes`
+that is a string or a list is `401`. An existing `username` is not offered.
+
+**Beside a password collector in a Page**, the callback and the rules are the
+same. A failed or validate-only username, or a blank password, sends the whole
+page again; an accepted username comes back with its value and nothing failed.
 
 ### One Time Password Collector Decision (2026-11-25)
 
@@ -991,8 +1032,9 @@ Measured on the sandbox with `scripts/experiment-journey-page-children.sh`, each
   to a lone child only.
 - Where `pageNodeCallbacks` exists the tenant's value is a map of callback `_id`
   to child index (`{ "0": 0, "1": 1 }`), and the emulator stores that map.
-- Not modelled, loud `missing`: `ValidatedUsernameNode` with `validateInput:
-true` as a child; `GetAuthenticatorAppNode` messages with other wildcards
+- `ValidatedUsernameNode` with `validateInput: true` as a child is in "Validated
+  Username".
+- Not modelled, loud `missing`: `GetAuthenticatorAppNode` messages with other wildcards
   (`{{appleLabel}}`, `{{googleLabel}}`) or a quote, backslash or line break.
 
 ### One Time Password Collector Decision and Choice Collector as Page children (verified 2026-11-25)

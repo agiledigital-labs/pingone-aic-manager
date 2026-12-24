@@ -22,8 +22,11 @@ const SUPPORTED = [
   "ConfirmationCallback",
   "ChoiceCallback",
   "ValidatedCreatePasswordCallback",
+  "ValidatedCreateUsernameCallback",
   "RedirectCallback",
 ];
+/** Callbacks whose echoed value is sent in the input only (doc 25). */
+const VALUE_IN_INPUT = ["NameCallback", "ValidatedCreateUsernameCallback"];
 /** Callbacks AM sends with no `input` key, so nothing answers them (doc 25). */
 const NO_INPUT = ["TextOutputCallback", "RedirectCallback"];
 export function toWire(
@@ -36,7 +39,7 @@ export function toWire(
       .filter(
         ([key, value]) =>
           key !== "type" &&
-          !(callback.type === "NameCallback" && key === "value") &&
+          !(VALUE_IN_INPUT.includes(callback.type) && key === "value") &&
           // Measured: null redirect data sends no redirectData output at all.
           !(callback.type === "RedirectCallback" && key === "redirectData" && value === null),
       )
@@ -47,7 +50,7 @@ export function toWire(
         {
           name: `IDToken${index + 1}`,
           value:
-            callback.type === "StringAttributeInputCallback" || callback.type === "NameCallback"
+            callback.type === "StringAttributeInputCallback" || VALUE_IN_INPUT.includes(callback.type)
               ? (callback.value ?? "")
               : callback.type === "BooleanAttributeInputCallback"
                 ? (callback.value ?? false)
@@ -70,6 +73,9 @@ export function toWire(
       callback.type === "ValidatedCreatePasswordCallback"
     )
       out.input?.push({ name: `IDToken${index + 1}validateOnly`, value: false });
+    // Measured: the username's input repeats the answer's validateOnly.
+    if (callback.type === "ValidatedCreateUsernameCallback")
+      out.input?.push({ name: `IDToken${index + 1}validateOnly`, value: callback.validateOnly === true });
     return out;
   });
 }
@@ -113,7 +119,8 @@ export function fromWire(
     if (
       callback.type === "StringAttributeInputCallback" ||
       callback.type === "BooleanAttributeInputCallback" ||
-      callback.type === "ValidatedCreatePasswordCallback"
+      callback.type === "ValidatedCreatePasswordCallback" ||
+      callback.type === "ValidatedCreateUsernameCallback"
     ) {
       if (
         !Array.isArray(callback.input) ||

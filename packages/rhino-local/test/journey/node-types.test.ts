@@ -905,7 +905,7 @@ it("ChoiceCollectorNode: a default that is not a choice is index 0, and no promp
   expect(none).toMatchObject({ status: 401, body: LOGIN_FAILURE });
 });
 
-// ValidatedUsernameNode (validateInput: false only).
+// ValidatedUsernameNode (validateInput: false; validated-username.test.ts has true).
 const VU = { usernameAttribute: "userName", validateInput: false, autocompleteValues: [] };
 it("ValidatedUsernameNode (no validation) writes username and objectAttributes.userName", async () => {
   const emu = make(flow("ValidatedUsernameNode", VU, ""));
@@ -922,19 +922,6 @@ it("ValidatedUsernameNode (no validation) takes an empty answer and writes nothi
   const next = await request(emu, answerWith(first.body, ""));
   expect(dump(next.body)).toMatchObject({ branch: "outcome", username: null, oa: null });
 });
-it("ValidatedUsernameNode with validation is missing unless its outcome is declared", async () => {
-  const cause =
-    "ValidatedUsernameNode validateInput: true; declare its outcome in JourneyOptions.declaredOutcomes";
-  expectEmulationFailure(cause);
-  const input = flow("ValidatedUsernameNode", { ...VU, validateInput: true }, "");
-  expect(await request(make(input))).toMatchObject({
-    status: 501,
-    emulation: { missing: [cause] },
-  });
-  const declared = make(input, { declaredOutcomes: { node: "outcome" } });
-  expect(dump((await request(declared)).body).branch).toBe("outcome");
-});
-
 // OneTimePasswordCollectorDecisionNode. The seed's timestamp is a fixed epoch second and the
 // emulator's clock (OTP_NOW) the same instant, so the paired JVM lanes seed identical state.
 const OTP_EPOCH_S = 1_795_000_000;

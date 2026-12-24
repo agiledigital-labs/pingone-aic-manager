@@ -3248,14 +3248,22 @@ Also implemented from the second batch (doc 25 sections of the same date):
 `AnonymousUserNode`, `SetSuccessUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
 `AuthLevelDecisionNode`, `MessageNode`, `ChoiceCollectorNode` (new
 `ConfirmationCallback` and `ChoiceCallback` support),
-`ValidatedUsernameNode` (`validateInput: false` only; `true` must be declared),
+`ValidatedUsernameNode` (below),
 `OneTimePasswordCollectorDecisionNode` and `PersistentCookieDecisionNode`
 (reads the request cookie). Username and Password collectors re-prompt on an
 empty answer. Stubs whose outcome comes from `declaredOutcomes`: push nodes,
 `PollingWaitNode`, `product-Saml2Node`, the OTP senders and a few display
 nodes.
 
-`ValidatedUsernameNode` (with `validateInput: false`), `MessageNode` and
+`ValidatedUsernameNode` with `validateInput: true` sends the property's policies from
+the schema in `IdmConfig` (the tree's identity resource) and judges the answer by them
+and by the users in the store, as an IDM write is judged; `JourneyOptions.attributePolicies`
+is not used. A property with a `pattern`, an `enum`, a `default`, no title or a policy of
+your own is `missing`, and so is an `IdmEmulator` with its own `policy`. For those, and for a
+test that wants to skip the callback, declare its outcome in `declaredOutcomes`, which
+always stands in for the node (standalone only).
+
+`ValidatedUsernameNode`, `MessageNode` and
 `GetAuthenticatorAppNode` run standalone and as `PageNode` children, as measured
 (doc 25, "Nodes as Page children"). A `MessageNode` must be the last child, and a
 page whose only child is a display node, a one-time-password collector or a choice
@@ -3329,8 +3337,8 @@ a Page or beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
 sources for Patch, a null identity source for Patch, `httpClient.send` with no URL, Patch with neither an
 identity value nor objectAttributes, a non-object shared objectAttributes under
 AttributeCollector or Identify, `ValidatedPasswordNode` over an existing
-transient objectAttributes, a `ValidatedUsernameNode` Page child with
-`validateInput: true`, callbacks
+transient objectAttributes, a `ValidatedUsernameNode` Page child with a
+declared outcome, callbacks
 posted without an authId to an entry node other than a scripted decision, a
 non-array `outcomes` configuration and Patch patchAsObject (and `ignoredFields` that is not a list of plain attribute names)
 remain fatal missing behavior when

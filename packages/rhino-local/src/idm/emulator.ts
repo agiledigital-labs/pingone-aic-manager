@@ -13,7 +13,8 @@ import { ManagedStore, type Operation, type Reply } from "./managed.ts";
 import { Evidence } from "./provenance.ts";
 import { RuntimeScripts, type RuntimeScriptProvider } from "./runtime-scripts.ts";
 import { Scripts } from "./scripts.ts";
-import type { Document, PolicyEvaluator, RestRequest, RestResult } from "./types.ts";
+import type { ValueVerdict } from "./policy.ts";
+import type { Document, ManagedType, PolicyEvaluator, RestRequest, RestResult } from "./types.ts";
 
 export class IdmEmulator {
   readonly config: IdmConfig;
@@ -79,6 +80,9 @@ export class IdmEmulator {
    * Data Store Decision). Fidelity, not security: the emulator keeps the plain text of every password it encodes.
    */
   verifyPassword(token: string, candidate: string): boolean { return this.managed.verifyPassword(token, candidate); }
+
+  /** What the property's policies say of a value for a new record of `type`: AM asks before it creates one. */
+  judgeNewValue(type: ManagedType, name: string, value: string): ValueVerdict { return this.managed.judgeNewValue(type, name, value); }
 
   /**
    * The `_id` of each stored record of `resource` that `name` names, by `userName` in any letter case or by `_id`.

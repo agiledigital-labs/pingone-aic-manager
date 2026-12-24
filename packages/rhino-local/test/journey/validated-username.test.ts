@@ -1,0 +1,194 @@
+/** `ValidatedUsernameNode` with `validateInput: true` (docs/api/25-journey-runtime.md, "Validated Username", 2026-12-24). */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SUCCESS_NODE_ID as SUCCESS } from "../../src/aic/constants.ts";
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
+import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
+import { JourneyConfig, JourneyEmulator, type JourneyOptions } from "../../src/journey/index.ts";
+import type { JsonValue } from "../../src/protocol.ts";
+import { RhinoRunner } from "../../src/runner.ts";
+
+let runner: RhinoRunner;
+beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);
+afterAll(async () => { await runner?.close(); });
+
+const S = { type: "string" };
+/** alpha_user's own declarations for these properties, but for `coded`, `untitled` and `defaulted`. */
+const PROPERTIES = {
+  userName: { ...S, title: "Username", minLength: 1, policies: [
+    { policyId: "valid-username" },
+    { params: { forbiddenChars: ["/"] }, policyId: "cannot-contain-characters" },
+    { params: { minLength: 1 }, policyId: "minimum-length" },
+    { params: { maxLength: 255 }, policyId: "maximum-length" },
+  ] },
+  mail: { ...S, title: "Email Address", policies: [{ policyId: "valid-email-address-format" }, { params: {}, policyId: "not-empty" }] },
+  frIndexedString1: { ...S, title: "Generic Indexed String 1" },
+  coded: { ...S, title: "Code", pattern: "^a" },
+  untitled: S,
+  odd: { ...S, title: "Odd", policies: [{ policyId: "own-rule" }] },
+};
+async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> {
+  const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: type, schema: { properties: PROPERTIES, required: ["userName", "mail"] } }] } }),
+    runner, policy ? { policy: () => undefined } : {});
+  await idm.request({ method: "PUT", path: `managed/${type}/00000000-0000-0000-0000-0000000000a1`, body: { userName: "alice ann\u00e9", mail: "a@example.com" } });
+  return idm;
+}
+
+const b64 = (source: string) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") });
+const SHOW = `callbacksBuilder.hiddenValueCallback("state", JSON.stringify({ username: nodeState.get("username"), attributes: nodeState.get("objectAttributes") }));`;
+type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode"; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
+async function journey({ node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
+  const config = new JourneyConfig({
+    realm: "alpha",
+    trees: { t: { entryNodeId: "seed", identityResource: `managed/${type}`, nodes: {
+      seed: { nodeType: "ScriptedDecisionNode", connections: { next: page ? "page" : "vu" } },
+      ...(page ? { page: { nodeType: "PageNode", connections: { outcome: "show" } } } : { vu: { nodeType: "ValidatedUsernameNode", connections: { outcome: "show" } } }),
+      show: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+    } } },
+    nodes: {
+      ScriptedDecisionNode: { seed: { script: "seed", outcomes: ["next"] }, show: { script: "show", outcomes: ["true"] } },
+      ValidatedUsernameNode: { vu: { usernameAttribute: "userName", validateInput: true, ...node } },
+      ...(page ? { PageNode: { page: { nodes: [{ _id: "vu", nodeType: "ValidatedUsernameNode" }, { _id: "pw", nodeType: page }] } }, [page]: { pw: {} } } : {}),
+    },
+    scripts: { seed: b64(`${seed}action.goTo("next");`), show: b64(SHOW) },
+  });
+  return new JourneyEmulator(config, runner, await store(type, policy), options);
+}
+const post = (emu: JourneyEmulator, body: JsonValue = {}) =>
+  emu.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body });
+type Callback = { type: string; output: { name: string; value: JsonValue }[]; input: { name: string; value: JsonValue }[] };
+const callbacks = (reply: { body: unknown }) => (reply.body as { callbacks: Callback[] }).callbacks;
+const output = (callback: Callback) => Object.fromEntries(callback.output.map((one) => [one.name, one.value]));
+const state = (reply: { body: unknown }) => JSON.parse(String(output(callbacks(reply)[0]!).value)) as JsonValue;
+/** The callback as the probe printed it: what failed, `validateOnly`, and the two inputs. */
+const brief = (reply: { body: unknown }) => {
+  const [first] = callbacks(reply);
+  const { failedPolicies, validateOnly } = output(first!);
+  return { type: first!.type, failed: failedPolicies, validateOnly, input: first!.input };
+};
+const sent = (value: string, failed: string[] = [], only = false) => ({
+  type: "ValidatedCreateUsernameCallback", failed, validateOnly: only,
+  input: [{ name: "IDToken1", value }, { name: "IDToken1validateOnly", value: only }],
+});
+function fill(reply: { body: unknown }, value: string, { only = false, password }: { only?: boolean; password?: string } = {}): JsonValue {
+  const body = structuredClone(reply.body) as { callbacks: Callback[] };
+  body.callbacks[0]!.input[0]!.value = value;
+  if (body.callbacks[0]!.input[1]) body.callbacks[0]!.input[1].value = only;
+  if (password !== undefined) body.callbacks[1]!.input[0]!.value = password;
+  return body as unknown as JsonValue;
+}
+
+const REQUIRED = '{ "policyRequirement": "REQUIRED" }';
+const MIN = '{ "params": { "minLength": 1 }, "policyRequirement": "MIN_LENGTH" }';
+const MAX = '{ "params": { "maxLength": 255 }, "policyRequirement": "MAX_LENGTH" }';
+const SLASH = '{ "params": { "forbiddenChars": "/" }, "policyRequirement": "CANNOT_CONTAIN_CHARACTERS" }';
+const TAKEN = '{ "policyRequirement": "VALID_USERNAME" }';
+const EMAIL = '{ "policyRequirement": "VALID_EMAIL_ADDRESS_FORMAT" }';
+
+describe("validated username", () => {
+  it("sends the property's policies, as AIC does for userName", async () => {
+    const [callback] = callbacks(await post(await journey()));
+    expect(callback!.output).toEqual([
+      { name: "policies", value: {
+        policyRequirements: ["REQUIRED", "MIN_LENGTH", "VALID_TYPE", "VALID_USERNAME", "CANNOT_CONTAIN_CHARACTERS", "MAX_LENGTH"],
+        fallbackPolicies: null,
+        name: "userName",
+        policies: [
+          { policyRequirements: ["REQUIRED"], policyId: "required" },
+          { policyRequirements: ["REQUIRED"], policyId: "not-empty" },
+          { policyRequirements: ["MIN_LENGTH"], policyId: "minimum-length", params: { minLength: 1 } },
+          { policyRequirements: ["VALID_TYPE"], policyId: "valid-type", params: { types: ["string"] } },
+          { policyId: "valid-username", policyRequirements: ["VALID_USERNAME"] },
+          { params: { forbiddenChars: ["/"] }, policyId: "cannot-contain-characters", policyRequirements: ["CANNOT_CONTAIN_CHARACTERS"] },
+          { params: { minLength: 1 }, policyId: "minimum-length", policyRequirements: ["MIN_LENGTH"] },
+          { params: { maxLength: 255 }, policyId: "maximum-length", policyRequirements: ["MAX_LENGTH"] },
+        ],
+        conditionalPolicies: null,
+      } },
+      { name: "failedPolicies", value: [] },
+      { name: "validateOnly", value: false },
+      { name: "prompt", value: "Username" },
+    ]);
+  });
+
+  it.each([
+    ["an empty answer", "", [REQUIRED, MIN, MIN, MAX]],
+    ["a slash", "a/b", [SLASH]],
+    ["256 characters and a slash", `/${"u".repeat(255)}`, [SLASH, MAX]],
+    ["a taken name", "alice ann\u00e9", [TAKEN]],
+    ["a taken name in capitals", "ALICE ANN\u00c9", [TAKEN]],
+    ["a taken name with other spaces", " alice \t ann\u00e9 ", [TAKEN]],
+    ["a taken name decomposed", "alice anne\u0301", [TAKEN]],
+    ["a blank", " ", []],
+    ["255 characters", "u".repeat(255), []],
+    ["a taken name without its space", "aliceann\u00e9", []],
+    ["a taken name without its accent", "alice anne", []],
+  ])("%s", async (_name, value, failed) => {
+    const emu = await journey();
+    // Only asking: sent back whatever the verdict, with nothing written.
+    const asked = await post(emu, fill(await post(emu), value, { only: true }));
+    expect(brief(asked)).toEqual(sent(value, failed, true));
+    const answered = await post(emu, fill(await post(emu), value));
+    if (failed.length) expect(brief(answered)).toEqual(sent(value, failed));
+    else expect(state(answered)).toEqual({ username: value, attributes: { userName: value } });
+  });
+
+  it("goes on from a refusal or a validate-only answer, and an authId alone shows it blank", async () => {
+    const emu = await journey({ seed: "nodeState.putShared('objectAttributes', { userName: 'before', mail: 'm' });" });
+    const refused = await post(emu, fill(await post(emu), "a/b"));
+    expect(brief(await post(emu, { authId: (refused.body as { authId: string }).authId }))).toEqual(sent(""));
+    const asked = await post(emu, fill(refused, "fine", { only: true }));
+    // Sent back untouched, the client's validateOnly is still true.
+    expect(brief(await post(emu, asked.body as JsonValue))).toEqual(sent("fine", [], true));
+    expect(state(await post(emu, fill(asked, "fine")))).toEqual({ username: "fine", attributes: { userName: "fine", mail: "m" } });
+  });
+
+  it("in a Page, comes back for its own refusal or a sibling's", async () => {
+    const emu = await journey({ page: "PasswordCollectorNode" });
+    const first = await post(emu);
+    expect(callbacks(first).map((one) => one.type)).toEqual(["ValidatedCreateUsernameCallback", "PasswordCallback"]);
+    const refused = await post(emu, fill(first, "a/b", { password: "x" }));
+    expect(brief(refused)).toEqual(sent("a/b", [SLASH]));
+    expect(callbacks(refused)[1]!.input).toEqual([{ name: "IDToken2", value: "" }]);
+    // Discriminating: the accepted name comes back without the failure its own last sending named.
+    expect(brief(await post(emu, fill(refused, "good", { password: "" })))).toEqual(sent("good"));
+    expect(brief(await post(emu, fill(refused, "good", { only: true, password: "x" })))).toEqual(sent("good", [], true));
+    expect(state(await post(emu, fill(refused, "good", { password: "x" })))).toEqual({ username: "good", attributes: { userName: "good" } });
+  });
+
+  it("collects the property usernameAttribute names", async () => {
+    const mail = await journey({ node: { usernameAttribute: "mail" } });
+    const first = await post(mail);
+    expect(output(callbacks(first)[0]!)).toMatchObject({ prompt: "Email Address", policies: { policyRequirements: ["REQUIRED", "VALID_TYPE", "VALID_EMAIL_ADDRESS_FORMAT"] } });
+    expect(brief(await post(mail, fill(first, "")))).toEqual(sent("", [REQUIRED]));
+    expect(brief(await post(mail, fill(first, "notmail")))).toEqual(sent("notmail", [EMAIL]));
+    expect(state(await post(mail, fill(first, "ok@example.com")))).toEqual({ username: "ok@example.com", attributes: { mail: "ok@example.com" } });
+    // No rule refuses an empty optional property, and nothing is written.
+    const optional = await journey({ node: { usernameAttribute: "frIndexedString1" } });
+    expect(state(await post(optional, fill(await post(optional), "")))).toEqual({ username: null, attributes: null });
+    expect(await post(await journey({ node: { usernameAttribute: "zzNoSuch" } }))).toMatchObject({ status: 401, body: { message: "Login failure" } });
+    // Unvalidated, the schema is not read at all.
+    const plain = await journey({ node: { usernameAttribute: "zzNoSuch", validateInput: false } });
+    expect(state(await post(plain, fill(await post(plain), "zz")))).toEqual({ username: "zz", attributes: { zzNoSuch: "zz" } });
+  });
+
+  it.each([
+    ["a pattern", { node: { usernameAttribute: "coded" } }, "alpha_user.coded declares pattern"],
+    ["no title", { node: { usernameAttribute: "untitled" } }, "untitled has no title"],
+    ["a policy of another kind", { node: { usernameAttribute: "odd" } }, 'alpha_user.odd lists the policy {"policyId":"own-rule"}'],
+  ])("faults for %s, until its outcome is declared", async (_name, setup, reason) => {
+    expectEmulationFailure(new RegExp(`^.*${reason.replace(/[{}.]/g, "\\$&")}.*$`));
+    expect(await post(await journey(setup))).toMatchObject({ status: 501 });
+    const declared = await journey({ ...setup, options: { declaredOutcomes: { vu: { outcome: "outcome", shared: { username: "said" } } } } });
+    expect(state(await post(declared))).toMatchObject({ username: "said" });
+  });
+
+  it("faults where the caller's own policy, or an unmeasured type's spelling, would decide", async () => {
+    expectEmulationFailure(/^.*PolicyEvaluator judges whole writes.*$/);
+    expectEmulationFailure(/^.*only in spaces or Unicode form.*$/);
+    const own = await journey({ policy: true });
+    expect((await post(own, fill(await post(own), "x"))).status).toBe(501);
+    const other = await journey({ type: "alpha_zone" });
+    expect(brief(await post(other, fill(await post(other), "Alice ann\u00e9")))).toEqual(sent("Alice ann\u00e9", [TAKEN]));
+    expect((await post(other, fill(await post(other), "alice  ann\u00e9"))).status).toBe(501);
+  });
+});

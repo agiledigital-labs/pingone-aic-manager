@@ -466,12 +466,6 @@ describe("nodes as page children", () => {
     const { state } = await submit([VALIDATED], ["outcome"], { 0: "" });
     expect(state).toMatchObject({ branch: "outcome", username: null, oa: null });
   });
-
-  it("ValidatedUsernameNode with validateInput true as a child is missing", async () => {
-    expectEmulationFailure("ValidatedUsernameNode validateInput: true as a PageNode child");
-    const strict = { type: VALIDATED.type, config: { ...VALIDATED.config, validateInput: true } };
-    expect((await run(make(pageInput([strict], ["outcome"])), "invented")).status).toBe(501);
-  });
 });
 
 // ---------------------------------------------------------------------------------------------

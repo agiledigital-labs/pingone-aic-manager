@@ -6,7 +6,8 @@ import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
 import { checkRead, checkWrite } from "./capabilities.ts";
-import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail } from "./policy.ts";
+import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
+import type { ValueVerdict } from "./policy.ts";
 import { applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
 import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
@@ -430,7 +431,13 @@ export class ManagedStore {
       if (fold(other) === fold(value)) return true;
       close ||= loose(other) === loose(value);
     }
-    return close ? undefined : false;
+    return !close ? false : spellingKnown(type.name, name) ? true : undefined;
+  }
+
+  /** Judges a value no record holds yet by the property's policies, as AM has IDM do for a validated username. */
+  judgeNewValue(type: ManagedType, name: string, value: string): ValueVerdict {
+    if (this.policy) return { kind: "fault", reason: "the caller's PolicyEvaluator judges whole writes, not one value" };
+    return judgeValue(type, name, value, (property, text) => this.taken(type, "", property, text));
   }
 
   /** Relationship values that only say "none" are not stored. */

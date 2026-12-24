@@ -50,6 +50,8 @@ export type ImplicitPolicyVerdict =
   | { readonly kind: "refuse"; readonly failed: readonly FailedRequirement[]; readonly measured: readonly string[]; readonly assumed: readonly string[] }
   | { readonly kind: "fault"; readonly id: PolicyFaultId; readonly reason: string };
 
+export type UsernameTaken = (name: string, value: string) => boolean | undefined;
+
 export type PolicyWrite = {
   /** A create, whose omitted properties have had their defaults applied. */
   readonly creating: boolean;
@@ -61,9 +63,9 @@ export type PolicyWrite = {
   readonly applied?: readonly string[];
   /**
    * Whether another record of the type holds this value in the property, ignoring case; undefined
-   * where that turns on spaces or Unicode forms. `valid-username` asks it on any type.
+   * where that turns on spaces or Unicode forms and the property is not a user's `userName`. `valid-username` asks it on any type.
    */
-  readonly usernameTaken?: (name: string, value: string) => boolean | undefined;
+  readonly usernameTaken?: UsernameTaken;
   /** Omitted properties the PUT leaves as they were stored. */
   readonly kept?: readonly string[];
 };
@@ -88,11 +90,15 @@ export const POLICY_MEASURED = {
   schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
   policies: "a property's policies are enforced in the order they are listed",
   username: "valid-username refuses a value another record of the type holds in that property, ignoring case, on any type",
+  usernameSpelling: "for a user's userName, valid-username also ignores leading, trailing and repeated white space and Unicode compatibility forms",
   lengthAfterRequired: "minimum-length and maximum-length refuse a null or empty string only once the property has failed REQUIRED (minimum-length refuses an empty string anyway)",
 } as const;
 
 /** Assumed with {@link POLICY_MEASURED.arrayNullDefault}: when, relative to the hooks, the null becomes `[]`. */
 export const ARRAY_NULL_TIMING = "an array's null default becomes [] before the hooks run (only the stored value was measured)";
+
+/** Whether {@link POLICY_MEASURED.usernameSpelling} holds for this property: measured on alpha_user, assumed of bravo_user. */
+export const spellingKnown = (type: string, name: string): boolean => name === "userName" && (type === "alpha_user" || type === "bravo_user");
 
 /** An array property whose null is stored as `[]` (measured with a `required` array only). */
 export function emptyOnNull(type: ManagedType, config: PropertyConfig): boolean {
@@ -210,6 +216,8 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
     default: {
       if (!text) return [];
       context.measured.add(POLICY_MEASURED.username);
+      if (context.type.name === "alpha_user" && name === "userName") context.measured.add(POLICY_MEASURED.usernameSpelling);
+      else if (spellingKnown(context.type.name, name)) context.assumed.add("bravo_user's valid-username ignores spaces and Unicode forms as alpha_user's does");
       const taken = context.write.usernameTaken ? context.write.usernameTaken(name, text) : false;
       if (taken === undefined) return unmeasured("idm-policy/unmeasured", `${path} differs from another record's value only in spaces or Unicode form, and whether valid-username treats those as the same name is unmeasured`);
       return taken ? [{ policyRequirement: "VALID_USERNAME" }] : [];
@@ -334,6 +342,64 @@ function absent(context: Context, name: string, config: PropertyConfig): Require
   }
   measured.add(POLICY_MEASURED.required);
   return [{ policyRequirement: "REQUIRED" }];
+}
+
+/** What `failures` finds for one value outside a write, as AM asks IDM while a journey collects it. */
+export type ValueVerdict =
+  | { readonly kind: "judged"; readonly failed: readonly Requirement[]; readonly measured: readonly string[]; readonly assumed: readonly string[] }
+  | { readonly kind: "fault"; readonly reason: string };
+
+export function judgeValue(type: ManagedType, name: string, value: string, usernameTaken: UsernameTaken): ValueVerdict {
+  const context: Context = { type, write: { creating: true, usernameTaken }, measured: new Set(), assumed: new Set() };
+  try {
+    const failed = failures(context, name, type.schema.properties[name] ?? {}, value);
+    return { kind: "judged", failed, measured: [...context.measured], assumed: [...context.assumed] };
+  } catch (error) {
+    if (error instanceof Unmeasured) return { kind: "fault", reason: error.message };
+    throw error;
+  }
+}
+
+/** The requirement each listed policy names in a property's policy document. */
+const LISTED_REQUIREMENT: Readonly<Record<string, string>> = {
+  "not-empty": "REQUIRED",
+  "minimum-length": "MIN_LENGTH",
+  "maximum-length": "MAX_LENGTH",
+  "cannot-contain-characters": "CANNOT_CONTAIN_CHARACTERS",
+  "valid-email-address-format": "VALID_EMAIL_ADDRESS_FORMAT",
+  "valid-username": "VALID_USERNAME",
+};
+
+/**
+ * The policy document of a string property, as AM sends it with a validated callback: `required` for a name in
+ * `schema.required`, `not-empty` and `minimum-length` for a `minLength`, `valid-type`, then `policies` as listed
+ * (docs/api/25-journey-runtime.md, "Validated Username"). A string is what it was not measured for.
+ */
+export function policyDocument(type: ManagedType, name: string): Document | string {
+  const config = type.schema.properties[name] ?? {};
+  const path = `${type.name}.${name}`;
+  if (config.type !== "string") return `${path} is not declared a string`;
+  for (const key of ["pattern", "enum", "default"]) if (Object.hasOwn(config, key)) return `${path} declares ${key}`;
+  const policies: Document[] = [];
+  if (Array.isArray(type.schema.required) && type.schema.required.includes(name)) policies.push({ policyRequirements: ["REQUIRED"], policyId: "required" });
+  if (Object.hasOwn(config, "minLength")) {
+    const { minLength } = config;
+    if (typeof minLength !== "number" || minLength < 1) return `${path} declares minLength ${JSON.stringify(minLength)}`;
+    policies.push({ policyRequirements: ["REQUIRED"], policyId: "not-empty" }, { policyRequirements: ["MIN_LENGTH"], policyId: "minimum-length", params: { minLength } });
+  }
+  policies.push({ policyRequirements: ["VALID_TYPE"], policyId: "valid-type", params: { types: ["string"] } });
+  for (const listed of Array.isArray(config.policies) ? config.policies as JsonValue[] : []) {
+    const requirement = isDocument(listed) && typeof listed.policyId === "string" && Object.hasOwn(LISTED_REQUIREMENT, listed.policyId) ? LISTED_REQUIREMENT[listed.policyId] : undefined;
+    if (!isDocument(listed) || requirement === undefined) return `${path} lists the policy ${JSON.stringify(listed)}`;
+    policies.push({ ...structuredClone(listed), policyRequirements: [requirement] });
+  }
+  return {
+    policyRequirements: [...new Set(policies.flatMap((policy) => policy.policyRequirements as string[]))],
+    fallbackPolicies: null,
+    name,
+    policies,
+    conditionalPolicies: null,
+  };
 }
 
 export function implicitPolicy(type: ManagedType, object: Document, write: PolicyWrite): ImplicitPolicyVerdict {
