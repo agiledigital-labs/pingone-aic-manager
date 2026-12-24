@@ -57,6 +57,29 @@ describe("declared outcomes with state", () => {
     // The first journey changed its attributes; the declaration is what the next one gets.
     expect(seen((await post(emu)).body)).toBe("a@example.com|s-1|t-1");
   });
+  it("a later node's write does not reach the declaration", async () => {
+    const show = `callbacksBuilder.hiddenValueCallback("seen", JSON.stringify(nodeState.get("objectAttributes")));`;
+    const emu = new JourneyEmulator(new JourneyConfig({
+      realm: "alpha",
+      trees: { t: { entryNodeId: "n", nodes: {
+        n: { nodeType: "ConfigProviderNode", connections: { outcome: "vu" } },
+        vu: { nodeType: "ValidatedUsernameNode", connections: { outcome: "show" } },
+        show: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+      } } },
+      nodes: { ConfigProviderNode: { n: {} }, ValidatedUsernameNode: { vu: { usernameAttribute: "userName" } }, ScriptedDecisionNode: { show: { script: "s", outcomes: ["true"] } } },
+      scripts: { s: { evaluatorVersion: "2.0", script: Buffer.from(show).toString("base64") } },
+    }), runner, new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner),
+    { declaredOutcomes: { n: { outcome: "outcome", shared: { objectAttributes: { mail: "m" } } } } });
+    const answer = async (name: string) => {
+      const first = (await post(emu)).body as { callbacks: { type: string; input: { value: string }[] }[] };
+      expect(first.callbacks[0]!.type).toBe("NameCallback"); // An absent validateInput is false.
+      first.callbacks[0]!.input[0]!.value = name;
+      return JSON.parse(seen((await post(emu, first as never)).body)) as JsonValue;
+    };
+    expect(await answer("zz")).toEqual({ mail: "m", userName: "zz" });
+    // An accepted empty answer writes nothing, so a name the first journey left behind would show.
+    expect(await answer("")).toEqual({ mail: "m" });
+  });
   it("a captcha's state arrives with an accepted answer", async () => {
     const node = { apiUri: "https://captcha.example.com", divClass: "g", scoreThreshold: 0.5, siteKey: "k", secretKey: "x", reCaptchaV3: false, disableSubmission: true, jsUri: "https://captcha.example.com/js" };
     const emu = make("product-CaptchaNode", node, ["true"], { declaredOutcomes: { n: { outcome: "true", ...PROFILE } } });

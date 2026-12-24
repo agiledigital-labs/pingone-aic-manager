@@ -1,7 +1,7 @@
 /** Reads the managed objects and endpoints of a pulled configuration checkout into the shape `IdmConfig` takes. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { directories, once, readObject, source, text } from "../files.ts";
+import { directories, once, readObject, sourceUnder, text } from "../files.ts";
 import { PROPERTY_HOOKS, TYPE_HOOKS } from "./declarations.ts";
 import { isDocument } from "./document.ts";
 import type { ConfigInput, EndpointConfig, ManagedType } from "./types.ts";
@@ -15,7 +15,7 @@ type Json = Record<string, unknown>;
 function inline(script: unknown, directory: string): unknown {
   if (!isDocument(script) || typeof script.file !== "string" || script.source !== undefined || !existsSync(join(directory, script.file))) return script;
   const { file, ...rest } = script;
-  return { ...rest, source: source(join(directory, file as string)) };
+  return { ...rest, source: sourceUnder(directory, file as string, directory) };
 }
 
 /** `owner` with the scripts under `keys` inlined. Only a script's own place is looked at: a default may hold the same shape as data. */

@@ -23,6 +23,11 @@ it("journey config uses immutable REST shapes and own names", () => {
   expect(config.tree("constructor")).toBeUndefined();
   expect(Object.isFrozen(config.tree("invented")?.nodes)).toBe(true);
 });
+it("refuses two scripts of one name in a realm, as AIC does", () => {
+  const scripts = (second: string) => () => new JourneyConfig({ realm: "alpha", trees: {}, nodes: {}, scripts: { a: { name: "one", evaluatorVersion: "2.0", script: "" }, b: { name: second, evaluatorVersion: "2.0", script: "" } } });
+  expect(scripts("two")).not.toThrow();
+  expect(scripts("one")).toThrow("409 Script with name one already exist in realm /alpha");
+});
 it.each([null, [], false, 0].map((value) => [value]))(
   "journey config rejects malformed maps %j",
   (trees) => {

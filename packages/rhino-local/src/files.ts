@@ -1,6 +1,6 @@
 /** Reading a configuration checkout in the layout fr-config-manager writes and `aic script export` / `aic managed export` match. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 /** The directories in `path`, by name. A part of the checkout nobody pulled is an empty one unless `required`. */
@@ -41,6 +41,13 @@ export function text(document: Record<string, unknown>, key: string, path: strin
   return value;
 }
 
+/** The text of `file`, a path a document gives, which must lie under `directory`. */
+export function sourceUnder(directory: string, file: string, path: string): string {
+  const inside = relative(directory, join(directory, file));
+  if (isAbsolute(file) || inside === ".." || inside.startsWith("../") || inside.startsWith("..\\")) throw new Error(`rhino-local: ${path} names ${file}, which is outside ${directory}`);
+  return source(join(directory, file));
+}
+
 /** The `file` of a `script: { file }` entry. */
 export function scriptFile(document: Record<string, unknown>, path: string): string {
   const script = document.script;
@@ -50,6 +57,7 @@ export function scriptFile(document: Record<string, unknown>, path: string): str
 
 /** Files `value` under `id`, refusing a second file that says something else for the same id. */
 export function once<T>(into: Record<string, T>, id: string, value: T, path: string): void {
+  if (id === "__proto__") throw new Error(`rhino-local: ${path} uses the id __proto__, which cannot be loaded`);
   if (Object.hasOwn(into, id) && !isDeepStrictEqual(into[id], value)) throw new Error(`rhino-local: ${path} differs from another file for the same id, ${id}`);
   into[id] = value;
 }

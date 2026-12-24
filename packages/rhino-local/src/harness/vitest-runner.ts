@@ -1,6 +1,6 @@
 /** Vitest worker transport. All final checks run outside test retry/skip/fails. */
 import { TestRunner, type RunnerTaskResultPack, type RunnerTaskEventPack, type RunnerTestFile, type RunnerTestSuite, type RunnerTask } from "vitest";
-import { recordTiming, since, timingPath } from "../timing.ts";
+import { recordTiming, since, timingName, timingPath } from "../timing.ts";
 import { emulationAudit, emulationAuditDelta, emulationAuditDiagnostics, emulationAuditWhere, finishEmulationFile, setEmulationFile, attachEmulationAuditTransport, type EmulationAudit } from "../emulation.ts";
 
 // Keep file task handles across worker module graphs/batches, just as the core
@@ -112,10 +112,13 @@ export default class EmulationTestRunner extends TestRunner {
   onTaskUpdate?: (packs: RunnerTaskResultPack[], events: RunnerTaskEventPack[]) => Promise<void>;
 
   #publish = (target?: RunnerTestFile): void => {
-    if (timingPath() === undefined) { this.#publishAudit(target); return; }
+    const file = target ?? [...this.#files.values()].at(-1);
+    if (!file) return;
+    if (timingPath() === undefined) { this.#publishAudit(file); return; }
     const started = performance.now();
-    const counts = this.#publishAudit(target);
-    if (counts) recordTiming({ type: "publish", publishMs: since(started), ...counts });
+    const counts = this.#publishAudit(file);
+    // The setup file has not named this worker's new test file yet when collection publishes.
+    recordTiming({ type: "publish", file: timingName(file.filepath), publishMs: since(started), ...counts });
   };
 
   /**
@@ -124,9 +127,7 @@ export default class EmulationTestRunner extends TestRunner {
    * entry not yet acknowledged; returns its size for the timing row. A
    * completed task that a new entry fails is marked and re-sent with it.
    */
-  #publishAudit = (target?: RunnerTestFile): { failures: number; outstanding: number; packs: number } | undefined => {
-    const file = target ?? [...this.#files.values()].at(-1);
-    if (!file) return undefined;
+  #publishAudit = (file: RunnerTestFile): { failures: number; outstanding: number; packs: number } => {
     const snapshots = process.env[AUDIT_SNAPSHOTS_ENV] === "1";
     const delta = snapshots ? emulationAudit() : emulationAuditDelta();
     if (!snapshots) for (const entry of delta.failures) unacked.set(entry.sequence, entry);

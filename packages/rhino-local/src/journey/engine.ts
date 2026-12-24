@@ -336,7 +336,7 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
 };
 /** The rejection key for an Attribute Collector whose re-sent callbacks carry a failed policy. */
 const ATTRIBUTE_POLICY_FAILURE = "AttributeCollectorNode policy failure";
-const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode", "PasswordCollectorNode"]);
+const ECHO_MEASURED_WITH = new Set(["AttributeCollectorNode", "AcceptTermsAndConditionsNode", "PasswordCollectorNode", "ValidatedUsernameNode"]);
 
 /** Whether a username callback is answered with a number or a boolean. */
 function notText(callback: unknown): boolean {
@@ -1651,10 +1651,10 @@ export class JourneyEmulator {
           );
       }
       // Doc 25 measured a rejected page's echoed NameCallback beside a rejected attribute, a blank
-      // password and a declined terms child; with any other rejecting child the echo is carried over, not measured.
+      // password and a declined terms child; with any other rejecting child but a validated username the echo is carried over, not measured.
       if (echoed && [...rejecting].some((type) => !ECHO_MEASURED_WITH.has(type)))
         this.evidence.assumed(
-          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute, blank password or declined terms child only",
+          "a re-sent Page echoes an accepted sibling's submitted values; measured beside a rejected attribute or validated username, a blank password or a declined terms child only",
         );
       return { outcome: null, callbacks: retry, ...texts, pageChildren: children };
     }

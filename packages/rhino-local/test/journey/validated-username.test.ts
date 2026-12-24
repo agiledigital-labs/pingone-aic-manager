@@ -36,7 +36,7 @@ async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> 
 
 const b64 = (source: string) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") });
 const SHOW = `callbacksBuilder.hiddenValueCallback("state", JSON.stringify({ username: nodeState.get("username"), attributes: nodeState.get("objectAttributes") }));`;
-type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | "UsernameCollectorNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
+type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | "UsernameCollectorNode" | "ValidatedPasswordNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
 async function journey({ node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
   const config = new JourneyConfig({
     realm: "alpha",
@@ -48,7 +48,7 @@ async function journey({ node = {}, page, type = "alpha_user", seed = "", policy
     nodes: {
       ScriptedDecisionNode: { seed: { script: "seed", outcomes: ["next"] }, show: { script: "show", outcomes: ["true"] } },
       ValidatedUsernameNode: { vu: { usernameAttribute: "userName", validateInput: true, ...node } },
-      ...(page ? { PageNode: { page: { nodes: [{ _id: "vu", nodeType: "ValidatedUsernameNode" }, { _id: "pw", nodeType: page }] } }, [page]: { pw: {} } } : {}),
+      ...(page ? { PageNode: { page: { nodes: [{ _id: "vu", nodeType: "ValidatedUsernameNode" }, { _id: "pw", nodeType: page }] } }, [page]: { pw: page === "ValidatedPasswordNode" ? { passwordAttribute: "password", validateInput: true } : {} } } : {}),
     },
     scripts: { seed: b64(`${seed}action.goTo("next");`), show: b64(SHOW) },
   });
@@ -157,6 +157,43 @@ describe("validated username", () => {
     expect(state(await post(emu, fill(refused, "good", { password: "x" })))).toEqual({ username: "good", attributes: { userName: "good" } });
   });
 
+  it.each([["userName", "a/b", SLASH], ["frIndexedString1", undefined, ""]])("in a Page beside a Username Collector, with %s", async (usernameAttribute, bad, failure) => {
+    const emu = await journey({ page: "UsernameCollectorNode", node: { usernameAttribute } });
+    const first = await post(emu);
+    const second = (reply: { body: unknown }) => callbacks(reply)[1]!.input;
+    const done = (username: string) => ({ username, attributes: { [usernameAttribute]: "zz one" } });
+    expect(state(await post(emu, fill(first, "zz one", { password: "zz two" })))).toEqual(done("zz two"));
+    const again: [string, boolean, string[]][] = [["zz one", true, []], ...(bad === undefined ? [] : [[bad, false, [failure]] as [string, boolean, string[]]])];
+    for (const [value, only, failed] of again) {
+      const page = await post(emu, fill(first, value, { only, password: "zz two" }));
+      expect(brief(page)).toEqual(sent(value, failed, only));
+      expect(second(page)).toEqual([{ name: "IDToken2", value: "zz two" }]);
+      expect(page.provenance.filter((one) => one.kind === "assumed" && one.behavior.includes("echoes an accepted sibling"))).toEqual([]);
+      expect(state(await post(emu, fill(page, "zz one")))).toEqual(done("zz two"));
+      expect(state(await post(emu, fill(page, "zz one", { password: "zz three" })))).toEqual(done("zz three"));
+      const blank = await post(emu, fill(page, "zz one", { password: "" }));
+      expect([brief(blank), second(blank)]).toEqual([sent("zz one"), [{ name: "IDToken2", value: "" }]]);
+      expect(state(await post(emu, fill(blank, "zz one", { password: "zz two" })))).toEqual(done("zz two"));
+    }
+  });
+
+  it("in a Page beside a validating password, shows both refusals and then a blank page for the authId", async () => {
+    const emu = await journey({ page: "ValidatedPasswordNode", options: { passwordPolicy: { minLength: 8 } } });
+    const first = await post(emu);
+    expect(callbacks(first).map((one) => one.type)).toEqual(["ValidatedCreateUsernameCallback", "ValidatedCreatePasswordCallback"]);
+    const refused = await post(emu, fill(first, "a/b", { password: "x" }));
+    expect(brief(refused)).toEqual(sent("a/b", [SLASH]));
+    expect(output(callbacks(refused)[1]!).failedPolicies).toHaveLength(1);
+    const blank = await post(emu, { authId: (refused.body as { authId: string }).authId });
+    expect(brief(blank)).toEqual(sent(""));
+    expect(output(callbacks(blank)[1]!).failedPolicies).toEqual([]);
+  });
+
+  it("refuses a validateInput that is null, as any that is not a boolean", async () => {
+    expectEmulationFailure(/^.*ValidatedUsernameNode configuration.*$/);
+    expect((await post(await journey({ node: { validateInput: null } }))).status).toBe(501);
+  });
+
   it.each([true, false])("keeps a name accepted before its page came back (validateInput %s)", async (validateInput) => {
     const emu = await journey({ page: "PasswordCollectorNode", node: { usernameAttribute: "frIndexedString1", validateInput } });
     const first = await post(emu);
@@ -208,16 +245,24 @@ describe("validated username", () => {
     const properties = { alpha_user: { userName: { ...S, title: "Username" } }, alpha_role: { name: { ...S, title: "Name" } } };
     const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: Object.entries(properties).map(([name, props]) => ({ name, schema: { properties: props } })) } }), runner);
     const own = inner === "alpha_user" ? "userName" : "name";
-    const start = (usernameAttribute: string) => post(new JourneyEmulator(new JourneyConfig({
+    const make = (usernameAttribute: string) => new JourneyEmulator(new JourneyConfig({
       realm: "alpha",
       trees: {
-        t: { entryNodeId: "in", identityResource: `managed/${outer}`, nodes: { in: { nodeType: "InnerTreeEvaluatorNode", connections: { true: SUCCESS, false: SUCCESS } } } },
+        t: { entryNodeId: "in", identityResource: `managed/${outer}`, nodes: {
+          in: { nodeType: "InnerTreeEvaluatorNode", connections: { true: "show", false: SUCCESS } },
+          show: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
+        } },
         i: { entryNodeId: "vu", identityResource: `managed/${inner}`, nodes: { vu: { nodeType: "ValidatedUsernameNode", connections: { outcome: SUCCESS } } } },
       },
-      nodes: { InnerTreeEvaluatorNode: { in: { tree: "i" } }, ValidatedUsernameNode: { vu: { usernameAttribute, validateInput: true } } },
-      scripts: {},
-    }), runner, idm));
-    expect(output(callbacks(await start(own))[0]!)).toMatchObject({ prompt: inner === "alpha_user" ? "Username" : "Name" });
+      nodes: { InnerTreeEvaluatorNode: { in: { tree: "i" } }, ValidatedUsernameNode: { vu: { usernameAttribute, validateInput: true } }, ScriptedDecisionNode: { show: { script: "show", outcomes: ["true"] } } },
+      scripts: { show: b64(SHOW) },
+    }), runner, idm);
+    const start = (usernameAttribute: string) => post(make(usernameAttribute));
+    const emu = make(own);
+    const first = await post(emu);
+    expect(output(callbacks(first)[0]!)).toMatchObject({ prompt: inner === "alpha_user" ? "Username" : "Name" });
+    // The answer goes on to the outer tree, sent twice to the same authId too.
+    for (const _ of [1, 2]) expect(state(await post(emu, fill(first, "zz inner")))).toEqual({ username: "zz inner", attributes: { [own]: "zz inner" } });
     expect(await start(own === "name" ? "userName" : "name")).toMatchObject({ status: 401, body: { message: "Login failure" } });
   });
 

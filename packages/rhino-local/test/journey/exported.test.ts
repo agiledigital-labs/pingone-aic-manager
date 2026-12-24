@@ -108,6 +108,31 @@ it.each([
   expect(() => readExportedJourneys(root)).toThrow(/differs from another file for the same id/);
 });
 
+it.each([
+  ["a journey script", `${REALM}/scripts/scripts-config/${SCRIPT}.json`, { script: { file: "../outside.js" } }],
+  ["a custom node", "custom-nodes/nodes/Toggle/Toggle.json", { script: { file: "../outside.js" } }],
+  ["a managed hook", "managed-objects/alpha_thing/alpha_thing.json", { onCreate: { type: "text/javascript", file: "../outside.js" } }],
+  ["an endpoint", "endpoints/hello/hello.json", { file: "../outside.js" }],
+])("refuses the source of %s from outside its own directory", (_name, path, change) => {
+  checkout();
+  for (const directory of [REALM, "custom-nodes/nodes", "managed-objects", "endpoints"]) put(`${directory}/outside.js`, "1");
+  put(path, { ...JSON.parse(readFileSync(join(root, path), "utf8")) as object, ...change });
+  expect(() => [readExportedJourneys(root), readExportedIdm(root)]).toThrow(/names \.\.\/outside\.js, which is outside/);
+});
+
+it.each([
+  ["a tree", `${REALM}/journeys/Log In/Log In.json`, { _id: "__proto__" }],
+  ["a node", `${REALM}/journeys/Log In/nodes/Show - ${SCRIPTED}.json`, { _id: "__proto__" }],
+  ["a node type", `${REALM}/journeys/Log In/nodes/Show - ${SCRIPTED}.json`, { _type: { _id: "__proto__" } }],
+  ["a script", `${REALM}/scripts/scripts-config/${SCRIPT}.json`, { _id: "__proto__" }],
+  ["an endpoint", "endpoints/hello/hello.json", { _id: "endpoint/__proto__" }],
+])("refuses the id __proto__ for %s rather than losing it", (_name, path, change) => {
+  checkout();
+  put(path, { ...JSON.parse(readFileSync(join(root, path), "utf8")) as object, ...change });
+  expect(() => [readExportedJourneys(root), readExportedIdm(root)]).toThrow(/uses the id __proto__/);
+  expect(Object.hasOwn(Object.prototype, "x")).toBe(false);
+});
+
 it("names the path of anything it cannot read", () => {
   expect(() => readExportedJourneys(root)).toThrow(/realms\/alpha\/journeys does not exist/);
   expect(() => readExportedIdm(root)).toThrow(/managed-objects does not exist/);

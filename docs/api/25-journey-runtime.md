@@ -805,6 +805,9 @@ holding the same boolean as the output.
   inputs, `IDTokenNvalidateOnly` starting as the builder's argument.
   `JSON.stringify(callbacks.getValidatedUsernameCallbacks())` is then
   `[{"validateOnly":true,"value":"zz"}]`, with the answer's own `validateOnly`.
+- The list every getter returns stringifies as an array (`… lists`, eleven getters): `["zz"]` for a
+  name, password or text input, `[[0]]` for a choice, `[7]`, `[true]`, `[false]` for a number, boolean
+  and terms answer. `getHiddenValueCallbacks` gives an object, `{"h":"h"}`. None has a `toJSON` member.
 - A number or a boolean for the value is `400 Bad Request` in both modes. A `null`
   with `validateInput: false` is `401`.
 - With `usernameAttribute` naming no property, the first request is `401 Login
@@ -822,6 +825,11 @@ already been written**: with an optional `usernameAttribute`, `old` beside a bla
 then a blank name with the password leaves `username` as `old`, on the page sent back and on the
 one an `authId` alone shows. A new name replaces it, and the first `authId` knows neither.
 This holds in both modes.
+
+**Beside a Username Collector in a Page** (2026-12-24, `… siblings`), a failed or validate-only
+username sends the page again with the sibling's answer shown too. A blank sibling sends it
+again with the accepted name shown. On the way out `username` is the later node's answer, and
+`objectAttributes` keeps the validated one.
 
 ### One Time Password Collector Decision (2026-11-25)
 
@@ -1394,7 +1402,8 @@ an inner tree it is the inner tree's.
 None of these was exercised; do not build on them as measured:
 
 - Patch Object with `patchAsObject: true`, or `ignoredFields` entries that are nested pointers.
-- `ValidatedPasswordNode` with `validateInput: true` inside a Page, or with a
+- `ValidatedPasswordNode` with `validateInput: true` inside a Page, beyond a short password beside a
+  refused username and the `authId`-only resume after it; or with a
   `maxLength` or a character-set minimum count other than `0`, or the effect of
   `IDTokenNvalidateOnly: true` on a validated _password_ callback inside a Page; `validateOnly` on a _passing_ attribute value.
 - A Page node holding a node other than the collectors, a scripted decision,

@@ -765,6 +765,15 @@ or a PUT accepts `null`, `[]` or `["x"]` and drops it: the property reads `[]`. 
 is a 200 that drops the value too. All but `replace` with `[]` answered as a PATCH that changed
 something does (without the unset has-one). Other shapes of `queryConfig` were not tried.
 
+**A PATCH whose operations cancel out** (2026-12-24,
+`PARTS=cancelled scripts/experiment-managed-exported-schema.sh`) is judged by what it leaves. On a
+record without the defaulted property, `remove` of it, alone or after an `add`, is `403 REQUIRED`.
+A value of the wrong type or too short, put right or removed by a later operation, is a 200. So is
+a link to a record that does not exist, removed again from a has-one. On an unset has-one, `remove`
+is a 200 and `replace` with `null` is `400` "not a valid JSON patch". On an unset has-many, `replace`
+with `[]` is a 200 and `remove`, alone or after an `add` of an item, is `400` "Invalid value format
+for relationship array". Each answered alike beside an operation that changed something else.
+
 ### Relationship cardinality + bidirectional writes (verified 2026-07-27, corrected 2026-08-04)
 
 Verified live against `test_from`/`test_to` (all six forward×reverse

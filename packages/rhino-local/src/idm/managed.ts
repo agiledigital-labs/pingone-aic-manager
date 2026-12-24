@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
-import { checkRead, checkWrite, computed } from "./capabilities.ts";
+import { checkRead, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
 import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
@@ -14,7 +14,7 @@ import { type Filter, type Operator, type RuleDimension, type StringPolicy, type
 import type { Evidence } from "./provenance.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
-import { isPrivate, isVirtual, keptByPut, type Lane, relationship, unsetRelationship, view } from "./visibility.ts";
+import { computed, isPrivate, isVirtual, keptByPut, type Lane, relationship, unsetRelationship, view } from "./visibility.ts";
 
 /** The encoded password body is unmeasured beyond its shape; its HMAC key is the id source, random unless seeded. */
 const PASSWORD_BODY_ASSUMED = "opaque password body uses 70 hex characters from an HMAC-SHA512 keyed by the IDM id source (random unless seeded); commit timing is unmeasured";
@@ -371,21 +371,7 @@ export class ManagedStore {
         if (error instanceof HostCallError) throw new IdmError(error.code, error.message, error.detail);
         throw error;
       }
-    } else {
-      const patching = op.request.method === "PATCH" && oldObject !== null;
-      const verdict = implicitPolicy(type, object, {
-        creating: method === "create" && !this.records.has(this.key(type, id)),
-        applied,
-        ...(patching ? { patchedFrom: oldObject, operations: op.request.body } : {}),
-        kept: patching ? [] : Object.keys(this.keptValues(type, object, this.records.get(this.key(type, id)), op)),
-        usernameTaken: (name, value) => this.taken(type, id, name, value),
-      });
-      if (verdict.kind === "fault") missing(this.evidence, `implicit policy: ${verdict.reason}`, verdict.id);
-      for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
-      for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
-      if (verdict.kind === "refuse") throw new IdmError(403, "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
-      this.evidence.assumed(ASSUMED_POLICY);
-    }
+    } else this.judge(type, id, op, object, oldObject, method === "create" && !this.records.has(this.key(type, id)), applied);
     for (const [name, config] of Object.entries(type.schema.properties)) {
       if (relationship(config) !== "many" || object[name] !== null) continue;
       if (method === "create") this.evidence.measured("a null on a has-many relationship is refused after policy", "docs/api/10-managed-objects.md");
@@ -398,6 +384,23 @@ export class ManagedStore {
     checkWrite(type, object, patch && oldObject ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], oldObject[name])) : Object.keys(object),
       this.evidence);
     return object;
+  }
+
+  /** Refuses a write as the type's own policies do. */
+  private judge(type: ManagedType, id: string, op: Operation, object: Document, oldObject: Document | null, creating: boolean, applied: string[]): void {
+    const patching = op.request.method === "PATCH" && oldObject !== null;
+    const verdict = implicitPolicy(type, object, {
+      creating,
+      applied,
+      ...(patching ? { patchedFrom: oldObject, operations: op.request.body } : {}),
+      kept: patching ? [] : Object.keys(this.keptValues(type, object, this.records.get(this.key(type, id)), op)),
+      usernameTaken: (name, value) => this.taken(type, id, name, value),
+    });
+    if (verdict.kind === "fault") missing(this.evidence, `implicit policy: ${verdict.reason}`, verdict.id);
+    for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
+    for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
+    if (verdict.kind === "refuse") throw new IdmError(403, "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
+    this.evidence.assumed(ASSUMED_POLICY);
   }
 
   /** The properties a PATCH names. One on a relationship is refused whatever it does: none is stored to change. */
@@ -489,6 +492,7 @@ export class ManagedStore {
     this.encodePassword(type, object);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: "0" }, injected);
+    this.projectVisible(type, record, fields(op.request.query?._fields), op); // Faults before the record is stored.
     this.records.set(this.key(type, id), structuredClone(record));
     this.remember(this.key(type, id), record, injected);
     await this.afterWrite(type, id, op, record, null, "create");
@@ -510,8 +514,17 @@ export class ManagedStore {
       for (const name of patchedNames(op.request.body)) if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig")) {
         missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a PATCH of a property AIC computes is not modelled`);
       }
+      for (const one of Array.isArray(op.request.body) ? op.request.body : []) {
+        if (!isDocument(one) || one.operation !== "remove") continue;
+        const [name = "", ...rest] = pointerParts(String(one.field ?? ""));
+        if (rest.length > 0 || !Object.hasOwn(type.schema.properties, name) || relationship(type.schema.properties[name]) !== "many") continue;
+        this.evidence.measured("a PATCH remove of an unset has-many relationship is refused", "docs/api/10-managed-objects.md");
+        throw new IdmError(400, "Invalid value format for relationship array");
+      }
       const patched = this.patch(type, oldObject, op);
       if (isDeepStrictEqual(oldObject, patched)) {
+        // Operations that cancel out are judged by what they leave, not by what they passed through.
+        if (!this.policy) this.judge(type, id, op, patched, oldObject, false, []);
         this.encodePassword(type, patched, oldObject);
         this.evidence.measured("no-change PATCH only runs read hooks");
         return { status: 200, body: this.projectVisible(type, oldObject, fields(op.request.query?._fields), op) };
@@ -530,6 +543,7 @@ export class ManagedStore {
     this.encodePassword(type, object, oldObject);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: String(Number(oldObject._rev) + 1) }, injected);
+    this.projectVisible(type, record, fields(op.request.query?._fields), op, op.request.method === "PATCH"); // Faults before the record is stored.
     this.records.set(this.key(type, id), structuredClone(record));
     this.remember(this.key(type, id), record, injected, op.request.method === "PATCH" ? op.request.body ?? [] : undefined);
     await this.afterWrite(type, id, op, record, oldObject, "update");
@@ -561,6 +575,7 @@ export class ManagedStore {
       this.evidence.assumed("concurrent writes are checked again after hooks");
       throw new IdmError(412, "Revision mismatch");
     }
+    this.projectVisible(type, object, fields(op.request.query?._fields), op); // Faults before the record goes.
     this.implicitSync(type, "delete");
     this.records.delete(this.key(type, id));
     this.materialized.delete(this.key(type, id));

@@ -54,7 +54,14 @@ export class JourneyConfig {
         validateExtraNode(type, node);
       }
     }
-    for (const [id, script] of Object.entries(input.scripts)) record(script, `scripts/${id}`);
+    const named = new Set<unknown>();
+    for (const [id, script] of Object.entries(input.scripts)) {
+      record(script, `scripts/${id}`);
+      if (typeof script.name !== "string") continue;
+      // Measured (docs/api/04-scripts.md): a name is one script's in its realm.
+      if (named.has(script.name)) throw new RangeError(`409 Script with name ${script.name} already exist in realm /${input.realm}`);
+      named.add(script.name);
+    }
     for (const page of Object.values(input.nodes.PageNode ?? {})) {
       if (!Array.isArray(page.nodes)) continue;
       // Measured (docs/api/09-journeys.md, PageNode children): a page cannot hold a page.

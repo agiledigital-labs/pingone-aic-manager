@@ -24,7 +24,8 @@ afterAll(async () => {
 });
 
 const b64 = (source: string) => Buffer.from(source).toString("base64");
-const decision = (source: string, name = "invented-script") => ({
+let decisions = 0;
+const decision = (source: string, name = `invented-script-${++decisions}`) => ({ // AIC refuses two of one name.
   name,
   evaluatorVersion: "2.0",
   language: "JAVASCRIPT",

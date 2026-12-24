@@ -4230,8 +4230,8 @@ export const realCases: RealEntry[] = [
     },
     gap: {
       reason:
-        "The two remaining differences are getChoiceCallbacks (AIC returns int[], which cannot be constructed through AM’s class shutter) and getConsentMappingCallbacks (visit one emitted a TextOutputCallback after consentMappingCallback failed, so no consent callback body can seed its observed [false] value).",
-      differs: ["getChoiceCallbacks","getConsentMappingCallbacks"],
+        "The one remaining difference is getConsentMappingCallbacks (visit one emitted a TextOutputCallback after consentMappingCallback failed, so no consent callback body can seed its observed [false] value).",
+      differs: ["getConsentMappingCallbacks"],
     },
   }),
   // Live callbacks, parsed from the probe run's /authenticate body (2026-09-29).

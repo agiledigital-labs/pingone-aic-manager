@@ -14,8 +14,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await runner?.close();
 });
+let scripts = 0;
 const script = (source: string) => ({
-  name: "invented-script",
+  name: `invented-script-${++scripts}`, // AIC refuses two of one name.
   evaluatorVersion: "2.0",
   language: "JAVASCRIPT",
   script: Buffer.from(source).toString("base64"),

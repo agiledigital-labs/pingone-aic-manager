@@ -10,7 +10,7 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { relationship, unsetRelationship } from "./visibility.ts";
+import { computed, relationship, unsetRelationship } from "./visibility.ts";
 
 /** Keys measured to change neither a write nor a read (docs/api/10-managed-objects.md, 2026-12-24). */
 const METADATA = new Set(["title", "description", "order", "options", "iconClass", "searchable", "viewable", "userEditable",
@@ -41,6 +41,7 @@ function flags(config: Record<string, unknown>, path: string, nested: boolean, e
     const known = MODELLED.has(key) &&
       !(key === "scope" && setting !== "private" && setting !== "public") &&
       !((key === "isVirtual" || key === "returnByDefault") && typeof setting !== "boolean");
+    if (nested && key === "queryConfig") missing(evidence, `property behavior queryConfig: ${path}: it was measured on a top-level property only`);
     if (nested && key === "scope" && setting === "private") evidence.assumed("a private scope below the top level hides nothing from a journey either (REST and IDM scripts return it)");
     if (!known) missing(evidence, `property behavior ${key}: ${path}`);
   }
@@ -61,10 +62,6 @@ export function checkRead(type: ManagedType, evidence: Evidence): void {
   for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) evidence.assumed(`schema key ${key} of ${type.name} changes nothing about a read`);
 }
 
-/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the one shape measured. */
-export const computed = (config: PropertyConfig | undefined): boolean =>
-  config !== undefined && config.type === "array" && config.isVirtual === true && isDocument(config.queryConfig);
-
 /** Refuses a write that puts a value where the emulator does not know what AIC does with it. */
 export function checkWrite(type: ManagedType, object: Document, names: readonly string[], evidence: Evidence): void {
   for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) missing(evidence, `schema behavior ${key}: ${type.name}`);
@@ -77,7 +74,7 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
     if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
-    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: only a virtual array with a queryConfig object was measured`);
+    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: only a virtual array whose queryConfig lists referencedRelationshipFields and referencedObjectFields was measured`);
     if (computed(config)) {
       evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
     }

@@ -4,8 +4,7 @@
  * Off by default: when the variable is unset no job asks the JVM for timing.
  *
  * Pooled spawn, borrow and discard rows share a JVM's `jvmId`. Under the
- * package's Vitest setup every row but a file's first `publish` names its test
- * file in `file`, relative to the project: a pooled `spawn` names the file it
+ * package's Vitest setup every row names its test file in `file`, relative to the project: a pooled `spawn` names the file it
  * was started for, a `pool-discard` the last file to hold the JVM.
  * Rows (`type`):
  * - `spawn`: a JVM process from start to its ready line (`spawnToReadyMs`);
@@ -73,8 +72,11 @@ const TEST_FILE = Symbol.for("rhino-local.timing.test-file");
 
 /** Name the test file this worker is running, for the rows it writes. */
 export function setTimingFile(path: string | undefined): void {
-  if (path !== undefined) (globalThis as Record<symbol, unknown>)[TEST_FILE] = relative(projectRoot(), path);
+  if (path !== undefined) (globalThis as Record<symbol, unknown>)[TEST_FILE] = timingName(path);
 }
+
+/** A test file as the rows name it. */
+export const timingName = (path: string): string => relative(projectRoot(), path);
 
 export function timingFile(): string | undefined {
   return (globalThis as Record<symbol, unknown>)[TEST_FILE] as string | undefined;

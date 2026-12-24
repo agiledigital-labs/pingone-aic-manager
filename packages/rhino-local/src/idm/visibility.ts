@@ -35,6 +35,13 @@ export function relationship(config: PropertyConfig | undefined): "one" | "many"
 export const isPrivate = (config: PropertyConfig | undefined): boolean => config?.scope === "private";
 export const isVirtual = (config: PropertyConfig | undefined): boolean => config?.isVirtual === true;
 
+const names = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+
+/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the one shape measured. */
+export const computed = (config: PropertyConfig | undefined): boolean =>
+  config !== undefined && config.type === "array" && isVirtual(config) && isDocument(config.queryConfig) &&
+  names(config.queryConfig.referencedRelationshipFields) && names(config.queryConfig.referencedObjectFields);
+
 /** The empty value a relationship reads as, and may be written as. */
 export function unsetRelationship(kind: "one" | "many", value: JsonValue | undefined): boolean {
   return kind === "one" ? value === null : Array.isArray(value) && value.length === 0;
@@ -100,12 +107,15 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
       }
       evidence.measured("an unset relationship reads null (has-one) or [] (has-many) where it is returned", SOURCE);
       setOwn(source, name, kind === "one" ? null : []);
-    } else if (isVirtual(config)) {
-      if (Object.hasOwn(config, "queryConfig")) {
-        // Computed from relationships, and no relationship can be stored here.
+    } else if (isVirtual(config) || heads.has(name)) {
+      if (computed(config)) {
+        // No relationship can be stored here for it to be computed from.
         evidence.assumed("a virtual property computed from relationships is empty when the record has none");
-        setOwn(source, name, config.type === "array" ? [] : null);
-      } else if (wide) setOwn(source, name, config.type === "array" ? [] : null);
+        setOwn(source, name, []);
+      } else if (Object.hasOwn(config, "queryConfig")) {
+        missing(evidence, `property behavior queryConfig: ${type.name}/${name}: only a virtual array whose queryConfig lists ` +
+          "referencedRelationshipFields and referencedObjectFields was measured");
+      } else if (wide && isVirtual(config)) setOwn(source, name, config.type === "array" ? [] : null);
     }
   }
 

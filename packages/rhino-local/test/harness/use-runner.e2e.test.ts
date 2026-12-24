@@ -38,6 +38,10 @@ describe("useRunner", () => {
     expect(of("borrow").map((row) => row.jvmId === of("spawn")[0]!.jvmId)).toEqual([true, true, false]);
     expect(of("pool-discard")).toMatchObject([{ jvmId: of("spawn")[0]!.jvmId, reason: "JVM ran unshuttered work", file: at("b-hook") }]);
     expect(of("job").map((row) => row.file)).toEqual([at("a-journey"), at("b-hook"), at("b-hook"), at("c-journey")]);
+    // A reused worker's first publish of a file comes before the setup file names it; each file still opens with its own.
+    const order = [...new Set(of("publish").map((row) => row.file))];
+    expect(order).toEqual([at("a-journey"), at("b-hook"), at("c-journey")]);
+    expect(rows.every((row) => typeof row.file === "string")).toBe(true);
     expect(summarizeTiming(text)).toMatchObject({ spawns: 2, unpooledSpawns: 0, borrows: 3, discards: [{ reason: "JVM ran unshuttered work", jvms: 1 }] });
   }, 90_000);
 

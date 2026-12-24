@@ -728,7 +728,7 @@ export class ExtraNodes {
       this.ctx.evidence.assumed(`declared by test: ValidatedUsernameNode/${id} -> ${outcome}`);
       return { outcome, callbacks: [], declared: true };
     }
-    const validate = config.validateInput ?? false;
+    const validate = config.validateInput === undefined ? false : config.validateInput;
     const attribute = config.usernameAttribute;
     if (typeof validate !== "boolean" || typeof attribute !== "string" || !attribute || attribute.includes("/"))
       this.ctx.missing("ValidatedUsernameNode configuration");

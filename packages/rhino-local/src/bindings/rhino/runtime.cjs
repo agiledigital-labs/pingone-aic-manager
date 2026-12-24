@@ -2721,7 +2721,26 @@ callbacks.getConsentMappingCallbacks = function () {
 
 callbacks.getChoiceCallbacks = function () {
   __rhinoLocalExpectArity("callbacks.getChoiceCallbacks", arguments, 0);
-  return __rhinoLocalSubmittedValues("ChoiceCallback");
+  // Each is a Java int[] of the chosen indexes, whose text is its identity
+  // (docs/api/25-journey-runtime.md, "Validated Username", 2026-12-24).
+  return __rhinoLocalCallbackList(
+    __rhinoLocalSubmittedValues("ChoiceCallback").toArray().map(function (value) {
+      var chosen = [].concat(value);
+      var out = __rhinoLocalArrayLike(chosen);
+      __rhinoLocalHide(out, "toJSON", function () {
+        return chosen;
+      });
+      __rhinoLocalHide(out, "toString", function () {
+        return "[I@1b2c3d4";
+      });
+      // It has no methods of its own: size() on one threw (cases/real, binding-callbacks-getters).
+      __rhinoLocalHide(out, "__noSuchMethod__", function (name) {
+        throw new TypeError("Cannot find function " + name + " in object " + String(out) + ".");
+      });
+      return out;
+    }),
+    String
+  );
 };
 
 function __rhinoLocalSplitResource(id) {

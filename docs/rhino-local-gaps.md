@@ -240,17 +240,10 @@ declared policies here. The IDM emulator does not run them either: its
 capability gate faults any schema that declares them, as an unknown property
 behaviour, with or without a `policy` evaluator.
 
-**Unset properties on a custom type read back as `null`/`[]` locally, and are
-absent on AIC (open, 2026-11-08).** The IDM emulator materializes every
-declared property a record lacks — `null` for a scalar, `[]` for an array —
-on the assumption that a generic type follows `alpha_user`'s measured shape
-(`ManagedStore.materialize`). The 2026-11-08 probe (docs/api/10) contradicts it
-for custom types: their create responses and `_fields=*` reads carried only the
-properties written or defaulted, and a `PATCH remove` left the key absent, not
-`null`. Not changed in sol-r1b: it moves every generic-type read and query, and
-whether the split is by DS storage (explicit `repo.ds` mapping versus the
-generic JSON store) is itself unmeasured. The policy outcomes above do not
-depend on it.
+**Unset properties on a custom type (closed, 2026-12-24).** A generic type's unset property is
+left out of a read, as docs/api/10 measured. Only a type with an explicit `repo.ds` mapping,
+`alpha_user` among them, reads it as `null` or `[]`. A relationship reads `null` or `[]` on both
+wherever it is returned.
 
 Only the SET of declared type names, the per-type write-fault and policy
 tables, and the one invalid-default fault that `src/profile/write-guard.ts`
@@ -821,7 +814,7 @@ them as REST JSON).
 | `binding-createuser`        | 4/4          | —                                                                                                                                                   |
 | `binding-callbacks-builder` | callbacks    | — (AIC returned the raw callbacks; the case pins them parsed)                                                                                       |
 | `binding-utils-subtle`      | 19/20        | RSA encrypt given the whole key-pair map: both fail, with different Java messages                                                                   |
-| `binding-callbacks-getters` | 19/21        | `getChoiceCallbacks` is `int[]` on AIC (unconstructible through the shutter); `getConsentMappingCallbacks` has no seedable body                     |
+| `binding-callbacks-getters` | 20/21        | `getConsentMappingCallbacks` has no seedable body                                                                                                   |
 | `binding-utils`             | 24/29        | error suffixes name the mock, not the script; `checkBcrypt` unmocked (no bcrypt in the JDK); PBKDF2 JS-array salt message                           |
 | `binding-action`            | 13/16        | a mock-thrown `InternalError` carries no `(name#line)`                                                                                              |
 | `binding-utils-interop`     | 17/20        | AIC wraps as `JavaException ScriptCryptoException`; the arity refusal's text matches but lacks AIC's `(name#line)` suffix                           |

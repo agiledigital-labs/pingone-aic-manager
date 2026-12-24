@@ -25,7 +25,8 @@ afterAll(async () => {
   await runner?.close();
 });
 
-const script = (source: string) => ({ name: "demo-script", evaluatorVersion: "2.0", language: "JAVASCRIPT", script: Buffer.from(source).toString("base64") });
+let scripts = 0;
+const script = (source: string) => ({ name: `demo-script-${++scripts}`, evaluatorVersion: "2.0", language: "JAVASCRIPT", script: Buffer.from(source).toString("base64") });
 
 /**
  * - `esv-msg`: a script routes on `systemEnv.getProperty("esv.demo.flag")`, then a Message node

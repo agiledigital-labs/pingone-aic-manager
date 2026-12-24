@@ -10,7 +10,7 @@
 # Method: two throwaway types (zzr6_schema, zzr6_target) added to config/managed from a raw read. A
 # plain control property sits beside every flag. Each answer is taken over REST and, for reads, from
 # script?_action=eval too. A defaulted sentinel must land, and a refused control must be refused,
-# before anything counts. PARTS picks among reads, policies, updates, lengths, nested and edges. The types are removed on exit and the document compared with the original.
+# before anything counts. PARTS picks among reads, policies, updates, lengths, nested, edges and cancelled. The types are removed on exit and the document compared with the original.
 
 set -uo pipefail
 export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
@@ -548,6 +548,38 @@ def sixth():
         log(f"[mail {json.dumps(mail)}]", show(create(SRC, f"ma{i}", {"pMail": mail}))[:200])
 
 
+def seventh():
+    """A PATCH whose operations leave the record as it was: which of them are judged all the same?"""
+    p = f"managed/{SRC}"
+    nowhere = {"_ref": f"managed/{TGT}/zz-none", "_refProperties": {}}
+    there = {"_ref": f"managed/{TGT}/t1", "_refProperties": {}}
+    op = lambda kind, field, *value: {"operation": kind, "field": field, **({"value": value[0]} if value else {})}
+    create(SRC, "can", {"plain": "p"})
+    log("[PUT drops the default]", show(idm("PUT", f"{p}/can", {"plain": "p"}, {"If-Match": "*"})))
+    other = op("replace", "/plain", "q")
+    cases = {
+        "control: same value": [op("replace", "/plain", "p")],
+        "remove an absent defaulted": [op("remove", "/zready")],
+        "add then remove an absent defaulted": [op("add", "/zready", True), op("remove", "/zready")],
+        "remove an absent plain": [op("remove", "/nstr")],
+        "wrong type, then back": [op("replace", "/plain", 5), op("replace", "/plain", "p")],
+        "too short, then removed": [op("add", "/minLen", "a"), op("remove", "/minLen")],
+        "link to nothing, then removed": [op("add", "/oneF", nowhere), op("remove", "/oneF")],
+        "link, then removed": [op("add", "/oneF", there), op("remove", "/oneF")],
+        "remove an unset has-one": [op("remove", "/oneF")],
+        "replace an unset has-one with null": [op("replace", "/oneF", None)],
+        "remove an unset has-many": [op("remove", "/manyF")],
+        "replace an unset has-many with []": [op("replace", "/manyF", [])],
+        "link to nothing in a has-many, then removed": [op("add", "/manyF/-", nowhere), op("remove", "/manyF")],
+    }
+    log("minLen is declared:", props.get("minLen"))
+    for name, ops in cases.items():
+        log(f"[{name}]", show(idm("PATCH", f"{p}/can", ops)))
+        log("    links after:", show(idm("GET", f"{p}/can?_fields=plain,zready,oneF,manyF")))
+        log("    with another change:", show(idm("PATCH", f"{p}/can", [*ops, other])))
+        idm("PUT", f"{p}/can", {"plain": "p"}, {"If-Match": "*"})
+
+
 def cleanup():
     for typ in MINE:
         st, b = idm("GET", f"managed/{typ}?_queryFilter=true&_fields=_id")
@@ -560,10 +592,10 @@ def cleanup():
     log("config equals the original:", config() == original)
 
 
-PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges").split()
+PARTS = os.environ.get("PARTS", "reads policies updates lengths nested edges cancelled").split()
 try:
     if install():
-        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth)):
+        for part, run in (("reads", main), ("policies", second), ("updates", third), ("lengths", fourth), ("nested", fifth), ("edges", sixth), ("cancelled", seventh)):
             if part in PARTS:
                 run()
 finally:

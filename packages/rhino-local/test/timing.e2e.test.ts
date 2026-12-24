@@ -146,10 +146,8 @@ describe("phase timing", () => {
     expect(Object.keys(jvm.moduleBodies)).toEqual(["lib-inner", "lib-outer"]);
     expect(jvm.moduleBodyRuns).toBe(2);
     expect(jvm.moduleBodies["lib-inner"]).toBeGreaterThanOrEqual(35);
-    // Self time: the outer's 30 ms, not its 70 ms including the inner.
     expect(jvm.moduleBodies["lib-outer"]).toBeGreaterThanOrEqual(25);
-    expect(jvm.moduleBodies["lib-outer"]).toBeLessThan(60);
-    // Outermost only: the inner is not counted twice.
+    // Self time, and outermost only: an outer that included its inner would not add up.
     expect(jvm.moduleBodyMs).toBeCloseTo((jvm.moduleBodies["lib-inner"] ?? 0) + (jvm.moduleBodies["lib-outer"] ?? 0), 1);
     expect(jvm.harvestRuns).toBe(1);
     expect(jvm.harvestMs).toBeGreaterThan(0);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-validated-username.sh [answers|state|attributes|page|names|resume|inner|scripted ...]
+# experiment-journey-validated-username.sh [answers|state|attributes|page|names|resume|inner|scripted|siblings|lists ...]
 #
 # ValidatedUsernameNode with validateInput true (docs/api/25-journey-runtime.md):
 #   - the callback it sends, whole;
@@ -11,7 +11,9 @@
 #   - which spellings of a taken name are taken;
 #   - what an accepted name leaves when its Page is refused and resumed by authId alone;
 #   - whose schema an inner tree reads: its own identityResource or the outer tree's;
-#   - the callback a script builds itself.
+#   - the callback a script builds itself;
+#   - the same beside an ordinary username collector on a Page;
+#   - how JSON.stringify writes the list each callback getter returns.
 #
 # Controls: every answer is also given with validateInput false, which accepts all of them.
 # Objects are zzr6-*, deleted on exit, deletion confirmed by a GET.
@@ -21,7 +23,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-answers state attributes page names resume inner scripted}"
+GROUPS_WANTED="${*:-answers state attributes page names resume inner scripted siblings lists}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, time, uuid
@@ -276,8 +278,63 @@ def scripted():
             log(f"    answered, validateOnly {flag}:", brief(authenticate(tr, answer(first, "zz", only=flag))))
 
 
+def siblings():
+    log("=== beside an ordinary username collector")
+    for label, config in (("userName", on), ("optional", {"usernameAttribute": "frIndexedString1", "validateInput": True})):
+        tr = tree("sib-" + label, config, page=True, password=("UsernameCollectorNode", {}))
+        first = authenticate(tr)
+        log(f"[{label}: first]", brief(first))
+        log("    both answered:", brief(authenticate(tr, answer(first, "zz one", password="zz two"))))
+        for name, args in {"only asking": ("zz one", True), "refused": ("a/b" if label == "userName" else 5, False)}.items():
+            if args[0] == 5:
+                continue
+            r = authenticate(tr, answer(first, args[0], only=args[1], password="zz two"))
+            log(f"[{label}: {name}, sibling answered]", brief(r))
+            log("    sent back as it came, not only asking:", brief(authenticate(tr, answer(r, "zz one", only=False))))
+            log("    sibling blank:", brief(authenticate(tr, answer(r, "zz one", only=False, password=""))))
+            log("    sibling changed:", brief(authenticate(tr, answer(r, "zz one", only=False, password="zz three"))))
+        r = authenticate(tr, answer(first, "zz one", password=""))
+        log(f"[{label}: sibling blank]", brief(r))
+        if r[0] == 200 and len(r[1].get("callbacks", [])) == 2:
+            log("    then answered:", brief(authenticate(tr, answer(r, "zz one", password="zz two"))))
+
+
+def lists():
+    log("=== JSON.stringify of each getter's list")
+    built = {
+        "getNameCallbacks": 'nameCallback("N")', "getPasswordCallbacks": 'passwordCallback("P", false)',
+        "getTextInputCallbacks": 'textInputCallback("T")', "getChoiceCallbacks": 'choiceCallback("C", ["a", "b"], 0, false)',
+        "getStringAttributeInputCallbacks": 'stringAttributeInputCallback("s", "S", "v", false)',
+        "getNumberAttributeInputCallbacks": 'numberAttributeInputCallback("n", "N", 7, false)',
+        "getBooleanAttributeInputCallbacks": 'booleanAttributeInputCallback("b", "B", true, false)',
+        "getHiddenValueCallbacks": 'hiddenValueCallback("h", "v")',
+        "getTermsAndConditionsCallbacks": 'termsAndConditionsCallback("1", "t", "d")',
+        "getValidatedPasswordCallbacks": 'validatedPasswordCallback("V", false, {}, false)',
+        "getValidatedUsernameCallbacks": 'validatedUsernameCallback("U", {}, false)',
+    }
+    shows = ", ".join(f'{name}: see("{name}")' for name in built)
+    source = "if (callbacks.isEmpty()) {" + "".join(f"callbacksBuilder.{b};" for b in built.values()) + "} else {" + f"""
+        var see = function (name) {{ try {{ var v = callbacks[name](); return [JSON.stringify(v), JSON.stringify({{ v: v }}), typeof v.toJSON, String(v)]; }} catch (e) {{ return String(e); }} }};
+        callbacksBuilder.hiddenValueCallback("state", JSON.stringify({{ {shows} }})); }}"""
+    nid = fx.scripted("lists", source, ["true"])
+    tr = fx.tree("lists", nid, {nid: (SD, "s", {"true": SUCCESS})})
+    first = authenticate(tr)
+    log("[first]", first[0], [(c["type"], c.get("input")) for c in first[1].get("callbacks", [])])
+    body = json.loads(json.dumps(first[1]))
+    for c in body.get("callbacks", []):
+        if c["type"] in ("NameCallback", "PasswordCallback", "TextInputCallback", "ValidatedCreatePasswordCallback", "ValidatedCreateUsernameCallback"):
+            c["input"][0]["value"] = "zz"
+    r = authenticate(tr, body)
+    for c in r[1].get("callbacks", []):
+        for o in c["output"]:
+            if o["name"] == "value":
+                for name, seen in json.loads(o["value"]).items():
+                    log(f"[{name}]", json.dumps(seen))
+    log("[answered]", r[0])
+
+
 try:
-    for group in (answers, state, attributes, page, names, resume, inner, scripted):
+    for group in (answers, state, attributes, page, names, resume, inner, scripted, siblings, lists):
         if group.__name__ in want:
             group()
 finally:
