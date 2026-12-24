@@ -74,7 +74,9 @@ second engine would be a second mechanism to maintain.
 - A case with `given.engine: "legacy"` fails `validateCase` / `defineCase` /
   `runCase` at once, with fault id `case-invalid/engine-legacy` and a message
   naming the removal. It never falls through to next-gen. Drop `given.engine`
-  (or leave it as `"next-gen"`) after upgrading the script.
+  (or leave it as `"next-gen"`) after upgrading the script. To assert that a
+  case is refused, call `validateCase(…)` from `./case`: it is the check `runCase`
+  makes first, and it needs no runner and so no JVM.
 - `ENGINES` is now `["next-gen"]` and `Engine` is `"next-gen"`.
 - The legacy-only bindings are gone: `sharedState`/`transientState` on a
   decision node, the legacy `JsonValue` construction route and `UserInfoClaims`
@@ -1763,7 +1765,9 @@ Timing rows include JVM startups, transport borrows and eval jobs. A
 Overlapping `useLease` calls that use an already open transport do not add
 another row. When a later file opens a fresh connection to the same JVM,
 its borrow row has the same `jvmId`. Use that ID to join pooled `spawn`,
-`borrow` and `pool-discard` rows. A launch that fails before the ready
+`borrow` and `pool-discard` rows. Each of these, and each job row, names its test file in `file`: a
+pooled `spawn` the file it was started for, a `pool-discard` the last file to hold
+the JVM. A launch that fails before the ready
 line can have a discard row without a spawn row.
 
 A job row carries the bytes written (`lineBytes`), the source text shipped with it
@@ -1787,8 +1791,11 @@ audit, and `faultIds` names the faults. A `defineCase` or `validateCase`
 refusal is a job row with its fault id too, though no JVM ran. `runCase`
 validates through that same call, so one refusal is one row.
 
-The summary adds a table of module-body time per library and of JVM time per
-test source. `--share` replaces every library id and source name with a salted
+The summary counts the JVMs the pool dropped, by reason, and the spawns made
+outside it, and lists the test files behind both: a file there with a spawn of its
+own calls `RhinoRunner.spawn()`, or runs with the pool off. It adds a table of
+module-body time per library and of JVM time per test source. `--share` replaces
+every library id, source name and test file with a salted
 hash, so the summary can be sent to someone outside the project; the salt is
 random unless you pass `--salt=<text>`, which makes two summaries comparable.
 Timing is off unless the variable is set, and it never changes a response or a
@@ -1903,6 +1910,26 @@ What reuse guarantees:
   case can still leave Java-level state for a later case in the same file.
 
 `test/harness/isolation.e2e.test.ts` and `pool-files.e2e.test.ts` pin these.
+
+`useLease` borrows from the pool by itself. For the journey and IDM emulators,
+which take a runner, use `useRunner()` in place of `RhinoRunner.spawn()`:
+
+```ts
+import { useRunner } from "@agiledigital/pingone-aic-script-tester";
+
+const jvm = useRunner(); // at the top of the file, or in a describe
+
+it("logs in", async () => {
+  const idm = new IdmEmulator(idmConfig, jvm.runner);
+  const journey = new JourneyEmulator(journeyConfig, jvm.runner, idm);
+  // …
+});
+```
+
+It closes the runner after the tests, and starts a JVM of its own when there is
+no pool. Journey scripts run behind the class shutter, so files that run only
+those pass one JVM along. A managed hook, endpoint or other IDM script does not,
+and a file that runs one costs the next file a new JVM.
 
 The pool runs in the main Vitest process, so it and the JVMs it launches read
 **that** process's environment: set `AIC_SCRIPT_TESTER_JVM_POOL`,

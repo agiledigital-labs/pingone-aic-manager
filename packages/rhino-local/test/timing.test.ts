@@ -33,8 +33,33 @@ describe("summarizeTiming", () => {
     expect(s.fields.find((r) => r.field === "publish.publishMs")).toMatchObject({ n: 1, sum: 0.5 });
     expect(s.fields.find((r) => r.field === "spawn.spawnToReadyMs")).toMatchObject({ n: 1, sum: 400 });
     expect(s.harness).toBe(buildIdentity);
-    const head = `${buildIdentity}\njobs 2 (1 shipped source text, 0 with an emulation fault), spawns 1, borrows 2, publishes 1\n`;
+    const head = `${buildIdentity}\njobs 2 (1 shipped source text, 0 with an emulation fault), spawns 1 (0 outside the pool), borrows 2, publishes 1\n`;
     expect(formatTimingSummary(s).startsWith(head)).toBe(true);
+  });
+
+  it("counts discards by reason and JVMs by test file; --share hashes the files", () => {
+    const text = [
+      { type: "spawn", pooled: true, spawnToReadyMs: 400, file: "test/hooks.test.ts" },
+      { type: "spawn", pooled: false, spawnToReadyMs: 400, file: "test/raw.test.ts" },
+      { type: "pool-discard", jvmId: "1", reason: "JVM ran unshuttered work", file: "test/hooks.test.ts" },
+      { type: "pool-discard", jvmId: "2", reason: "JVM ran unshuttered work", file: "test/hooks.test.ts" },
+      // A row from before rows named their file.
+      { type: "pool-discard", jvmId: "3", reason: "JVM pool stopped" },
+      { type: "borrow", readyMs: 1, file: "test/only-borrows.test.ts" },
+    ].map((row) => JSON.stringify(row)).join("\n");
+    const s = summarizeTiming(text);
+    expect(s).toMatchObject({ spawns: 2, unpooledSpawns: 1 });
+    expect(s.discards).toEqual([{ reason: "JVM ran unshuttered work", jvms: 2 }, { reason: "JVM pool stopped", jvms: 1 }]);
+    expect(s.files).toEqual([
+      { file: "test/hooks.test.ts", spawns: 1, unpooledSpawns: 0, discards: 2 },
+      { file: "test/raw.test.ts", spawns: 1, unpooledSpawns: 1, discards: 0 },
+    ]);
+    const out = formatTimingSummary(s);
+    expect(out).toContain("pool discards 2 (JVM ran unshuttered work), 1 (JVM pool stopped)");
+    expect(out).toMatch(/test\/hooks\.test\.ts +1 +0 +2\n/);
+    const shared = summarizeTiming(text, { share: {} });
+    expect(`${JSON.stringify(shared)}${formatTimingSummary(shared)}`).not.toMatch(/hooks|raw\.test/);
+    expect(shared.files[0]?.file).toMatch(/^file-[0-9a-f]{12}$/);
   });
 
   it("tallies faulted jobs, library self time and per-source time; --share hashes every name", () => {

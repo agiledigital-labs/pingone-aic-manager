@@ -40,7 +40,7 @@
  * Opt out with `AIC_SCRIPT_TESTER_JVM_POOL=0`: each `useLease` then spawns and
  * closes its own JVM, as before.
  */
-import { recordTiming, since } from "./timing.ts";
+import { recordTiming, since, timingFile } from "./timing.ts";
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -77,6 +77,8 @@ interface Hello {
   cache: string;
   slot: string;
   env: Partial<Record<(typeof LAUNCH_ENV)[number], string>>;
+  /** The test file borrowing, for timing rows only. */
+  file?: string;
 }
 
 interface DiscardRequest {
@@ -167,6 +169,8 @@ class PooledJvm {
   #exitWaiters: Array<() => void> = [];
   readonly #kind: string;
   readonly #startedAt = performance.now();
+  /** The test file that last held this JVM; timing rows only. */
+  file: string | undefined;
   /** Names this JVM process to its clients (timing rows carry it). */
   readonly id = randomUUID();
   /**
@@ -177,8 +181,9 @@ class PooledJvm {
    */
   readonly known = new Set<string>();
 
-  constructor(key: string, build: string, launch: Launch) {
+  constructor(key: string, build: string, launch: Launch, file?: string) {
     this.key = key;
+    this.file = file;
     this.#kind = launch.containerName === undefined ? "host" : "container";
     this.build = build;
     this.#containerName = launch.containerName;
@@ -329,7 +334,7 @@ class PooledJvm {
       if (end !== -1) {
         this.#readyLine = this.#stderr.slice(at, end);
         this.#stderr = this.#stderr.slice(end + 1);
-        recordTiming({ type: "spawn", lane: this.#kind, jvmId: this.id, pooled: true, spawnToReadyMs: since(this.#startedAt) });
+        recordTiming({ type: "spawn", lane: this.#kind, jvmId: this.id, pooled: true, spawnToReadyMs: since(this.#startedAt), ...(this.file === undefined ? {} : { file: this.file }) });
         if (this.exit === undefined) this.#announceReady();
       }
       return;
@@ -588,11 +593,14 @@ export class JvmPool {
     const idle = this.#idle.get(key) ?? [];
     while (idle.length > 0) {
       const jvm = idle.pop() as PooledJvm;
-      if (jvm.usable && jvm.build === build) return jvm;
+      if (jvm.usable && jvm.build === build) {
+        jvm.file = hello.file;
+        return jvm;
+      }
       this.#discard(jvm, jvm.usable ? "runner build changed" : jvm.unavailableReason());
     }
     const launch = hello.kind === "host" ? hostLaunch(classes, jar, env) : containerLaunch(classes, jar, env);
-    const jvm = new PooledJvm(key, build, launch);
+    const jvm = new PooledJvm(key, build, launch, hello.file);
     this.#all.add(jvm);
     this.#started += 1;
     return jvm;
@@ -622,7 +630,7 @@ export class JvmPool {
 
   #discard(jvm: PooledJvm, reason: string): void {
     this.#all.delete(jvm);
-    recordTiming({ type: "pool-discard", jvmId: jvm.id, reason });
+    recordTiming({ type: "pool-discard", jvmId: jvm.id, reason, ...(jvm.file === undefined ? {} : { file: jvm.file }) });
     void jvm.stop();
   }
 }
@@ -659,7 +667,8 @@ function parseRequest(line: string, token: string): Hello | DiscardRequest | und
       typeof request.cache !== "string" ||
       typeof request.slot !== "string" ||
       typeof request.env !== "object" ||
-      request.env === null
+      request.env === null ||
+      (request.file !== undefined && typeof request.file !== "string")
     ) {
       return undefined;
     }
@@ -701,7 +710,8 @@ export class PooledChild extends EventEmitter {
       const value = process.env[name];
       if (value !== undefined) env[name] = value;
     }
-    const hello: Hello = { type: "hello", token: address.token, kind, cache, slot, env };
+    const file = timingFile();
+    const hello: Hello = { type: "hello", token: address.token, kind, cache, slot, env, ...(file === undefined ? {} : { file }) };
     const socket = createConnection(address.path);
     this.#socket = socket;
     socket.setEncoding("utf8");

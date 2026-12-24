@@ -17,6 +17,7 @@ import type { TenantProvider } from "../aic/provider.ts";
 import { clearAicTrace, takeAicTrace } from "../aic/trace.ts";
 import { projectRoot } from "../project.ts";
 import { DEFAULT_SPAWN_TIMEOUT_MS, RhinoRunner } from "../runner.ts";
+import { setTimingFile } from "../timing.ts";
 import { recordFailureIfAny } from "./failures.ts";
 import {
   Lease,
@@ -81,6 +82,53 @@ export function aicWhenEnabled(
 
 const aicLeaseByFile = new Map<string, string>();
 
+/** Lets the readiness error and JVM cleanup reach Vitest before its hook times out. */
+const STARTUP_GRACE_MS = 3_000;
+
+/**
+ * Borrow this worker slot's warm JVM from the reporter's pool when there is
+ * one (src/pool.ts); otherwise start a JVM. With no worker slot id a pooled JVM
+ * could never be found again, and would sit idle until the run ended, so spawn
+ * and close instead.
+ */
+function openRunner(spawnTimeoutMs: number, shared: boolean): Promise<RhinoRunner> {
+  const pool = inject(JVM_POOL_CONTEXT);
+  return pool === undefined || process.env.VITEST_POOL_ID === undefined
+    ? RhinoRunner.spawn({ spawnTimeoutMs })
+    : RhinoRunner.borrow(pool, { shared, spawnTimeoutMs });
+}
+
+/**
+ * A runner for the tests of one `describe` or file, for the journey and IDM
+ * emulators: borrowed from the pool, as `useLease` does, and closed after them.
+ * Call it at describe scope and read `runner` inside a test or a later hook.
+ *
+ * The borrow is exclusive, because IDM scripts (managed hooks, endpoints) run
+ * with no class shutter. A JVM that ran one is not lent again; one that ran only
+ * journey scripts goes back to the pool warm.
+ */
+export function useRunner(options: { spawnTimeoutMs?: number } = {}): { readonly runner: RhinoRunner } {
+  const spawnTimeoutMs = options.spawnTimeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
+  let runner: RhinoRunner | undefined;
+  // eslint-disable-next-line no-empty-pattern
+  beforeAll(async ({}, scope) => {
+    setTimingFile(vitestFilePath(scope));
+    runner = await openRunner(spawnTimeoutMs, false);
+  }, spawnTimeoutMs + STARTUP_GRACE_MS);
+  useEmulationGuard(() => runner);
+  afterAll(async () => {
+    await runner?.close();
+    runner = undefined;
+  }, 30_000);
+  return {
+    get runner(): RhinoRunner {
+      if (runner === undefined)
+        throw new Error("rhino-local: runner used outside its tests — call useRunner() at describe scope, and read .runner inside a test or a hook after it");
+      return runner;
+    },
+  };
+}
+
 /**
  * Take a lease for one test file, and register its own lifecycle.
  *
@@ -143,20 +191,12 @@ export function useLease<TSchema extends z.ZodType>(
   } as LeaseOptions);
 
   const spawnTimeoutMs = options.spawnTimeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
-  // Allow the readiness error and JVM cleanup to reach Vitest before its hook times out.
-  const startupHookTimeoutMs = spawnTimeoutMs + 3_000;
+  const startupHookTimeoutMs = spawnTimeoutMs + STARTUP_GRACE_MS;
   // Vitest 5 requires fixture destructuring before the suite argument.
   // eslint-disable-next-line no-empty-pattern
   beforeAll(async ({}, scope) => {
-    // Borrow this worker slot's warm JVM from the reporter's pool when there is
-    // one (src/pool.ts); otherwise start a JVM for this lease, as before. With
-    // no worker slot id a pooled JVM could never be found again, and would sit
-    // idle until the run ended, so spawn and close instead.
-    const pool = inject(JVM_POOL_CONTEXT);
-    runner =
-      pool === undefined || process.env.VITEST_POOL_ID === undefined
-        ? await RhinoRunner.spawn({ spawnTimeoutMs })
-        : await RhinoRunner.borrow(pool, { shared: true, spawnTimeoutMs });
+    setTimingFile(vitestFilePath(scope));
+    runner = await openRunner(spawnTimeoutMs, true);
     lease.open();
     if (options.aic !== undefined) {
       claimAicLeaseForFile(vitestFilePath(scope), options.aic.id);
