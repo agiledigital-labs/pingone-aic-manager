@@ -274,8 +274,8 @@ export type Fetcher = (url: string) => Promise<Uint8Array>;
 /** A local copy of {@link RHINO_JAR} to use instead of the cache or a download. */
 export const RHINO_JAR_ENV = "AIC_SCRIPT_TESTER_RHINO_JAR";
 
-/** Waits before each retry of a download, in ms. */
-const DOWNLOAD_RETRY_MS: readonly number[] = [2_000, 8_000, 20_000];
+/** Waits before each retry of a download, in ms: together less than the 30 s a test that spawns a JVM has. */
+const DOWNLOAD_RETRY_MS: readonly number[] = [2_000, 6_000, 12_000];
 
 /**
  * A GET that tries again after a 429 or a 5xx: Maven Central rate-limits CI

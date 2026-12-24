@@ -373,7 +373,7 @@ history_candidates() {
   history_blobs >"$tmp/blobs" \
     && git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' \
       <"$tmp/blobs" >"$tmp/sizes" \
-    && bytes=$(awk '{ n += length($0) + 1 + $3 + 1 } END { print n + 0 }' "$tmp/sizes") \
+    && bytes=$(awk '{ n += length($0) + 1 + $3 + 1 } END { printf "%.0f\n", n }' "$tmp/sizes") \
     && blob_offsets "$bytes" "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
     && { [ -z "$DENY_RE" ] || blob_offsets "$bytes" "$DENY_RE" in_caller_locale <"$tmp/blobs" >>"$tmp/offsets"; } \
     && sort -nu "$tmp/offsets" >"$tmp/sorted" \
