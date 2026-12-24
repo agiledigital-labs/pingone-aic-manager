@@ -1299,7 +1299,7 @@ journey succeeds on a request that carries a session:
   or not another user has taken it. `UserToken` still holds the old name, so a
   journey that never touches `username` is the 401 too, unless the login was by `_id`;
 - a journey that never touches `username` succeeds as the session's user, by the
-  rule above (without a session that is the empty 500);
+  rule above, if that user has not been renamed (without a session that is the empty 500);
 - a `username` that is `""`, `" "` or `null` is the empty 500, with or without a
   session, and the session is left as it was;
 - shared `_id` is not looked at: another user's `_id` alone, or beside the right

@@ -2957,8 +2957,9 @@ browser does. A request that carries a session puts the fixture's `UserToken` in
 shared `username` when the journey has none of its own, as AM does, so a step-up
 script reads the user with `nodeState.get("username")`; a session fixture without
 `UserToken` is a fault. A journey that succeeds under a session must still have
-that user there (`UserToken` or `UserId`; give both, or a `username` matching
-neither is a fault). Another user is a 401, and a blank or `null` one the empty 500. Success ends that
+that user there. The IDM records say who a name is now, so after a rename the new
+name passes and the old one does not. For a user they do not hold, the fixture says:
+`username` must be its `UserToken` or `UserId`, and it needs both. Another user is a 401, and a blank or `null` one the empty 500. Success ends that
 session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
