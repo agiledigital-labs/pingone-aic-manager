@@ -533,6 +533,17 @@ fn history_uses_the_confirmed_normalized_schema_and_refuses_later_edits() {
     }
 }
 
+/// Runs `check` on every case at the same time. For cases that each wait out the
+/// CLI's own retry delays, which are seconds long and take no CPU.
+fn each_at_once<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) + Sync) {
+    let check = &check;
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
+}
+
 fn set_args() -> [&'static str; 13] {
     [
         "set",
@@ -1434,13 +1445,14 @@ fn accepted_delete_confirms_normalized_enums_or_completes_on_a_fresh_run() {
 
 #[test]
 fn accepted_delete_does_not_resend_over_raw_wire_numeric_edits() {
-    for (base, edit) in [
+    let cases = [
         ("9007199254740992", "9007199254740993.0"),
         ("1", "1.0000000000000001"),
         ("-9223372036854775808", "-9223372036854775809"),
         ("9007199254740992", "9007199254740993"),
         ("1.0", "1.0000000000000001"),
-    ] {
+    ];
+    each_at_once(cases, |(base, edit)| {
         let project = Project::new();
         let mut command = project.managed_command(true);
         command.args([
@@ -1488,7 +1500,7 @@ fn accepted_delete_does_not_resend_over_raw_wire_numeric_edits() {
         assert_eq!(tenant.writes(), [("PUT", MANAGED)], "{base} → {edit}");
         assert_eq!(stored_wire, edited_wire, "{base} → {edit}");
         assert_eq!(tenant.repo, original_repo, "{base} → {edit}");
-    }
+    });
 }
 
 #[test]
@@ -1572,7 +1584,7 @@ fn unconfirmed_object_delete_prints_scoped_recovery_for_a_late_delete() {
 
 #[test]
 fn accepted_delete_preserves_drift_even_if_later_reads_lag() {
-    for landed in [false, true] {
+    each_at_once([false, true], |landed| {
         let project = Project::new();
         let mut command = project.managed_command(true);
         command.args([
@@ -1643,7 +1655,7 @@ fn accepted_delete_preserves_drift_even_if_later_reads_lag() {
             tenant.managed["objects"].as_array().unwrap().last(),
             Some(&edited["objects"][1])
         );
-    }
+    });
 }
 
 #[test]
@@ -1698,90 +1710,96 @@ fn unconfirmed_object_rename_and_delete_recheck_guarded_documents_before_resendi
         Schema,
         None,
     }
-    for rename in [true, false] {
-        for edit in [Edit::Mapping, Edit::Schema, Edit::None] {
-            let project = Project::new();
-            let with_entry = Tenant::new(false).with_empty_widget_entry();
-            let entry =
-                with_entry.repo["resourceMapping"]["genericMapping"]["managed/widget"].clone();
-            let fixture = if rename {
-                Tenant::new(false)
-            } else {
-                with_entry
-            };
-            let mut expected_schema = fixture.managed.clone();
-            let mut command = project.managed_command(true);
-            if rename {
-                command.args(["object", "rename", "widget", "gadget", "--yes", "--json"]);
-            } else {
-                command.args([
-                    "object",
-                    "delete",
-                    "widget",
-                    "--remove-mapping",
-                    "--force",
-                    "--yes",
-                    "--json",
-                ]);
-            }
-            let mut acknowledged = false;
-            let mut edited = false;
-            let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
-                if request["path"] == MANAGED && request["method"] == "PUT" && !acknowledged {
-                    acknowledged = true;
-                    tenant.calls.push(("PUT".into(), MANAGED.into()));
-                    return Some(json_reply(tenant.managed.clone()));
-                }
-                if acknowledged && !edited && request["method"] == "GET" {
-                    match edit {
-                        Edit::Mapping if request["path"] == MANAGED => {
-                            let slot = &mut tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"];
-                            if rename {
-                                *slot = entry.clone();
-                            } else {
-                                slot["extra"] = true.into();
-                            }
-                            edited = true;
-                        }
-                        Edit::Schema if request["path"] == REPO => {
-                            // Edit while the retry's repo guard is reading.
-                            tenant.managed["objects"][1]["description"] = "concurrent edit".into();
-                            expected_schema = tenant.managed.clone();
-                            edited = true;
-                        }
-                        _ => {}
-                    }
-                }
-                None
-            });
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(acknowledged);
-            if !matches!(edit, Edit::None) {
-                assert!(edited, "{stderr}");
-                assert_eq!(output.status.code(), Some(1), "{stderr}");
-                assert!(stderr.contains("An earlier config/managed PUT was accepted but its result was not confirmed"), "{stderr}");
-                let reason = match edit {
-                    Edit::Mapping if rename => "refusing to rename widget",
-                    Edit::Mapping => "differs in extra",
-                    Edit::Schema => "config/managed changed since the write was planned",
-                    Edit::None => unreachable!(),
-                };
-                assert!(stderr.contains(reason), "{stderr}");
-                assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
-                assert_eq!(tenant.managed, expected_schema);
-                assert!(output.stdout.is_empty());
-            } else {
-                assert!(output.status.success(), "{stderr}");
-                let mut expected = vec![("PUT", MANAGED), ("PUT", MANAGED)];
-                if !rename {
-                    expected.push(("PUT", REPO_PUT));
-                }
-                assert_eq!(tenant.writes(), expected);
-                let undo = std::fs::read_to_string(project.0.join(".aic/undo.log")).unwrap();
-                assert_eq!(undo.lines().count(), 1);
-            }
+    let cases = [true, false]
+        .into_iter()
+        .flat_map(|rename| [Edit::Mapping, Edit::Schema, Edit::None].map(|edit| (rename, edit)));
+    each_at_once(cases, |(rename, edit)| {
+        let project = Project::new();
+        let with_entry = Tenant::new(false).with_empty_widget_entry();
+        let entry = with_entry.repo["resourceMapping"]["genericMapping"]["managed/widget"].clone();
+        let fixture = if rename {
+            Tenant::new(false)
+        } else {
+            with_entry
+        };
+        let mut expected_schema = fixture.managed.clone();
+        let mut command = project.managed_command(true);
+        if rename {
+            command.args(["object", "rename", "widget", "gadget", "--yes", "--json"]);
+        } else {
+            command.args([
+                "object",
+                "delete",
+                "widget",
+                "--remove-mapping",
+                "--force",
+                "--yes",
+                "--json",
+            ]);
         }
-    }
+        let mut acknowledged = false;
+        let mut edited = false;
+        let (output, tenant) = run_command(&project, command, fixture, |tenant, request, _| {
+            if request["path"] == MANAGED && request["method"] == "PUT" && !acknowledged {
+                acknowledged = true;
+                tenant.calls.push(("PUT".into(), MANAGED.into()));
+                return Some(json_reply(tenant.managed.clone()));
+            }
+            if acknowledged && !edited && request["method"] == "GET" {
+                match edit {
+                    Edit::Mapping if request["path"] == MANAGED => {
+                        let slot =
+                            &mut tenant.repo["resourceMapping"]["genericMapping"]["managed/widget"];
+                        if rename {
+                            *slot = entry.clone();
+                        } else {
+                            slot["extra"] = true.into();
+                        }
+                        edited = true;
+                    }
+                    Edit::Schema if request["path"] == REPO => {
+                        // Edit while the retry's repo guard is reading.
+                        tenant.managed["objects"][1]["description"] = "concurrent edit".into();
+                        expected_schema = tenant.managed.clone();
+                        edited = true;
+                    }
+                    _ => {}
+                }
+            }
+            None
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(acknowledged);
+        if !matches!(edit, Edit::None) {
+            assert!(edited, "{stderr}");
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains(
+                    "An earlier config/managed PUT was accepted but its result was not confirmed"
+                ),
+                "{stderr}"
+            );
+            let reason = match edit {
+                Edit::Mapping if rename => "refusing to rename widget",
+                Edit::Mapping => "differs in extra",
+                Edit::Schema => "config/managed changed since the write was planned",
+                Edit::None => unreachable!(),
+            };
+            assert!(stderr.contains(reason), "{stderr}");
+            assert_eq!(tenant.writes(), [("PUT", MANAGED)]);
+            assert_eq!(tenant.managed, expected_schema);
+            assert!(output.stdout.is_empty());
+        } else {
+            assert!(output.status.success(), "{stderr}");
+            let mut expected = vec![("PUT", MANAGED), ("PUT", MANAGED)];
+            if !rename {
+                expected.push(("PUT", REPO_PUT));
+            }
+            assert_eq!(tenant.writes(), expected);
+            let undo = std::fs::read_to_string(project.0.join(".aic/undo.log")).unwrap();
+            assert_eq!(undo.lines().count(), 1);
+        }
+    });
 }
 
 #[test]
@@ -2191,7 +2209,7 @@ fn later_probe_refuses_drift_on_its_mapping_target_and_preserves_earlier_id() {
 
 #[test]
 fn later_probe_inventory_timeout_refuses_and_reports_confirmed_writes() {
-    for set in [false, true] {
+    each_at_once([false, true], |set| {
         let project = Project::new();
         let capture = project.0.join("capture.json");
         let mut args = if set {
@@ -2241,7 +2259,7 @@ fn later_probe_inventory_timeout_refuses_and_reports_confirmed_writes() {
                 .collect::<Vec<_>>(),
             [("POST", "/openidm/managed/holder?_action=create")]
         );
-    }
+    });
 }
 
 #[test]
