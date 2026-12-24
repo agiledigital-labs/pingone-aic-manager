@@ -16,6 +16,7 @@ import {
 import { mintCookie, readCookie } from "./cookie.ts";
 import type { CallbackEffect } from "../case/types.ts";
 import { checkWrite } from "../idm/capabilities.ts";
+import { validateDeclarations } from "../idm/declarations.ts";
 import { isDocument, own, setOwn } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
 import { POLICY_SOURCE, policyDocument } from "../idm/policy.ts";
@@ -780,6 +781,8 @@ export class ExtraNodes {
     answer: CallbackEffect | undefined,
   ): NodeResult | undefined {
     const { evidence, idm } = this.ctx;
+    // As before any IDM request: with a declaration AIC refuses, it serves some earlier schema.
+    validateDeclarations(idm.config, evidence);
     const type = resource.startsWith("managed/")
       ? idm.config.managedType(resource.slice("managed/".length))
       : undefined;

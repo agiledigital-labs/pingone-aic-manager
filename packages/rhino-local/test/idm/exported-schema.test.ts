@@ -165,7 +165,8 @@ describe("what a create of a property's value answers", () => {
   });
 
   it.each([
-    ...["a.b@example.com", "a+b@example.com", "a'b@example.com", "a/b@example.com", '"a b"@example.com', "A@EXAMPLE.COM", "a@xn--example.com", "é@example.com", "a@éxample.com", "a@example.museumlong"].map((one) => [one, 201] as const),
+    ...["a.b@example.com", "a+b@example.com", "a'b@example.com", "a/b@example.com", '"a b"@example.com', "A@EXAMPLE.COM", "a@xn--example.com", "é@example.com", "a@éxample.com", "a@example.museumlong",
+      "\u5f20@example.com", "\u0436@example.com", "e\u0301@example.com", "a@\u672c.example", '" "@example.com', '" a"@example.com'].map((one) => [one, 201] as const),
     ...["a@b", "a b@example.com", "a..b@example.com", ".a@example.com", "a.@example.com", "a@example.c", "a@example.co1", "a@exam_ple.com", "a@-example.com", "a@example..com", "a@1.2.3.4", "a@[1.2.3.4]", "a@b@example.com", " a@example.com", "a@example.com ", `${"x".repeat(70)}@example.com`]
       .map((one) => [one, ["pMail VALID_EMAIL_ADDRESS_FORMAT"]] as const),
   ])("the address %s", async (address, expected) => {
@@ -193,13 +194,24 @@ describe("what a write stores", () => {
     expect(await put(own, "made/a", { calc }, true)).toMatchObject({ status: 201, body: { calc: [] } });
     expect(await put(own, "made/a", { calc, plain: "p" })).toMatchObject({ status: 200, body: { calc: [], plain: "p" } });
     expect(await get(own, "made/a")).toEqual({ _id: "a", plain: "p", calc: [] });
+    expect(verdict(await put(own, "made/a", { calc: "x" }))).toEqual(["calc VALID_TYPE"]);
+  });
+  it("faults on a queryConfig in any shape but the one measured", async () => {
+    const array = { type: "array", items: S, isVirtual: true, queryConfig: {} };
+    expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
+    for (const [value, more] of [[["x"], { queryConfig: false }], [["x"], { isVirtual: false }], ["x", { type: "string" }]] as [JsonValue, Document][]) {
+      const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { plain: S, calc: { ...array, ...more } })] } }), runner);
+      expect(verdict(await put(own, "odd/a", { plain: "p" }, true))).toBe(201);
+      expect((await put(own, "odd/b", { calc: value }, true)).status).toBe(501);
+    }
   });
   it("a null for an encrypted property, and faults on a PATCH of a computed one", async () => {
     expectEmulationFailure(/^.*queryConfig: made\/calc.*$/);
     const own = emu.fork();
     expect(verdict(await put(own, "made/a", { enc: null }, true))).toBe(201);
     expect(await get(own, "made/a")).toEqual({ _id: "a", enc: null, calc: [] });
-    expect((await patch(own, "made/a", ["replace", "/calc", ["x"]])).status).toBe(501);
+    for (const ops of [[["replace", "/calc", ["x"]]], [["remove", "/calc"]], [["add", "/calc/-", "x"], ["remove", "/calc"]]] as [string, string, JsonValue?][][])
+      expect((await patch(own, "made/a", ...ops)).status).toBe(501);
   });
   it("only one of two creates sent together with the same valid-username", async () => {
     expectEmulationFailure(/^.*valid-username thing\.pUser: another record took the name.*$/);

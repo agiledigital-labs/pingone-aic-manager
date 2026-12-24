@@ -5,6 +5,9 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 
+/** Where a managed type and its top-level properties declare a script. */
+export const TYPE_HOOKS = ["onCreate", "onUpdate", "onValidate", "onStore", "postCreate", "postUpdate", "onRetrieve", "onRead", "onDelete", "postDelete", "onSync"] as const;
+export const PROPERTY_HOOKS = ["onValidate", "onStore", "onRetrieve"] as const;
 const TYPES = ["string", "number", "integer", "boolean", "object", "array", "relationship"];
 
 /** One known type, or a list of them that may include `"null"` (`["string", "null"]` in an export). */
@@ -36,7 +39,7 @@ export function validateDeclarations(config: IdmConfig, evidence: Evidence): voi
       if (!Array.isArray(declaration[key])) reject(`${path}/${key}`, "array");
       if (key === "required" && !(declaration[key] as unknown[]).every((name) => typeof name === "string")) reject(`${path}/${key}`, "string array");
     }
-    for (const hook of ["onValidate", "onStore", "onRetrieve"]) if (Object.hasOwn(declaration, hook)) {
+    for (const hook of PROPERTY_HOOKS) if (Object.hasOwn(declaration, hook)) {
       const hookScript = script(declaration[hook], `${path}/${hook}`);
       if (depth !== 1) {
         if (typeof hookScript.file === "string") missing(evidence, `nested script file reference: ${path}/${hook}: ${hookScript.file}`);
@@ -59,7 +62,7 @@ export function validateDeclarations(config: IdmConfig, evidence: Evidence): voi
     visit(type.schema, type.name, 0);
     // Managed roots require properties; otherwise repository code cannot interpret them.
     object(type.schema.properties, `${type.name}/properties`);
-    for (const hook of ["onCreate", "onUpdate", "onValidate", "onStore", "postCreate", "postUpdate", "onRetrieve", "onRead", "onDelete", "postDelete", "onSync"]) {
+    for (const hook of TYPE_HOOKS) {
       if (Object.hasOwn(type, hook)) script(type[hook], `${type.name}/${hook}`);
     }
     if (Object.hasOwn(type, "actions")) for (const [name, action] of Object.entries(object(type.actions, `${type.name}/actions`))) script(action, `${type.name}/actions/${name}`);

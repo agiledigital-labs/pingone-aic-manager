@@ -2449,6 +2449,10 @@ function __rhinoLocalCallbackList(items, format) {
   __rhinoLocalHide(list, "toArray", function () {
     return __rhinoLocalArrayLike(items);
   });
+  // JSON.stringify writes an array (docs/api/25-journey-runtime.md, "Validated Username", 2026-12-24).
+  __rhinoLocalHide(list, "toJSON", function () {
+    return items;
+  });
   __rhinoLocalHide(list, "toString", function () {
     var values = [];
     var j;

@@ -795,11 +795,16 @@ holding the same boolean as the output.
   validate-only answer**, passing or not. The callback then says
   `validateOnly: true` in its input too, so a client must set it back to `false`.
 - An `authId` alone after a refusal shows the callback blank, as first sent, beside a
-  `PasswordCollectorNode` or a `ValidatedPasswordNode` in a Page too. The same answer sent
+  `PasswordCollectorNode` or a `ValidatedPasswordNode` (`validateInput` on or off) in a Page too. The same answer sent
   twice to the same `authId` is accepted both times.
 - The schema is that of the node's **own** tree's `identityResource`. An inner tree on
   `managed/alpha_role` offers `name` as `Name` under an outer tree on `managed/alpha_user`, and
-  the reverse; a property the inner tree's type lacks is the `401` below.
+  the reverse; a property the inner tree's type lacks is the `401` below. The answer goes on to the
+  outer tree, and the same answer sent twice to the same `authId` is accepted there too.
+- The callback a script builds with `callbacksBuilder.validatedUsernameCallback` has the same two
+  inputs, `IDTokenNvalidateOnly` starting as the builder's argument.
+  `JSON.stringify(callbacks.getValidatedUsernameCallbacks())` is then
+  `[{"validateOnly":true,"value":"zz"}]`, with the answer's own `validateOnly`.
 - A number or a boolean for the value is `400 Bad Request` in both modes. A `null`
   with `validateInput: false` is `401`.
 - With `usernameAttribute` naming no property, the first request is `401 Login

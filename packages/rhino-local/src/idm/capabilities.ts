@@ -61,11 +61,12 @@ export function checkRead(type: ManagedType, evidence: Evidence): void {
   for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) evidence.assumed(`schema key ${key} of ${type.name} changes nothing about a read`);
 }
 
-/** Whether AIC computes the property from relationships, so what a create or a PUT sends for it is dropped. */
-export const computed = (config: PropertyConfig | undefined): boolean => config !== undefined && Object.hasOwn(config, "queryConfig");
+/** Whether AIC computes the property from relationships, so what a write sends for it is dropped: the one shape measured. */
+export const computed = (config: PropertyConfig | undefined): boolean =>
+  config !== undefined && config.type === "array" && config.isVirtual === true && isDocument(config.queryConfig);
 
 /** Refuses a write that puts a value where the emulator does not know what AIC does with it. */
-export function checkWrite(type: ManagedType, object: Document, names: readonly string[], evidence: Evidence, patch = false): void {
+export function checkWrite(type: ManagedType, object: Document, names: readonly string[], evidence: Evidence): void {
   for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) missing(evidence, `schema behavior ${key}: ${type.name}`);
   for (const name of names) {
     const config: PropertyConfig | undefined = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name] : undefined;
@@ -76,9 +77,9 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
     if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
+    if (Object.hasOwn(config, "queryConfig") && !computed(config)) missing(evidence, `property behavior queryConfig: ${path}: only a virtual array with a queryConfig object was measured`);
     if (computed(config)) {
-      if (patch) missing(evidence, `property behavior queryConfig: ${path}: AIC computes this property, and what a PATCH of it does is unmeasured`);
-      evidence.measured("a create or a PUT drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
+      evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
     }
     walk(config, value, path, 1, evidence);
   }

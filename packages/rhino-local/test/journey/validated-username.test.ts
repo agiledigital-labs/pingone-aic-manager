@@ -36,7 +36,7 @@ async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> 
 
 const b64 = (source: string) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64") });
 const SHOW = `callbacksBuilder.hiddenValueCallback("state", JSON.stringify({ username: nodeState.get("username"), attributes: nodeState.get("objectAttributes") }));`;
-type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
+type Setup = { node?: Record<string, unknown>; page?: "PasswordCollectorNode" | "UsernameCollectorNode" | undefined; type?: string; seed?: string; policy?: boolean; options?: JourneyOptions };
 async function journey({ node = {}, page, type = "alpha_user", seed = "", policy = false, options = {} }: Setup = {}): Promise<JourneyEmulator> {
   const config = new JourneyConfig({
     realm: "alpha",
@@ -189,6 +189,52 @@ describe("validated username", () => {
       const none = await post(emu, fill(first, null, { password }));
       if (validateInput) expect(brief(none)).toEqual(sent("", [REQUIRED, MIN, TYPE, MIN, MAX]));
       else expect(none).toMatchObject({ status: 401, body: { message: "Login failure" } });
+    }
+  });
+
+  it("leaves a Page sibling's own odd answer unmeasured", async () => {
+    const emu = await journey({ page: "UsernameCollectorNode" });
+    const first = await post(emu);
+    expectEmulationFailure(/^.*authenticate callback input shape.*$/);
+    for (const value of [5, null]) {
+      const body = fill(first, "good", { password: "x" }) as unknown as { callbacks: Callback[] };
+      body.callbacks[1]!.input[0]!.value = value;
+      expect((await post(emu, body as unknown as JsonValue)).status).toBe(501);
+    }
+    expect((await post(emu, fill(first, 5, { password: "x" }))).status).toBe(400);
+  });
+
+  it.each([["alpha_user", "alpha_role"], ["alpha_role", "alpha_user"]])("under an outer tree on %s, reads the inner tree's own %s", async (outer, inner) => {
+    const properties = { alpha_user: { userName: { ...S, title: "Username" } }, alpha_role: { name: { ...S, title: "Name" } } };
+    const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: Object.entries(properties).map(([name, props]) => ({ name, schema: { properties: props } })) } }), runner);
+    const own = inner === "alpha_user" ? "userName" : "name";
+    const start = (usernameAttribute: string) => post(new JourneyEmulator(new JourneyConfig({
+      realm: "alpha",
+      trees: {
+        t: { entryNodeId: "in", identityResource: `managed/${outer}`, nodes: { in: { nodeType: "InnerTreeEvaluatorNode", connections: { true: SUCCESS, false: SUCCESS } } } },
+        i: { entryNodeId: "vu", identityResource: `managed/${inner}`, nodes: { vu: { nodeType: "ValidatedUsernameNode", connections: { outcome: SUCCESS } } } },
+      },
+      nodes: { InnerTreeEvaluatorNode: { in: { tree: "i" } }, ValidatedUsernameNode: { vu: { usernameAttribute, validateInput: true } } },
+      scripts: {},
+    }), runner, idm));
+    expect(output(callbacks(await start(own))[0]!)).toMatchObject({ prompt: inner === "alpha_user" ? "Username" : "Name" });
+    expect(await start(own === "name" ? "userName" : "name")).toMatchObject({ status: 401, body: { message: "Login failure" } });
+  });
+
+  it("faults when another property's declaration would leave AIC on an earlier schema", async () => {
+    expectEmulationFailure(/^.*invalid default: alpha_user\/broken.*$/);
+    const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: "alpha_user", schema: { properties: { ...PROPERTIES, broken: { ...S, default: 5 } } } }] } }), runner);
+    expect((await post(new JourneyEmulator((await journey()).config, runner, idm))).status).toBe(501);
+  });
+
+  it.each([false, true])("built by a script with validateOnly %s, says so in its input and hands back the answer's", async (only) => {
+    const emu = await journey({ node: { usernameAttribute: "frIndexedString1" }, seed: `if (callbacks.isEmpty()) callbacksBuilder.validatedUsernameCallback("User", {}, ${only});
+      else nodeState.putShared("username", JSON.stringify(callbacks.getValidatedUsernameCallbacks()));` });
+    const first = await post(emu);
+    expect(brief(first)).toEqual(sent("", [], only));
+    for (const validateOnly of [false, true]) {
+      const shown = state(await post(emu, fill(await post(emu, fill(first, "zz", { only: validateOnly })), ""))) as { username: string };
+      expect(JSON.parse(shown.username)).toEqual([{ validateOnly, value: "zz" }]);
     }
   });
 

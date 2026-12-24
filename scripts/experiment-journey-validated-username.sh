@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-validated-username.sh [answers|state|attributes|page|names|resume|inner ...]
+# experiment-journey-validated-username.sh [answers|state|attributes|page|names|resume|inner|scripted ...]
 #
 # ValidatedUsernameNode with validateInput true (docs/api/25-journey-runtime.md):
 #   - the callback it sends, whole;
@@ -10,7 +10,8 @@
 #   - usernameAttribute naming another property;
 #   - which spellings of a taken name are taken;
 #   - what an accepted name leaves when its Page is refused and resumed by authId alone;
-#   - whose schema an inner tree reads: its own identityResource or the outer tree's.
+#   - whose schema an inner tree reads: its own identityResource or the outer tree's;
+#   - the callback a script builds itself.
 #
 # Controls: every answer is also given with validateInput false, which accepts all of them.
 # Objects are zzr6-*, deleted on exit, deletion confirmed by a GET.
@@ -20,7 +21,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-answers state attributes page names resume inner}"
+GROUPS_WANTED="${*:-answers state attributes page names resume inner scripted}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, time, uuid
@@ -231,6 +232,11 @@ def resume():
     r = authenticate(tr, answer(r, "a/b", password="x"))
     log("[refused]", brief(r)[:600])
     log("    then authId alone:", brief(authenticate(tr, {"authId": r[1]["authId"]}))[:600])
+    log("=== with a validated password that validates")
+    tr = tree("vpwon", on, page=True, password=("ValidatedPasswordNode", {"passwordAttribute": "password", "validateInput": True}))
+    r = authenticate(tr, answer(authenticate(tr), "a/b", password="x"))
+    log("[refused]", brief(r)[:900])
+    log("    then authId alone:", brief(authenticate(tr, {"authId": r[1]["authId"]}))[:900])
 
 
 def inner():
@@ -248,12 +254,30 @@ def inner():
             nid = fx.node(VU, config)
             child = fx.tree("in-" + tag, nid, {nid: (VU, "u", {"outcome": SUCCESS})}, resource=own)
             it = fx.node(IT, {"tree": child})
-            tr = fx.tree("out-" + tag, it, {it: (IT, "i", {"true": SUCCESS, "false": SUCCESS})}, resource=outer)
-            log(f"[outer {outer[-4:]}, inner {own[-4:]}, {attribute}]", brief(authenticate(tr))[:300])
+            show = fx.scripted("show-" + tag, SHOW, ["true"])
+            tr = fx.tree("out-" + tag, it, {it: (IT, "i", {"true": show, "false": SUCCESS}), show: (SD, "show", {"true": SUCCESS})}, resource=outer)
+            first = authenticate(tr)
+            log(f"[outer {outer[-4:]}, inner {own[-4:]}, {attribute}]", brief(first)[:300])
+            if first[0] == 200:
+                for i in (1, 2):
+                    log(f"    answered, {i}:", brief(authenticate(tr, answer(first, "zz inner"))))
+
+
+def scripted():
+    log("=== the callback a script builds")
+    for only in ("false", "true"):
+        source = f"""if (callbacks.isEmpty()) callbacksBuilder.validatedUsernameCallback("User", {{}}, {only});
+            else callbacksBuilder.hiddenValueCallback("state", JSON.stringify(callbacks.getValidatedUsernameCallbacks()));"""
+        nid = fx.scripted("built-" + only, source, ["true"])
+        tr = fx.tree("built-" + only, nid, {nid: (SD, "s", {"true": SUCCESS})})
+        first = authenticate(tr)
+        log(f"[validateOnly {only}]", brief(first))
+        for flag in (False, True):
+            log(f"    answered, validateOnly {flag}:", brief(authenticate(tr, answer(first, "zz", only=flag))))
 
 
 try:
-    for group in (answers, state, attributes, page, names, resume, inner):
+    for group in (answers, state, attributes, page, names, resume, inner, scripted):
         if group.__name__ in want:
             group()
 finally:

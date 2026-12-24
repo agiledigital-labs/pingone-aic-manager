@@ -84,12 +84,12 @@ export const USERNAME_CALLBACKS: readonly string[] = ["NameCallback", "Validated
 export function fromWire(
   raw: JsonValue | undefined,
   absent: (name: string) => never,
-  /** Whether a Validated Username is waiting, whose answer was measured as `null` too. */
-  username = false,
+  /** The callbacks a Validated Username waits on, by index: their answer was measured as `null` too. */
+  usernames: ReadonlySet<number> = new Set(),
 ): CallbackEffect[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) absent("authenticate callbacks shape");
-  return raw.map((callback) => {
+  return raw.map((callback, index) => {
     if (!isDocument(callback) || typeof callback.type !== "string")
       absent("authenticate callback shape");
     if (!SUPPORTED.includes(callback.type)) absent(`callback wire type: ${callback.type}`);
@@ -98,7 +98,7 @@ export function fromWire(
       (!Array.isArray(callback.input) ||
         !isDocument(callback.input[0]) ||
         (typeof callback.input[0].value !== "string" &&
-          !(username && USERNAME_CALLBACKS.includes(callback.type) && callback.input[0].value === null) &&
+          !(usernames.has(index) && USERNAME_CALLBACKS.includes(callback.type) && callback.input[0].value === null) &&
           !(
             (callback.type === "TermsAndConditionsCallback" ||
               callback.type === "BooleanAttributeInputCallback") &&

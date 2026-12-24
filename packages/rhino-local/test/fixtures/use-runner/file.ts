@@ -16,10 +16,12 @@ export function runnerFile(hook: boolean): void {
       realm: "alpha",
       trees: { t: { entryNodeId: "n", nodes: { n: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS_NODE_ID } } } } },
       nodes: { ScriptedDecisionNode: { n: { script: "s", outcomes: ["true"] } } },
-      scripts: { s: { evaluatorVersion: "2.0", script: Buffer.from("callbacksBuilder.textOutputCallback(0, 'hello');").toString("base64") } },
+      scripts: { s: { evaluatorVersion: "2.0", script: Buffer.from("callbacksBuilder.textOutputCallback(0, typeof leaked + typeof String.prototype.leaked); leaked = 1; String.prototype.leaked = 1;").toString("base64") } },
     }), jvm.runner, idm);
     const response = await emu.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body: {} });
     expect(response.status).toBe(200);
+    // The JVM is shared with the file before; what its script left on the globals is not.
+    expect(JSON.stringify(response.body)).toContain("undefinedundefined");
     if (hook) expect((await idm.request({ method: "POST", path: "managed/thing", query: { _action: "create" }, body: {} })).body).toMatchObject({ label: "hooked" });
   });
 }

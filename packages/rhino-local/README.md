@@ -2311,10 +2311,10 @@ a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
-`secureHash`, a PATCH of a property AIC computes from `queryConfig` (a create or a PUT drops
-the value, as on AIC), `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
-a key the emulator does not know. Reading `_meta` or a notifications property by name is
-missing as well. HTTP reads/queries omit `alpha_user.password`;
+`secureHash`, a `queryConfig` on anything but a virtual array (there a create or a PUT drops the
+value, as on AIC), `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
+a key the emulator does not know. So is any PATCH operation on a property with a `queryConfig`, `remove` included. Reading `_meta`
+or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
 from a randomly keyed HMAC-SHA512, stored at commit. Orchestrator p25 (2026-11-02)
@@ -3146,7 +3146,8 @@ node in a page can have more than one outcome` diagnostic. Construction is the
 local config-loading boundary; this core does not expose node PUT. Declaring an
 outcome for any emulated node (including a Page child) throws `TypeError` when
 constructing `JourneyEmulator`, so declarations cannot bypass its implementation. The one
-exception is a standalone `ValidatedUsernameNode` (below).
+exception is `ValidatedUsernameNode` (below): declared on its own it is used, and declared as a
+Page child it is missing when the Page runs.
 
 Username/Password collectors write shared username/transient password.
 AttributeCollector (`validateInputs: false`) uses string-property titles from
@@ -3185,7 +3186,8 @@ space rule (another managed type, `sw`, `co`, non-ASCII folding, repeated
 interior spaces), on Unicode normalisation, on an unmeasured type mismatch (a
 quoted integer is decided only on `alpha_user`, and a quoted literal against a
 number only on a type `repo` declares generic), on a decimal literal against a
-number, on `pr` of an explicitly empty string, array or object, on a pointer
+number, on `pr` of an explicitly empty string or object, on `pr` of an empty array outside
+`alpha_user` (absent) and a type `repo` declares generic (present), on a pointer
 through an array, or on `telephoneNumber`, a date or an integer attribute beyond
 what the 2026-11-06 probe measured on `alpha_user` (`docs/rhino-local-gaps.md`) is the
 `openidm-query-filter` fault, since either answer could be a false pass; one

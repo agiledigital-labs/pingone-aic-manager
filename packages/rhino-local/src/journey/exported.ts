@@ -1,7 +1,6 @@
 /** Reads the journeys of a pulled configuration checkout into the shape `JourneyConfig` takes. */
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { directories, jsonFiles, readObject, scriptFile, source, text } from "../files.ts";
+import { directories, jsonFiles, once, readObject, scriptFile, source, text } from "../files.ts";
 import type { CustomNodeType } from "./extra-nodes.ts";
 import type { JourneyConfigInput, NodeDocument, ScriptDocument, TreeDocument } from "./types.ts";
 
@@ -21,31 +20,29 @@ export function readExportedJourneys(root: string, realm = "alpha"): JourneyConf
   for (const name of directories(join(base, "journeys"), true)) {
     const path = join(base, "journeys", name, `${name}.json`);
     const tree = readObject(path);
-    trees[text(tree, "_id", path)] = tree as TreeDocument;
+    once(trees, text(tree, "_id", path), tree as TreeDocument, path);
     for (const file of jsonFiles(join(base, "journeys", name, "nodes"))) {
       const node = readObject(file);
       const type = node._type;
       if (type === null || typeof type !== "object" || Array.isArray(type)) throw new Error(`rhino-local: ${file} has no _type`);
       const bucket = nodes[text(type as Record<string, unknown>, "_id", `${file} _type`)] ??= {};
-      const id = text(node, "_id", file);
       // A realm has one node of a type and id, whichever trees use it.
-      const other = Object.hasOwn(bucket, id) ? bucket[id] : undefined;
-      if (other && !isDeepStrictEqual(other, node)) throw new Error(`rhino-local: ${file} differs from another file for the same node, ${id}`);
-      bucket[id] = node;
+      once(bucket, text(node, "_id", file), node, file);
     }
   }
   const scripts: Record<string, ScriptDocument> = {};
   for (const file of jsonFiles(join(base, "scripts", "scripts-config"))) {
     const script = readObject(file);
-    scripts[text(script, "_id", file)] = { ...script, script: Buffer.from(source(join(base, "scripts", scriptFile(script, file)))).toString("base64") } as unknown as ScriptDocument;
+    const body = Buffer.from(source(join(base, "scripts", scriptFile(script, file)))).toString("base64");
+    once(scripts, text(script, "_id", file), { ...script, script: body } as unknown as ScriptDocument, file);
   }
   const customNodeTypes: Record<string, CustomNodeType> = {};
   for (const name of directories(join(root, "custom-nodes", "nodes"))) {
     const directory = join(root, "custom-nodes", "nodes", name);
     const path = join(directory, `${name}.json`);
     const type = readObject(path);
-    customNodeTypes[`designer-${text(type, "serviceName", path)}`] =
-      { ...type, script: source(join(directory, scriptFile(type, path))) } as unknown as CustomNodeType;
+    const script = source(join(directory, scriptFile(type, path)));
+    once(customNodeTypes, `designer-${text(type, "serviceName", path)}`, { ...type, script } as unknown as CustomNodeType, path);
   }
   return { realm, trees, nodes, scripts, customNodeTypes };
 }

@@ -531,12 +531,21 @@ def sixth():
         log(f"[create {name}]", show(create(SRC, rid, {"plain": "p", **body})))
         log("    then script read:", show(ev(f"var r = openidm.read('{p}/{rid}', null, ['*', 'calc', 'enc']); r === null ? 'absent' : {{calc: r.calc, enc: 'enc' in r ? r.enc : 'ABSENT'}}")))
     create(SRC, "eput", {"plain": "p"})
-    for name, body in {"enc null": {"enc": None}, "calc null": {"calc": None}, "calc empty": {"calc": []}}.items():
+    for name, body in {"enc null": {"enc": None}, "calc null": {"calc": None}, "calc empty": {"calc": []}, "calc value": {"calc": ["x"]}, "calc wrong type": {"calc": "x"}}.items():
         log(f"[PUT {name}]", show(idm("PUT", f"{p}/eput", {"plain": name, **body}, {"If-Match": "*"})))
     create(SRC, "epat", {"plain": "p"})
     for i, fields in enumerate(("oneF", "oneF,plain", "*,oneF", "*_ref", "oneT", "*")):
         log(f"[changed PATCH _fields={fields}]", show(idm("PATCH", f"{p}/epat?_fields={fields}", [{"operation": "replace", "field": "/plain", "value": f"c{i}"}])))
     log("[unchanged PATCH _fields=oneF]", show(idm("PATCH", f"{p}/epat?_fields=oneF", [{"operation": "replace", "field": "/plain", "value": "c5"}])))
+    calc = lambda op, *value: {"operation": op, "field": "/calc", **({"value": value[0]} if value else {})}
+    for name, ops in {"replace": [calc("replace", ["x"])], "replace empty": [calc("replace", [])], "add": [calc("add", ["x"])], "remove": [calc("remove")],
+                      "add an item": [{"operation": "add", "field": "/calc/-", "value": "x"}], "add then remove": [calc("add", ["x"]), calc("remove")]}.items():
+        log(f"[PATCH calc {name}]", show(idm("PATCH", f"{p}/epat", ops)))
+        log("    with /plain:", show(idm("PATCH", f"{p}/epat", [*ops, {"operation": "replace", "field": "/plain", "value": name}])))
+        log("    then:", show(idm("GET", f"{p}/epat?_fields=plain,calc")))
+    for i, mail in enumerate(("\u5f20@example.com", "a@\u672c.example", "a@\u672c.com", "\" \"@example.com", "\"a\"@example.com", "\"a  b\"@example.com", "\" a\"@example.com",
+                              "\u03b1@example.com", "\u0436@example.com", "a@\u0436.com", "e\u0301@example.com", "\u00df@example.com")):
+        log(f"[mail {json.dumps(mail)}]", show(create(SRC, f"ma{i}", {"pMail": mail}))[:200])
 
 
 def cleanup():

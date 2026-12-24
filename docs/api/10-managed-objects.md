@@ -729,7 +729,8 @@ of its operations. Within a property the order is `NOT_NULL`, the schema's `minL
   Without the space, or without the accent, the name is free. Five of these were tried as REST
   creates too, each `403 VALID_USERNAME`. Other types and properties were not tried.
 - Addresses accepted: `a.b@`, `a+b@`, `a'b@`, `a%b@`, `a&b@`, `a#b@`, `a/b@`, `"a b"@`
-  (all at `example.com`), capitals, an accented letter on either side, `xn--example.com`,
+  (all at `example.com`), capitals, an accented letter on either side (an `e` plus a combining accent too), a Cyrillic, Greek or Chinese
+  local part, a Cyrillic or Chinese domain label, a quoted local part of spaces alone or with a space first, `xn--example.com`,
   `example.museumlong`. Refused: no dot in the domain, a dot first, last or doubled in the
   local part, a one-letter or digit-ending top level, `_` or a leading `-` in the domain, an
   IP address, a space, two `@`, a 70-character local part.
@@ -758,9 +759,11 @@ has-many, and a target that does not exist is `400`. A link
 without `_refProperties` is accepted.
 
 **Encrypted and computed properties on a write.** A `null` for a property with `encryption`
-is accepted, stored and read as `null`. For a virtual array with a `queryConfig`, a create or a
-PUT accepts `null`, `[]` or `["x"]` and drops it: the property reads `[]`. A PATCH of one was
-not tried.
+is accepted, stored and read as `null`. For a virtual array with a `queryConfig` object, a create
+or a PUT accepts `null`, `[]` or `["x"]` and drops it: the property reads `[]`. A string is
+`403 VALID_TYPE` on a PUT. A PATCH `add`, `replace` or `remove` of the property, or `add` of an item,
+is a 200 that drops the value too. All but `replace` with `[]` answered as a PATCH that changed
+something does (without the unset has-one). Other shapes of `queryConfig` were not tried.
 
 ### Relationship cardinality + bidirectional writes (verified 2026-07-27, corrected 2026-08-04)
 
@@ -2817,10 +2820,10 @@ on create, or when actually rotating it.
 
 ## Verified against
 
-- Date: 2026-12-24 — schema keys, sandbox, five throwaway `zzr6_*` types and
+- Date: 2026-12-24 — schema keys, sandbox, six throwaway `zzr6_*` types and
   throwaway `alpha_user` records, with
   `scripts/experiment-managed-exported-schema.sh` (parts `reads`, `policies`,
-  `updates`, `lengths`, `nested`). Each part waited until a default was applied
+  `updates`, `lengths`, `nested`, `edges`). Each part waited until a default was applied
   and a wrong type refused before measuring, removed its records and types, and
   compared `config/managed` equal to the original. See "What each schema key
   does".

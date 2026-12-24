@@ -1,5 +1,5 @@
 /** Loading a pulled configuration checkout: the layout is fr-config-manager's, the content invented. */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -82,6 +82,32 @@ it("keeps the file name of a script that is IDM's own, and leaves out what was n
   expect(readExportedIdm(root).endpoints).toEqual({});
 });
 
+it("puts a source back only where a script is declared, never in data of the same shape", () => {
+  checkout();
+  const script = { type: "text/javascript", file: "alpha_thing.onCreate.js" };
+  put("managed-objects/alpha_thing/alpha_thing.json", { name: "alpha_thing", onRead: script, actions: { go: script },
+    schema: { type: "object", default: script, properties: { onStore: { type: "object", default: script, onStore: script } } } });
+  const inlined = { type: "text/javascript", source: "object.label = 'hooked';" };
+  expect(readExportedIdm(root).managed.objects[0]).toEqual({ name: "alpha_thing", onRead: inlined, actions: { go: inlined },
+    schema: { type: "object", default: script, properties: { onStore: { type: "object", default: script, onStore: inlined } } } });
+  put("endpoints/hello/hello.json", { _id: "endpoint/hello", type: "scripted", script: { type: "text/javascript", file: "hello.js" }, data: { file: "hello.js" } });
+  expect(readExportedIdm(root).endpoints.hello).toEqual({ type: "scripted", script: { type: "text/javascript", source: "({ hello: true })" }, data: { file: "hello.js" } });
+});
+
+it.each([
+  ["a tree", `${REALM}/journeys/Log In/Log In.json`, `${REALM}/journeys/Other/Other.json`],
+  ["a script", `${REALM}/scripts/scripts-config/${SCRIPT}.json`, `${REALM}/scripts/scripts-config/copy.json`],
+  ["a custom node", "custom-nodes/nodes/Toggle/Toggle.json", "custom-nodes/nodes/Other/Other.json"],
+])("refuses two versions of %s, and takes the same one twice", (_name, from, to) => {
+  checkout();
+  if (from.startsWith("custom")) put("custom-nodes/nodes/Other/Toggle.js", readFileSync(join(root, "custom-nodes/nodes/Toggle/Toggle.js"), "utf8"));
+  const body = JSON.parse(readFileSync(join(root, from), "utf8")) as object;
+  put(to, body);
+  expect(() => readExportedJourneys(root)).not.toThrow();
+  put(to, { ...body, description: "another" });
+  expect(() => readExportedJourneys(root)).toThrow(/differs from another file for the same id/);
+});
+
 it("names the path of anything it cannot read", () => {
   expect(() => readExportedJourneys(root)).toThrow(/realms\/alpha\/journeys does not exist/);
   expect(() => readExportedIdm(root)).toThrow(/managed-objects does not exist/);
@@ -95,7 +121,7 @@ it("names the path of anything it cannot read", () => {
   put(`${REALM}/journeys/Log In/nodes/Name - x.json`, node(CHILD, "UsernameCollectorNode"));
   expect(() => readExportedJourneys(root)).not.toThrow();
   put(`${REALM}/journeys/Log In/nodes/Name - x.json`, node(CHILD, "UsernameCollectorNode", { more: true }));
-  expect(() => readExportedJourneys(root)).toThrow(/differs from another file for the same node/);
+  expect(() => readExportedJourneys(root)).toThrow(/differs from another file for the same id/);
   rmSync(join(root, `${REALM}/journeys/Log In/nodes/Name - x.json`));
   rmSync(join(root, `${REALM}/scripts/scripts-content/LIBRARY/greeting.js`));
   expect(() => readExportedJourneys(root)).toThrow(/cannot read .*greeting\.js/);

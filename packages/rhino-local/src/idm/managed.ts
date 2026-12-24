@@ -39,6 +39,10 @@ export function revision(request: RestRequest): string | undefined {
   return body && !Array.isArray(body) && typeof body === "object" && typeof own(body, "_rev") === "string" ? own(body, "_rev") as string : undefined;
 }
 
+/** The top-level property each operation of a PATCH names. */
+const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
+  raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
+
 export class ManagedStore {
   private cookieKey = randomBytes(32);
   // Body syntax is unmeasured: recognize our opaque tokens by issuance, not a guessed regex.
@@ -334,7 +338,7 @@ export class ManagedStore {
       throw new IdmError(400, `Request content includes undeclared attributes: ${JSON.stringify(undeclared)}`);
     }
     const patch = op.request.method === "PATCH" && oldObject ? this.patched(type, op.request.body) : undefined;
-    checkWrite(type, object, patch ?? Object.keys(object), this.evidence, patch !== undefined);
+    checkWrite(type, object, patch ?? Object.keys(object), this.evidence);
     const applied: string[] = [];
     if (method === "create") {
       this.evidence.measured("declared defaults apply on create before policy", "docs/api/10-managed-objects.md");
@@ -392,14 +396,13 @@ export class ManagedStore {
     await this.scripts.properties(type, "onStore", invocation);
     await this.scripts.hook(type, "onStore", invocation);
     checkWrite(type, object, patch && oldObject ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], oldObject[name])) : Object.keys(object),
-      this.evidence, Boolean(patch && oldObject));
+      this.evidence);
     return object;
   }
 
   /** The properties a PATCH names. One on a relationship is refused whatever it does: none is stored to change. */
   private patched(type: ManagedType, operations: JsonValue | undefined): string[] {
-    const names = (Array.isArray(operations) ? operations : []).map((raw) =>
-      raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
+    const names = patchedNames(operations);
     for (const name of names) {
       if (Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name])) {
         missing(this.evidence, `managed relationship: ${type.name}/${name}: the PATCH changes a relationship, and the emulator stores none`, "idm-relationship/write");
@@ -503,6 +506,10 @@ export class ManagedStore {
     }
     this.checkRevision(oldObject, op.request);
     if (op.request.method === "PATCH") {
+      // AIC drops it, yet counts all but an empty list as a change (docs/api/10-managed-objects.md).
+      for (const name of patchedNames(op.request.body)) if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig")) {
+        missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a PATCH of a property AIC computes is not modelled`);
+      }
       const patched = this.patch(type, oldObject, op);
       if (isDeepStrictEqual(oldObject, patched)) {
         this.encodePassword(type, patched, oldObject);

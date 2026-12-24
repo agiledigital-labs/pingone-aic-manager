@@ -4,8 +4,8 @@
  * the caller faults rather than guess which side of the rule it falls on.
  */
 
-/** Measured accepted in a local part: letters (é included), digits and `. _ - + ' % & # /`. */
-const LOCAL = /^[\p{L}0-9._+'%&#/-]+$/u;
+/** Measured accepted in a local part: letters of any script, an accent of its own included, digits and `. _ - + ' % & # /`. */
+const LOCAL = /^(?:\p{L}\p{M}*|[0-9._+'%&#/-])+$/u;
 const LABEL = /^[\p{L}0-9-]+$/u;
 
 export function validEmail(address: string): boolean | undefined {

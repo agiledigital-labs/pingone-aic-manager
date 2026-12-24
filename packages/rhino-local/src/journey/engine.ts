@@ -682,6 +682,13 @@ export class JourneyEmulator {
       ? [type, ...children.map((child) => (isDocument(child) ? String(child.nodeType) : ""))]
       : undefined;
   }
+  /** Which of the pending callbacks a Validated Username sent. */
+  private waitingUsernames(state: State): ReadonlySet<number> {
+    const [type, ...children] = (state.pending && this.waitingAt(state)) ?? [];
+    if (type === "ValidatedUsernameNode") return new Set([0]);
+    const senders = (state.page?.counts ?? []).flatMap((count, child) => Array<string | undefined>(count).fill(children[child]));
+    return new Set(senders.flatMap((sender, index) => (sender === "ValidatedUsernameNode" ? [index] : [])));
+  }
   /**
    * An inner tree's script failing fails the whole journey with 401 (doc 25, 2026-12-24), measured
    * for an evaluator without its error outcome.
@@ -793,12 +800,12 @@ export class JourneyEmulator {
       log.tracking = state.tracking;
     }
     const rootTree = state.frames[0]?.tree ?? name;
-    const username = state.pending !== undefined && this.waitingAt(state)?.includes("ValidatedUsernameNode") === true;
-    if (username && Array.isArray(body.callbacks) && body.callbacks.some(notText)) {
+    const usernames = this.waitingUsernames(state);
+    if (Array.isArray(body.callbacks) && body.callbacks.some((callback, index) => usernames.has(index) && notText(callback))) {
       this.evidence.measured("a number or a boolean answering a validated username is 400 Bad Request", "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)");
       return this.error(400, "Bad Request");
     }
-    let submitted = fromWire(body.callbacks, (name) => this.missing(name), username);
+    let submitted = fromWire(body.callbacks, (name) => this.missing(name), usernames);
     const senders =
       state.pending && body.callbacks === undefined ? this.waitingAt(state) : undefined;
     if (state.pending && senders) {

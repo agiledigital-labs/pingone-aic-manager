@@ -1,6 +1,7 @@
 /** Reading a configuration checkout in the layout fr-config-manager writes and `aic script export` / `aic managed export` match. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 /** The directories in `path`, by name. A part of the checkout nobody pulled is an empty one unless `required`. */
 export function directories(path: string, required = false): string[] {
@@ -45,4 +46,10 @@ export function scriptFile(document: Record<string, unknown>, path: string): str
   const script = document.script;
   if (script === null || typeof script !== "object" || Array.isArray(script)) throw new Error(`rhino-local: ${path} has no script.file`);
   return text(script as Record<string, unknown>, "file", `${path} script`);
+}
+
+/** Files `value` under `id`, refusing a second file that says something else for the same id. */
+export function once<T>(into: Record<string, T>, id: string, value: T, path: string): void {
+  if (Object.hasOwn(into, id) && !isDeepStrictEqual(into[id], value)) throw new Error(`rhino-local: ${path} differs from another file for the same id, ${id}`);
+  into[id] = value;
 }
