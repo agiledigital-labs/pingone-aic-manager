@@ -254,6 +254,11 @@ describe("withHeader, withStage and withDescription", () => {
       `${TEXT} action.withHeader(NaN).withStage(undefined).withDescription({ a: 1 });`,
       { header: "NaN", stage: "undefined", description: "[object Object]" },
     ],
+    [
+      "String and Number objects and a regular expression as their text",
+      `${TEXT} action.withHeader(new String("x")).withStage(new Number(5)).withDescription(/a/g);`,
+      { header: "x", stage: "5", description: "/a/g" },
+    ],
     ["a list as its text", `${TEXT} action.withHeader(["a"]).withStage(-0);`, { header: "a", stage: "0" }],
     ["no error message", `${TEXT} action.withHeader("h").withErrorMessage("m");`, { header: "h" }],
   ])("sends %s", async (_name, source, expected) => {
@@ -636,10 +641,11 @@ describe("RedirectCallback", () => {
     expect(JSON.stringify((await post(emu)).body)).toContain('"undefined"');
   });
   it.each([
-    ["a redirect", `callbacksBuilder.redirectCallback("/a", {}, "GET");`, "measured"],
-    ["a name", `callbacksBuilder.nameCallback("n");`, "measured"],
-    ["a text output", TEXT, "assumed"],
-  ])("after %s, the pass on an authId alone is a first pass", async (_name, queue, kind) => {
+    ["a redirect", `callbacksBuilder.redirectCallback("/a", {}, "GET");`],
+    ["a name", `callbacksBuilder.nameCallback("n");`],
+    ["a text output", TEXT],
+    ["a choice", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`],
+  ])("after %s, the pass on an authId alone is a first pass", async (_name, queue) => {
     const emu = make({
       main: {
         steps: {
@@ -655,7 +661,7 @@ describe("RedirectCallback", () => {
     const again = await post(emu, { authId });
     expect(JSON.stringify(again.body)).toContain("true 1 null");
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
-    expect(said.map((entry) => entry.kind)).toEqual([kind]);
+    expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
   });
   it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({
@@ -720,8 +726,8 @@ describe("mustRun and an existing session", () => {
   const options: JourneyOptions = {
     cookieName: "sid",
     sessions: {
-      same: { Service: "main" },
-      other: { Service: "elsewhere" },
+      same: { Service: "main", UserToken: "alice", UserId: "id-1" },
+      other: { Service: "elsewhere", UserToken: "alice", UserId: "id-1" },
       unnamed: { UserId: "a" },
     },
   };
@@ -848,21 +854,21 @@ describe("mustRun and an existing session", () => {
     const { tokenId } = done.body as { tokenId: string };
     expect(tokenId !== "").toBe(runs);
   });
-  it.each(["false", ""])("ForceAuth=%j on a first request does not force", async (value) => {
+  it.each(["false", "", "1", "yes", " true"])("ForceAuth=%j on a first request does not force", async (value) => {
     const emu = make(LOGIN, options);
     const sent = await post(emu, {}, { cookies: { sid: "same" }, query: { ForceAuth: value } });
     expect(sent.body).toMatchObject({ tokenId: "" });
   });
-  it("any other ForceAuth value is missing behaviour", async () => {
-    const cause = "ForceAuth value with an existing session: 1";
+  it("another ForceAuth value on the answer to a forced journey is missing behaviour", async () => {
+    const cause = "ForceAuth value on an answer to a forced journey: 1";
     expectEmulationFailure(cause);
-    expect(
-      await post(
-        make(trees({}), options),
-        {},
-        { cookies: { sid: "same" }, query: { ForceAuth: "1" } },
-      ),
-    ).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+    const emu = make(LOGIN, options);
+    const cookies = { sid: "same" };
+    const first = await post(emu, {}, { cookies, query: { ForceAuth: "true" } });
+    expect(await post(emu, first.body, { cookies, query: { ForceAuth: "1" } })).toMatchObject({
+      status: 501,
+      emulation: { missing: [cause] },
+    });
   });
   it("the empty-token answer reads no callbacks and leaves the authId good", async () => {
     const emu = make(LOGIN, options);
@@ -875,7 +881,31 @@ describe("mustRun and an existing session", () => {
       tokenId: expect.stringMatching(/.{10}/),
     });
   });
-  it.each(["/alpha:main|first", "/alpha:second|main"])(
+  it("a Page and a script in an inner tree answer a malformed submission the same way", async () => {
+    const child = { steps: LOGIN.main!.steps };
+    const page = { nodes: [{ _id: "one", nodeType: "ScriptedDecisionNode" }] };
+    for (const outer of [
+      { type: "PageNode", node: page, to: { true: SUCCESS } },
+      { type: "InnerTreeEvaluatorNode", node: { tree: "child" }, to: { true: SUCCESS } },
+    ]) {
+      const forest = { main: { steps: { outer } }, child };
+      const emu = make(forest, options);
+      const { authId } = (await post(emu)).body as { authId: string };
+      expect(
+        (await post(emu, { authId, callbacks: "bad" }, { cookies: { sid: "same" } })).body,
+      ).toMatchObject({ tokenId: "" });
+    }
+  });
+  it("an answer that logged in can be sent again, and mints another token", async () => {
+    const emu = make(LOGIN, options);
+    const first = (await post(emu)).body;
+    const tokens = [];
+    for (const from of [emu, emu, emu.fork()])
+      tokens.push(((await post(from, first)).body as { tokenId: string }).tokenId);
+    expect(new Set(tokens).size).toBe(3);
+    expect(tokens).not.toContain("");
+  });
+  it.each(["/alpha:main|first", "/alpha:second|main", "/alpha:third|main|first"])(
     "a session several journeys made stops each: %s",
     async (Service) => {
       const emu = make(LOGIN, { cookieName: "sid", sessions: { s: { Service } } });
@@ -915,15 +945,40 @@ describe("mustRun and an existing session", () => {
       JSON.stringify((await post(emu, {}, { tree: "look", cookies: { sid: "s" } })).body),
     ).toContain('"object"');
   });
-  it("a fixture that cannot say whose session it is, is missing behaviour", async () => {
+  // Doc 25, group `edges`: only `username` decides, and one never set leaves the session's user.
+  it.each([
+    ["nobody", "", 200],
+    ["another _id only", `nodeState.putShared("_id", "id-2");`, 200],
+    ["the session's username and another _id", `nodeState.putShared("username", "ALICE"); nodeState.putShared("_id", "id-2");`, 200],
+    ["another username and the session's _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, 401],
+  ])("success under a session naming %s", async (_name, put, status) => {
+    const emu = make(
+      { main: { steps: { one: { node: `${put} action.goTo("true");`, to: { true: SUCCESS } } } } },
+      { cookieName: "sid", sessions: { s: ALICE } },
+    );
+    expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(status);
+  });
+  it.each([
+    ["only a UserId", { Service: "x", UserId: "id-1" }],
+    ["only a UserToken", { Service: "x", UserToken: "bob" }],
+    ["neither", { Service: "x" }],
+  ])("a fixture with %s cannot refuse or accept alice", async (_name, session) => {
     const cause = "whose session it is: the sessions fixture needs both UserToken and UserId";
     expectEmulationFailure(cause);
-    const emu = make(LOGIN, { cookieName: "sid", sessions: { s: { Service: "x", UserId: "id-1" } } });
+    const emu = make(LOGIN, { cookieName: "sid", sessions: { s: session } });
     const cookies = { cookies: { sid: "s" } };
     expect(await post(emu, (await post(emu, {}, cookies)).body, cookies)).toMatchObject({
       status: 501,
       emulation: { missing: [cause] },
     });
+  });
+  it("two journeys racing under one session: the second to finish is missing behaviour", async () => {
+    const cause = "a session that another journey replaced while this one was running";
+    expectEmulationFailure(cause);
+    const emu = login("alice");
+    const both = await Promise.all([1, 2].map(() => post(emu, {}, { cookies: { sid: "s" } })));
+    expect(both.map((one) => one.status).sort()).toEqual([200, 501]);
+    expect(both.find((one) => one.status === 501)).toMatchObject({ emulation: { missing: [cause] } });
   });
   it.each([
     ["the session's own value", `action.putSessionProperty("zz", "1");`, { zz: "1" }],

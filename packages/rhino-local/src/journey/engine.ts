@@ -240,6 +240,12 @@ const RERUN_MEASURED: ReadonlySet<string> = new Set([
   "RedirectCallback",
   "NameCallback",
   "HiddenValueCallback",
+  "TextOutputCallback",
+  "TextInputCallback",
+  "PasswordCallback",
+  "ChoiceCallback",
+  "ConfirmationCallback",
+  "PollingWaitCallback",
 ]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
 const SESSION_OWNED_MEASURED = ["UserId", "AuthLevel", "Service", "Locale"];
@@ -311,7 +317,6 @@ export class JourneyEmulator {
   private snapshots = new Map<string, State>();
   /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
   private readonly libraries: Record<string, string>;
-  private completed = new Set<string>();
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
@@ -370,7 +375,6 @@ export class JourneyEmulator {
     const fork = new JourneyEmulator(this.config, this.runner, this.idm.fork(), this.options);
     fork.key = Buffer.from(this.key);
     fork.snapshots = structuredClone(this.snapshots);
-    fork.completed = new Set(this.completed);
     fork.ended = new Set(this.ended);
     fork.failures = this.failures;
     fork.logs = this.logs;
@@ -537,10 +541,11 @@ export class JourneyEmulator {
     resumed: boolean,
   ): Omit<AuthenticateResult, "provenance"> | undefined {
     this.tree(name);
-    // "TRUE" forces, "false" and "" do not (measured). Another value is a fault only where it decides.
+    // Only "true", in any case, forces: "false", "", "1", "yes" and " true" do not (measured).
     const sent = request.query.ForceAuth;
-    const value = typeof sent === "string" ? sent.toLowerCase() : sent;
-    const asked = value === "true" ? true : value === "false" || value === "" ? false : undefined;
+    if (sent !== undefined && typeof sent !== "string") this.missing("ForceAuth that is not one value");
+    const value = sent?.toLowerCase();
+    const asked = value === undefined ? undefined : value === "true";
     if (!resumed && asked) state.forced = true;
     if (session.Service === undefined) {
       this.evidence.assumed(
@@ -556,8 +561,8 @@ export class JourneyEmulator {
       maker.startsWith(`/${this.config.realm}:`) ? maker.slice(this.config.realm.length + 2) : maker,
     );
     if (!makers.includes(name) || tree.mustRun === true) return undefined;
-    if (sent !== undefined && asked === undefined)
-      this.missing(`ForceAuth value with an existing session: ${String(sent)}`);
+    if (resumed && state.forced && value !== undefined && value !== "true" && value !== "false")
+      this.missing(`ForceAuth value on an answer to a forced journey: ${sent}`);
     if (asked ?? state.forced ?? false) return undefined;
     if (this.config.realm !== "alpha") this.missing(`session success realm: ${this.config.realm}`);
     return {
@@ -566,28 +571,20 @@ export class JourneyEmulator {
     };
   }
   /**
-   * Whether a journey that succeeds under a session names that session's user. AM fails one that
-   * does not with 401; one that does replaces the session.
+   * Whether a journey that succeeds under a session does so as that session's user. AM reads only the
+   * shared `username`: one that is absent leaves the user as they are, and `_id` is never looked at.
    */
   private sameUser(session: Readonly<Record<string, string>>, shared: Document): boolean {
     this.measuredResponse(
-      "a journey that succeeds under an existing session must name that session's user, or it fails with 401 Login failure; when it does, the new session keeps the old one's properties and the old session ends",
+      "a journey that succeeds under an existing session keeps that session's user when it sets no shared username, and fails with 401 Login failure when it names another; shared _id is not compared",
     );
+    if (!shared.username) return true;
     const fold = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : undefined);
     const username = fold(shared.username);
-    const id = fold(shared._id);
-    const userId = fold(session.UserId);
-    const token = fold(session.UserToken);
-    if (userId === undefined && token === undefined) {
-      this.evidence.assumed(
-        "a session snapshot with neither UserToken nor UserId belongs to the user the journey names",
-      );
-      return true;
-    }
-    if (token === username || (userId !== undefined && (userId === id || userId === username)))
-      return true;
-    // UserToken is the userName and UserId the _id, and `username` may hold either.
-    if (userId === undefined || (token === undefined && id === undefined))
+    // `username` may hold the userName (UserToken) or the _id (UserId).
+    const owner = [fold(session.UserToken), fold(session.UserId)];
+    if (username !== undefined && owner.includes(username)) return true;
+    if (owner.includes(undefined))
       this.missing("whose session it is: the sessions fixture needs both UserToken and UserId");
     return false;
   }
@@ -664,7 +661,6 @@ export class JourneyEmulator {
       this.measured("corrupted authId returns Invalid AuthId Signature");
       if (!restored || restored.frames[0]?.tree !== name)
         return this.error(400, "Authentication Error: Invalid AuthId Signature");
-      if (this.completed.has(body.authId)) this.missing("authId replay after session success");
       state = restored;
       for (const entry of restored.provenance ?? [])
         this.evidence.add(entry.kind, entry.behavior, entry.source);
@@ -672,7 +668,7 @@ export class JourneyEmulator {
       const reply = this.session(name, tree, state, request, true);
       if (reply) return reply;
       this.measured(
-        "stale callback authId replay is accepted; shared state survives and transient is dropped",
+        "stale callback authId replay is accepted, one whose answer logged in included, which mints another token; shared state survives and transient is dropped",
       );
       this.evidence.assumed(
         "authId uses a random snapshot id and HMAC-SHA256; forks copy snapshots and share signing credentials",
@@ -716,15 +712,9 @@ export class JourneyEmulator {
       // The browser that followed a RedirectCallback has only the authId to come back with.
       const rerun =
         "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone";
-      if (
-        state.frames.length === 1 &&
-        state.pending.every((callback) => RERUN_MEASURED.has(callback.type))
-      )
-        this.measuredResponse(rerun);
-      else
-        this.evidence.assumed(
-          `${rerun}, measured outside an inner tree for redirect, name and hidden value callbacks only`,
-        );
+      const other = state.pending.find((callback) => !RERUN_MEASURED.has(callback.type));
+      if (other) this.missing(`authId sent back without callbacks to a ${other.type}`);
+      this.measuredResponse(rerun);
       delete state.pending;
     }
     if (state.pending) {
@@ -780,15 +770,16 @@ export class JourneyEmulator {
           continue;
         }
         this.measured(
-          "failure is 401 with action error message; success requires shared username or returns empty 500",
+          "failure is 401 with action error message; success with neither a shared username nor an existing session returns empty 500",
         );
         if (!success) {
           log?.treeFailed(rootTree, state.shared.authLevel);
           return this.failed(state);
         }
         // UNMEASURED: an empty 500 writes no tree record here; the tenant's is unread.
-        if (!state.shared.username) return this.empty();
-        if (state.existingSession && !this.sameUser(state.existingSession, state.shared)) {
+        const incoming = state.existingSession;
+        if (!state.shared.username && !incoming) return this.empty();
+        if (incoming && !this.sameUser(incoming, state.shared)) {
           log?.treeFailed(rootTree, state.shared.authLevel);
           return this.error(401, "Login failure");
         }
@@ -797,14 +788,24 @@ export class JourneyEmulator {
         );
         if (this.config.realm !== "alpha")
           this.missing(`session success realm: ${this.config.realm}`);
-        if (typeof body.authId === "string") this.completed.add(body.authId);
-        const replaced = state.existingSession && request.cookies?.[this.options.cookieName ?? ""];
-        if (replaced) this.ended.add(replaced);
+        const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
+        if (replaced) {
+          // Two requests racing under one session: the tenant answered the loser with a 500 once.
+          if (this.ended.has(replaced))
+            this.missing("a session that another journey replaced while this one was running");
+          this.ended.add(replaced);
+          this.evidence.assumed(
+            "the new session keeps the properties of the one it replaces and names both journeys in Service, as on the tenant, but `session` lists only what this journey put and the new token is no session fixture",
+          );
+        }
+        const principal = state.shared.username ?? incoming?.UserToken;
+        if (log && principal === undefined)
+          this.missing("the user a success is logged for: the sessions fixture has no UserToken");
         log?.treeSucceeded(
           rootTree,
           state.shared.authLevel,
-          String(state.shared.username),
-          typeof state.shared._id === "string" ? state.shared._id : undefined,
+          String(principal),
+          incoming?.UserId ?? (typeof state.shared._id === "string" ? state.shared._id : undefined),
         );
         const tokenId = randomUUID();
         const session = state.session;

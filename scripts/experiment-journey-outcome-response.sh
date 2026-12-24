@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun|nested|resume|gaps|upgrade ...]
+# experiment-journey-outcome-response.sh [session|outcome|response|failure|redirect|mustrun|nested|resume|gaps|upgrade|edges ...]
 #
 # Questions, for a next-gen scripted decision node:
 #   outcome   does the script's global `outcome` route the node, which values count, and what wins
@@ -15,6 +15,9 @@
 #             empty-token answer, a cleared failure URL as a later script sees it, and odd redirect
 #             and header arguments
 #   upgrade   what finishing a journey under an existing session does to both sessions
+#   edges     whose session it is when `username` and `_id` are absent or disagree, sessions of three
+#             journeys, odd ForceAuth values, an inner tree under its own session, an authId alone at
+#             other callbacks, and an authId replayed after its session was minted
 #
 # Method: throwaway trees whose outcomes `true` / `false` / `other` each lead to their own scripted
 # node that names itself in a HiddenValueCallback, so the route taken is read from the response and
@@ -26,7 +29,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade}"
+GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, re, time, urllib.error, urllib.parse, urllib.request
@@ -781,11 +784,125 @@ def gaps():
          "header list": cb + 'action.withHeader(["a"]);'}, arg)
 
 
+def edges():
+    log("=== edges")
+    cb = 'callbacksBuilder.textOutputCallback(0, "t");'
+    first = "if (callbacks.isEmpty()) { %s } else { %s }"
+    alice = user("ea")
+    aid = fx.created[-1][1].rsplit("/", 1)[-1]
+    bob = user("eb")
+    bid = fx.created[-1][1].rsplit("/", 1)[-1]
+    reader = fx.scripted("er", SHOW_SESSION, ["true"])
+    rt = fx.tree("er", reader, {reader: (SD, "s", {"true": SUCCESS})})
+
+    def put_state(**kv):
+        return "".join(f'nodeState.putShared("{k}", "{v}"); ' for k, v in kv.items())
+
+    def plain(tag, src, outs=("true",)):
+        s = fx.scripted(tag, src, list(outs))
+        return fx.tree(tag, s, {s: (SD, "s", {"true": SUCCESS})})
+    login = put_state(username=alice) + 'action.goTo("true");'
+    mt = plain("em", login)
+
+    def mint(tree_=mt, **k):
+        return authenticate(tree_, **k)[1]["tokenId"]
+
+    def tell(r, was=None):
+        tok = r[1].get("tokenId") if isinstance(r[1], dict) else None
+        return brief(r) + ("" if not tok or not was else f" token {'SAME' if tok == was else 'NEW'}")
+
+    # Whose session it is.
+    def owner(k, state):
+        t = plain("eo-" + k, put_state(**state) + 'action.goTo("true");')
+        src = cookie_for(mint())
+        r = authenticate(t, headers=src)
+        out = brief(r) + "\n    old session: " + hide_run(brief(authenticate(rt, headers=src)))
+        if r[0] == 200 and r[1].get("tokenId"):
+            out += "\n    new session: " + hide_run(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"]))))
+        return out + "\n    without a session: " + brief(authenticate(t))
+    run({"nobody": {}, "own _id only": {"_id": aid}, "other _id only": {"_id": bid},
+         "own username, other _id": {"username": alice, "_id": bid},
+         "other username, own _id": {"username": bob, "_id": aid},
+         "other username and _id": {"username": bob, "_id": bid},
+         "_id as username": {"username": aid}, "username in capitals": {"username": alice.upper()}}, owner)
+
+    # Three journeys on one session.
+    t2, t3 = plain("e2", login), plain("e3", login)
+    tok = mint(t3, headers=cookie_for(mint(t2, headers=cookie_for(mint()))))
+    who_is = plain("ez", 'callbacksBuilder.hiddenValueCallback("s", String(existingSession.get("Service")).split("|").length + " names");')
+    log("[three journeys: Service]", brief(authenticate(who_is, headers=cookie_for(tok))))
+    for label, t in (("first", mt), ("second", t2), ("third", t3)):
+        log(f"[three journeys: {label} again]", brief(authenticate(t, headers=cookie_for(tok))))
+
+    # Odd ForceAuth values.
+    for value in ("1", "yes", "0", " true"):
+        log(f"[ForceAuth={value!r}, own session]", brief(authenticate(mt, headers=cookie_for(mint()), params={"ForceAuth": value})))
+        log(f"[ForceAuth={value!r}, another journey's]", brief(authenticate(t2, headers=cookie_for(mint()), params={"ForceAuth": value})))
+
+    # Waiting inside an inner tree, answered under the outer journey's own session.
+    s = fx.scripted("ei", first % (cb, login), ["true"])
+    inner = fx.tree("ei-in", s, {s: (SD, "s", {"true": SUCCESS})}, inner_only=True)
+    ev = fx.node("InnerTreeEvaluatorNode", {"tree": inner})
+    t = fx.tree("ei", ev, {ev: ("InnerTreeEvaluatorNode", "i", {"true": SUCCESS, "false": FAILURE})})
+    tok = authenticate(t, authenticate(t)[1])[1]["tokenId"]
+    r = authenticate(t)
+    for label, body in (("callbacks not a list", {"authId": r[1]["authId"], "callbacks": "bad"}), ("valid", r[1])):
+        log(f"[inner tree: {label}, own session]", tell(authenticate(t, body, headers=cookie_for(tok)), tok))
+    log("[inner tree: then without the cookie]", tell(authenticate(t, r[1]), tok))
+
+    # An authId alone, for the callbacks not tried before.
+    seen = ('callbacksBuilder.hiddenValueCallback("seen", callbacks.isEmpty() + " " + nodeState.get("zzs") + " " + nodeState.get("zzt"));')
+    setup = 'if (nodeState.get("zzs") === null) { nodeState.putShared("zzs", "1"); nodeState.putTransient("zzt", "1"); %s } else { ' + seen + " }"
+
+    def alone(k, cfg):
+        where, queue = cfg
+        s = fx.scripted("ej-" + k, setup % queue, ["true"])
+        if where == "inner":
+            it = fx.tree("ej-in-" + k, s, {s: (SD, "s", {"true": SUCCESS})}, inner_only=True)
+            ev = fx.node("InnerTreeEvaluatorNode", {"tree": it})
+            t = fx.tree("ej-" + k, ev, {ev: ("InnerTreeEvaluatorNode", "i", {"true": SUCCESS, "false": FAILURE})})
+        elif where == "page":
+            p = fx.node("PageNode", {"nodes": [{"_id": s, "nodeType": SD, "displayName": "s"}], "pageHeader": {}, "pageDescription": {}})
+            t = fx.tree("ej-" + k, p, {p: ("PageNode", "p", {"true": SUCCESS})})
+        else:
+            t = fx.tree("ej-" + k, s, {s: (SD, "s", {"true": SUCCESS})})
+        r = authenticate(t)
+        return brief(r) if r[0] != 200 else brief(authenticate(t, {"authId": r[1]["authId"]}))
+    run({"alone: text output": ("", cb), "alone: choice": ("", 'callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);'),
+         "alone: confirmation": ("", 'callbacksBuilder.confirmationCallback("c", 0, ["a", "b"], 0);'),
+         "alone: password": ("", 'callbacksBuilder.passwordCallback("p", false);'),
+         "alone: text input": ("", 'callbacksBuilder.textInputCallback("p");'),
+         "alone: polling": ("", 'callbacksBuilder.pollingWaitCallback("1000", "w");'),
+         "alone: inner tree redirect": ("inner", 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");'),
+         "alone: inner tree name": ("inner", 'callbacksBuilder.nameCallback("n");'),
+         "alone: page name": ("page", 'callbacksBuilder.nameCallback("n");')}, alone)
+
+    # The authId of the answer that logged in, sent again: afterwards, and at the same time.
+    t = plain("ek", first % (cb, login))
+    r = authenticate(t)
+    one = authenticate(t, r[1])
+    log("[replay after success]", brief(one), tell(authenticate(t, r[1]), one[1].get("tokenId")))
+    r = authenticate(t)
+    with ThreadPoolExecutor(2) as pool:
+        x, y = pool.map(lambda _: authenticate(t, r[1]), range(2))
+    log("[two answers at once]", brief(x), tell(y, x[1].get("tokenId")))
+    src = cookie_for(mint())
+    with ThreadPoolExecutor(2) as pool:
+        x, y = pool.map(lambda _: authenticate(t2, headers=src), range(2))
+    log("[two journeys at once under one session]", brief(x), tell(y, x[1].get("tokenId")))
+
+    # Text arguments of other types.
+    def text(k, v):
+        return brief(authenticate(plain("et-" + k, cb + f"action.withHeader({v});")))
+    run({"header String object": 'new String("x")', "header Number object": "new Number(5)", "header function": "function f() { return 1; }",
+         "header date": "new Date(0)", "header regexp": "/a/g"}, text)
+
+
 try:
     for name in ("true", "false", "other", "next"):
         MARKS[name] = fx.script("mark-" + name, f'callbacksBuilder.hiddenValueCallback("route", "{name}");')
     for g in want:
-        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade}[g]()
+        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges}[g]()
 finally:
     bad = [line for line in fx.cleanup() if "get-after=404" not in line]
     log("--- cleanup:", len(fx.created), "objects,", len(bad), "not confirmed gone")
