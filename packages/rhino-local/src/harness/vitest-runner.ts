@@ -230,7 +230,7 @@ export default class EmulationTestRunner extends TestRunner {
       // after the run is not reported by Vitest (tried, 2026-11-05). The run
       // still fails, and the main reporter prints the message from its own
       // audit copy (R5 reporter-only, R9 dropped-flush in
-      // emulation-backstop.e2e.test.ts).
+      // emulation-backstop-cases.ts).
       if (this.#tracked && files.some((file) => !this.#finishedSuites.has(file.id))) {
         this.#backstop = backstop;
         return;

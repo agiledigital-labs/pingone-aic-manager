@@ -274,12 +274,28 @@ export type Fetcher = (url: string) => Promise<Uint8Array>;
 /** A local copy of {@link RHINO_JAR} to use instead of the cache or a download. */
 export const RHINO_JAR_ENV = "AIC_SCRIPT_TESTER_RHINO_JAR";
 
-async function defaultFetch(url: string): Promise<Uint8Array> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`rhino-local: GET ${url} returned ${response.status}`);
+/** Waits before each retry of a download, in ms. */
+const DOWNLOAD_RETRY_MS: readonly number[] = [2_000, 8_000, 20_000];
+
+/**
+ * A GET that tries again after a 429 or a 5xx: Maven Central rate-limits CI
+ * runners, and one 429 failed a release. Anything else is final, a failed
+ * connection included, so that working offline is an error straight away.
+ */
+export async function download(
+  url: string,
+  retryMs: readonly number[] = DOWNLOAD_RETRY_MS
+): Promise<Uint8Array> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url);
+    if (response.ok) return new Uint8Array(await response.arrayBuffer());
+    await response.body?.cancel();
+    const wait = retryMs[attempt];
+    if ((response.status !== 429 && response.status < 500) || wait === undefined) {
+      throw new Error(`rhino-local: GET ${url} returned ${response.status}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
-  return new Uint8Array(await response.arrayBuffer());
 }
 
 /**
@@ -289,7 +305,7 @@ async function defaultFetch(url: string): Promise<Uint8Array> {
  */
 export async function ensureRhinoJar(
   cache: string = cacheDir(),
-  fetcher: Fetcher = defaultFetch,
+  fetcher: Fetcher = download,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   const override = env[RHINO_JAR_ENV];
@@ -371,6 +387,11 @@ async function compileRunner(
     await execFileAsync(
       javac,
       [
+        // javac runs for about a second, so it never earns back the optimising
+        // JIT or the parallel collector: without them it takes 1.4 s of CPU
+        // rather than 6.2 s, and writes the same class files.
+        "-J-XX:TieredStopAtLevel=1",
+        "-J-XX:+UseSerialGC",
         "-encoding",
         "UTF-8",
         "--release",
