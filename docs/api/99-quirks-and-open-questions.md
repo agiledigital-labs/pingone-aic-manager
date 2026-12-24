@@ -337,33 +337,24 @@ NOT_NULL` on create; see `10-managed-objects.md`, `default` and `required`
   stored and not enforced — and that a `PATCH remove` of an undefaulted,
   non-required property is 200 with the key gone.
 - **Still open:**
-  - an **update** (whole-record `PUT`) sending `null` for an undefaulted
-    property; rhino-local assumes it behaves as on create where a create would
-    accept it, and faults it where a create would refuse it;
-  - a `PATCH remove` of a **defaulted** property that `required` does not name.
-    The measured 403 `REQUIRED` was taken with the property also in
-    `schema.required`; without it the answer is unmeasured (doc 10 used to
-    state 200). Both rhino-local lanes fault it (`idm-policy/required`,
-    `openidm-managed-policy/<type>`);
+  - ~~a whole-record `PUT` sending `null`~~ — answered 2026-12-24: policy judges
+    a PUT as it does a create (doc 10, "What each schema key does");
+  - ~~a `PATCH remove` of a defaulted property that `required` does not name~~ —
+    answered 2026-12-24: 403 `REQUIRED`, a `null` default included;
   - ~~what triggers `NOT_NULL`~~ — answered 2026-11-08 by the zzemu_def probe
     (`probe-def/note.md`): a non-null default. An object defaulting to `{x: 1}`
     gets `NOT_NULL`, a string with `default: null` does not. A default-less
     boolean sent `null` is still untested;
-  - a **top-level** array whose own items mismatch `items.type`
-    (`{tags: [2]}` with `tags` a top-level `string[]`); both rhino-local lanes
-    fault it;
+  - ~~a top-level array whose own items mismatch `items.type`~~ — answered
+    2026-12-24: stored, not enforced;
   - ~~a top-level mismatch against a declared `number`, `integer` or
     `boolean`~~ — answered 2026-11-08 by the zzemu_nd probe
     (`probe-nd/note.md`): 403 `VALID_TYPE` on each (`"x"` against all three),
     and on `integer` every number too (`invalidType: "number"`). Both
     rhino-local lanes now emulate the 403;
   - all of the above from a next-gen journey script's `openidm` binding.
-- **To settle the rest:** on a throwaway type with `required: []`, an
-  undefaulted string and a defaulted property not in `required`: `PUT` a whole
-  record with the string `null`; `PATCH remove` the defaulted property (with
-  the measured required-named remove as the positive control); create
-  `{tags: [2]}` and a number property sent as a string; add a default-less
-  boolean and send it `null`.
+- **To settle the rest:** send `null` for a default-less boolean, and repeat the
+  creates from a journey script.
 
 ### Q5. Log API keys not present in `.envrc`
 

@@ -1,0 +1,325 @@
+/**
+ * What the keys of an exported managed schema do, as measured on AIC on 2026-12-24
+ * (docs/api/10-managed-objects.md, "What each schema key does"; scripts/experiment-managed-exported-schema.sh).
+ * Each expected value below is the tenant's answer to the same request. The types are invented.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
+import { IdmConfig, IdmEmulator, type Document, type ManagedType } from "../../src/idm/index.ts";
+import type { JsonValue } from "../../src/protocol.ts";
+import { RhinoRunner } from "../../src/runner.ts";
+import { send } from "./fixtures.ts";
+
+const S = { type: "string" };
+const rel = (more: Document = {}): Document => ({
+  type: "relationship", title: "Rel", reverseRelationship: false, validate: true,
+  properties: { _ref: S, _refProperties: { type: "object", properties: { _id: { ...S, required: false } } } },
+  resourceCollection: [{ path: "managed/target", label: "Target", query: { queryFilter: "true", fields: ["label"], sortKeys: [] } }], ...more,
+});
+const policy = (policyId: string, params: Document = {}): Document => ({ policyId, params });
+const LIMITS: Record<string, Document> = { "minimum-length": { minLength: 1 }, "maximum-length": { maxLength: 9 }, "cannot-contain-characters": { forbiddenChars: ["/"] } };
+const pol = (...ids: string[]) => ids.map((id) => policy(id, LIMITS[id]));
+
+const properties: Document = {
+  zready: { type: "boolean", default: true },
+  plain: { ...S, title: "Plain", description: "p", searchable: true, viewable: true, userEditable: true },
+  nstr: { type: ["string", "null"] },
+  hidden: { ...S, viewable: false, userEditable: false, isPersonal: true, isProtected: true, usageDescription: "x", nullable: false, format: "email" },
+  priv: { ...S, scope: "private" },
+  rbdFalse: { ...S, returnByDefault: false },
+  virt: { ...S, isVirtual: true },
+  virtTrue: { ...S, isVirtual: true, returnByDefault: true },
+  minLen: { ...S, minLength: 3 },
+  patt: { ...S, pattern: "^a+$" },
+  box: { type: "object", properties: { a: { ...S, required: false }, b: { ...S, required: true } } },
+  strs: { type: "array", items: S },
+  pMin: { ...S, policies: [policy("minimum-length", { minLength: "3" })] },
+  pMax: { ...S, policies: [policy("maximum-length", { maxLength: 3 })] },
+  pNotEmpty: { ...S, policies: [policy("not-empty")] },
+  pMail: { ...S, policies: [{ policyId: "valid-email-address-format" }] },
+  pChars: { ...S, policies: [policy("cannot-contain-characters", { forbiddenChars: ["/", "$"] })] },
+  pUser: { ...S, policies: [{ policyId: "valid-username" }] },
+  enumStr: { ...S, enum: ["new", "done"] },
+  enumArr: { type: "array", items: { ...S, enum: ["new", "done"] } },
+  noEnum: { ...S, enum: [] },
+  both: { ...S, minLength: 2, pattern: "^a", policies: [policy("minimum-length", { minLength: 3 })] },
+  minZero: { ...S, minLength: 0, pattern: "" },
+  defMin: { ...S, default: "abc", minLength: 2 },
+  oneF: rel({ returnByDefault: false }),
+  oneT: rel({ returnByDefault: true }),
+  manyF: { type: "array", returnByDefault: false, items: rel() },
+  manyT: { type: "array", returnByDefault: true, items: rel() },
+};
+const lengths: Document = {
+  optMax: { ...S, policies: pol("maximum-length") },
+  optMin: { ...S, policies: pol("minimum-length") },
+  optSchema: { ...S, minLength: 1, policies: pol("minimum-length", "maximum-length") },
+  optEmptyFirst: { ...S, policies: pol("not-empty", "minimum-length", "maximum-length") },
+  reqMax: { ...S, policies: pol("maximum-length") },
+  reqMin: { ...S, policies: pol("minimum-length") },
+  reqMaxEmpty: { ...S, policies: pol("maximum-length", "not-empty") },
+  reqChars: { ...S, policies: pol("cannot-contain-characters", "valid-username", "valid-email-address-format") },
+  reqUnion: { type: ["string", "null"], policies: pol("minimum-length", "maximum-length") },
+  reqNum: { type: "number", policies: pol("minimum-length", "maximum-length") },
+};
+const rules: Record<string, Document> = {
+  min: { ...S, minLength: 3 }, pat: { ...S, pattern: "^b" }, enum: { ...S, enum: ["b"] },
+  pol: { ...S, policies: pol("cannot-contain-characters", "not-empty") }, priv: { ...S, scope: "private" }, virt: { ...S, isVirtual: true },
+};
+const obj = (p: Document, more: Document = {}): Document => ({ type: "object", properties: { p }, ...more });
+const nested: Document = {
+  ...Object.fromEntries(Object.entries(rules).flatMap(([key, rule]) => [
+    [`o_${key}`, obj(rule)], [`a_${key}`, { type: "array", items: rule }], [`i_${key}`, { type: "array", items: obj(rule) }]])),
+  o_req: obj(S, { required: ["p"] }), i_req: { type: "array", items: obj(S, { required: ["p"] }) }, o_def: obj({ ...S, default: "d" }),
+};
+const type = (name: string, props: Document, required: string[] = []): ManagedType => ({
+  name, iconClass: "fa", type: "Managed Object",
+  schema: { $schema: "http://example.com/schema#", id: `urn:jsonschema:${name}`, icon: "fa-x", "mat-icon": "x", type: "object",
+    title: name, viewable: true, properties: props, required, order: Object.keys(props) },
+} as unknown as ManagedType);
+const types = [
+  type("target", { label: S }),
+  type("thing", properties),
+  type("need", { other: S, req: S, reqDef: { type: "boolean", default: false }, reqMail: { ...S, policies: pol("valid-email-address-format", "not-empty") } }, ["req", "reqDef", "reqMail"]),
+  type("lengths", lengths, Object.keys(lengths).filter((name) => name.startsWith("req"))),
+  type("nested", nested),
+];
+
+let runner: RhinoRunner;
+let emu: IdmEmulator;
+beforeAll(async () => {
+  runner = await RhinoRunner.spawn();
+  emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: types },
+    repo: { resourceMapping: { genericMapping: { "managed/*": {} } } } }), runner);
+}, 60_000);
+afterAll(async () => { await runner?.close(); });
+
+const put = (emu: IdmEmulator, path: string, body: Document, create = false) =>
+  emu.request({ method: "PUT", path: `managed/${path}`, headers: create ? { "If-None-Match": "*" } : { "If-Match": "*" }, body });
+const patch = (emu: IdmEmulator, path: string, ...ops: [string, string, JsonValue?][]) =>
+  emu.request({ method: "PATCH", path: `managed/${path}`, body: ops.map(([operation, field, value]) =>
+    ({ operation, field, ...(value === undefined ? {} : { value }) })) });
+const get = async (emu: IdmEmulator, path: string, _fields?: string): Promise<Document> => {
+  const { _rev, ...rest } = await send(emu, { method: "GET", path: `managed/${path}`, ...(_fields ? { query: { _fields } } : {}) });
+  return rest;
+};
+/** An IDM script's result, or a journey's when `journey`. */
+const script = async (emu: IdmEmulator, source: string, journey = false): Promise<JsonValue> => {
+  const result = await runner.eval({ engine: "idm", source }, { onCall: (call) => emu.onCall(call, journey) });
+  expect(result.outcome, JSON.stringify(result)).toBe("ok");
+  return result.value as JsonValue;
+};
+
+/** `property REQUIREMENT` per refused entry, or the status. */
+function verdict(result: { status: number; body: unknown }): string[] | number {
+  if (result.status !== 403) return result.status;
+  const { failedPolicyRequirements: failed } = (result.body as { detail: { failedPolicyRequirements: { property: string; policyRequirements: { policyRequirement: string }[] }[] } }).detail;
+  return failed.map((entry) => {
+    expect(entry.policyRequirements).toHaveLength(1);
+    return `${entry.property} ${entry.policyRequirements[0]!.policyRequirement}`;
+  });
+}
+
+describe("what a create of a property's value answers", () => {
+  it.each<[string, JsonValue, string | 201]>([
+    ["plain", null, 201], ["plain", 5, "VALID_TYPE"], ["nstr", null, 201], ["nstr", 5, "VALID_TYPE"],
+    ["hidden", "not an address", 201], ["hidden", null, 201],
+    ["minLen", "ab", "MIN_LENGTH"], ["minLen", "", "REQUIRED MIN_LENGTH"], ["minLen", null, "REQUIRED MIN_LENGTH"],
+    ["patt", "bbb", "MATCH_REGEXP"], ["patt", "", 201], ["patt", null, 201],
+    ["box", { a: "1" }, 201], ["strs", [2], 201],
+    ["pMin", "ab", "MIN_LENGTH"], ["pMin", "abc", 201], ["pMin", null, 201], ["pMin", "", "MIN_LENGTH"], ["pMin", 5, "VALID_TYPE"],
+    ["pMax", "abcd", "MAX_LENGTH"], ["pMax", "abc", 201], ["pMax", null, 201], ["pMax", "", 201],
+    ["pNotEmpty", "", "REQUIRED"], ["pNotEmpty", null, "REQUIRED"], ["pNotEmpty", " ", 201],
+    ["pMail", "nope", "VALID_EMAIL_ADDRESS_FORMAT"], ["pMail", "", 201], ["pMail", null, 201],
+    ["pChars", "a/b$", "CANNOT_CONTAIN_CHARACTERS"], ["pChars", "", 201], ["pChars", null, 201],
+    ["pUser", "", 201], ["pUser", null, 201],
+    ["enumStr", "zz", "VALID_ENUM_VALUE"], ["enumStr", null, 201], ["enumStr", 5, "VALID_ENUM_VALUE VALID_TYPE"],
+    ["enumArr", ["new", "zz"], "VALID_ENUM_VALUE"], ["enumArr", [], 201], ["noEnum", "a", "VALID_ENUM_VALUE"],
+    ["both", "z", "MIN_LENGTH MATCH_REGEXP MIN_LENGTH"], ["both", "ab", "MIN_LENGTH"], ["minZero", "", 201],
+    ["defMin", null, "NOT_NULL REQUIRED MIN_LENGTH"],
+    ["oneF", null, 201], ["manyF", [], 201],
+  ])("%s: %j", async (name, value, expected) => {
+    const result = await put(emu.fork(), "thing/x", { [name]: value }, true);
+    expect(verdict(result)).toEqual(expected === 201 ? 201 : expected.split(" ").map((one) => `${name} ${one}`));
+  });
+
+  it("sends each requirement's parameters as AIC does", async () => {
+    const body = { patt: "b", pMin: "a", pChars: "a/b$", enumStr: "zz", nstr: 5 };
+    const { detail } = (await put(emu.fork(), "thing/x", body, true)).body as { detail: Document };
+    const one = (property: string, requirement: Document) => ({ policyRequirements: [requirement], property });
+    // Schema order, whatever the body's.
+    expect(detail.failedPolicyRequirements).toEqual([
+      one("nstr", { params: { invalidType: "number", validTypes: ["string", "null"] }, policyRequirement: "VALID_TYPE" }),
+      one("patt", { flags: null, params: { regexp: "^a&#43;$" }, policyRequirement: "MATCH_REGEXP", regexp: "^a&#43;$" }),
+      one("pMin", { params: { minLength: "3" }, policyRequirement: "MIN_LENGTH" }),
+      one("pChars", { params: { forbiddenChars: "/, $" }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }),
+      one("enumStr", { params: { enumValues: ["new", "done"] }, policyRequirement: "VALID_ENUM_VALUE" }),
+    ]);
+  });
+
+  it.each([
+    ...["a.b@example.com", "a+b@example.com", "a'b@example.com", "a/b@example.com", '"a b"@example.com', "A@EXAMPLE.COM", "a@xn--example.com", "é@example.com", "a@éxample.com", "a@example.museumlong"].map((one) => [one, 201] as const),
+    ...["a@b", "a b@example.com", "a..b@example.com", ".a@example.com", "a.@example.com", "a@example.c", "a@example.co1", "a@exam_ple.com", "a@-example.com", "a@example..com", "a@1.2.3.4", "a@[1.2.3.4]", "a@b@example.com", " a@example.com", "a@example.com ", `${"x".repeat(70)}@example.com`]
+      .map((one) => [one, ["pMail VALID_EMAIL_ADDRESS_FORMAT"]] as const),
+  ])("the address %s", async (address, expected) => {
+    expect(verdict(await put(emu.fork(), "thing/x", { pMail: address }, true))).toEqual(expected);
+  });
+
+  it("valid-username refuses a value another record holds, ignoring case", async () => {
+    const own = emu.fork();
+    await put(own, "thing/a", { pUser: "Name" }, true);
+    await put(own, "thing/b", { pUser: "other" }, true);
+    expect(verdict(await put(own, "thing/c", { pUser: "nAME" }, true))).toEqual(["pUser VALID_USERNAME"]);
+    expect(verdict(await patch(own, "thing/b", ["replace", "/pUser", "name"]))).toEqual(["pUser VALID_USERNAME"]);
+    expect(verdict(await patch(own, "thing/a", ["replace", "/pUser", "NAME"]))).toBe(200);
+  });
+});
+
+describe("a length policy after REQUIRED", () => {
+  const good: Document = Object.fromEntries(Object.keys(lengths).map((name) => [name, "a@example"]));
+  Object.assign(good, { reqChars: "a@example.com", reqNum: 5 });
+  // Create and PUT agree; the third column is the empty string, which PATCH answers alike.
+  it.each<[string, string, string]>([
+    ["optMax", "", ""], ["optMin", "", "MIN_LENGTH"],
+    ["optSchema", "REQUIRED MIN_LENGTH MIN_LENGTH MAX_LENGTH", "REQUIRED MIN_LENGTH MIN_LENGTH MAX_LENGTH"],
+    ["optEmptyFirst", "REQUIRED MIN_LENGTH MAX_LENGTH", "REQUIRED MIN_LENGTH MAX_LENGTH"],
+    ["reqMax", "VALID_TYPE", ""], ["reqMin", "VALID_TYPE", "MIN_LENGTH"], ["reqMaxEmpty", "VALID_TYPE REQUIRED", "REQUIRED"],
+    ["reqChars", "VALID_TYPE", ""], ["reqUnion", "", "MIN_LENGTH"], ["reqNum", "VALID_TYPE", "VALID_TYPE MIN_LENGTH"],
+  ])("%s", async (name, onNull, onEmpty) => {
+    const own = emu.fork();
+    expect(verdict(await put(own, "lengths/one", good, true))).toBe(201);
+    const refused = (codes: string, ok: number) => codes === "" ? ok : codes.split(" ").map((one) => `${name} ${one}`);
+    for (const [value, codes] of [[null, onNull], ["", onEmpty]] as const) {
+      expect(verdict(await put(own.fork(), "lengths/one", { ...good, [name]: value }))).toEqual(refused(codes, 200));
+      const other = { ...good, reqChars: "b@example.com", [name]: value };
+      expect(verdict(await put(own.fork(), "lengths/two", other, true))).toEqual(refused(codes, 201));
+    }
+    expect(verdict(await patch(own.fork(), "lengths/one", ["replace", `/${name}`, ""]))).toEqual(refused(onEmpty, 200));
+  });
+});
+
+describe("required", () => {
+  const good = { req: "x", reqMail: "a@example.com" };
+  it("is enforced on a create, a whole-record PUT and a PATCH remove", async () => {
+    const own = emu.fork();
+    expect(verdict(await put(own, "need/a", {}, true))).toEqual(["req REQUIRED", "reqMail REQUIRED"]);
+    expect(verdict(await put(own, "need/a", { ...good, req: null }, true))).toEqual(["req VALID_TYPE"]);
+    expect(verdict(await put(own, "need/a", { ...good, reqMail: null }, true))).toEqual(["reqMail VALID_TYPE", "reqMail REQUIRED"]);
+    expect(verdict(await put(own, "need/a", good, true))).toBe(201);
+    expect(verdict(await put(own, "need/a", { other: "o" }))).toEqual(["req REQUIRED", "reqMail REQUIRED"]);
+    expect(verdict(await put(own, "need/a", { ...good, req: "" }))).toBe(200);
+    expect(verdict(await patch(own, "need/a", ["remove", "/req"]))).toEqual(["req REQUIRED"]);
+  });
+  it("lets a PUT drop a property that has a default, and does not apply the default again", async () => {
+    const own = emu.fork();
+    await put(own, "need/a", good, true);
+    expect(await get(own, "need/a")).toEqual({ _id: "a", ...good, reqDef: false });
+    expect(verdict(await put(own, "need/a", good))).toBe(200);
+    expect(await get(own, "need/a")).toEqual({ _id: "a", ...good });
+  });
+  it("lists a PATCH's refusals in operation order", async () => {
+    const own = emu.fork();
+    await put(own, "thing/a", { plain: "p" }, true);
+    expect(verdict(await patch(own, "thing/a", ["replace", "/pMin", "a"], ["replace", "/minLen", "a"]))).toEqual(["pMin MIN_LENGTH", "minLen MIN_LENGTH"]);
+  });
+  it.each([["zready", ["zready REQUIRED"]], ["defMin", ["defMin REQUIRED"]], ["minLen", 200]] as const)("PATCH remove of an optional property: %s", async (name, expected) => {
+    const own = emu.fork();
+    await put(own, "thing/a", { minLen: "abc" }, true);
+    expect(verdict(await patch(own, "thing/a", ["remove", `/${name}`]))).toEqual(expected);
+  });
+});
+
+describe("below the top level", () => {
+  const bad: Record<string, string> = { min: "a", pat: "a", enum: "a", pol: "/", priv: "a", virt: "a" };
+  const cases: [string, JsonValue][] = [
+    ...Object.entries(bad).flatMap(([key, value]): [string, JsonValue][] => [[`o_${key}`, { p: value }], [`a_${key}`, [value]], [`i_${key}`, [{ p: value }]]]),
+    ["o_req", {}], ["i_req", [{}]], ["o_def", {}], ["o_min", { p: null }],
+  ];
+  it.each(cases)("%s: %j is stored and returned as sent, but for a top-level array's items.enum", async (name, value) => {
+    const own = emu.fork();
+    const refusal = name === "a_enum" ? [`${name} VALID_ENUM_VALUE`] : undefined;
+    expect(verdict(await put(own, "nested/a", { [name]: value }, true))).toEqual(refusal ?? 201);
+    if (refusal) return;
+    expect(await get(own, "nested/a")).toEqual({ _id: "a", [name]: value });
+    expect(await script(own, `openidm.read("managed/nested/a")[${JSON.stringify(name)}]`)).toEqual(value);
+  });
+});
+
+describe("who sees what", () => {
+  const full = { plain: "p", hidden: "h", priv: "pv", rbdFalse: "f", virt: "v", virtTrue: "vt" };
+  const shown = { _id: "a", zready: true, defMin: "abc", plain: "p", hidden: "h", rbdFalse: "f", virtTrue: "vt", oneT: null, manyT: [] };
+  const seeded = async () => { const own = emu.fork(); expect((await put(own, "thing/a", full, true)).status).toBe(201); return own; };
+
+  it("REST never shows a private property, and shows a virtual one when it is named", async () => {
+    const own = await seeded();
+    expect(await get(own, "thing/a")).toEqual(shown);
+    expect(await get(own, "thing/a", "priv,virt,strs,oneF,manyF")).toEqual({ _id: "a", virt: "v", oneF: null, manyF: [] });
+    expect(await get(own, "thing/a", "*_ref")).toEqual({ _id: "a", oneF: null, oneT: null, manyF: [], manyT: [] });
+  });
+  it("an IDM script sees the private property, a journey does not", async () => {
+    const own = await seeded();
+    const read = (fields = "") => `var r = openidm.read("managed/thing/a"${fields}); ({ priv: r.priv === undefined ? null : r.priv, virt: r.virt === undefined ? null : r.virt })`;
+    expect(await script(own, read())).toEqual({ priv: "pv", virt: null });
+    expect(await script(own, read(`, null, ["priv", "virt"]`))).toEqual({ priv: "pv", virt: "v" });
+    expect(await script(own, read(`, null, ["priv", "virt"]`), true)).toEqual({ priv: null, virt: "v" });
+  });
+  it("a filter on a private property is a 400; one on a virtual property matches", async () => {
+    const own = await seeded();
+    const query = (_queryFilter: string) => own.request({ method: "GET", path: "managed/thing", query: { _queryFilter, _fields: "_id" } });
+    expect(await query('priv eq "pv"')).toMatchObject({ status: 400, body: { message: "Invalid Query Filter" } });
+    expect(await query('virt eq "v"')).toMatchObject({ status: 200, body: { resultCount: 1 } });
+    expect(await query("oneF pr")).toMatchObject({ status: 200, body: { resultCount: 0 } });
+  });
+  it("pr is false for a stored null and true for a stored []", async () => {
+    const own = emu.fork();
+    await put(own, "thing/a", { plain: null, strs: [] }, true);
+    const count = async (_queryFilter: string) => (await send(own, { method: "GET", path: "managed/thing", query: { _queryFilter } })).resultCount;
+    expect([await count("plain pr"), await count("strs pr"), await count("nstr pr"), await count("!(plain pr)")]).toEqual([0, 1, 0, 1]);
+  });
+  it("a changed PATCH's response leaves out the unset has-one", async () => {
+    const own = await seeded();
+    const { _rev, ...body } = (await patch(own, "thing/a", ["replace", "/plain", "q"])).body as Document;
+    const { oneT: _oneT, ...rest } = shown;
+    expect(body).toEqual({ ...rest, plain: "q" });
+  });
+
+  const kept = `var r = openidm.read("managed/thing/a", null, ["priv", "virt", "plain", "zready"]); [r.priv, r.virt, r.plain, r.zready].map(function (v) { return v === undefined ? null : v; })`;
+  it("a PUT that omits them keeps virtual and private values and drops the rest", async () => {
+    const own = await seeded();
+    expect((await put(own, "thing/a", { hidden: "h" })).status).toBe(200);
+    expect(await script(own, kept)).toEqual(["pv", "v", null, null]);
+  });
+  it.each([["an IDM script's", false, null], ["a journey's", true, "pv"]] as const)("%s openidm.update: the private value", async (_name, journey, priv) => {
+    const own = await seeded();
+    await script(own, `openidm.update("managed/thing/a", null, { plain: "z" }); "done"`, journey);
+    expect(await script(own, kept)).toEqual([priv, "v", "z", null]);
+  });
+});
+
+describe("relationships, which the emulator does not store", () => {
+  it("a real link is missing behaviour, and a has-many null is AIC's 400", async () => {
+    expectEmulationFailure(/^idm-relationship\/write: .*thing\/oneF.*$/);
+    const own = emu.fork();
+    expect(await put(own, "thing/a", { manyF: null }, true)).toMatchObject({ status: 400, body: { message: "Relationship collection cannot be null: manyF" } });
+    const linked = await put(own, "thing/a", { oneF: { _ref: "managed/target/t1", _refProperties: {} } }, true);
+    expect(linked.status).toBe(501);
+    expect((await own.request({ method: "GET", path: "managed/thing/a" })).status).toBe(404);
+  });
+});
+
+describe("keys nothing measured", () => {
+  const one = (name: string, config: Document) => new IdmEmulator(new IdmConfig({ sync: { mappings: [] },
+    managed: { objects: [type("odd", { plain: S, [name]: config })] } }), runner);
+  it.each([
+    ["an unknown policy", "zz-custom", { ...S, policies: [policy("zz-custom")] }],
+    ["encryption", "encryption", { ...S, encryption: { purpose: "idm.password.encryption" } }],
+    ["an unknown key", "zzUnknown", { ...S, zzUnknown: true }],
+  ])("%s is a fault only when a write reaches the property", async (_name, cause, config) => {
+    expectEmulationFailure(new RegExp(`^.*${cause}.*$`));
+    const own = one("odd", config as Document);
+    expect((await put(own, "odd/a", { plain: "p" }, true)).status).toBe(201);
+    const result = await put(own, "odd/b", { odd: "x" }, true);
+    expect(result.status, JSON.stringify(result.body)).toBe(501);
+    expect(result.provenance.some((entry) => entry.kind === "missing")).toBe(true);
+  });
+});

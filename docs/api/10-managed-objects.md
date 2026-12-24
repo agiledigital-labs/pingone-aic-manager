@@ -543,7 +543,7 @@ other:
 | Same, the schema has **no `required` key**                                                                                       | **403 `VALID_TYPE`**, `{invalidType: "null", validTypes: [<type>]}` (2026-11-08)                                                            |
 | **Create** sending `null` on an undefaulted property that `required` names                                                       | **403 `VALID_TYPE`**, not `REQUIRED`: a null counts as present (2026-11-08)                                                                 |
 | `PATCH remove` an undefaulted property that `required` does not name                                                             | **200**, the key absent on read-back, with `required: []` and with no key (2026-11-08)                                                      |
-| **Update** (`PUT` whole record) omitting the property                                                                            | **200, and the stored value is dropped** — `required` does not catch this                                                                   |
+| **Update** (`PUT` whole record) omitting the property                                                                            | **200, and the stored value is dropped**: a `default` exempts it. Without one it is 403 `REQUIRED` (2026-12-24)                             |
 | `PATCH remove` the property (still named in `schema.required`)                                                                   | 403 `REQUIRED`                                                                                                                              |
 | `PATCH replace` it with `null`                                                                                                   | 400 — rejected as an invalid JSON patch, before policy                                                                                      |
 
@@ -565,9 +565,8 @@ wherever both ran.
   `{box: "s"}` and `{rows: "s"}` are 403 `VALID_TYPE` with
   `{invalidType: <sent>, validTypes: [<declared>]}`. Schemas under `properties`
   and `items` are stored and **not enforced**: `{box: {tags: [2]}}` and
-  `{rows: [{inner: "bad"}]}` are 201 and read back verbatim. A top-level array
-  whose own items mismatch `items.type` (`{tags: [2]}` with `tags` a top-level
-  `string[]`) was **not** tested.
+  `{rows: [{inner: "bad"}]}` are 201 and read back verbatim. So is a top-level
+  `string[]` holding a number (2026-12-24, below).
 - **A `null` passes the type check only when `schema.required` exists and does
   not name the property.** With `required: []`, or `["rows"]` for `text`,
   `{text: null}` is 201 and reads back `"text": null`. With no `required` key
@@ -647,10 +646,108 @@ Three consequences worth carrying:
   `NOT_NULL`) controls. So a script building `{x: maybeValue}` defeats the
   default; delete the key instead. Run twice, same result.
 - **Defaults apply on create only, and whole-record `PUT` silently drops absent
-  properties.** So a read-modify-write that loses a key doesn't re-default it
-  and isn't refused either — it just erases the value. Adding a `required`
+  properties**, except a required one with no `default`, which is a 403
+  (2026-12-24, below). So a read-modify-write that loses a key usually just
+  erases the value. Adding a `required`
   property to an object that already has records is likewise not retroactive:
   existing records stay without it, and `GET` → `PUT` of one still returns 200.
+
+### What each schema key does (verified 2026-12-24)
+
+Measured with `scripts/experiment-managed-exported-schema.sh` on throwaway types whose
+schemas carry every key the sandbox's own `alpha_user` export does, over REST and from an
+IDM script, with the reads repeated from a journey. The config stores every declaration
+verbatim, nested `required: false` and the root's `$schema`, `id`, `icon` and `mat-icon`
+included. `config/managed` was put back and compared equal.
+
+**These change neither a write nor a read:** `viewable`, `userEditable`, `isPersonal`,
+`isProtected`, `usageDescription`, `nullable`, `format`, `searchable`, the titles and
+icons, a boolean `required` on a property, and `returnByDefault: false` on an ordinary
+property. `nullable: true` does not make a null acceptable; the union `["string", "null"]`
+does. A top-level array's `items.type` is not enforced either: `{strs: [2]}` is stored.
+
+**Who sees a property.** "Named" means in `_fields`, or the third argument of
+`openidm.read`.
+
+| Declaration                             | REST                     | IDM script               | Journey `openidm`        |
+| --------------------------------------- | ------------------------ | ------------------------ | ------------------------ |
+| `scope: "private"`                      | never, even when named   | always                   | never, even when named   |
+| `isVirtual: true`                       | when named               | when named               | when named               |
+| `isVirtual` and `returnByDefault: true` | always                   | always                   | always                   |
+| relationship                            | when named, or `*_ref`   | when named               | when named               |
+| relationship, `returnByDefault: true`   | always                   | always                   | always                   |
+| ordinary, no stored value               | omitted, even when named | omitted, even when named | omitted, even when named |
+
+- `*` returns what a default read returns. The same rules shape create, PUT and PATCH
+  responses and query results.
+- A filter on a private property is REST `400 Invalid Query Filter`, and a catchable error
+  with that message in an IDM script and in a journey. Sorting by one is a 200. A filter on
+  a virtual property matches its stored value.
+- An unset relationship that is returned reads `null` (has-one) or `[]` (has-many), and so
+  does `rel/child` or `rel/*` below it. The response of a PATCH that changed something
+  leaves the has-one `null` out; a PATCH that changed nothing, a PUT and a DELETE include it.
+- `pr` is false for a stored `null` and true for a stored `[]`.
+- `alpha_user` differs in one thing: an unset ordinary property reads `null` or `[]`. Its
+  `cn`, `lastSync` and `password` are private.
+
+**A whole-record PUT keeps what the caller may not have seen.** One that omits a virtual or
+a private property, or a relationship, leaves the stored value. So does a journey's
+`openidm.update`. An IDM script's `openidm.update` keeps virtual values and **drops** an
+omitted private one, which the script could read. Ordinary properties are dropped, and
+defaults are not applied again.
+
+**Policies.** A refusal is `403`, one `failedPolicyRequirements` entry per failing
+requirement. Create and PUT list properties in schema order; a PATCH lists them in the order
+of its operations. Within a property the order is `NOT_NULL`, the schema's `minLength`,
+`pattern`, `enum`, `VALID_TYPE`, then `policies` as listed.
+
+| Declaration                      | Refusal                                                                         | `null`                   | `""`                      |
+| -------------------------------- | ------------------------------------------------------------------------------- | ------------------------ | ------------------------- |
+| `minLength: n`                   | `MIN_LENGTH` `{minLength}`                                                      | `REQUIRED`, `MIN_LENGTH` | the same, unless `n` is 0 |
+| `pattern`                        | `MATCH_REGEXP` `{regexp}`, with `flags: null` and `regexp` beside `params`      | passes                   | passes                    |
+| `enum`                           | `VALID_ENUM_VALUE` `{enumValues}`; an empty list refuses every value            | passes                   | not in the list: refused  |
+| a top-level array's `items.enum` | one `VALID_ENUM_VALUE` for the property                                         |                          |                           |
+| `minimum-length`                 | `MIN_LENGTH`, `minLength` as declared, a string included                        | passes, see below        | refused                   |
+| `maximum-length`                 | `MAX_LENGTH` `{maxLength}`                                                      | passes, see below        | passes, see below         |
+| `not-empty`                      | `REQUIRED`                                                                      | refused                  | refused; `" "` passes     |
+| `cannot-contain-characters`      | `CANNOT_CONTAIN_CHARACTERS` `{forbiddenChars: "/, $"}`                          | passes                   | passes                    |
+| `valid-email-address-format`     | `VALID_EMAIL_ADDRESS_FORMAT`                                                    | passes                   | passes                    |
+| `valid-username`                 | `VALID_USERNAME` when another record of the type holds the value, ignoring case | passes                   | passes                    |
+
+- `pattern` is searched for, not matched whole, and REST escapes it (`^a+$` arrives as
+  `^a&#43;$`).
+- **The two length policies refuse a `null` or `""` once the property has already failed
+  `REQUIRED`**, through the schema's `minLength` or an earlier `not-empty`. So `minLength: 1`
+  with both policies answers `""` with `REQUIRED`, `MIN_LENGTH`, `MIN_LENGTH`, `MAX_LENGTH`,
+  as `alpha_user.userName` does. `schema.required` plays no part in that.
+- `valid-username` works on any type and any property. A record may repeat its own value.
+- Addresses accepted: `a.b@`, `a+b@`, `a'b@`, `a%b@`, `a&b@`, `a#b@`, `a/b@`, `"a b"@`
+  (all at `example.com`), capitals, an accented letter on either side, `xn--example.com`,
+  `example.museumlong`. Refused: no dot in the domain, a dot first, last or doubled in the
+  local part, a one-letter or digit-ending top level, `_` or a leading `-` in the domain, an
+  IP address, a space, two `@`, a 70-character local part.
+- **`schema.required`**: an absent property is one `REQUIRED` and its other policies do not
+  run. `""` is accepted. `null` is `VALID_TYPE`, then whatever `policies` say.
+- **A whole-record PUT is judged like a create.** Leaving out a required property is
+  `403 REQUIRED`, unless it declares a `default`: then the PUT is a 200 and the value is
+  dropped. The 2026-08-05 rows, which said `required` does not protect a PUT, had
+  measured only a defaulted property.
+- **PATCH `remove`** is `403 REQUIRED` on a required property and on any property that
+  declares a `default`, a `null` default included. On any other it is a 200, under
+  `minLength` too.
+- **PATCH `add` with `null`** is `400` "not a valid JSON patch", as `replace` is.
+- `default: null`: a sent `null` is stored, as `[]` on an array, on create and PUT alike.
+
+**Below the top level nothing is enforced.** Under `properties`, under `items`, and in
+objects inside arrays, `minLength`, `pattern`, `enum`, `policies`, `required` in either
+form, `scope: "private"`, `isVirtual` and a valid `default` were each given a value that
+breaks them: all were stored and returned as sent, to REST and to an IDM script, and no
+default was applied. The one exception is a top-level array's `items.enum`.
+
+**Relationships on a write.** `null` for a has-one and `[]` for a has-many are accepted. A
+has-many `null` is `400 Relationship collection cannot be null: <property>`, a string is
+`403 VALID_TYPE` (`validTypes: ["object"]`), and a target that does not exist is `400`. A link
+without `_refProperties` is accepted.
 
 ### Relationship cardinality + bidirectional writes (verified 2026-07-27, corrected 2026-08-04)
 
@@ -2694,10 +2791,10 @@ on create, or when actually rotating it.
   fire-and-verify hooks immediately after a push.
 - **`schema.order` / `schema.required` are manual.** The config API does not
   auto-prune them when properties are removed or renamed.
-- **`required` does not protect a whole-record `PUT`.** Omitting a required
-  property on update returns 200 and erases the stored value; only
-  `PATCH remove` is refused. Defaults are applied on create only, so nothing
-  puts it back. See "Property `default` and `required`".
+- **A `default` takes away `required`'s protection on a whole-record `PUT`.**
+  Omitting a required property is 403 `REQUIRED`, but if it declares a
+  `default` the PUT is a 200, the stored value is erased, and nothing puts the
+  default back. See "What each schema key does".
 - **A script-side `fields` list accepts relationship and `_meta` paths**
   (verified 2026-08-17). The `manager/userName` and `_meta/lastChanged` syntax
   was verified over REST above; the same list passed as the third argument to
@@ -2707,6 +2804,13 @@ on create, or when actually rotating it.
 
 ## Verified against
 
+- Date: 2026-12-24 — schema keys, sandbox, five throwaway `zzr6_*` types and
+  throwaway `alpha_user` records, with
+  `scripts/experiment-managed-exported-schema.sh` (parts `reads`, `policies`,
+  `updates`, `lengths`, `nested`). Each part waited until a default was applied
+  and a wrong type refused before measuring, removed its records and types, and
+  compared `config/managed` equal to the original. See "What each schema key
+  does".
 - Date: 2026-11-14 — storage-activation signals, sandbox, throwaway
   `zzemuR3A_thing`, `zzemuR3A_ou`, and `zzemuR3A_rec` (each `managed object
 create`, no relationships). `config/repo.ds` was backed up first. A per-type
@@ -3091,7 +3195,7 @@ alpha_user` now skips them and exits 0, with `authzRoles` → `internal/role`
   only `alpha_user` and `bravo_user` carried `meta`). 2026-08-05 (property
   `default` + `required`: `default` round-trips and is applied server-side on
   create, satisfying `REQUIRED`; explicit `null` is 403 `NOT_NULL` with or
-  without `required`; whole-record `PUT` omitting a property drops it silently;
+  without `required`; whole-record `PUT` omitting that defaulted property drops it silently;
   `PATCH remove` is 403, `PATCH replace null` is 400; re-confirmed end-to-end
   through `aic managed field add --default` by
   `scripts/experiment-managed-defaults.sh`, which also established that a type

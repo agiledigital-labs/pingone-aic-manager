@@ -1097,8 +1097,8 @@ hook names the harness does not know count for every write), or
 `openidm-managed-policy/<type>` when the type declares only policies
 (`required`, an `enum`, property `policies`, `conditionalPolicies` or
 `fallbackPolicies`; a delete is not judged on policy). Declarations nested
-under a property's `properties` or `items` count as well, since what AIC does
-with them was never measured: a nested hook faults every write as
+under a property's `properties` or `items` count as well, though AIC ignores a nested
+policy: a nested hook faults every write as
 `openidm-managed-unmeasured-hook/<type>.<path>.<hook>`, and a nested policy or
 non-empty `required` as `openidm-managed-policy/<type>`. A write a test stubs with `given.openidmFailures`
 never reaches the store and does not fault. A type with neither keeps writing
@@ -2264,31 +2264,29 @@ An absent id in an implemented collection continues to read as null. The built-i
 `updateLastSync` are explicit missing boundaries. Readable ids remain supported
 except on measured `alpha_user` and `bravo_user`, which require UUID syntax.
 
-Declaration shape/location validation runs first across supplied configuration,
-before routing. Tuple/array-form `items`, malformed schemas/scripts and nested
-property hooks/file references/defaults are missing; only immediate property
-hooks/defaults are implemented. Type-mismatched defaults, including recursively typed object/array members, are
-missing until schema activation/unavailability is modeled; nested activation is
-unmeasured, and the scalar 404 measurement is not generalized. Routing, known absence, and implemented
-rejections (including unknown collection actions and invalid query selectors)
-then run before storage-capability checks. Schema `id` remains unmeasured and
-refused when storage is reached; it cannot block a known-absent record read or
-the implemented unknown-action rejection.
+**A managed schema is accepted as the tenant exports it**, so pass
+`config/managed` or an fr-config-manager export unedited. What a schema declares costs
+nothing until a request reaches it. What each key does was measured (doc 10, "What each
+schema key does"): private and virtual properties, unset relationships, `required`,
+`minLength`, `pattern`, `enum` and the policies `minimum-length`, `maximum-length`,
+`not-empty`, `cannot-contain-characters`, `valid-email-address-format` and
+`valid-username` behave as on AIC. So do the display keys, which change nothing, and
+policies nested below a top-level property, which AIC ignores.
+
+Two things are still refused for the whole configuration, before routing: a malformed
+schema or script, and a `default` AIC would call invalid or that no probe covered, because AIC
+keeps serving an earlier configuration then. A hook nested below a top-level property is
+missing too; only immediate property hooks run.
 
 Updates retain pre-read/retrieval hooks before revision validation, including
 stale revisions. The stale-case ordering is explicitly assumed until measured;
 a stale revision cannot hide an unsupported retrieval hook.
 
-Storage capability checks retain the conservative whole-schema refusal rule. Writes with
-`encryption` or `secureHash`, and reads/writes with `isVirtual`,
-`returnByDefault`, `viewable`, `userEditable`, `scope`, unknown types or declarations
-are missing until implemented and measured. Checks include nested properties and
-array items; they conservatively refuse the declared capability even if that
-request supplies no value. Relationships remain missing. `searchable` is the
-measured UI/schema setting, not an index declaration. Display metadata and supported immediate defaults/hooks remain implemented. Declared `enum`, `required` and `policies` require the
-explicit policy evaluator on writes; without one they are missing rather than
-silently accepted. Schemas without such declarations get the implicit checks
-described under "Policy" below (E15a). HTTP reads/queries omit `alpha_user.password`;
+These are missing only when a write puts a value there: a link in a relationship (none are
+stored; `null` and `[]` are accepted), `encryption` or `secureHash`, a property AIC computes
+from `queryConfig`, `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
+a key the emulator does not know. Reading `_meta` or a notifications property by name is
+missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
 from a randomly keyed HMAC-SHA512, stored at commit. Orchestrator p25 (2026-11-02)
@@ -2529,35 +2527,28 @@ where they were measured, and faults where they were not (E15a,
     the declared `string`, `boolean`, `number`, `integer`, `object` or `array`
     is `VALID_TYPE` (`invalidType`, `validTypes`). Every JSON number is
     `"number"`, so **any number sent to an `integer` is refused**, `3` as much
-    as `3.5`. Schemas under `properties` and `items` are **not** enforced, and
-    nested values are stored as sent;
+    as `3.5`. Schemas under `properties` and `items` are **not** enforced, but for a
+    top-level array's `items.enum`, and nested values are stored as sent;
   - a `null` on a property with a non-null `default` is `NOT_NULL`;
   - a `null` passes the type check only when the schema's `required` key
-    exists and does not name the property (without an evaluator a `required`
-    array can only be empty). With no `required` key it is `VALID_TYPE`,
+    exists and does not name the property. With no `required` key it is `VALID_TYPE`,
     `invalidType "null"`, after any `NOT_NULL` for the same property;
     otherwise an undefaulted property's `null` is stored as `null`;
   - a `default: null` is applied on create, and a `null` sent to such a
     property passes with no `NOT_NULL`; on an array both store `[]`. With no
     `required` key a string's sent `null` is still `VALID_TYPE`, while its
     applied default is stored.
-- A PATCH `remove` of an undefaulted, non-required property commits (measured
-  200).
-- Faults (`idm-policy/*`), because unmeasured: a mismatch on any write but a
-  new record's create, and any value for a property with no `type`
-  (`idm-policy/valid-type`); a defaulted `null` outside a new record's create,
-  or an undefaulted one when the schema has no `required` array
-  (`idm-policy/not-null`, `idm-policy/valid-type`); a non-string's
-  `default: null` when the schema has no `required` array, and a `null` sent
-  to a null-defaulted array outside a create (`idm-policy/valid-type`); a
-  property whose `type` lists two concrete types is not checked at all; a
-  refusal naming more than
-  one property, whose order is unmeasured; a PATCH `remove` of a defaulted
-  property (`idm-policy/required`); and an item of a top-level array that is
-  not the declared `items.type` (`idm-policy/valid-array-items`: only nested
-  `items` were measured unenforced).
-- A `null` on an undefaulted property outside a create, where a create would
-  accept it, is accepted with that assumption (the probe measured create only).
+- `required`, `minLength`, `pattern`, `enum` and a property's `policies` are enforced as
+  measured, each failing requirement an entry of its own: in schema order on a create or
+  PUT, in operation order on a PATCH (doc 10, "What each schema key does").
+- A PATCH `remove` is `REQUIRED` on a required property and on any that declares a
+  `default`; elsewhere it commits. A PUT may leave out a required property only when it
+  declares a `default`.
+- Faults (`idm-policy/*`), because unmeasured: a value for a property with no `type`
+  (`idm-policy/valid-type`); a non-string's `default: null` when the schema has no
+  `required` array (`idm-policy/valid-type`); a policy id nothing measured, or an email
+  address of a shape no probe covered (`idm-policy/unmeasured`); and a property that fails only
+  after a hook of a PATCH changed it (`idm-policy/not-null`, `idm-policy/unmeasured`).
 - A PATCH is checked only on the properties its operations name or whose value
   changed, as AIC's enum check is measured to do.
 
@@ -3530,8 +3521,8 @@ or count), so journeys whose user ranges overlap in one object share people,
 and two journeys that would give the same person different records are refused
 when the mix is parsed. Different domains over the same object therefore
 conflict as soon as a record carries `{email}`. The IDM emulator runs without a
-policy evaluator here, so a schema with `required` or `enum` faults each write
-as unmodelled (501): keep those out of a demo's `idm` schema.
+policy evaluator here, so a write its schema's measured policies refuse stops
+the start, and one that reaches unmodelled behaviour is a 501.
 
 A journey's `users.first` (a whole number, default 0) gives it its own range of
 people: its person `i` is global person `first + i`, and the username, email,
