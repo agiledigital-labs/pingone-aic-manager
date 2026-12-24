@@ -1,11 +1,12 @@
 //! `--trace-http` through the built binary. Tracing is switched on for a whole
 //! process, so only a process of its own can show an enabled trace.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 struct Project(PathBuf);
 
@@ -139,9 +140,22 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
     }
 }
 
-/// Reads one request's head from the next connection.
+/// Reads one request's head from the next connection. A command that ends
+/// without connecting fails the test, where a plain `accept` would wait on.
 fn accept(listener: &TcpListener) -> TcpStream {
-    let (stream, _) = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "nothing connected");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap() > 2 {
@@ -236,7 +250,7 @@ fn a_request_with_a_bearer_from_the_environment_is_traced() {
         "{output:?}"
     );
     assert!(!lines[0].contains("bearer-value"), "{lines:?}");
-    assert_eq!(lines[1], "http #1 < no response in N ms");
+    assert_eq!(lines[1], "http #1 < no final response in N ms");
 }
 
 #[test]

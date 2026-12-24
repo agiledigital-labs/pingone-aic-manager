@@ -140,7 +140,7 @@ http #1 < 2xx in 130 ms
   stderr are the command's own messages.
 - The TUI does not take the flag. `RUST_LOG` is not read: `AIC_EDIT_LOG` sets the
   level of the log file in `~/.local/share/aic/` (`$XDG_DATA_HOME/aic/` when that is
-  set), which does not list requests.
+  set), which names a request only to warn that it was retried.
 
 ### Use a bearer from your environment
 

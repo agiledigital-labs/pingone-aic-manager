@@ -107,11 +107,15 @@ impl Exchange {
 
     fn close(&mut self, outcome: &str) {
         self.open = false;
-        print(&format!(
+        print(&self.closing_line(outcome));
+    }
+
+    fn closing_line(&self, outcome: &str) -> String {
+        format!(
             "http #{} < {outcome} in {} ms",
             self.number,
             self.started.elapsed().as_millis()
-        ));
+        )
     }
 }
 
@@ -150,7 +154,8 @@ pub(crate) fn direct_outcome(
     let reply = match reply {
         Ok(reply) => reply,
         Err(error) if error.is_redirect() => return "a redirect that was not followed".into(),
-        Err(_) => return "no response".into(),
+        // A redirect may have been answered before the request that failed.
+        Err(_) => return "no final response".into(),
     };
     let status = reply.status().as_u16();
     let answered = reply.url();
@@ -183,10 +188,15 @@ fn agent_line(call: &ApiCallRequest) -> String {
         notes.push(format!("authorization: {REDACTED}"));
     }
     if let Some(revision) = &call.if_match {
-        notes.push(format!("if-match: {revision}"));
+        // It is a record's `_rev`, which is whatever the tenant returned.
+        notes.push(format!("if-match: {}", shown(revision, revision)));
     }
     if let Some(id) = &call.transaction_id {
-        notes.push(format!("{}: {id}", crate::http::TRANSACTION_ID_HEADER));
+        notes.push(format!(
+            "{}: {}",
+            crate::http::TRANSACTION_ID_HEADER,
+            shown(id, id)
+        ));
     }
     if call.method != "GET" {
         // `AicClient::call` sends a write that has no body as JSON `null`.
@@ -246,9 +256,10 @@ fn header_notes(headers: &HeaderMap) -> Vec<String> {
             if CREDENTIALS.contains(&name) {
                 return Some(format!("{name}: {REDACTED}"));
             }
-            SHOWN
-                .contains(&name)
-                .then(|| format!("{name}: {}", String::from_utf8_lossy(value.as_bytes())))
+            SHOWN.contains(&name).then(|| {
+                let value = String::from_utf8_lossy(value.as_bytes());
+                format!("{name}: {}", shown(&value, &value))
+            })
         })
         .collect()
 }
@@ -260,26 +271,24 @@ fn redact_path(path: &str) -> String {
     let (route, query) = path
         .split_once('?')
         .map_or((path, None), |(route, query)| (route, Some(query)));
-    // A URL written into the path as it is runs across segments.
-    let (route, url) = match route.find("://") {
-        Some(at) => {
-            let start = route[..at].rfind('/').map_or(0, |slash| slash + 1);
-            (&route[..start], REDACTED)
-        }
-        None => (route, ""),
-    };
-    let route = route
-        .split('/')
-        .map(|segment| {
-            if is_token_or_url(segment) {
-                REDACTED
-            } else {
-                segment
-            }
-        })
+    let mut segments: Vec<&str> = route.split('/').collect();
+    // A URL written into the path runs across segments, some of it encoded or
+    // none. The first prefix that holds one ends just past its scheme, so the
+    // shortest tail of that prefix to hold it starts where the URL does.
+    let holds_url = |part: &[&str]| decode(&part.join("/").replace('+', "%2B")).contains("://");
+    if let Some(end) = (1..=segments.len()).find(|&end| holds_url(&segments[..end])) {
+        let start = (0..end)
+            .rfind(|&start| holds_url(&segments[start..end]))
+            .unwrap_or(0);
+        segments.truncate(start);
+        segments.push(REDACTED);
+    }
+    let route = segments
+        .into_iter()
+        // A plus is a space in a query only.
+        .map(|segment| shown(segment, &segment.replace('+', "%2B")))
         .collect::<Vec<_>>()
-        .join("/")
-        + url;
+        .join("/");
     let Some(query) = query else {
         return route;
     };
@@ -319,16 +328,38 @@ fn is_credential(name: &str) -> bool {
     NAMES.iter().any(|one| name.contains(one)) || EXACT.contains(&name.as_str())
 }
 
+/// `text`, unless what it encodes is a credential or a URL.
+fn shown<'a>(text: &'a str, encoded: &str) -> &'a str {
+    if is_token_or_url(encoded) {
+        REDACTED
+    } else {
+        text
+    }
+}
+
+/// `text` with its percent-encoding undone, however many times it was applied.
+fn decode(text: &str) -> String {
+    let mut text = text.to_owned();
+    loop {
+        let decoded = url::form_urlencoded::parse(text.as_bytes())
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<String>();
+        if !decoded.contains('%') || decoded.len() >= text.len() {
+            return decoded;
+        }
+        // A plus that was encoded is one, not the space a second pass would read.
+        text = decoded.replace('+', "%2B");
+    }
+}
+
 /// A JWT, a session token or a URL, wherever it sits in the text, encoded or
 /// not. Base64url of `{"` begins every JWT. A SAML entity's id in a path is
 /// base64url of a URL, whose scheme may be in any case, so runs are decoded. A
 /// session token has no mark but its length, which no id here comes near.
 fn is_token_or_url(text: &str) -> bool {
-    let decoded = url::form_urlencoded::parse(text.as_bytes())
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<String>();
+    let decoded = decode(text);
     let long = decoded
-        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.*".contains(c)))
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.*+/".contains(c)))
         .any(|run| run.len() >= 80);
     let encoded_url = decoded
         .split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c)))
@@ -397,6 +428,71 @@ mod tests {
         let line = agent_line(&put);
         assert!(line.contains("authorization: [redacted]"), "{line}");
         assert!(line.contains("5-byte body not shown"), "{line}");
+    }
+
+    #[test]
+    fn overlapping_requests_close_under_their_own_numbers() {
+        let exchange = |number| Exchange {
+            number,
+            started: Instant::now(),
+            open: false,
+        };
+        let (first, second) = (exchange(7), exchange(8));
+        NEXT.fetch_add(2, Ordering::Relaxed);
+        assert!(second.closing_line("200").starts_with("http #8 < 200 in "));
+        assert!(first.closing_line("404").starts_with("http #7 < 404 in "));
+    }
+
+    #[test]
+    fn a_header_that_holds_a_url_is_hidden() {
+        let mut patch = call("/p");
+        patch.if_match = Some("https://tenant.example.com/rev-1".into());
+        assert!(agent_line(&patch).contains("if-match: [redacted]"));
+        patch.if_match = Some("00000000a1b2c3d4".into());
+        assert!(agent_line(&patch).contains("if-match: 00000000a1b2c3d4"));
+        let direct = crate::http::client_builder()
+            .build()
+            .unwrap()
+            .put("https://tenant.example.com/p")
+            .header("if-match", "https://tenant.example.com/rev-1")
+            .build()
+            .unwrap();
+        assert!(direct_line(&direct).contains("if-match: [redacted]"));
+    }
+
+    #[test]
+    fn a_url_is_found_however_much_of_it_is_encoded() {
+        for url in [
+            "https://tenant.example.com/login",
+            "https%3A//tenant.example.com/login",
+            "https:%2F%2Ftenant.example.com/login",
+            "https:/%2Ftenant.example.com/login",
+            "https%3a%2f%2ftenant.example.com%2flogin",
+            "https%253A%252F%252Ftenant.example.com",
+        ] {
+            assert_eq!(
+                redact_path(&format!("/continue/{url}")),
+                "/continue/[redacted]",
+                "{url}"
+            );
+            assert_eq!(redact_path(&format!("/p?go={url}")), "/p?go=[redacted]");
+        }
+        assert_eq!(redact_path("/a//b/c:d/100%25"), "/a//b/c:d/100%25");
+    }
+
+    #[test]
+    fn a_long_token_is_found_in_either_base64_alphabet() {
+        for joiner in ["%2B", "%2F", "_", "-"] {
+            let token = format!("abcde{joiner}").repeat(16);
+            let filter = format!("/payload+eq+%22Bearer+{token}%22");
+            assert_eq!(
+                redact_path(&format!("/monitoring/logs?_queryFilter={filter}")),
+                "/monitoring/logs?_queryFilter=[redacted]"
+            );
+        }
+        let words = "/payload+co+%22word%22+and+".repeat(8);
+        let path = format!("/monitoring/logs?_queryFilter={words}");
+        assert_eq!(redact_path(&path), path);
     }
 
     #[test]
