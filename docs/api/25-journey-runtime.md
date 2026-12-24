@@ -1126,7 +1126,7 @@ So `outcome = false` is a failed journey, not a route to `"false"`.
 
 The same holds for a scripted child of a Page (with no callbacks queued, or on
 the page's submission) and for a script in an inner tree (group `nested`). There
-too `goTo` keeps the Action's session properties and the global drops them. A
+too (group `gaps` for the Page) `goTo` keeps the Action's session properties and the global drops them. A
 throw, an undeclared outcome or no outcome in an inner tree's script is a
 `401 Login failure` for the whole journey, not the evaluator's `false`; the
 evaluator had no error outcome.
@@ -1141,8 +1141,10 @@ pass:
 
 - only the ones set appear, in any call order and with or without `goTo`; the
   last call wins;
-- `""` and `null` are omitted; `5` is sent as `"5"` and `true` as `"true"`; a
-  stage holding JSON text goes out verbatim;
+- `""` and `null` are omitted; anything else is sent as its text: `5`, `1.5`,
+  `true`, `NaN`, `Infinity`, `undefined`, `[object Object]` for `{a: 1}`, `a` for
+  `["a"]`, `0` for `-0`, `1e+21` (group `gaps`); a stage holding JSON text goes
+  out verbatim;
 - without a queued callback they appear nowhere, and they do not carry over to
   the node's next pass or to the next node;
 - a Page ignores its scripted child's and sends only its own.
@@ -1177,7 +1179,9 @@ shared `failureUrl` answers
 - `null` sends no `detail`; a number is
   `400 {"code":400,"reason":"Bad Request","message":"Bad Request"}`.
 - A node config of `{}` leaves the plain 401, even after an earlier node set a
-  URL, so it clears that one; `""` is refused on `PUT` with
+  URL, so it clears that one: a later script sees the key `failureUrl` holding
+  `null` (group `gaps`; `SetSuccessUrlNode` does the same with `successUrl`);
+  `""` is refused on `PUT` with
   `400 Values for Failure URL is required.`
 
 ## Redirect callback (2026-12-24)
@@ -1186,17 +1190,22 @@ Same probe, group `redirect`. `callbacksBuilder.redirectCallback(url, data,
 method, …)` goes out with **no `input` key** and these outputs in this order:
 `redirectUrl`, `redirectMethod`, `trackingCookie`, `redirectData`.
 
-- `redirectData` is omitted when the script passed `null`; the method is sent as
+- `redirectData` is omitted when the script passed `null`, and nested objects,
+  lists and nulls inside the object go out as they are. A number, string, boolean,
+  list or `undefined` as the data fails the journey with 401 (group `gaps`). The
+  method is sent as
   written (`"get"` stays lower case, `"PUT"` is accepted) and `null` as `""`.
 - `trackingCookie` is `true` for a `true` fourth argument of four or sixth of
   six, and `false` for the five-argument (status parameter) form. The status
-  parameter and back URL are not on the wire, and there is no `Set-Cookie`. A
+  parameter and back URL are not on the wire, may be anything (a number, `null`
+  and an object were tried), and there is no `Set-Cookie`. A
   tracking argument that is not a boolean (`"false"`, `1`, `"true"`) fails the
   journey with 401.
 - It still takes a number: a hidden callback after it is `IDToken2`.
 - Sending the callbacks back resumes the node with `callbacks.isEmpty()`
   `false`. Sending **only the `authId`** runs it as a first pass, with shared
-  state kept and transient state gone, so the redirect is sent again. A script
+  state kept and transient state gone, so a script that queues its redirect whenever
+  `callbacks.isEmpty()` sends it again. A script
   waiting on a name or hidden callback behaves the same way. `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
@@ -1208,23 +1217,56 @@ carries a session cookie:
 | The session came from | Tree `mustRun`   | Request          | Result                                                                               |
 | --------------------- | ---------------- | ---------------- | ------------------------------------------------------------------------------------ |
 | the **same** journey  | `false` / absent |                  | not run: `200 {"tokenId":"","successUrl":"/enduser/?realm=/alpha","realm":"/alpha"}` |
-| the same journey      | `false`          | `ForceAuth=true` | runs                                                                                 |
+| the same journey      | `false`          | `ForceAuth=true` | runs (`TRUE` too; `false` and an empty value do not count)                           |
 | the same journey      | `true`           |                  | runs with `existingSession` present; completing it gives a new token                 |
 | a different journey   | either           |                  | runs                                                                                 |
 | none                  | either           |                  | runs                                                                                 |
 
 Each request's **own** cookie decides, answers included (group `resume`):
 
-| First request             | Answer                  | On the answer the script sees                    |
-| ------------------------- | ----------------------- | ------------------------------------------------ |
-| session A                 | none                    | no `existingSession` (undeclared)                |
-| session A                 | session B               | B                                                |
-| none                      | session A               | A                                                |
-| none                      | its own                 | not run on: the same 200 with an empty `tokenId` |
-| its own, `ForceAuth=true` | its own, no `ForceAuth` | runs on, and success gives a new token           |
+| First request | Answer    | On the answer the script sees                    |
+| ------------- | --------- | ------------------------------------------------ |
+| session A     | none      | no `existingSession` (undeclared)                |
+| session A     | session B | B                                                |
+| none          | session A | A                                                |
+| none          | its own   | not run on: the same 200 with an empty `tokenId` |
 
-`existingSession.get("Service")` is the name of the outermost journey that made
-the session.
+**`ForceAuth` and the journey's own session** (group `gaps`, a fresh session per
+case). An answer's own `ForceAuth` decides. Without one, the first request's
+counts, if that request carried a session, whichever journey made it:
+
+| First request                          | Answer, with the journey's own session | Result                             |
+| -------------------------------------- | -------------------------------------- | ---------------------------------- |
+| its own session, `ForceAuth=true`      | no `ForceAuth`, or `true`              | runs on; success gives a new token |
+| its own session, `ForceAuth=true`      | `ForceAuth=false`                      | the empty-`tokenId` 200            |
+| another journey's, `ForceAuth=true`    | no `ForceAuth`                         | runs on                            |
+| no session, `ForceAuth=true`           | no `ForceAuth`                         | the empty-`tokenId` 200            |
+| no session, `ForceAuth=true` or absent | `ForceAuth=true`                       | runs on                            |
+| no session, or another journey's       | no `ForceAuth`, or `false`             | the empty-`tokenId` 200            |
+
+The empty-`tokenId` answer reads nothing of the submission: `callbacks: "bad"`
+and `[]` get it too, at a script and at a Page alike. It does not use the
+`authId` up: the same answer sent afterwards without the cookie logs in.
+
+**Finishing under a session replaces it** (group `upgrade`). When a journey
+succeeds on a request that carries a session:
+
+- the shared `username` must be that session's user. Another user is
+  `401 Login failure`, and the session is left as it was;
+- for the same user the response has a new token, and the old session is gone:
+  sent again, it leaves `existingSession` undeclared;
+- the new session keeps the old one's properties, with the script's own
+  `putSessionProperty` values over them. A write that repeats the old value still
+  counts: it is on the new session even when the answer came without the cookie;
+- its `Service` names both journeys, `/alpha:second|first`, and either of them
+  then answers with the empty `tokenId`. The same journey forced again keeps the
+  plain name.
+
+A journey that fails, or whose last request carries no session, leaves the old
+one alone. On a session, `UserToken` is the `userName` and `UserId` the `_id`.
+
+`existingSession.get("Service")` is otherwise the name of the outermost journey
+that made the session.
 
 `journey.mustRun()` answers the flag of the tree currently executing, so inside
 an inner tree it is the inner tree's.
@@ -1244,9 +1286,9 @@ None of these was exercised; do not build on them as measured:
   several locales under an `Accept-Language` request.
 - `withLockoutMessage` on an account that is actually locked out.
 - A shared `failureUrl` that is `""`, a boolean, a list or a map; a `ForceAuth`
-  value other than `true`, or one first sent with an answer; whether a script can
-  catch `redirectCallback`'s refusal of a tracking argument; the text a response
-  header, stage or description takes from a number that is not finite.
+  value other than `true`, `false` and the empty string; whether a script can
+  catch `redirectCallback`'s refusal of a tracking or data argument; the `Service`
+  of a session three journeys made.
 - Inner Tree with `displayErrorOutcome: true` when the inner tree throws; an
   inner-tree Page whose child is not a collector, a scripted decision, Terms and
   Conditions, Captcha, a one-time-password collector or a choice collector; an inner Page after a rejection by a non-collector child.

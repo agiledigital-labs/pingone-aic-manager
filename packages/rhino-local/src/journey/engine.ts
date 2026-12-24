@@ -66,7 +66,7 @@ type State = {
   page?: { counts: number[]; effects: CallbackEffect[] };
   /** The session whose cookie the current request carries; each request decides it afresh. */
   existingSession?: Record<string, string>;
-  /** The journey was started with ForceAuth=true, which its later requests need not repeat. */
+  /** The first request carried a session and ForceAuth=true, which its answers need not repeat. */
   forced?: boolean;
   /** What nodes have asked of the session the journey creates on success. */
   session?: SessionDelta;
@@ -235,6 +235,12 @@ function resolveEsv(
   };
   return walk(config) as NodeDocument;
 }
+/** Callbacks a scripted decision was measured to wait on when only the authId came back. */
+const RERUN_MEASURED: ReadonlySet<string> = new Set([
+  "RedirectCallback",
+  "NameCallback",
+  "HiddenValueCallback",
+]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
 const SESSION_OWNED_MEASURED = ["UserId", "AuthLevel", "Service", "Locale"];
 /**
@@ -306,6 +312,8 @@ export class JourneyEmulator {
   /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
   private readonly libraries: Record<string, string>;
   private completed = new Set<string>();
+  /** Cookies whose session a completed journey replaced; AM no longer knows them. */
+  private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
   constructor(
     config: JourneyConfig,
@@ -363,6 +371,7 @@ export class JourneyEmulator {
     fork.key = Buffer.from(this.key);
     fork.snapshots = structuredClone(this.snapshots);
     fork.completed = new Set(this.completed);
+    fork.ended = new Set(this.ended);
     fork.failures = this.failures;
     fork.logs = this.logs;
     return fork;
@@ -498,6 +507,12 @@ export class JourneyEmulator {
       this.missing("session cookie name not supplied");
     const cookie = cookieName ? request.cookies?.[cookieName] : undefined;
     if (!cookie) return undefined;
+    if (this.ended.has(cookie)) {
+      this.measuredResponse(
+        "the cookie of a session that a completed journey replaced is as good as none: existingSession is undeclared",
+      );
+      return undefined;
+    }
     const sessions = this.options.sessions;
     if (!sessions || !Object.hasOwn(sessions, cookie))
       this.missing("existingSession cookie not supplied in session fixtures");
@@ -506,25 +521,27 @@ export class JourneyEmulator {
     this.evidence.assumed(
       "existingSession is the caller-supplied complete cookie session snapshot",
     );
-    if (state.forced) return undefined;
-    if (resumed && request.query.ForceAuth !== undefined && session.Service === name)
-      this.missing("ForceAuth first sent with a callback submission");
-    const reply = this.alreadyAuthenticated(name, tree, session, request);
-    if (!reply && request.query.ForceAuth === "true") state.forced = true;
-    return reply;
+    return this.alreadyAuthenticated(name, tree, session, request, state, resumed);
   }
   /**
    * AM's answer to a request whose session came from this same journey: it does not run, or run on.
-   * `mustRun` on the tree or `ForceAuth=true` on the first request makes it run; so does a session
-   * from another journey. Undefined when the journey runs.
+   * `mustRun` on the tree or `ForceAuth=true` makes it run; so does a session from another journey.
+   * Nothing is read from an answer it ends, whose `authId` stays good. Undefined when the journey runs.
    */
   private alreadyAuthenticated(
     name: string,
     tree: TreeDocument,
     session: Readonly<Record<string, string>>,
     request: AuthenticateRequest,
+    state: State,
+    resumed: boolean,
   ): Omit<AuthenticateResult, "provenance"> | undefined {
     this.tree(name);
+    // "TRUE" forces, "false" and "" do not (measured). Another value is a fault only where it decides.
+    const sent = request.query.ForceAuth;
+    const value = typeof sent === "string" ? sent.toLowerCase() : sent;
+    const asked = value === "true" ? true : value === "false" || value === "" ? false : undefined;
+    if (!resumed && asked) state.forced = true;
     if (session.Service === undefined) {
       this.evidence.assumed(
         "a session snapshot with no Service came from another journey, so this one runs; the tenant's own sessions always name theirs",
@@ -532,18 +549,47 @@ export class JourneyEmulator {
       return undefined;
     }
     this.measuredResponse(
-      "a request, first or answering, that carries a session this same journey made does not run the journey unless its tree sets mustRun or the first request said ForceAuth=true, and answers 200 with an empty tokenId; a session from another journey never stops it",
+      "a request, first or answering, that carries a session this same journey made does not run the journey and answers 200 with an empty tokenId, unless its tree sets mustRun or ForceAuth is true: on the request itself or, for an answer that sends none, on a first request that carried a session; a session from another journey never stops it",
     );
-    if (session.Service !== name || tree.mustRun === true) return undefined;
-    const force = request.query.ForceAuth;
-    if (force === "true") return undefined;
-    if (force !== undefined)
-      this.missing(`ForceAuth value with an existing session: ${String(force)}`);
+    // A session that several journeys made names them all, "/alpha:second|first", and stops each.
+    const makers = session.Service.split("|").map((maker) =>
+      maker.startsWith(`/${this.config.realm}:`) ? maker.slice(this.config.realm.length + 2) : maker,
+    );
+    if (!makers.includes(name) || tree.mustRun === true) return undefined;
+    if (sent !== undefined && asked === undefined)
+      this.missing(`ForceAuth value with an existing session: ${String(sent)}`);
+    if (asked ?? state.forced ?? false) return undefined;
     if (this.config.realm !== "alpha") this.missing(`session success realm: ${this.config.realm}`);
     return {
       status: 200,
       body: { tokenId: "", successUrl: "/enduser/?realm=/alpha", realm: "/alpha" },
     };
+  }
+  /**
+   * Whether a journey that succeeds under a session names that session's user. AM fails one that
+   * does not with 401; one that does replaces the session.
+   */
+  private sameUser(session: Readonly<Record<string, string>>, shared: Document): boolean {
+    this.measuredResponse(
+      "a journey that succeeds under an existing session must name that session's user, or it fails with 401 Login failure; when it does, the new session keeps the old one's properties and the old session ends",
+    );
+    const fold = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : undefined);
+    const username = fold(shared.username);
+    const id = fold(shared._id);
+    const userId = fold(session.UserId);
+    const token = fold(session.UserToken);
+    if (userId === undefined && token === undefined) {
+      this.evidence.assumed(
+        "a session snapshot with neither UserToken nor UserId belongs to the user the journey names",
+      );
+      return true;
+    }
+    if (token === username || (userId !== undefined && (userId === id || userId === username)))
+      return true;
+    // UserToken is the userName and UserId the _id, and `username` may hold either.
+    if (userId === undefined || (token === undefined && id === undefined))
+      this.missing("whose session it is: the sessions fixture needs both UserToken and UserId");
+    return false;
   }
   /** Whether the journey waits at a scripted decision, a Page around one not counted. */
   private atScript(state: State): boolean {
@@ -668,9 +714,17 @@ export class JourneyEmulator {
     let submitted = fromWire(body.callbacks, (name) => this.missing(name));
     if (state.pending && body.callbacks === undefined && this.atScript(state)) {
       // The browser that followed a RedirectCallback has only the authId to come back with.
-      this.measuredResponse(
-        "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone",
-      );
+      const rerun =
+        "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone";
+      if (
+        state.frames.length === 1 &&
+        state.pending.every((callback) => RERUN_MEASURED.has(callback.type))
+      )
+        this.measuredResponse(rerun);
+      else
+        this.evidence.assumed(
+          `${rerun}, measured outside an inner tree for redirect, name and hidden value callbacks only`,
+        );
       delete state.pending;
     }
     if (state.pending) {
@@ -734,12 +788,18 @@ export class JourneyEmulator {
         }
         // UNMEASURED: an empty 500 writes no tree record here; the tenant's is unread.
         if (!state.shared.username) return this.empty();
+        if (state.existingSession && !this.sameUser(state.existingSession, state.shared)) {
+          log?.treeFailed(rootTree, state.shared.authLevel);
+          return this.error(401, "Login failure");
+        }
         this.evidence.assumed(
-          "session tokenId is a local random UUID; principal existence and session properties are not modeled",
+          "session tokenId is a local random UUID; principal existence is not modeled",
         );
         if (this.config.realm !== "alpha")
           this.missing(`session success realm: ${this.config.realm}`);
         if (typeof body.authId === "string") this.completed.add(body.authId);
+        const replaced = state.existingSession && request.cookies?.[this.options.cookieName ?? ""];
+        if (replaced) this.ended.add(replaced);
         log?.treeSucceeded(
           rootTree,
           state.shared.authLevel,
@@ -1067,7 +1127,7 @@ export class JourneyEmulator {
         "a script that makes no goTo routes by its global outcome when that is a string (var, bare assignment or this.outcome; not const, a boolean, a number or a String object), and the Action it built is not used: its error message and session properties are dropped",
       );
     else {
-      const sessionAbort = this.scriptSessionProperties(result.effects.sessionProperties, state);
+      const sessionAbort = this.scriptSessionProperties(result.effects, state);
       if (sessionAbort) {
         if (inner) this.missing("inner tree script exception");
         return { outcome: null, callbacks: [], abort: sessionAbort };
@@ -1076,7 +1136,8 @@ export class JourneyEmulator {
     this.applyEffects(result, state, frame);
     if (result.errorMessage !== null && !result.assignedOutcome) {
       state.errorMessage = result.errorMessage;
-      if (queued)
+      // A Page loses it instead (see page()).
+      if (queued && this.atScript(state))
         this.measuredResponse(
           "withErrorMessage beside queued callbacks is not in the 200 that carries them, and is the message of a later 401 that sets no other",
         );
@@ -1108,14 +1169,15 @@ export class JourneyEmulator {
    * Returns the abort when the script put a property AM owns.
    */
   private scriptSessionProperties(
-    final: Record<string, string>,
+    { sessionProperties: final, sessionWrites: written }: Harvest["effects"],
     state: State,
   ): Omit<AuthenticateResult, "provenance"> | undefined {
     const incoming = state.existingSession ?? {};
     const prior = state.session?.properties ?? {};
     const next: Record<string, string> = {};
     for (const [key, value] of Object.entries(final)) {
-      if (incoming[key] === value && prior[key] === undefined) continue;
+      const repeated = Object.hasOwn(written, key);
+      if (incoming[key] === value && prior[key] === undefined && !repeated) continue;
       if (prior[key] === value) {
         next[key] = value;
         continue;
@@ -1336,8 +1398,8 @@ export class JourneyEmulator {
     if (!previous) {
       if (!collected.length) {
         // Doc 25 (2026-11-25): a page whose children queue no callbacks runs each child once and leaves
-        // by the last child's outcome, with nothing sent to the client.
-        if (outcome === null) this.missing("PageNode without callbacks and without an outcome");
+        // by the last child's outcome, with nothing sent to the client. No outcome is the 401 it is
+        // anywhere else (2026-12-24).
         this.measured(
           "a PageNode whose children queue no callbacks runs them once and passes through by the last child's outcome",
         );
@@ -1606,6 +1668,8 @@ type Harvest = {
     sharedState: { final: Document };
     transientState: { final: Document };
     sessionProperties: Record<string, string>;
+    /** Keys `putSessionProperty` wrote on this pass, an unchanged value included. */
+    sessionWrites: Record<string, true>;
     callbacks: CallbackEffect[];
     outcome: string | null;
     javaMapObjectAttributes: { shared: boolean; transient: boolean };

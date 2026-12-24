@@ -2954,7 +2954,10 @@ callbacks queued on the same pass, a shared `failureUrl` (from
 request whose `sessions` fixture has `Service` equal to that tree's name runs the
 journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
 request's own cookie decides the session, so send it with every answer, as a
-browser does. `staticNodes` holds the editor's coordinates (doc 09) and is
+browser does. A journey that succeeds under a session must name that session's
+user (the fixture's `UserToken` or `UserId`), or it is a 401; it then ends that
+session, and the emulator treats the cookie as unknown to AM from there on.
+`fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
@@ -3044,7 +3047,8 @@ accepts snapshots present when it forked; a parent's later snapshots are not
 present there. Replay after a previous submission minted a session is explicitly
 missing: doc 25 lists that case as unmeasured. Session tokenIds are local UUIDs;
 principal existence is not modeled; the session properties a script or node put
-are on `result.session`. Success is currently
+are on `result.session`, without the ones the tenant also carries over from a
+session it replaces. Success is currently
 measured only for realm alpha. `existingSession` can be supplied as complete flat
 string-map fixtures under `sessions: { [cookieValue]: properties }` with an
 explicit `cookieName`; unknown cookies fail missing instead of inventing session

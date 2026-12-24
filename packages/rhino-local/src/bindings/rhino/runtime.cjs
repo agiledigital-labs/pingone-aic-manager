@@ -15,6 +15,9 @@ var __rhinoLocal = {
   initialSecure: {},
   sessionProperties: {},
   initialSessionProperties: {},
+  // Keys putSessionProperty wrote, which the values alone do not show when a
+  // write repeats what the incoming session already holds.
+  sessionWrites: {},
   managed: {},
   esv: {},
   esvProvided: false,
@@ -1745,12 +1748,14 @@ action.withLockoutMessage = function (lockoutMessage) {
 action.putSessionProperty = function (key, value) {
   __rhinoLocalExpectArity("action.putSessionProperty", arguments, 2);
   __rhinoLocal.sessionProperties[String(key)] = String(value);
+  __rhinoLocal.sessionWrites[String(key)] = true;
   return action;
 };
 
 action.removeSessionProperty = function (key) {
   __rhinoLocalExpectArity("action.removeSessionProperty", arguments, 1);
   delete __rhinoLocal.sessionProperties[String(key)];
+  delete __rhinoLocal.sessionWrites[String(key)];
   return action;
 };
 
@@ -2275,6 +2280,19 @@ callbacksBuilder.redirectCallback = function (
   ) {
     throw __rhinoLocalFail(
       "rhino-local: callbacksBuilder.redirectCallback tracking cookie argument that is not a boolean"
+    );
+  }
+  // A number, string, boolean, list or undefined as the data failed the journey
+  // the same way (same measurement); a Java map was not tried. The status and
+  // back-URL arguments may be anything, and are not rendered.
+  if (
+    a.length >= 3 &&
+    a.length <= 6 &&
+    redirectData !== null &&
+    Object.prototype.toString.call(redirectData) !== "[object Object]"
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback data that is not an object or null"
     );
   }
   if (
@@ -5558,6 +5576,15 @@ function __rhinoLocalHarvest() {
   }
 }
 
+// The script's global `outcome`, or undefined. Read off the global object, because
+// a `const` or `let` of that name is not it: both fail the journey on AIC
+// (measured 2026-12-24, docs/api/25-journey-runtime.md).
+function __rhinoLocalGlobalOutcome() {
+  return (function () {
+    return this;
+  })().outcome;
+}
+
 function __rhinoLocalHarvestNow() {
   if (__rhinoLocal.faults.length > 0) {
     // The wording answers for every fault, not only the first one named
@@ -5585,13 +5612,13 @@ function __rhinoLocalHarvestNow() {
   // boolean, a number or a String object routes nowhere there (401, measured
   // 2026-12-24, docs/api/25-journey-runtime.md), so it is no outcome here either.
   var sessionProperties = __rhinoLocal.sessionProperties;
+  var globalOutcome = __rhinoLocalGlobalOutcome();
   if (
     recordedOutcome === null &&
-    typeof outcome !== "undefined" && // not every context declares it
-    __rhinoLocalIsText(outcome) &&
-    String(outcome) !== ""
+    __rhinoLocalIsText(globalOutcome) &&
+    String(globalOutcome) !== ""
   ) {
-    recordedOutcome = String(outcome);
+    recordedOutcome = String(globalOutcome);
     // Without goTo AIC does not use the script's Action, so its session
     // properties go nowhere (same measurement). Beside a queued callback they
     // are kept: the node has not routed yet.

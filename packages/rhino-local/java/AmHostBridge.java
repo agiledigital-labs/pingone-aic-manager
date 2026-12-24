@@ -11,6 +11,7 @@ import org.mozilla.javascript.Function;
 import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.NativeArray;
 import org.mozilla.javascript.NativeJSON;
+import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
@@ -1046,8 +1047,9 @@ final class AmHostBridge extends BaseFunction {
   }
 
   /**
-   * action.withHeader / withStage / withDescription. The last call wins, a number or a boolean is
-   * sent as its text, and null or "" sends nothing (all measured, docs/api/25-journey-runtime.md).
+   * action.withHeader / withStage / withDescription. The last call wins, any script value is sent as
+   * its text ("NaN", "undefined", "[object Object]" and "a" for ["a"] included), and null or ""
+   * sends nothing (all measured, docs/api/25-journey-runtime.md).
    */
   private final class ResponseText extends BaseFunction {
     private final String method;
@@ -1064,13 +1066,18 @@ final class AmHostBridge extends BaseFunction {
         throw missing("action." + method + " called with " + args.length + " arguments");
       }
       Object value = args[0];
-      if (value != null
-          && !(value instanceof CharSequence)
-          && !(value instanceof Number)
-          && !(value instanceof Boolean)) {
+      boolean plain =
+          value == null
+              || value instanceof CharSequence
+              || value instanceof Number
+              || value instanceof Boolean
+              || value instanceof Undefined
+              || value instanceof NativeObject
+              || value instanceof NativeArray;
+      if (!plain) {
         value = value instanceof Wrapper ? ((Wrapper) value).unwrap() : value;
         if (!(value instanceof CharSequence)) {
-          throw missing("action." + method + " value that is not a string, number, boolean or null");
+          throw missing("action." + method + " value of a type that was not measured");
         }
       }
       String text = value == null ? "" : Context.toString(value);
@@ -1174,6 +1181,12 @@ final class AmHostBridge extends BaseFunction {
         session == Scriptable.NOT_FOUND
             ? "{}"
             : new Encoder(cx, "journey session property: ", null).write(session, "").text());
+    out.append(",\"sessionWrites\":");
+    Object written = ScriptableObject.getProperty(runtime, "sessionWrites");
+    out.append(
+        written == Scriptable.NOT_FOUND
+            ? "{}"
+            : new Encoder(cx, "journey session write: ", null).write(written, "").text());
     out.append(",\"callbacks\":");
     out.append(new Encoder(cx, "journey callbacks value: ", null).write(queued, "callbacks").text());
     out.append(",\"javaMapObjectAttributes\":{").append(maps).append("}}");

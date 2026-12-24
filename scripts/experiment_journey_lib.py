@@ -92,7 +92,12 @@ class Fixture:
         A 201 is the only create signal. A 200 means the PUT replaced an object this run does
         not own, so deleting it at cleanup would take another run's (or someone's) object.
         """
-        st, b, _ = call("PUT", path, body)
+        def send():
+            try:
+                return call("PUT", path, body)
+            except OSError as e:  # the write may have landed and only its answer been lost
+                return type(e).__name__, str(e), {}
+        st, b, _ = send()
         for wait in (1, 3, 6):
             if st in (200, 201):
                 break
@@ -100,10 +105,13 @@ class Fixture:
             # 500 for a write that landed. The path carries this run's own id, so an object found
             # there is ours.
             time.sleep(wait)
-            if call("GET", path)[0] == 200:
-                st = 201
-                break
-            st, b, _ = call("PUT", path, body)
+            try:
+                if call("GET", path)[0] == 200:
+                    st = 201
+                    break
+            except OSError:
+                pass
+            st, b, _ = send()
         if st not in (200, 201):
             # The last write may have landed too: let cleanup look for it.
             self.created.append((kind, path))

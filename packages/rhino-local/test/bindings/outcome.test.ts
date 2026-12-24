@@ -16,6 +16,11 @@ describe("outcome", () => {
   it.each(["false", "5", 'new String("true")', "null", '""'])("outcome = %s is no outcome", (value) => {
     expect(runScript(`outcome = ${value};`).outcome).toBeNull();
   });
+  it.each(["const", "let"])("a top-level %s named outcome is not the global", (keyword) => {
+    expect(runScript(`${keyword} outcome = "false";`).outcome).toBeNull();
+    expect(runScript('var outcome = "false";').outcome).toBe("false");
+    expect(runScript('this.outcome = "false";').outcome).toBe("false");
+  });
 
   it("the global route drops the Action's session properties; beside a callback they stay", () => {
     const put = 'action.putSessionProperty("zz", "1");';

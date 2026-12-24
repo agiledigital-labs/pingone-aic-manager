@@ -249,6 +249,12 @@ describe("withHeader, withStage and withDescription", () => {
       `${TEXT} action.withHeader("h").withHeader(null).withStage("s").withStage("").withDescription(1.5);`,
       { description: "1.5" },
     ],
+    [
+      "any other script value as its text",
+      `${TEXT} action.withHeader(NaN).withStage(undefined).withDescription({ a: 1 });`,
+      { header: "NaN", stage: "undefined", description: "[object Object]" },
+    ],
+    ["a list as its text", `${TEXT} action.withHeader(["a"]).withStage(-0);`, { header: "a", stage: "0" }],
     ["no error message", `${TEXT} action.withHeader("h").withErrorMessage("m");`, { header: "h" }],
   ])("sends %s", async (_name, source, expected) => {
     const result = await send(source);
@@ -374,6 +380,11 @@ describe("a script in a Page or an inner tree", () => {
       "reached",
     );
   });
+  it.each([`outcome = false;`, `1;`])("page without callbacks: %s is a 401", async (source) => {
+    const result = await post(where("page", source));
+    expect(result.status, JSON.stringify(result.emulation)).toBe(401);
+    expect(result.body).toEqual(LOGIN_FAILURE);
+  });
   it("page: it routes on submission too", async () => {
     const emu = where("page", `if (callbacks.isEmpty()) { ${TEXT} } else { outcome = "false"; }`);
     expect(JSON.stringify((await post(emu, (await post(emu)).body)).body)).toContain("reached");
@@ -392,6 +403,14 @@ describe("a script in a Page or an inner tree", () => {
       { zz: "1" },
     );
     const dropped = await post(where("inner", `${named} outcome = "true";`));
+    expect(dropped.status).toBe(200);
+    expect(dropped.session).toBeUndefined();
+  });
+  it("page without callbacks: the same", async () => {
+    expect((await post(where("page", `${named} action.goTo("true");`))).session?.properties).toEqual(
+      { zz: "1" },
+    );
+    const dropped = await post(where("page", `${named} outcome = "true";`));
     expect(dropped.status).toBe(200);
     expect(dropped.session).toBeUndefined();
   });
@@ -500,6 +519,50 @@ describe("failure URL", () => {
   });
 });
 
+describe("a shared failureUrl over a round trip", () => {
+  it("survives a Page's callbacks", async () => {
+    const emu = make({
+      main: {
+        steps: {
+          set: { type: "SetFailureUrlNode", node: { failureUrl: "/x" }, to: { outcome: "p" } },
+          p: {
+            type: "PageNode",
+            node: { nodes: [{ _id: "c", nodeType: "ScriptedDecisionNode" }] },
+            to: { true: SUCCESS, false: FAILURE },
+          },
+        },
+      },
+      other: {
+        steps: {
+          c: {
+            node: `if (callbacks.isEmpty()) { ${TEXT} } else { action.goTo("false"); }`,
+            to: { true: SUCCESS, false: FAILURE },
+          },
+        },
+      },
+    });
+    expect((await post(emu, (await post(emu)).body)).body).toMatchObject({
+      detail: { failureUrl: "/x" },
+    });
+  });
+  it.each(["SetFailureUrlNode", "SetSuccessUrlNode"])("%s with none configured leaves a null key", async (type) => {
+    const key = type === "SetFailureUrlNode" ? "failureUrl" : "successUrl";
+    const emu = make({
+      main: {
+        steps: {
+          set: { type, node: {}, to: { outcome: "look" } },
+          look: {
+            node: `var seen = []; var it = nodeState.keys().iterator(); while (it.hasNext()) seen.push(String(it.next()));
+              callbacksBuilder.hiddenValueCallback("seen", (seen.indexOf("${key}") >= 0) + " " + nodeState.get("${key}"));`,
+            to: { true: SUCCESS },
+          },
+        },
+      },
+    });
+    expect(JSON.stringify((await post(emu)).body)).toContain("true null");
+  });
+});
+
 describe("RedirectCallback", () => {
   const redirect = (args: string, more = "") =>
     make({
@@ -532,6 +595,9 @@ describe("RedirectCallback", () => {
     [`"/a", {}, "GET", "status", "back", true`, output("/a", "GET", true, {})],
     [`"/a", {}, "PUT"`, output("/a", "PUT", false, {})],
     [`"/a", {}, null`, output("/a", "", false, {})],
+    [`"/a", { a: { b: 1 }, c: [1], d: null }, "GET"`, output("/a", "GET", false, { a: { b: 1 }, c: [1], d: null })],
+    [`"/a", {}, "GET", 1, null`, output("/a", "GET", false, {})],
+    [`"/a", {}, "GET", null, {}, true`, output("/a", "GET", true, {})],
   ])("redirectCallback(%s) has four outputs at most and no input", async (args, expected) => {
     const [callback] = (await wire(redirect(args))) ?? [];
     expect(callback).toMatchObject({ type: "RedirectCallback", output: expected });
@@ -539,11 +605,13 @@ describe("RedirectCallback", () => {
   });
   const TRACKING = "tracking cookie argument that is not a boolean";
   const TEXT_ARGS = "URL or method that is not a string";
+  const DATA = "data that is not an object or null";
   it.each([
     [`"/a", {}, "GET", "false"`, TRACKING],
     [`"/a", {}, "GET", "s", "b", "true"`, TRACKING],
     [`null, {}, "GET"`, TEXT_ARGS],
     [`"/a", {}, 5`, TEXT_ARGS],
+    ...["7", `"x"`, "true", `["x"]`, "undefined"].map((data) => [`"/a", ${data}, "GET"`, DATA]),
   ])(
     "an argument of the wrong type is missing behaviour: %s",
     async (args, what) => {
@@ -567,7 +635,29 @@ describe("RedirectCallback", () => {
     });
     expect(JSON.stringify((await post(emu)).body)).toContain('"undefined"');
   });
-  it("the pass after an authId alone is a first pass: shared state kept, transient gone", async () => {
+  it.each([
+    ["a redirect", `callbacksBuilder.redirectCallback("/a", {}, "GET");`, "measured"],
+    ["a name", `callbacksBuilder.nameCallback("n");`, "measured"],
+    ["a text output", TEXT, "assumed"],
+  ])("after %s, the pass on an authId alone is a first pass", async (_name, queue, kind) => {
+    const emu = make({
+      main: {
+        steps: {
+          one: {
+            node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); nodeState.putTransient("t", "1"); ${queue} }
+              else callbacksBuilder.hiddenValueCallback("seen", callbacks.isEmpty() + " " + nodeState.get("s") + " " + nodeState.get("t"));`,
+            to: { true: SUCCESS },
+          },
+        },
+      },
+    });
+    const { authId } = (await post(emu)).body as { authId: string };
+    const again = await post(emu, { authId });
+    expect(JSON.stringify(again.body)).toContain("true 1 null");
+    const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
+    expect(said.map((entry) => entry.kind)).toEqual([kind]);
+  });
+  it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({
       main: {
         steps: {
@@ -723,16 +813,139 @@ describe("mustRun and an existing session", () => {
     expect(first.authId).toBeDefined();
     expect((await send("", JSON.stringify(first))).tokenId).toMatch(/.{10}/);
   });
+  const LOGIN: Trees = {
+    main: {
+      steps: {
+        one: {
+          node: `if (callbacks.isEmpty()) { ${TEXT} } else { nodeState.putShared("username", "alice"); action.goTo("true"); }`,
+          to: { true: SUCCESS },
+        },
+      },
+    },
+  };
+  // Doc 25, "Existing session and mustRun": what each request carries, and whether the answer runs.
+  it.each([
+    ["same", "true", "same", undefined, true],
+    ["same", "TRUE", "same", undefined, true],
+    ["same", "true", "same", "true", true],
+    ["same", "true", "same", "false", false],
+    ["same", "true", undefined, undefined, true],
+    [undefined, "true", "same", undefined, false],
+    [undefined, "true", "same", "true", true],
+    ["other", "true", "same", undefined, true],
+    [undefined, undefined, "same", "true", true],
+    [undefined, undefined, "same", "false", false],
+    ["other", undefined, "same", undefined, false],
+  ])("%s ForceAuth=%s, answered with %s ForceAuth=%s: runs %s", async (one, force, two_, then, runs) => {
+    const emu = make(LOGIN, options);
+    const send = (body: JsonValue, sid?: string, value?: string) =>
+      post(emu, body, {
+        ...(sid ? { cookies: { sid } } : {}),
+        ...(value === undefined ? {} : { query: { ForceAuth: value } }),
+      });
+    const done = await send((await send({}, one, force)).body, two_, then);
+    expect(done.status, JSON.stringify(done.emulation)).toBe(200);
+    const { tokenId } = done.body as { tokenId: string };
+    expect(tokenId !== "").toBe(runs);
+  });
+  it.each(["false", ""])("ForceAuth=%j on a first request does not force", async (value) => {
+    const emu = make(LOGIN, options);
+    const sent = await post(emu, {}, { cookies: { sid: "same" }, query: { ForceAuth: value } });
+    expect(sent.body).toMatchObject({ tokenId: "" });
+  });
   it("any other ForceAuth value is missing behaviour", async () => {
-    const cause = "ForceAuth value with an existing session: false";
+    const cause = "ForceAuth value with an existing session: 1";
     expectEmulationFailure(cause);
     expect(
       await post(
         make(trees({}), options),
         {},
-        { cookies: { sid: "same" }, query: { ForceAuth: "false" } },
+        { cookies: { sid: "same" }, query: { ForceAuth: "1" } },
       ),
     ).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  });
+  it("the empty-token answer reads no callbacks and leaves the authId good", async () => {
+    const emu = make(LOGIN, options);
+    const first = (await post(emu)).body as { authId: string };
+    for (const callbacks of ["bad", []])
+      expect(
+        (await post(emu, { authId: first.authId, callbacks }, { cookies: { sid: "same" } })).body,
+      ).toMatchObject({ tokenId: "" });
+    expect((await post(emu, first as JsonValue)).body).toMatchObject({
+      tokenId: expect.stringMatching(/.{10}/),
+    });
+  });
+  it.each(["/alpha:main|first", "/alpha:second|main"])(
+    "a session several journeys made stops each: %s",
+    async (Service) => {
+      const emu = make(LOGIN, { cookieName: "sid", sessions: { s: { Service } } });
+      expect((await post(emu, {}, { cookies: { sid: "s" } })).body).toMatchObject({ tokenId: "" });
+    },
+  );
+  const ALICE = { Service: "x", UserToken: "alice", UserId: "id-1", zz: "1" };
+  const login = (user: string) =>
+    make(
+      {
+        main: {
+          steps: { one: { node: `nodeState.putShared("username", "${user}"); action.goTo("true");`, to: { true: SUCCESS } } },
+        },
+        look: {
+          steps: { two: { node: `callbacksBuilder.hiddenValueCallback("seen", typeof existingSession);`, to: { true: SUCCESS } } },
+        },
+      },
+      { cookieName: "sid", sessions: { s: ALICE } },
+    );
+  it.each(["alice", "id-1"])("success as the session's user (%s) ends that session", async (user) => {
+    const emu = login(user);
+    const seen = async (from: JourneyEmulator) =>
+      JSON.stringify((await post(from, {}, { tree: "look", cookies: { sid: "s" } })).body);
+    const untouched = emu.fork();
+    expect(await seen(emu)).toContain('"object"');
+    expect((await post(emu, {}, { cookies: { sid: "s" } })).status).toBe(200);
+    expect(await seen(emu)).toContain('"undefined"');
+    expect(await seen(emu.fork())).toContain('"undefined"');
+    expect(await seen(untouched)).toContain('"object"');
+  });
+  it("success as another user is a 401 and leaves the session", async () => {
+    const emu = login("bob");
+    const result = await post(emu, {}, { cookies: { sid: "s" } });
+    expect(result.status, JSON.stringify(result.emulation)).toBe(401);
+    expect(result.body).toEqual(LOGIN_FAILURE);
+    expect(
+      JSON.stringify((await post(emu, {}, { tree: "look", cookies: { sid: "s" } })).body),
+    ).toContain('"object"');
+  });
+  it("a fixture that cannot say whose session it is, is missing behaviour", async () => {
+    const cause = "whose session it is: the sessions fixture needs both UserToken and UserId";
+    expectEmulationFailure(cause);
+    const emu = make(LOGIN, { cookieName: "sid", sessions: { s: { Service: "x", UserId: "id-1" } } });
+    const cookies = { cookies: { sid: "s" } };
+    expect(await post(emu, (await post(emu, {}, cookies)).body, cookies)).toMatchObject({
+      status: 501,
+      emulation: { missing: [cause] },
+    });
+  });
+  it.each([
+    ["the session's own value", `action.putSessionProperty("zz", "1");`, { zz: "1" }],
+    ["another value", `action.putSessionProperty("zz", "2");`, { zz: "2" }],
+    ["nothing", "", undefined],
+  ])("a script that writes %s, answered without the session", async (_name, write, expected) => {
+    const emu = make(
+      {
+        main: {
+          steps: {
+            one: {
+              node: `if (callbacks.isEmpty()) { ${write} ${TEXT} } else { nodeState.putShared("username", "alice"); action.goTo("true"); }`,
+              to: { true: SUCCESS },
+            },
+          },
+        },
+      },
+      { cookieName: "sid", sessions: { s: ALICE } },
+    );
+    const done = await post(emu, (await post(emu, {}, { cookies: { sid: "s" } })).body);
+    expect(done.status).toBe(200);
+    expect(done.session?.properties).toEqual(expected);
   });
   it("journey.mustRun() in an inner tree is the inner tree's flag", async () => {
     const run = async (outer: boolean, inner: boolean) =>

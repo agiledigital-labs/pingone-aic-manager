@@ -498,8 +498,9 @@ export class ExtraNodes {
   private failureUrl(config: NodeDocument, shared: Document): NodeResult {
     if (config.failureUrl === undefined) {
       setOwn(shared, "failureUrl", null);
-      this.ctx.evidence.assumed(
-        "SetFailureUrlNode with no URL configured writes null, as SetSuccessUrlNode does; that it replaces an earlier node's URL is measured, the null itself is not",
+      this.ctx.evidence.measured(
+        "SetFailureUrlNode with no URL configured writes shared failureUrl null, over an earlier node's URL",
+        "docs/api/25-journey-runtime.md (Failure URL, 2026-12-24)",
       );
       return { outcome: "outcome", callbacks: [] };
     }

@@ -127,7 +127,7 @@ import { mockPreamble, withHarvest, parseHarvest, runCase } from "$name/bindings
 import { tokenCallbackProvider } from "$name/aic";
 import { readFailures, runShowLog } from "$name/diagnostics";
 import { profilePath } from "$name/profile";
-import { IdmConfig, IdmEmulator } from "$name/experimental/idm";
+import { Evidence, IdmConfig, IdmEmulator } from "$name/experimental/idm";
 import type { HttpRequest, HttpResponse, WireCallback } from "@agiledigital/pingone-aic-script-tester/experimental/journey";
 import type { Hook, JsonStorage, PropertyConfig, StorageKind } from "@agiledigital/pingone-aic-script-tester/experimental/idm";
 // The names the public signatures use must be importable by those names.

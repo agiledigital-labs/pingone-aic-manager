@@ -351,7 +351,7 @@ it("stale callback snapshot replays from its immutable shared state and survives
   expect(dump((await request(emu, first.body as object)).body)).toBe(2);
   expect(dump((await request(emu.fork(), first.body as object)).body)).toBe(2);
 });
-it.each(["throw new Error('inner');"])(
+it.each(["throw new Error('inner');", "outcome = 'nope';", "1;"])(
   "an inner failure under an evaluator with an error outcome is missing: %s",
   async (source) => {
     const cause = "inner tree failure with displayErrorOutcome";
