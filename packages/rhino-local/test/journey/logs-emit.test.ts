@@ -534,6 +534,28 @@ it.each([
   expect(treeRecords(records)).toEqual([]);
 });
 
+it.each([
+  ["nothing else", "", undefined],
+  ["another user's _id", `nodeState.putShared("_id", "id-2");`, "the log of a success as an earlier request's session user when shared _id is another's"],
+  ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "the log of a success whose shared username is not the session's userName"],
+])("a success without the cookie that named its user, with %s in shared state", async (_name, put, cause) => {
+  if (cause) expectEmulationFailure(cause);
+  const { records, options } = sinkAndClock();
+  const source = `if (callbacks.isEmpty()) { ${put} callbacksBuilder.textOutputCallback(0, "t"); } else { action.goTo("true"); }`;
+  const emu = make({ a: { source } }, "a", { ...options, cookieName: "sid", sessions: { s: ALICE } });
+  const first = await post(emu, {}, { cookies: { sid: "s" } });
+  const last = await post(emu, first.body as never);
+  if (cause) {
+    expect(last).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+    expect(treeRecords(records)).toEqual([]);
+    return;
+  }
+  expect(last.status).toBe(200);
+  const tree = payload(treeRecords(records)[0]!);
+  expect(tree.principal).toEqual(["alice"]);
+  expect(tree.userId).toContain("id=id-1,");
+});
+
 it("timestamps: the payload is milliseconds, the envelope nanoseconds with trailing zeros trimmed", () => {
   const ns = 1_795_000_000_123_456_700n;
   expect(isoMillis(ns)).toBe("2026-11-18T11:06:40.123Z");

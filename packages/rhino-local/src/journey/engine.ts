@@ -66,6 +66,8 @@ type State = {
   page?: { counts: number[]; effects: CallbackEffect[] };
   /** The session whose cookie the current request carries; each request decides it afresh. */
   existingSession?: Record<string, string>;
+  /** The session shared `username` was filled from, which a later request need not carry. */
+  sessionUser?: Record<string, string>;
   /** The first request carried a session and ForceAuth=true, which its answers need not repeat. */
   forced?: boolean;
   /** What nodes have asked of the session the journey creates on success. */
@@ -235,7 +237,7 @@ function resolveEsv(
   };
   return walk(config) as NodeDocument;
 }
-/** Callbacks a scripted decision was measured to wait on when only the authId came back. */
+/** Callbacks a scripted decision was waiting on when an authId without callbacks re-ran it, in their order. */
 const RERUN_MEASURED: ReadonlySet<string> = new Set([
   "RedirectCallback",
   "NameCallback",
@@ -245,16 +247,21 @@ const RERUN_MEASURED: ReadonlySet<string> = new Set([
   "PasswordCallback",
   "ChoiceCallback",
   "ConfirmationCallback",
+  "NameCallback,NameCallback",
+  "NameCallback,PasswordCallback",
+  "PasswordCallback,ChoiceCallback",
+  "RedirectCallback,NameCallback",
+  "RedirectCallback,TextOutputCallback",
+  "TextOutputCallback,NameCallback",
+  "TextOutputCallback,RedirectCallback",
+  "HiddenValueCallback,RedirectCallback",
 ]);
-/** The same inside an inner tree, and the mixes tried at the root. */
+/** The same inside an inner tree. */
 const RERUN_INNER_MEASURED: ReadonlySet<string> = new Set([
   "RedirectCallback",
   "NameCallback",
   "PasswordCallback",
-]);
-const RERUN_MIXES_MEASURED: ReadonlySet<string> = new Set([
-  "RedirectCallback,NameCallback",
-  "PasswordCallback,ChoiceCallback",
+  "NameCallback,PasswordCallback",
 ]);
 /** Of the session properties AM owns, the ones a script's putSessionProperty was measured to fail on. */
 const SESSION_OWNED_MEASURED = ["UserId", "AuthLevel", "Service", "Locale"];
@@ -550,6 +557,7 @@ export class JourneyEmulator {
       "a request that carries a session puts the session's UserToken in shared username when the journey has not set one, first request and answer alike, and later requests keep it",
     );
     state.shared.username = session.UserToken;
+    state.sessionUser = { ...session };
   }
   /**
    * AM's answer to a request whose session came from this same journey: it does not run, or run on.
@@ -693,7 +701,7 @@ export class JourneyEmulator {
       const reply = this.session(name, tree, state, request, true);
       if (reply) return reply;
       this.measured(
-        "stale callback authId replay is accepted, one whose answer logged in included, with or without the session that answer replaced; shared state survives and transient is dropped",
+        "stale callback authId replay is accepted, one whose answer logged in included, with or without the session that answer replaced; it starts from the shared state its authId was issued with, and transient is dropped",
       );
       this.evidence.assumed(
         "authId uses a random snapshot id and HMAC-SHA256; forks copy snapshots and share signing credentials",
@@ -735,22 +743,15 @@ export class JourneyEmulator {
     let submitted = fromWire(body.callbacks, (name) => this.missing(name));
     if (state.pending && body.callbacks === undefined && this.atScript(state)) {
       // The browser that followed a RedirectCallback has only the authId to come back with.
-      const rerun =
-        "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone";
-      const other = state.pending.find((callback) => !RERUN_MEASURED.has(callback.type));
-      if (other) this.missing(`authId sent back without callbacks to a ${other.type}`);
-      const types = [...new Set(state.pending.map((callback) => callback.type))];
       const inner = state.frames.length > 1;
-      if (
-        types.length === 1
-          ? !inner || RERUN_INNER_MEASURED.has(types[0] ?? "")
-          : !inner && RERUN_MIXES_MEASURED.has(types.join())
-      )
-        this.measuredResponse(rerun);
-      else
-        this.evidence.assumed(
-          `${rerun}; measured for each of these callbacks alone at the root, not for ${types.join(" with ")}${inner ? " in an inner tree" : ""}`,
+      const sent = state.pending.map((callback) => callback.type);
+      if (!(inner ? RERUN_INNER_MEASURED : RERUN_MEASURED).has(sent.join()))
+        this.missing(
+          `authId sent back without callbacks to ${sent.join(" with ")}${inner ? " in an inner tree" : ""}`,
         );
+      this.measuredResponse(
+        "an authId sent back without callbacks re-runs a scripted decision as on its first pass, with shared state kept and transient state gone",
+      );
       delete state.pending;
     }
     if (state.pending) {
@@ -829,11 +830,19 @@ export class JourneyEmulator {
           this.missing(`session success realm: ${this.config.realm}`);
         // The log names the user twice, by name and by id; which text a session's own user gets when
         // the journey spells them another way is unread. Checked before anything changes.
-        if (log && incoming) {
-          if (incoming.UserId === undefined)
+        const namedBy =
+          incoming ??
+          (state.sessionUser?.UserToken?.toLowerCase() === String(username).toLowerCase()
+            ? state.sessionUser
+            : undefined);
+        if (log && namedBy) {
+          if (namedBy.UserId === undefined)
             this.missing("the user a success is logged for: the sessions fixture has no UserId");
-          if (username !== incoming.UserToken || username === incoming.UserId)
+          if (username !== namedBy.UserToken || username === namedBy.UserId)
             this.missing("the log of a success whose shared username is not the session's userName");
+          // A session on this request decides the user. Without one, a shared `_id` may say otherwise.
+          if (!incoming && Object.hasOwn(state.shared, "_id") && state.shared._id !== namedBy.UserId)
+            this.missing("the log of a success as an earlier request's session user when shared _id is another's");
         }
         const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
         if (replaced) {
@@ -849,7 +858,7 @@ export class JourneyEmulator {
           rootTree,
           state.shared.authLevel,
           String(username),
-          incoming?.UserId ?? (typeof state.shared._id === "string" ? state.shared._id : undefined),
+          namedBy?.UserId ?? (typeof state.shared._id === "string" ? state.shared._id : undefined),
         );
         const tokenId = randomUUID();
         const session = state.session;

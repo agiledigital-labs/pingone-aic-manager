@@ -650,10 +650,16 @@ describe("RedirectCallback", () => {
     ["a password", `callbacksBuilder.passwordCallback("p", false);`],
     ["a confirmation", `callbacksBuilder.confirmationCallback("c", 0, ["a", "b"], 0);`],
     ["a password and a choice", `callbacksBuilder.passwordCallback("p", false); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`],
-    ["a name and a choice", `callbacksBuilder.nameCallback("n"); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, "assumed"],
-    ["a password in an inner tree", `callbacksBuilder.passwordCallback("p", false);`, "measured", true],
-    ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, "assumed", true],
-  ] as const)("after %s, the pass on an authId alone is a first pass", async (_name, queue, kind: string = "measured", inner: boolean = false) => {
+    ["two names", `callbacksBuilder.nameCallback("a"); callbacksBuilder.nameCallback("b");`],
+    ["a name and a password", `callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);`],
+    ["a text output and a redirect", `${TEXT} callbacksBuilder.redirectCallback("/a", {}, "GET");`],
+    ["a password in an inner tree", `callbacksBuilder.passwordCallback("p", false);`, true],
+    ["a name and a password in an inner tree", `callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);`, true],
+    ["a name and a choice", `callbacksBuilder.nameCallback("n"); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, false, "NameCallback with ChoiceCallback"],
+    ["two hidden values", `callbacksBuilder.hiddenValueCallback("a", "1"); callbacksBuilder.hiddenValueCallback("b", "2");`, false, "HiddenValueCallback with HiddenValueCallback"],
+    ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, true, "ChoiceCallback in an inner tree"],
+  ] as const)("after %s, the pass on an authId alone is a first pass or missing", async (_name, queue, inner: boolean = false, untried: string = "") => {
+    if (untried) expectEmulationFailure(`authId sent back without callbacks to ${untried}`);
     const emu = make({
       ...(inner
         ? {
@@ -676,9 +682,16 @@ describe("RedirectCallback", () => {
     });
     const { authId } = (await post(emu)).body as { authId: string };
     const again = await post(emu, { authId });
+    if (untried) {
+      expect(again).toMatchObject({
+        status: 501,
+        emulation: { missing: [`authId sent back without callbacks to ${untried}`] },
+      });
+      return;
+    }
     expect(JSON.stringify(again.body)).toContain("true 1 null");
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
-    expect(said.map((entry) => entry.kind)).toEqual([kind]);
+    expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
   });
   it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({
@@ -1060,6 +1073,17 @@ describe("mustRun and an existing session", () => {
       tokens.push(((await post(emu, first, extra)).body as { tokenId: string }).tokenId);
     expect(new Set(tokens).size).toBe(3);
     expect(tokens).not.toContain("");
+  });
+  it("an answer that alone carried the session cannot log in again once it ended", async () => {
+    const emu = make(
+      { main: { steps: { one: { node: `if (callbacks.isEmpty()) { ${TEXT} } else { action.goTo("true"); }`, to: { true: SUCCESS } } } } },
+      { ...people, sessions: { ...people.sessions, a2: { ...ALICE } } },
+    );
+    const first = (await post(emu)).body as JsonValue;
+    const got = [];
+    for (const sid of ["a", "a", undefined, "a2"])
+      got.push((await post(emu, first, sid ? { cookies: { sid } } : {})).status);
+    expect(got).toEqual([200, 500, 500, 200]);
   });
   it.each([
     ["no UserToken", { Service: "x", UserId: "id-1" }, "", "shared username under a session: the sessions fixture needs UserToken"],

@@ -1209,8 +1209,10 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   `callbacks.isEmpty()` sends it again. A script
   waiting on a name, hidden value, text output, text input, password, choice,
   confirmation or polling callback behaves the same way, and so does one waiting on
-  a redirect with a name or a password with a choice; in an inner tree redirect, name
-  and password were tried, and as a Page's child name (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
+  two names, a name with a password, a password with a choice, a text output with a
+  name, or a redirect with a name, a text output or a hidden value. In an inner tree
+  redirect, name, password, and name with password were tried; as a Page's child, name
+  (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)
@@ -1262,7 +1264,7 @@ included. No `_id` and no `objectAttributes` come with it.
 - The value is the session's `UserToken`, which is the text the login used: the
   `userName`, that name in capitals, or the `_id`, whichever `username` held then.
 - A key that is there stays, `""` and `null` included. One the script removed is
-  filled again on the next request, and a transient `username` does not stop it.
+  filled again on the next request.
 - It is ordinary shared state from there on, so later requests keep it. "Reads" is
   what a script saw on the first and second request:
 
@@ -1297,15 +1299,19 @@ journey succeeds on a request that carries a session:
   plain name.
 
 A journey that fails, or whose last request carries no session, leaves the old
-one alone. On a session, `UserToken` is the `userName` and `UserId` the `_id`.
+one alone. On a session, `UserId` is the `_id` and `UserToken` the name the login used
+(see above).
 
 `existingSession.get("Service")` is otherwise the name of the outermost journey
 that made the session.
 
 **Races.** Two journeys finishing at the same moment under one session: one got a
-token, the other `500` with `message` "Invalid session ID…" in four runs, and both got
-a token in a fifth, so the emulator refuses the second. An answer that ended its
-session can be sent again, with that session's cookie or none, and logs in again. Two copies of one answer sent
+token, the other `500` with `message` "Invalid session ID…" in five runs, and both got
+a token in a sixth, so the emulator refuses the second. An answer that ended its
+session can be sent again and starts from the shared state its `authId` was issued
+with. If the first request carried the session, the user is in there, and the replay
+logs in with that cookie or none. If only the answer carried it, the replay is the
+empty 500 with that cookie or none, and logs in with another session of the same user. Two copies of one answer sent
 together, with no session, both logged in.
 
 `journey.mustRun()` answers the flag of the tree currently executing, so inside

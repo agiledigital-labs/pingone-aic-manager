@@ -879,6 +879,13 @@ def edges():
          "alone: inner tree redirect": ("inner", 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");'),
          "alone: inner tree password": ("inner", 'callbacksBuilder.passwordCallback("p", false);'),
          "alone: password and choice": ("", 'callbacksBuilder.passwordCallback("p", false); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);'),
+         "alone: two names": ("", 'callbacksBuilder.nameCallback("a"); callbacksBuilder.nameCallback("b");'),
+         "alone: name and password": ("", 'callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);'),
+         "alone: text output and name": ("", cb + 'callbacksBuilder.nameCallback("n");'),
+         "alone: text output and redirect": ("", cb + 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");'),
+         "alone: redirect and text output": ("", 'callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");' + cb),
+         "alone: hidden and redirect": ("", 'callbacksBuilder.hiddenValueCallback("h", "v"); callbacksBuilder.redirectCallback("https://idp.example.com/a", {}, "GET");'),
+         "alone: inner tree name and password": ("inner", 'callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);'),
          "alone: inner tree name": ("inner", 'callbacksBuilder.nameCallback("n");'),
          "alone: page name": ("page", 'callbacksBuilder.nameCallback("n");')}, alone)
 
@@ -894,6 +901,13 @@ def edges():
     one = authenticate(ks, r[1], headers=src)
     log("[under a session: answer, then replay with the ended cookie]", brief(one), tell(authenticate(ks, r[1], headers=src), one[1].get("tokenId")))
     log("[under a session: replay without a cookie]", brief(authenticate(ks, r[1])))
+    # The session arriving with the answer only: the authId sent again was issued before it.
+    for label, again in (("the ended cookie", True), ("no cookie", False), ("another session of the same user", None)):
+        src = cookie_for(mint())
+        r = authenticate(ks)
+        one = authenticate(ks, r[1], headers=src)
+        h = src if again else cookie_for(mint()) if again is None else None
+        log(f"[session on the answer only: replay with {label}]", brief(one), tell(authenticate(ks, r[1], headers=h), one[1].get("tokenId")))
     # Who the journey is for when its two requests carry different sessions.
     bt = plain("eb-m", put_state(username=bob) + 'action.goTo("true");')
 
@@ -933,6 +947,8 @@ def edges():
                 break
         if r[0] == 200 and r[1].get("tokenId"):
             out.append("new session: " + hide_run(brief(authenticate(rt, headers=cookie_for(r[1]["tokenId"])))))
+        for who_ in sorted({w for w in cfg if w}):
+            out.append(f"{who_} afterwards: " + hide_run(brief(authenticate(rt, headers=jar[who_]))))
         return "\n    ".join(out)
     run({"thrice: none, A, none": (None, "A", None), "thrice: none, A, B": (None, "A", "B"), "thrice: A, none, B": ("A", None, "B"),
          "thrice: A, B, none": ("A", "B", None), "thrice: A, none, none": ("A", None, None), "thrice: A, B, A": ("A", "B", "A")}, thrice)
