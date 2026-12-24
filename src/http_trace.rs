@@ -15,6 +15,8 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use base64::Engine;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use reqwest::header::HeaderMap;
 
 use crate::Result;
@@ -32,6 +34,15 @@ const SHOWN: [&str; 5] = [
 ];
 /// Headers that carry a credential: named, so a reader can tell one was sent.
 const CREDENTIALS: [&str; 4] = ["authorization", "cookie", "x-api-key", "x-api-secret"];
+
+/// Base64url that forgives what a hand-cut value gets wrong.
+const LENIENT: GeneralPurpose = GeneralPurpose::new(
+    &base64::alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -121,21 +132,25 @@ pub(crate) fn agent_outcome(reply: &Result<crate::agent::Response>) -> String {
     match reply {
         Ok(Response::Json { .. }) => "2xx".into(),
         Ok(Response::ApiError { status, .. }) => format!("{status} reported by the agent"),
-        Ok(Response::Transport { .. }) => "no response".into(),
+        // The daemon also says this when a status arrived and the body then failed.
+        Ok(Response::Transport { .. }) => "no complete response".into(),
         Ok(Response::Locked) => "not sent: the agent is locked".into(),
         Ok(Response::ProdConfirmRequired) => "not sent: production needs confirmation".into(),
         Ok(_) | Err(_) => "no status from the agent".into(),
     }
 }
 
-/// What came back for a request to `sent`. The client follows redirects, so
-/// the status may belong to another URL.
+/// What came back for a request to `sent`. The client follows redirects
+/// itself, so the status may belong to another URL, and the hops between are
+/// not seen here.
 pub(crate) fn direct_outcome(
     sent: &reqwest::Url,
     reply: &reqwest::Result<reqwest::Response>,
 ) -> String {
-    let Ok(reply) = reply else {
-        return "no response".into();
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(error) if error.is_redirect() => return "a redirect that was not followed".into(),
+        Err(_) => return "no response".into(),
     };
     let status = reply.status().as_u16();
     let answered = reply.url();
@@ -145,7 +160,7 @@ pub(crate) fn direct_outcome(
     let host = if answered.origin() == sent.origin() {
         ""
     } else {
-        "another host, "
+        "another origin, "
     };
     format!(
         "{status} after a redirect to {host}{}",
@@ -187,7 +202,12 @@ fn agent_line(call: &ApiCallRequest) -> String {
         call.method,
         redact_path(&call.path),
         notes.join("; "),
-        call.tenant
+        // A tenant may be configured under its hostname.
+        if call.tenant.contains('.') {
+            REDACTED
+        } else {
+            &call.tenant
+        }
     )
 }
 
@@ -240,6 +260,14 @@ fn redact_path(path: &str) -> String {
     let (route, query) = path
         .split_once('?')
         .map_or((path, None), |(route, query)| (route, Some(query)));
+    // A URL written into the path as it is runs across segments.
+    let (route, url) = match route.find("://") {
+        Some(at) => {
+            let start = route[..at].rfind('/').map_or(0, |slash| slash + 1);
+            (&route[..start], REDACTED)
+        }
+        None => (route, ""),
+    };
     let route = route
         .split('/')
         .map(|segment| {
@@ -250,13 +278,15 @@ fn redact_path(path: &str) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join("/");
+        .join("/")
+        + url;
     let Some(query) = query else {
         return route;
     };
     let fields = query
         .split('&')
         .map(|field| match field.split_once('=') {
+            _ if is_token_or_url(field.split('=').next().unwrap_or_default()) => REDACTED.into(),
             Some((name, value)) if is_credential(name) || is_token_or_url(value) => {
                 format!("{name}={REDACTED}")
             }
@@ -283,13 +313,16 @@ fn is_credential(name: &str) -> bool {
     const EXACT: [&str; 4] = ["code", "code_verifier", "state", "nonce"];
     let name = url::form_urlencoded::parse(name.as_bytes())
         .next()
-        .map_or_else(String::new, |(name, _)| name.to_ascii_lowercase());
+        .map_or_else(String::new, |(name, _)| {
+            name.to_ascii_lowercase().replace('-', "_")
+        });
     NAMES.iter().any(|one| name.contains(one)) || EXACT.contains(&name.as_str())
 }
 
-/// A JWT, a session token or a URL, wherever it sits in the text. Base64url of
-/// `{"` begins every JWT; `aHR0c` is that of `http`, as in a SAML entity's id.
-/// A session token has no mark but its length, which no id here comes near.
+/// A JWT, a session token or a URL, wherever it sits in the text, encoded or
+/// not. Base64url of `{"` begins every JWT. A SAML entity's id in a path is
+/// base64url of a URL, whose scheme may be in any case, so runs are decoded. A
+/// session token has no mark but its length, which no id here comes near.
 fn is_token_or_url(text: &str) -> bool {
     let decoded = url::form_urlencoded::parse(text.as_bytes())
         .map(|(name, value)| format!("{name}={value}"))
@@ -297,7 +330,16 @@ fn is_token_or_url(text: &str) -> bool {
     let long = decoded
         .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.*".contains(c)))
         .any(|run| run.len() >= 80);
-    long || text.contains("eyJ") || text.contains("aHR0c") || decoded.contains("://")
+    let encoded_url = decoded
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c)))
+        .any(|run| {
+            // A length no base64 has is a cut-off one: drop the odd character.
+            let whole = run.len() - usize::from(run.len() % 4 == 1);
+            LENIENT
+                .decode(&run[..whole])
+                .is_ok_and(|bytes| bytes.windows(3).any(|three| three == b"://"))
+        });
+    long || encoded_url || decoded.contains("eyJ") || decoded.contains("://")
 }
 
 #[cfg(test)]
@@ -328,6 +370,41 @@ mod tests {
             "GET /openidm/sync/queue?_queryFilter=true&_countOnly=true \
              [accept-api-version: protocol=2.2,resource=1.0; authorization: [redacted]] \
              via agent, tenant sandbox"
+        );
+    }
+
+    #[test]
+    fn a_call_that_names_no_version_shows_the_default_and_a_hostname_tenant_is_hidden() {
+        let mut call = call("/p");
+        call.tenant = "tenant.example.com".into();
+        assert_eq!(
+            agent_line(&call),
+            format!(
+                "GET /p [accept-api-version: {}; authorization: [redacted]] \
+                 via agent, tenant [redacted]",
+                crate::aic::DEFAULT_API_VERSION
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_post_is_sent_as_a_form() {
+        // The daemon sends any other method as JSON, whatever its content type says.
+        let mut put = call("/p");
+        put.method = "PUT".into();
+        put.content_type = Some(crate::aic::api::FORM_CONTENT_TYPE.into());
+        put.body = Some("a=b".into());
+        let line = agent_line(&put);
+        assert!(line.contains("authorization: [redacted]"), "{line}");
+        assert!(line.contains("5-byte body not shown"), "{line}");
+    }
+
+    #[test]
+    fn a_call_never_sent_says_why() {
+        use crate::agent::Response;
+        assert_eq!(
+            agent_outcome(&Ok(Response::ProdConfirmRequired)),
+            "not sent: production needs confirmation"
         );
     }
 
@@ -369,6 +446,8 @@ mod tests {
                 let head = String::from_utf8_lossy(&head[..size]).into_owned();
                 let location = if head.starts_with("GET /same") {
                     "/end?token=abc".to_owned()
+                } else if head.starts_with("GET /loop") {
+                    "/loop".to_owned()
                 } else if head.starts_with("GET /other") {
                     format!("http://localhost:{port}/end")
                 } else {
@@ -388,7 +467,8 @@ mod tests {
         for (path, expected) in [
             ("/end", "200"),
             ("/same", "200 after a redirect to /end?token=[redacted]"),
-            ("/other", "200 after a redirect to another host, /end"),
+            ("/other", "200 after a redirect to another origin, /end"),
+            ("/loop", "a redirect that was not followed"),
         ] {
             let sent: reqwest::Url = format!("http://127.0.0.1:{port}{path}").parse().unwrap();
             let reply = reqwest::get(sent.clone()).await;
@@ -426,7 +506,9 @@ mod tests {
             ("access_token=abc&x=1", "access_token=[redacted]&x=1"),
             ("client%5Fsecret=abc", "client%5Fsecret=[redacted]"),
             ("code=abc&error_code=7", "code=[redacted]&error_code=7"),
+            ("api-key=abc", "api-key=[redacted]"),
             ("q=a%20eyJhbGciOi", "q=[redacted]"),
+            ("https://tenant.example.com/x", "[redacted]"),
             (
                 "redirect_uri=https%3A%2F%2Ftenant.example.com%2Fx",
                 "redirect_uri=[redacted]",
@@ -447,6 +529,18 @@ mod tests {
             redact_path("/saml2/remote/aHR0cHM6Ly9zcC1hLmV4YW1wbGUuY29t?a=1"),
             "/saml2/remote/[redacted]?a=1"
         );
+        // base64url of `HTTPS://sp-a.example.com`.
+        assert_eq!(
+            redact_path("/saml2/remote/SFRUUFM6Ly9zcC1hLmV4YW1wbGUuY29t"),
+            "/saml2/remote/[redacted]"
+        );
+        assert_eq!(
+            redact_path("/continue/https://tenant.example.com/login?a=1"),
+            "/continue/[redacted]?a=1"
+        );
+        let id = "/managed/alpha_user/0f7a5c1e-3b52-4a55-9d0e-6a1c2b3d4e5f";
+        assert_eq!(redact_path(id), id);
+        assert_eq!(redact_path("/x/%65yJhbGciOi/y"), "/x/[redacted]/y");
         assert_eq!(redact_path("/x/eyJhbGciOi/y"), "/x/[redacted]/y");
         let token = "aB3-_.*".repeat(12);
         assert_eq!(redact_path(&format!("/x/{token}")), "/x/[redacted]");

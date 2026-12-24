@@ -2,10 +2,10 @@
 //! process, so only a process of its own can show an enabled trace.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 struct Project(PathBuf);
 
@@ -27,7 +27,11 @@ impl Project {
 
     /// A project whose daemon answers every API call with `reply`.
     fn with_agent(reply: serde_json::Value) -> Self {
-        let project = Self::new("https://tenant.example.com");
+        Self::with_agent_at("https://tenant.example.com", reply)
+    }
+
+    fn with_agent_at(base_url: &str, reply: serde_json::Value) -> Self {
+        let project = Self::new(base_url);
         let listener = UnixListener::bind(project.0.join(".aic/agent.sock")).unwrap();
         std::thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
@@ -36,6 +40,10 @@ impl Project {
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let reply = match request["op"].as_str().unwrap() {
                     "api_call" => reply.clone(),
+                    "get_secret" => serde_json::json!({
+                        "type": "secret",
+                        "value": {"api_key_id": "key-id", "api_key_secret": "key-secret"}
+                    }),
                     "status" => serde_json::json!({
                         "type": "status", "unlocked": true, "project_dir": "/tmp",
                         "tenants": ["stub"], "cached_tokens": [],
@@ -49,14 +57,18 @@ impl Project {
         project
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_aic"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aic"));
+        command
             .current_dir(&self.0)
             .env_remove("AIC_PROJECT")
             .arg("--no-prompt")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 }
 
@@ -111,7 +123,7 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
         ),
         (
             serde_json::json!({"type": "transport", "message": "reset"}),
-            "no response",
+            "no complete response",
         ),
         (
             serde_json::json!({"type": "error", "message": "bad"}),
@@ -127,19 +139,113 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
     }
 }
 
+/// Reads one request's head from the next connection.
+fn accept(listener: &TcpListener) -> TcpStream {
+    let (stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap() > 2 {
+        line.clear();
+    }
+    stream
+}
+
+#[test]
+fn every_retry_of_a_log_request_is_traced() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (status, body) in [
+            ("429 Too Many Requests", ""),
+            ("200 OK", r#"{"result":["am-access"]}"#),
+        ] {
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            accept(&listener).write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}");
+    let output = Project::with_agent_at(&url, serde_json::Value::Null).run(&[
+        "logs",
+        "sources",
+        "--trace-http",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let lines = trace(&output);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (line, number) in [(0, 1), (2, 2)] {
+        assert!(
+            lines[line].starts_with(&format!("http #{number} > GET /monitoring/logs/sources? [")),
+            "{lines:?}"
+        );
+        assert!(!lines[line].contains("key-secret"), "{lines:?}");
+    }
+    assert_eq!(lines[1], "http #1 < 429 in N ms");
+    assert_eq!(lines[3], "http #2 < 200 in N ms");
+}
+
+#[test]
+fn a_request_abandoned_by_ctrl_c_is_closed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}");
+    let project = Project::with_agent_at(&url, serde_json::Value::Null);
+    let child = project
+        .command(&["logs", "tail", "--trace-http"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Held open and never answered.
+    let _request = accept(&listener);
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let lines = trace(&output);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1], "http #1 < given up waiting in N ms");
+}
+
+/// `AicClient` builds its request first, and hands that to the trace.
+#[test]
+fn a_request_with_a_bearer_from_the_environment_is_traced() {
+    // A port nothing listens on: the listener is dropped at once.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let output = Project::new("https://tenant.example.com")
+        .command(&["--bearer-env", "TRACE_TEST_BEARER", "--host"])
+        .arg(format!("https://127.0.0.1:{port}"))
+        .args(["role", "list", "--trace-http"])
+        .env("TRACE_TEST_BEARER", "bearer-value")
+        .output()
+        .unwrap();
+    let lines = trace(&output);
+    assert!(
+        lines
+            .first()
+            .is_some_and(|line| line.starts_with(&format!("http #1 > {LIST}"))),
+        "{output:?}"
+    );
+    assert!(!lines[0].contains("bearer-value"), "{lines:?}");
+    assert_eq!(lines[1], "http #1 < no response in N ms");
+}
+
 #[test]
 fn a_request_aic_sends_itself_is_traced_with_its_own_status() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap() > 2 {
-            line.clear();
-        }
         let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        stream.write_all(head.as_bytes()).unwrap();
+        accept(&listener).write_all(head.as_bytes()).unwrap();
     });
     let project = Project::new(&format!("http://127.0.0.1:{port}"));
     let output = project.run(&[

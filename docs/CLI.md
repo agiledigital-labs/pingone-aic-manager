@@ -114,8 +114,8 @@ aic <command> <subcommand> --help
 aic sync queue --trace-http
 ```
 
-The global `--trace-http` flag prints each request to the tenant on stderr as it
-leaves, and its status when it returns. Stdout is unchanged, so `--json` still
+The global `--trace-http` flag prints each request a command makes to the tenant on
+stderr as it leaves, and its status when it returns. Stdout is unchanged, so `--json` still
 parses. The number pairs the two lines when calls overlap:
 
 ```text
@@ -133,8 +133,9 @@ http #1 < 2xx in 130 ms
   `2xx`. Its own gateway retries and token requests are not listed, and a status
   `reported by the agent` may be the token request's. Requests
   `aic` sends itself (`--bearer-env`, the log API, SAML metadata export) show the
-  exact status, every retry and the transaction id. A followed redirect is named by
-  the path that answered.
+  exact status, every retry and the transaction id. Redirects are followed
+  inside one pair of lines: the hops are not listed, and the status is given with the
+  path that answered.
 - A call a command stops waiting for ends in `given up waiting`. Other lines on
   stderr are the command's own messages.
 - The TUI does not take the flag. `RUST_LOG` is not read: `AIC_EDIT_LOG` sets the

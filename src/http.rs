@@ -32,8 +32,9 @@ pub(crate) async fn execute_traced(
 pub(crate) trait RequestBuilderExt {
     fn aic_transaction_id(self) -> Self;
 
-    /// `send`, seen by `--trace-http`. Every request `aic` sends itself goes
-    /// through here, so that a trace is the whole list.
+    /// `send`, seen by `--trace-http`. A request `aic` sends a tenant itself
+    /// goes through here or, once built, through [`execute_traced`], so that a
+    /// trace leaves none out.
     fn send_traced(
         self,
     ) -> impl std::future::Future<Output = reqwest::Result<reqwest::Response>> + Send;
