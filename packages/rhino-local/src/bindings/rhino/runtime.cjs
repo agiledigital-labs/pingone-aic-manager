@@ -2248,6 +2248,15 @@ callbacksBuilder.pollingWaitCallback = function (waitTime, message) {
   });
 };
 
+function __rhinoLocalIsText(value) {
+  return (
+    typeof value === "string" ||
+    (typeof value === "object" &&
+      value !== null &&
+      __rhinoLocalScriptSignature([value]) === "java.lang.String")
+  );
+}
+
 callbacksBuilder.redirectCallback = function (
   redirectUrl,
   redirectData,
@@ -2266,6 +2275,16 @@ callbacksBuilder.redirectCallback = function (
   ) {
     throw __rhinoLocalFail(
       "rhino-local: callbacksBuilder.redirectCallback tracking cookie argument that is not a boolean"
+    );
+  }
+  if (
+    a.length >= 3 &&
+    a.length <= 6 &&
+    (!__rhinoLocalIsText(redirectUrl) ||
+      (method !== null && !__rhinoLocalIsText(method)))
+  ) {
+    throw __rhinoLocalFail(
+      "rhino-local: callbacksBuilder.redirectCallback URL or method that is not a string"
     );
   }
   var redirectFields = {
@@ -5568,9 +5587,8 @@ function __rhinoLocalHarvestNow() {
   var sessionProperties = __rhinoLocal.sessionProperties;
   if (
     recordedOutcome === null &&
-    (typeof outcome === "string" ||
-      (typeof outcome === "object" && outcome !== null &&
-        __rhinoLocalScriptSignature([outcome]) === "java.lang.String")) &&
+    typeof outcome !== "undefined" && // not every context declares it
+    __rhinoLocalIsText(outcome) &&
     String(outcome) !== ""
   ) {
     recordedOutcome = String(outcome);

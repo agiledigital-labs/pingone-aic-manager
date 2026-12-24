@@ -537,17 +537,36 @@ describe("RedirectCallback", () => {
     expect(callback).toMatchObject({ type: "RedirectCallback", output: expected });
     expect(callback).not.toHaveProperty("input");
   });
-  it.each([`"/a", {}, "GET", "false"`, `"/a", {}, "GET", "s", "b", "true"`])(
-    "a tracking argument that is not a boolean is missing behaviour: %s",
-    async (args) => {
-      const cause =
-        "callbacksBuilder.redirectCallback tracking cookie argument that is not a boolean";
+  const TRACKING = "tracking cookie argument that is not a boolean";
+  const TEXT_ARGS = "URL or method that is not a string";
+  it.each([
+    [`"/a", {}, "GET", "false"`, TRACKING],
+    [`"/a", {}, "GET", "s", "b", "true"`, TRACKING],
+    [`null, {}, "GET"`, TEXT_ARGS],
+    [`"/a", {}, 5`, TEXT_ARGS],
+  ])(
+    "an argument of the wrong type is missing behaviour: %s",
+    async (args, what) => {
+      const cause = `callbacksBuilder.redirectCallback ${what}`;
       expectEmulationFailure(cause);
       const result = await post(redirect(args));
       expect(result.status).toBe(501);
       expect(JSON.stringify(result.emulation)).toContain(cause);
     },
   );
+  it("callbacks has no getRedirectCallbacks", async () => {
+    const emu = make({
+      main: {
+        steps: {
+          one: {
+            node: `callbacksBuilder.hiddenValueCallback("has", typeof callbacks.getRedirectCallbacks);`,
+            to: { true: SUCCESS },
+          },
+        },
+      },
+    });
+    expect(JSON.stringify((await post(emu)).body)).toContain('"undefined"');
+  });
   it("the pass after an authId alone is a first pass: shared state kept, transient gone", async () => {
     const emu = make({
       main: {
