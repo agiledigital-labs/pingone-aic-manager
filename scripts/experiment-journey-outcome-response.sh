@@ -1214,8 +1214,8 @@ def renamed():
     def one(k, cfg):
         login, taken = cfg
         tag = f"rn{'i' if login == '_id' else 'n'}{'t' if taken else ''}"
-        old = user(tag)
-        uid = fx.created[-1][1].rsplit("/", 1)[-1]
+        old = fx.name("u-" + tag)
+        uid = fx.idm_user({"userName": old, "givenName": "Zz", "sn": "S", "mail": old + "@example.com"})
         new = old + "-new"
         spell = lambda text: str(text).replace(new, "NEW").replace(old, "OLD").replace(uid, "ID")
         mt = put(tag + "-m", uid if login == "_id" else old)
