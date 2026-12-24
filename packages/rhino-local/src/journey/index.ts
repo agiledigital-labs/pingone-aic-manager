@@ -3,6 +3,7 @@
  * change in any release, unlike the entries outside `experimental/`.
  */
 export { JourneyConfig } from "./config.ts";
+export { readExportedJourneys } from "./exported.ts";
 export type {
   JourneyConfigInput,
   TreeDocument,

@@ -2153,7 +2153,7 @@ A failed call uses an error reply instead of `result`:
 ## Experimental IDM emulator core
 
 `@agiledigital/pingone-aic-script-tester/experimental/idm` exports `IdmConfig`,
-`IdmEmulator` and their REST/config types. The `experimental` in the path is the
+`readExportedIdm`, `IdmEmulator` and their REST/config types. The `experimental` in the path is the
 contract: these types and results can change in any release.
 The core has no dependency on a test framework.
 
@@ -2937,7 +2937,7 @@ directly. Scalar bindings (`realm`, `scriptName`, `cookieName`) start as
 ### Experimental journey emulator core (J1/J2)
 
 `@agiledigital/pingone-aic-script-tester/experimental/journey` exports
-`JourneyConfig`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
+`JourneyConfig`, `readExportedJourneys`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
 `FAILURE_NODE_ID` and their types; as with `experimental/idm`, they can change in
 any release. Use the mandatory Vitest setup/runner/reporter
 described above when testing it. Its requests, runner evaluations and shared IDM
@@ -2970,6 +2970,25 @@ const result = await journey.request({
   body: {},
 });
 ```
+
+From a checkout in the layout fr-config-manager writes, read the config instead of
+assembling it. `root` is the directory that holds `realms/`:
+
+```ts
+const config = new JourneyConfig(readExportedJourneys(root, "alpha"));
+const idm = new IdmEmulator(
+  new IdmConfig({ ...readExportedIdm(root), sync: { mappings: [] } }),
+  jvm.runner,
+);
+```
+
+`readExportedJourneys` reads the realm's journeys with every node under their
+`nodes/`, all its scripts, and the Node Designer types in `custom-nodes/`.
+`readExportedIdm` (from `./experimental/idm`) reads `managed-objects/` and
+`endpoints/` with the scripts beside them; a hook whose `file` is not there names
+one of IDM's own scripts, and keeps it. Both return plain objects, so a test can
+change a node or a hook before building the config. `sync` stays yours to state,
+because writes on a mapping's source type depend on it.
 
 A scripted decision routes by `action.goTo` or, when it never calls it, by its
 global `outcome`, which must be a string: `outcome = false` fails the journey, as

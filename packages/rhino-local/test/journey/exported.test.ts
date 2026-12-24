@@ -1,0 +1,97 @@
+/** Loading a pulled configuration checkout: the layout is fr-config-manager's, the content invented. */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { SUCCESS_NODE_ID as SUCCESS } from "../../src/aic/constants.ts";
+import { useRunner } from "../../src/harness/index.ts";
+import { IdmConfig, IdmEmulator, readExportedIdm } from "../../src/idm/index.ts";
+import { JourneyConfig, JourneyEmulator, readExportedJourneys } from "../../src/journey/index.ts";
+
+const jvm = useRunner();
+let root: string;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), "rhino-export-")); });
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+function put(path: string, body: unknown): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), typeof body === "string" ? body : JSON.stringify(body));
+}
+const REALM = "realms/alpha";
+const [PAGE, CHILD, CUSTOM, SCRIPTED, SCRIPT, LIBRARY] = [1, 2, 3, 4, 5, 6].map((n) => `00000000-0000-4000-8000-00000000000${n}`) as [string, string, string, string, string, string];
+const node = (id: string, type: string, rest: object = {}) => ({ _id: id, _rev: "1", _type: { _id: type, name: type, collection: true }, ...rest });
+
+function checkout(): void {
+  put(`${REALM}/journeys/Log In/Log In.json`, {
+    _id: "Log In", _rev: "1", entryNodeId: PAGE, enabled: true, innerTreeOnly: false, mustRun: false, uiConfig: {},
+    staticNodes: { startNode: { x: 70, y: 80 } },
+    nodes: {
+      [PAGE]: { nodeType: "PageNode", displayName: "Page", x: 1, y: 2, connections: { outcome: CUSTOM } },
+      [CUSTOM]: { nodeType: "designer-abc123", displayName: "Custom", connections: { on: SCRIPTED } },
+      [SCRIPTED]: { nodeType: "ScriptedDecisionNode", displayName: "Show", connections: { true: SUCCESS } },
+    },
+  });
+  put(`${REALM}/journeys/Log In/nodes/Page - ${PAGE}.json`, node(PAGE, "PageNode", {
+    nodes: [{ _id: CHILD, nodeType: "UsernameCollectorNode", displayName: "Name" }], pageHeader: { en: "Hello" }, pageDescription: {},
+  }));
+  put(`${REALM}/journeys/Log In/nodes/Page - ${PAGE}/Name - ${CHILD}.json`, node(CHILD, "UsernameCollectorNode"));
+  put(`${REALM}/journeys/Log In/nodes/Custom - ${CUSTOM}.json`, node(CUSTOM, "designer-abc123"));
+  put(`${REALM}/journeys/Log In/nodes/Show - ${SCRIPTED}.json`, node(SCRIPTED, "ScriptedDecisionNode", { script: SCRIPT, outcomes: ["true"], inputs: ["*"], outputs: ["*"] }));
+  const script = (id: string, name: string, context: string, body: string) => {
+    put(`${REALM}/scripts/scripts-config/${id}.json`, { _id: id, name, context, language: "JAVASCRIPT", evaluatorVersion: "2.0", script: { file: `scripts-content/${context}/${name}.js` } });
+    put(`${REALM}/scripts/scripts-content/${context}/${name}.js`, body);
+  };
+  script(LIBRARY, "greeting", "LIBRARY", "exports.hello = function (name) { return 'Grüezi ' + name; };");
+  script(SCRIPT, "show", "AUTHENTICATION_TREE_DECISION_NODE", `
+    var thing = openidm.create("managed/alpha_thing", null, {});
+    callbacksBuilder.textOutputCallback(0, [require("greeting").hello(nodeState.get("username")), nodeState.get("flag"), thing.label].join("|"));`);
+  put("custom-nodes/nodes/Toggle/Toggle.json", { _id: "abc123-1", serviceName: "abc123", displayName: "Toggle", outcomes: ["on"], errorOutcome: false, inputs: [], outputs: [], properties: {}, script: { file: "Toggle.js" } });
+  put("custom-nodes/nodes/Toggle/Toggle.js", 'nodeState.putShared("flag", "set"); outcome = "on";');
+  put("managed-objects/alpha_thing/alpha_thing.json", {
+    name: "alpha_thing", onCreate: { type: "text/javascript", globals: {}, file: "alpha_thing.onCreate.js" },
+    schema: { type: "object", properties: { label: { type: "string" } } },
+  });
+  put("managed-objects/alpha_zone/alpha_zone.json", { name: "alpha_zone", onSync: { type: "text/javascript", file: "roles/onSync-roles.js" }, schema: { type: "object", properties: {} } });
+  put("managed-objects/alpha_thing/alpha_thing.onCreate.js", "object.label = 'hooked';");
+  put("endpoints/hello/hello.json", { _id: "endpoint/hello", type: "text/javascript", file: "hello.js", context: "endpoint/hello", description: "" });
+  put("endpoints/hello/hello.js", "({ hello: true })");
+}
+
+it("a pulled checkout runs: page children, a library, a custom node, a managed hook and an endpoint", async () => {
+  checkout();
+  const idm = new IdmEmulator(new IdmConfig({ ...readExportedIdm(root), sync: { mappings: [] } }), jvm.runner);
+  const journey = new JourneyEmulator(new JourneyConfig(readExportedJourneys(root)), jvm.runner, idm);
+  const post = (body: object) => journey.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "Log In" }, body: body as never });
+  const first = (await post({})).body as unknown as { callbacks: { type: string; input: { value: string }[] }[] };
+  expect(first.callbacks.map((one) => one.type)).toEqual(["NameCallback"]);
+  first.callbacks[0]!.input[0]!.value = "Zoë";
+  expect(JSON.stringify((await post(first)).body)).toContain("Grüezi Zoë|set|hooked");
+  expect((await idm.request({ method: "GET", path: "endpoint/hello" })).body).toMatchObject({ hello: true });
+});
+
+it("keeps the file name of a script that is IDM's own, and leaves out what was not pulled", () => {
+  checkout();
+  const { managed, endpoints } = readExportedIdm(root);
+  expect(managed.objects[0]).toMatchObject({ onCreate: { globals: {}, source: "object.label = 'hooked';" } });
+  expect(managed.objects[1]!.onSync).toEqual({ type: "text/javascript", file: "roles/onSync-roles.js" });
+  expect(managed.objects[0]!.onCreate).not.toHaveProperty("file");
+  expect(Object.keys(endpoints)).toEqual(["hello"]);
+  rmSync(join(root, "custom-nodes"), { recursive: true });
+  rmSync(join(root, "endpoints"), { recursive: true });
+  expect(readExportedJourneys(root).customNodeTypes).toEqual({});
+  expect(readExportedIdm(root).endpoints).toEqual({});
+});
+
+it("names the path of anything it cannot read", () => {
+  expect(() => readExportedJourneys(root)).toThrow(/realms\/alpha\/journeys does not exist/);
+  expect(() => readExportedIdm(root)).toThrow(/managed-objects does not exist/);
+  checkout();
+  expect(() => readExportedJourneys(root, "bravo")).toThrow(/realms\/bravo\/journeys does not exist/);
+  put(`${REALM}/journeys/Log In/nodes/Name - x.json`, { _id: "x" });
+  expect(() => readExportedJourneys(root)).toThrow(/Name - x\.json has no _type/);
+  put(`${REALM}/journeys/Log In/nodes/Name - x.json`, "{");
+  expect(() => readExportedJourneys(root)).toThrow(/cannot read .*Name - x\.json/);
+  rmSync(join(root, `${REALM}/journeys/Log In/nodes/Name - x.json`));
+  rmSync(join(root, `${REALM}/scripts/scripts-content/LIBRARY/greeting.js`));
+  expect(() => readExportedJourneys(root)).toThrow(/cannot read .*greeting\.js/);
+});
