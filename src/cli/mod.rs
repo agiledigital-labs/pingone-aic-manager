@@ -86,9 +86,10 @@ pub struct Cli {
 
     /// Print each HTTP request to the tenant, and its status, on stderr.
     ///
-    /// Shows the method, path, query and Accept-API-Version. Credentials are
-    /// redacted, bodies are counted rather than shown, and the host is left
-    /// out. Query filters are shown as sent, so read a trace before sharing it.
+    /// Shows the method, path, query and Accept-API-Version. Bodies are counted
+    /// rather than shown, the host is left out, and what is a credential or a
+    /// URL by name or shape is redacted. The rest of a path or a filter is
+    /// shown as sent, so read a trace before sharing it.
     #[arg(long, global = true)]
     pub trace_http: bool,
 
@@ -451,6 +452,11 @@ pub async fn run(cli: Cli) -> Result<()> {
         if cli.command.is_none() {
             return Err(Error::Config(
                 "--trace-http needs a subcommand; the TUI has nowhere to print a trace".into(),
+            ));
+        }
+        if matches!(cli.command, Some(Command::Agent { .. })) {
+            return Err(Error::Config(
+                "--trace-http traces a command's own calls; the agent does not take it".into(),
             ));
         }
         crate::http_trace::enable();
@@ -3365,6 +3371,9 @@ scopes = []
         assert!(!cli.starts_tui());
         let error = run(cli).await.unwrap_err();
         assert!(error.to_string().contains("needs a subcommand"), "{error}");
+        let cli = Cli::try_parse_from(["aic", "agent", "--trace-http"]).unwrap();
+        let error = run(cli).await.unwrap_err();
+        assert!(error.to_string().contains("does not take it"), "{error}");
     }
 
     #[test]

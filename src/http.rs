@@ -19,14 +19,12 @@ pub(crate) async fn execute_traced(
     client: &reqwest::Client,
     request: reqwest::Request,
 ) -> reqwest::Result<reqwest::Response> {
-    let exchange = crate::http_trace::Exchange::direct(&request);
+    let Some(exchange) = crate::http_trace::Exchange::direct(&request) else {
+        return client.execute(request).await;
+    };
+    let sent = request.url().clone();
     let reply = client.execute(request).await;
-    if let Some(exchange) = exchange {
-        exchange.finish(&reply.as_ref().map_or_else(
-            |_| "no response".into(),
-            |reply| reply.status().as_u16().to_string(),
-        ));
-    }
+    exchange.finish(&crate::http_trace::direct_outcome(&sent, &reply));
     reply
 }
 

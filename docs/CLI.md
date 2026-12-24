@@ -123,17 +123,23 @@ http #1 > GET /openidm/sync/queue?_queryFilter=true&_countOnly=true [accept-api-
 http #1 < 2xx in 130 ms
 ```
 
-- Tokens, API keys, cookies and credential-like query values are redacted. A body
-  is counted, never shown, and neither is the host.
-- **Read a trace before sharing it.** Paths and query filters are printed as sent,
-  and may hold a user's name or a record id.
+- Credential headers are redacted, and so are path segments and query values that
+  are a credential or a URL by name or shape (`access_token=`, a JWT, a
+  session token, a SAML entity id). A body is counted, never shown, and neither is the host.
+- **Read a trace before sharing it.** The rest of a path or a filter is printed as
+  sent. It may hold a user's name, a record id, or a short opaque token you searched for.
 - `via agent` lines are the call handed to the daemon, which adds the bearer and a
   transaction id. The daemon reports a status only for a refusal, so a success is
-  `2xx`, and its own gateway retries and token requests are not listed. Requests
+  `2xx`. Its own gateway retries and token requests are not listed, and a status
+  `reported by the agent` may be the token request's. Requests
   `aic` sends itself (`--bearer-env`, the log API, SAML metadata export) show the
-  exact status, every retry and the transaction id.
+  exact status, every retry and the transaction id. A followed redirect is named by
+  the path that answered.
+- A call a command stops waiting for ends in `given up waiting`. Other lines on
+  stderr are the command's own messages.
 - The TUI does not take the flag. `RUST_LOG` is not read: `AIC_EDIT_LOG` sets the
-  level of the log file in `~/.local/share/aic/`, which does not list requests.
+  level of the log file in `~/.local/share/aic/` (`$XDG_DATA_HOME/aic/` when that is
+  set), which does not list requests.
 
 ### Use a bearer from your environment
 

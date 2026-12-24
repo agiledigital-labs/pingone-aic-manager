@@ -7,9 +7,11 @@
 //!
 //! A trace is made to be pasted into a ticket, so it names no host, never
 //! shows a body, and shows a header's value only when the header is on
-//! [`SHOWN`]. Query values are the point of it (`_countOnly=true`), so those
-//! are shown except where the name or the shape says credential.
+//! [`SHOWN`]. Paths and query values are the point of it (`_countOnly=true`),
+//! so those are shown except where the name or the shape says credential or
+//! URL. What an operator types into a filter has neither, and is shown.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -43,6 +45,25 @@ pub(crate) fn enable() {
 pub(crate) struct Exchange {
     number: u64,
     started: Instant,
+    open: bool,
+}
+
+/// One line, whatever a path holds, and never a panic: a closed stderr must
+/// not stop a command whose write the tenant has already accepted.
+fn print(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", one_line(line));
+}
+
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            line.extend(character.escape_default());
+        } else {
+            line.push(character);
+        }
+    }
+    line
 }
 
 impl Exchange {
@@ -61,29 +82,45 @@ impl Exchange {
             return None;
         }
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        eprintln!("http #{number} > {}", line());
+        print(&format!("http #{number} > {}", line()));
         Some(Self {
             number,
             started: Instant::now(),
+            open: true,
         })
     }
 
-    pub(crate) fn finish(self, outcome: &str) {
-        eprintln!(
+    pub(crate) fn finish(mut self, outcome: &str) {
+        self.close(outcome);
+    }
+
+    fn close(&mut self, outcome: &str) {
+        self.open = false;
+        print(&format!(
             "http #{} < {outcome} in {} ms",
             self.number,
             self.started.elapsed().as_millis()
-        );
+        ));
+    }
+}
+
+/// A call abandoned by its caller, such as a query past its time limit.
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        if self.open {
+            self.close("given up waiting");
+        }
     }
 }
 
 /// What the daemon's reply says about the call. It reports a status only for
-/// a refusal, so a success is `2xx`.
+/// a refusal, so a success is `2xx`, and not whether the refusal was of this
+/// call or of the token request it made first, so the line says who reported it.
 pub(crate) fn agent_outcome(reply: &Result<crate::agent::Response>) -> String {
     use crate::agent::Response;
     match reply {
         Ok(Response::Json { .. }) => "2xx".into(),
-        Ok(Response::ApiError { status, .. }) => status.to_string(),
+        Ok(Response::ApiError { status, .. }) => format!("{status} reported by the agent"),
         Ok(Response::Transport { .. }) => "no response".into(),
         Ok(Response::Locked) => "not sent: the agent is locked".into(),
         Ok(Response::ProdConfirmRequired) => "not sent: production needs confirmation".into(),
@@ -91,8 +128,34 @@ pub(crate) fn agent_outcome(reply: &Result<crate::agent::Response>) -> String {
     }
 }
 
+/// What came back for a request to `sent`. The client follows redirects, so
+/// the status may belong to another URL.
+pub(crate) fn direct_outcome(
+    sent: &reqwest::Url,
+    reply: &reqwest::Result<reqwest::Response>,
+) -> String {
+    let Ok(reply) = reply else {
+        return "no response".into();
+    };
+    let status = reply.status().as_u16();
+    let answered = reply.url();
+    if answered == sent {
+        return status.to_string();
+    }
+    let host = if answered.origin() == sent.origin() {
+        ""
+    } else {
+        "another host, "
+    };
+    format!(
+        "{status} after a redirect to {host}{}",
+        redact_path(&path_of(answered))
+    )
+}
+
 fn agent_line(call: &ApiCallRequest) -> String {
-    let form = call.content_type.as_deref() == Some(crate::aic::api::FORM_CONTENT_TYPE);
+    let form = call.method == "POST"
+        && call.content_type.as_deref() == Some(crate::aic::api::FORM_CONTENT_TYPE);
     let mut notes = Vec::new();
     // The daemon's own defaults, from `AicClient::call`.
     if !form {
@@ -110,7 +173,9 @@ fn agent_line(call: &ApiCallRequest) -> String {
     if let Some(id) = &call.transaction_id {
         notes.push(format!("{}: {id}", crate::http::TRANSACTION_ID_HEADER));
     }
-    if let Some(body) = &call.body {
+    if call.method != "GET" {
+        // `AicClient::call` sends a write that has no body as JSON `null`.
+        let body = call.body.as_ref().unwrap_or(&serde_json::Value::Null);
         let size = body
             .as_str()
             .filter(|_| form)
@@ -127,11 +192,6 @@ fn agent_line(call: &ApiCallRequest) -> String {
 }
 
 fn direct_line(request: &reqwest::Request) -> String {
-    let url = request.url();
-    let path = match url.query() {
-        Some(query) => format!("{}?{query}", url.path()),
-        None => url.path().to_owned(),
-    };
     let mut notes = header_notes(request.headers());
     if let Some(body) = request.body() {
         notes.push(
@@ -142,9 +202,16 @@ fn direct_line(request: &reqwest::Request) -> String {
     format!(
         "{} {} [{}]",
         request.method(),
-        redact_path(&path),
+        redact_path(&path_of(request.url())),
         notes.join("; ")
     )
+}
+
+fn path_of(url: &reqwest::Url) -> String {
+    match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    }
 }
 
 fn body_note(bytes: usize) -> String {
@@ -166,24 +233,40 @@ fn header_notes(headers: &HeaderMap) -> Vec<String> {
         .collect()
 }
 
-/// `path` with the value of every credential-bearing query parameter removed.
-/// The rest is left as sent, encoding included, because that is what a reader
-/// compares with a log or a doc.
+/// `path` without the segments and query values that are, by name or shape, a
+/// credential or a URL. The rest is left as sent, encoding included, because
+/// that is what a reader compares with a log or a doc.
 fn redact_path(path: &str) -> String {
-    let Some((route, query)) = path.split_once('?') else {
-        return path.to_owned();
+    let (route, query) = path
+        .split_once('?')
+        .map_or((path, None), |(route, query)| (route, Some(query)));
+    let route = route
+        .split('/')
+        .map(|segment| {
+            if is_token_or_url(segment) {
+                REDACTED
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let Some(query) = query else {
+        return route;
     };
     let fields = query
         .split('&')
         .map(|field| match field.split_once('=') {
-            Some((name, value)) if is_credential(name, value) => format!("{name}={REDACTED}"),
+            Some((name, value)) if is_credential(name) || is_token_or_url(value) => {
+                format!("{name}={REDACTED}")
+            }
             _ => field.to_owned(),
         })
         .collect::<Vec<_>>();
     format!("{route}?{}", fields.join("&"))
 }
 
-fn is_credential(name: &str, value: &str) -> bool {
+fn is_credential(name: &str) -> bool {
     const NAMES: [&str; 9] = [
         "token",
         "secret",
@@ -201,10 +284,20 @@ fn is_credential(name: &str, value: &str) -> bool {
     let name = url::form_urlencoded::parse(name.as_bytes())
         .next()
         .map_or_else(String::new, |(name, _)| name.to_ascii_lowercase());
-    // Base64url of `{"`, which begins every JWT, wherever it sits in a filter.
-    NAMES.iter().any(|one| name.contains(one))
-        || EXACT.contains(&name.as_str())
-        || value.contains("eyJ")
+    NAMES.iter().any(|one| name.contains(one)) || EXACT.contains(&name.as_str())
+}
+
+/// A JWT, a session token or a URL, wherever it sits in the text. Base64url of
+/// `{"` begins every JWT; `aHR0c` is that of `http`, as in a SAML entity's id.
+/// A session token has no mark but its length, which no id here comes near.
+fn is_token_or_url(text: &str) -> bool {
+    let decoded = url::form_urlencoded::parse(text.as_bytes())
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<String>();
+    let long = decoded
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.*".contains(c)))
+        .any(|run| run.len() >= 80);
+    long || text.contains("eyJ") || text.contains("aHR0c") || decoded.contains("://")
 }
 
 #[cfg(test)]
@@ -241,15 +334,66 @@ mod tests {
     #[test]
     fn a_body_is_counted_and_never_shown() {
         let mut json = call("/openidm/managed/alpha_user/x");
+        json.method = "PUT".into();
         json.body = Some(serde_json::json!({"password": "hunter2"}));
         assert!(agent_line(&json).contains("22-byte body not shown"));
         assert!(!agent_line(&json).contains("hunter2"));
 
         let mut form = call("/am/oauth2/access_token");
+        form.method = "POST".into();
         form.content_type = Some(crate::aic::api::FORM_CONTENT_TYPE.into());
         form.body = Some("client_secret=hunter2".into());
         let line = agent_line(&form);
         assert!(line.contains("[21-byte body not shown]"), "{line}");
+
+        let mut empty = call("/environment/promotion/lock");
+        assert!(!agent_line(&empty).contains("body"));
+        empty.method = "DELETE".into();
+        assert!(agent_line(&empty).contains("4-byte body not shown"));
+    }
+
+    #[test]
+    fn a_control_character_does_not_break_the_line() {
+        assert_eq!(one_line("a\nb\u{1b}[2Jé"), "a\\nb\\u{1b}[2Jé");
+    }
+
+    #[tokio::test]
+    async fn a_redirected_status_names_the_path_that_answered() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = [0; 4096];
+                let size = stream.read(&mut head).await.unwrap();
+                let head = String::from_utf8_lossy(&head[..size]).into_owned();
+                let location = if head.starts_with("GET /same") {
+                    "/end?token=abc".to_owned()
+                } else if head.starts_with("GET /other") {
+                    format!("http://localhost:{port}/end")
+                } else {
+                    String::new()
+                };
+                let status = if location.is_empty() {
+                    "200 OK"
+                } else {
+                    "302 Found"
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        for (path, expected) in [
+            ("/end", "200"),
+            ("/same", "200 after a redirect to /end?token=[redacted]"),
+            ("/other", "200 after a redirect to another host, /end"),
+        ] {
+            let sent: reqwest::Url = format!("http://127.0.0.1:{port}{path}").parse().unwrap();
+            let reply = reqwest::get(sent.clone()).await;
+            assert_eq!(direct_outcome(&sent, &reply), expected);
+        }
     }
 
     #[test]
@@ -277,12 +421,16 @@ mod tests {
     }
 
     #[test]
-    fn credentials_in_a_query_are_removed_and_the_rest_is_left_as_sent() {
+    fn credentials_and_urls_are_removed_and_the_rest_is_left_as_sent() {
         for (query, expected) in [
             ("access_token=abc&x=1", "access_token=[redacted]&x=1"),
             ("client%5Fsecret=abc", "client%5Fsecret=[redacted]"),
             ("code=abc&error_code=7", "code=[redacted]&error_code=7"),
             ("q=a%20eyJhbGciOi", "q=[redacted]"),
+            (
+                "redirect_uri=https%3A%2F%2Ftenant.example.com%2Fx",
+                "redirect_uri=[redacted]",
+            ),
             (
                 "_queryFilter=userName+eq+%22a%22&_countOnly=true",
                 "_queryFilter=userName+eq+%22a%22&_countOnly=true",
@@ -295,6 +443,17 @@ mod tests {
             );
         }
         assert_eq!(redact_path("/p"), "/p");
+        assert_eq!(
+            redact_path("/saml2/remote/aHR0cHM6Ly9zcC1hLmV4YW1wbGUuY29t?a=1"),
+            "/saml2/remote/[redacted]?a=1"
+        );
+        assert_eq!(redact_path("/x/eyJhbGciOi/y"), "/x/[redacted]/y");
+        let token = "aB3-_.*".repeat(12);
+        assert_eq!(redact_path(&format!("/x/{token}")), "/x/[redacted]");
+        assert_eq!(
+            redact_path(&format!("/x?_queryFilter=t+eq+%22{token}%22")),
+            "/x?_queryFilter=[redacted]"
+        );
     }
 
     #[test]
