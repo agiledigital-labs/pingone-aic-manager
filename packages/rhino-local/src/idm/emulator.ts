@@ -81,6 +81,17 @@ export class IdmEmulator {
   verifyPassword(token: string, candidate: string): boolean { return this.managed.verifyPassword(token, candidate); }
 
   /**
+   * The `_id` of each stored record of `resource` that `name` names, by `userName` in any letter case or by `_id`.
+   * It reads the store only: AM looks a user up without IDM, so no hook runs and nothing is recorded.
+   */
+  identities(resource: string, name: string): string[] {
+    const folded = name.toLowerCase();
+    return [...this.records].filter(([key, record]) => key.startsWith(`${resource}/`) && !key.slice(resource.length + 1).includes("/") &&
+      [record.userName, record._id].some((one) => typeof one === "string" && one.toLowerCase() === folded))
+      .map(([key]) => key.slice(resource.length + 1));
+  }
+
+  /**
    * Runs `fn` with `ids` as the source of created objects' ids, for every IDM call made inside it,
    * nested script calls included; `undefined` leaves the emulator's own source.
    */

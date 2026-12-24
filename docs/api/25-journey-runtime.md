@@ -1222,8 +1222,8 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
   (group `edges`). A message set beside the callback and a `putSessionProperty` are kept, as
   when the callbacks come back. A Page starts over too, resending its collectors: tried with one
   scripted child, and with a Username Collector before it. So do collectors (group `again`):
-  a Page of Username and Password collectors, of either, or of the two validated ones, and a
-  Username, Password or Validated Username collector on its own. All come back blank with no
+  a Page of Username and Password collectors, of either, or of the two validated ones, and each
+  of the four on its own, the validated ones with `validateInput` on and off. All come back blank with no
   `failedPolicies`, even after a rejected answer whose retry had echoed the name. `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
