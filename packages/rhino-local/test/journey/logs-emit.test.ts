@@ -538,6 +538,8 @@ it.each([
   ["nothing else", "", undefined],
   ["another user's _id", `nodeState.putShared("_id", "id-2");`, "the log of a success as an earlier request's session user when shared _id is another's"],
   ["the name in capitals", `nodeState.putShared("username", "ALICE");`, "the log of a success whose shared username is not the session's userName"],
+  ["her _id as the username and another user's _id", `nodeState.putShared("username", "id-1"); nodeState.putShared("_id", "id-2");`, "the log of a success whose shared username is not the session's userName"],
+  ["another username and her _id", `nodeState.putShared("username", "bob"); nodeState.putShared("_id", "id-1");`, "the log of a success whose shared username is not the session's userName"],
 ])("a success without the cookie that named its user, with %s in shared state", async (_name, put, cause) => {
   if (cause) expectEmulationFailure(cause);
   const { records, options } = sinkAndClock();

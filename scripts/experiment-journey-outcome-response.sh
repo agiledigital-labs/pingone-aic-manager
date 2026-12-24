@@ -29,7 +29,7 @@ export EXPERIMENT_PREFIX="${EXPERIMENT_PREFIX:-zzr6}"
 # shellcheck disable=SC1091  # the prelude is checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/experiment-journey-prelude.sh"
 
-GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges}"
+GROUPS_WANTED="${*:-session outcome response failure redirect mustrun nested resume gaps upgrade edges alone}"
 export GROUPS_WANTED
 python3 - <<'PY' 2>&1 | "$REDACT" --redact
 import json, os, re, time, urllib.error, urllib.parse, urllib.request
@@ -793,7 +793,7 @@ def edges():
     bob = user("eb")
     bid = fx.created[-1][1].rsplit("/", 1)[-1]
     # Says whose session it is, by comparing its UserId.
-    whose = SHOW_SESSION.replace('callbacksBuilder', 'var id = String(existingSession.get("UserId")); o.user = id === "%s" ? "alice" : id === "%s" ? "bob" : "another"; callbacksBuilder' % (aid, bid), 1)
+    whose = SHOW_SESSION.replace('callbacksBuilder', 'var id = typeof existingSession === "undefined" || existingSession === null ? "" : String(existingSession.get("UserId")); o.user = id === "%s" ? "alice" : id === "%s" ? "bob" : id === "" ? "nobody" : "another"; callbacksBuilder' % (aid, bid), 1)
     reader = fx.scripted("er", whose, ["true"])
     rt = fx.tree("er", reader, {reader: (SD, "s", {"true": SUCCESS})})
 
@@ -986,11 +986,60 @@ def edges():
          "header date": "new Date(0)", "header regexp": "/a/g"}, text)
 
 
+
+def alone():
+    """An authId sent back without callbacks, after every list of one or two callbacks and some of three."""
+    log("=== alone")
+    queue = {"R": 'redirectCallback("https://idp.example.com/a", {}, "GET")', "N": 'nameCallback("n")', "H": 'hiddenValueCallback("h", "v")',
+             "O": 'textOutputCallback(0, "t")', "I": 'textInputCallback("i")', "P": 'passwordCallback("p", false)',
+             "C": 'choiceCallback("c", ["a", "b"], 0, false)', "F": 'confirmationCallback("c", 0, ["a", "b"], 0)'}
+    src = ('if (nodeState.get("zzs") === null) { nodeState.putShared("zzs", "1"); nodeState.putTransient("zzt", "1");'
+           ' var q = String(requestParameters.get("zzq").get(0)); for (var i = 0; i < q.length; i++) { switch (q.charAt(i)) {'
+           + "".join(f' case "{k}": callbacksBuilder.{v}; break;' for k, v in queue.items()) + ' } } }'
+           ' else { callbacksBuilder.hiddenValueCallback("seen", callbacks.isEmpty() + " " + nodeState.get("zzs") + " " + nodeState.get("zzt")); }')
+
+    def script(tag):
+        return fx.scripted("al-" + tag, src, ["true"])
+
+    def page_of(tag, children):
+        return fx.node("PageNode", {"nodes": children, "pageHeader": {}, "pageDescription": {}})
+
+    def child(s):
+        return {"_id": s, "nodeType": SD, "displayName": "s"}
+    s = script("root")
+    root = fx.tree("al-root", s, {s: (SD, "s", {"true": SUCCESS})})
+    s = script("inner")
+    it = fx.tree("al-in", s, {s: (SD, "s", {"true": SUCCESS})}, inner_only=True)
+    ev = fx.node("InnerTreeEvaluatorNode", {"tree": it})
+    inner = fx.tree("al-inner", ev, {ev: ("InnerTreeEvaluatorNode", "i", {"true": SUCCESS, "false": FAILURE})})
+    p = page_of("page", [child(script("page"))])
+    page = fx.tree("al-page", p, {p: ("PageNode", "p", {"true": SUCCESS})})
+    uc = fx.node("UsernameCollectorNode", {})
+    p = page_of("two", [{"_id": uc, "nodeType": "UsernameCollectorNode", "displayName": "u"}, child(script("two"))])
+    two = fx.tree("al-two", p, {p: ("PageNode", "p", {"true": SUCCESS})})
+    ones = list(queue)
+    pairs = [a + b for a in ones for b in ones]
+    threes = [ones[i % 8] + ones[(i * 3 + 1) % 8] + ones[(i * 5 + 2) % 8] for i in range(24)]
+    paged = [q for q in ones + pairs if "R" not in q]
+    for label, tree_, lists in (("root", root, ones + pairs + threes), ("inner tree", inner, ones + pairs), ("page", page, paged), ("page after a username collector", two, paged)):
+        def one(q, tree_=tree_):
+            r = authenticate(tree_, params={"zzq": q})
+            sent = len(r[1].get("callbacks", [])) if r[0] == 200 else None
+            return f"{sent} sent, then " + (brief(authenticate(tree_, {"authId": r[1]["authId"]})) if r[0] == 200 else brief(r))
+        with ThreadPoolExecutor(6) as ex:
+            outs = dict(zip(lists, ex.map(lambda q: guarded(lambda k, v: one(v), q, q), lists)))
+        kinds = {}
+        for q, out in outs.items():
+            kinds.setdefault(re.sub(r"^\d+ sent", "n sent" if out.startswith(str(len(q) + ("collector" in label)) + " ") else "UNEXPECTED COUNT", out), []).append(q)
+        for out, qs in kinds.items():
+            log(f"[{label}: {len(qs)} lists] {out}\n    {' '.join(qs)}")
+
+
 try:
     for name in ("true", "false", "other", "next"):
         MARKS[name] = fx.script("mark-" + name, f'callbacksBuilder.hiddenValueCallback("route", "{name}");')
     for g in want:
-        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges}[g]()
+        {"session": session, "outcome": outcome, "response": response, "failure": failure, "redirect": redirect, "mustrun": mustrun, "nested": nested, "resume": resume, "gaps": gaps, "upgrade": upgrade, "edges": edges, "alone": alone}[g]()
 finally:
     bad = [line for line in fx.cleanup() if "get-after=404" not in line]
     log("--- cleanup:", len(fx.created), "objects,", len(bad), "not confirmed gone")

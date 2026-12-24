@@ -3048,10 +3048,10 @@ reads the runtime object handed to Java before author code, not a global.
 AuthIds use signed immutable local snapshot references (assumed format).
 Suspended snapshots may be replayed; tampering returns the measured 400. A fork
 accepts snapshots present when it forked; a parent's later snapshots are not
-present there. An answer that logged in may be replayed too and mints another token,
-as on the tenant. The replay starts from the shared state its `authId` was issued
-with, so a session that arrived only with the answer names no user in it: replayed with
-the ended cookie, or with none, that answer is the empty 500. Session tokenIds are local UUIDs;
+present there. An answer that logged in may be replayed too, as on the tenant. The
+replay starts from the shared state its `authId` was issued with, and mints another
+token if that state, or the replay's own session, names the user. If only the ended
+session did, the replay is the empty 500. Session tokenIds are local UUIDs;
 principal existence is not modeled; the session properties a script or node put
 are on `result.session`, without the ones the tenant also carries over from a
 session it replaces. Success is currently

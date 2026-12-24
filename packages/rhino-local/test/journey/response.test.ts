@@ -655,11 +655,11 @@ describe("RedirectCallback", () => {
     ["a text output and a redirect", `${TEXT} callbacksBuilder.redirectCallback("/a", {}, "GET");`],
     ["a password in an inner tree", `callbacksBuilder.passwordCallback("p", false);`, true],
     ["a name and a password in an inner tree", `callbacksBuilder.nameCallback("n"); callbacksBuilder.passwordCallback("p", false);`, true],
-    ["a name and a choice", `callbacksBuilder.nameCallback("n"); callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, false, "NameCallback with ChoiceCallback"],
-    ["two hidden values", `callbacksBuilder.hiddenValueCallback("a", "1"); callbacksBuilder.hiddenValueCallback("b", "2");`, false, "HiddenValueCallback with HiddenValueCallback"],
-    ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, true, "ChoiceCallback in an inner tree"],
-  ] as const)("after %s, the pass on an authId alone is a first pass or missing", async (_name, queue, inner: boolean = false, untried: string = "") => {
-    if (untried) expectEmulationFailure(`authId sent back without callbacks to ${untried}`);
+    ["a redirect and a hidden value", `callbacksBuilder.redirectCallback("/a", {}, "GET"); callbacksBuilder.hiddenValueCallback("h", "v");`],
+    ["two hidden values", `callbacksBuilder.hiddenValueCallback("a", "1"); callbacksBuilder.hiddenValueCallback("b", "2");`],
+    ["a choice in an inner tree", `callbacksBuilder.choiceCallback("c", ["a", "b"], 0, false);`, true],
+    ["three text outputs", `${TEXT} ${TEXT} ${TEXT}`, false, "assumed"],
+  ] as const)("after %s, the pass on an authId alone is a first pass", async (_name, queue, inner: boolean = false, kind: string = "measured") => {
     const emu = make({
       ...(inner
         ? {
@@ -682,16 +682,37 @@ describe("RedirectCallback", () => {
     });
     const { authId } = (await post(emu)).body as { authId: string };
     const again = await post(emu, { authId });
-    if (untried) {
-      expect(again).toMatchObject({
-        status: 501,
-        emulation: { missing: [`authId sent back without callbacks to ${untried}`] },
-      });
-      return;
-    }
     expect(JSON.stringify(again.body)).toContain("true 1 null");
     const said = again.provenance.filter((entry) => entry.behavior.startsWith("an authId sent back"));
-    expect(said.map((entry) => entry.kind)).toEqual(["measured"]);
+    expect(said.map((entry) => entry.kind)).toEqual([kind]);
+  });
+  it("a Page starts over on an authId alone, its collector included", async () => {
+    const emu = make({
+      main: {
+        steps: {
+          p: {
+            type: "PageNode",
+            node: { nodes: [{ _id: "u", nodeType: "UsernameCollectorNode" }, { _id: "c", nodeType: "ScriptedDecisionNode" }] },
+            to: { true: SUCCESS },
+          },
+        },
+      },
+      children: {
+        steps: {
+          u: { type: "UsernameCollectorNode", node: {}, to: { outcome: SUCCESS } },
+          c: {
+            node: `if (nodeState.get("s") === null) { nodeState.putShared("s", "1"); nodeState.putTransient("t", "1"); callbacksBuilder.nameCallback("n"); }
+              else callbacksBuilder.hiddenValueCallback("seen", callbacks.isEmpty() + " " + nodeState.get("s") + " " + nodeState.get("t"));`,
+            to: { true: SUCCESS },
+          },
+        },
+      },
+    });
+    const first = (await post(emu)).body as { authId: string };
+    const again = await post(emu, { authId: first.authId });
+    const sent = (again.body as { callbacks: { type: string }[] }).callbacks;
+    expect(sent.map((one) => one.type)).toEqual(["NameCallback", "HiddenValueCallback"]);
+    expect(JSON.stringify(sent)).toContain("true 1 null");
   });
   it("with two callbacks out, the authId alone does the same", async () => {
     const emu = make({

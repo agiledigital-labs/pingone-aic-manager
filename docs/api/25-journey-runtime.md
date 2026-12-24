@@ -1206,13 +1206,12 @@ method, …)` goes out with **no `input` key** and these outputs in this order:
 - Sending the callbacks back resumes the node with `callbacks.isEmpty()`
   `false`. Sending **only the `authId`** runs it as a first pass, with shared
   state kept and transient state gone, so a script that queues its redirect whenever
-  `callbacks.isEmpty()` sends it again. A script
-  waiting on a name, hidden value, text output, text input, password, choice,
-  confirmation or polling callback behaves the same way, and so does one waiting on
-  two names, a name with a password, a password with a choice, a text output with a
-  name, or a redirect with a name, a text output or a hidden value. In an inner tree
-  redirect, name, password, and name with password were tried; as a Page's child, name
-  (groups `resume` and `edges`). `callbacks.getRedirectCallbacks` does not exist
+  `callbacks.isEmpty()` sends it again. What the script had queued does not matter
+  (group `alone`): redirect, name, hidden value, text output, text input, password,
+  choice and confirmation were tried alone and in every ordered pair, at the root and in
+  an inner tree, with eight lists of three at the root; a polling callback was tried alone
+  (group `edges`). A Page starts over too, resending its collectors: tried with one scripted
+  child, and with a Username Collector before it. `callbacks.getRedirectCallbacks` does not exist
   (`TypeError`).
 
 ## Existing session and `mustRun` (2026-12-24)
