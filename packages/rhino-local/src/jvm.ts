@@ -274,7 +274,7 @@ export type Fetcher = (url: string) => Promise<Uint8Array>;
 /** A local copy of {@link RHINO_JAR} to use instead of the cache or a download. */
 export const RHINO_JAR_ENV = "AIC_SCRIPT_TESTER_RHINO_JAR";
 
-/** Waits before each retry of a download, in ms: together under half the 30 s a test that spawns a JVM has. */
+/** Waits before each retry of a download, in ms: short, since they count against the time limit of the test that needs the jar. */
 const DOWNLOAD_RETRY_MS: readonly number[] = [1_000, 4_000, 8_000];
 
 /**

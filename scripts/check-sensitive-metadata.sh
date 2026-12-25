@@ -378,12 +378,15 @@ files_matching() {
 # `git cat-file --batch` stream: a header line, the content, a newline, per
 # blob. grep gives each matching line's byte offset, and the blobs' sizes say
 # whose bytes those are. git reports a blob it cannot read in the stream and
-# exits 0, so the stream has to be as long as the sizes say.
+# exits 0, so the stream has to be as long as the sizes say. The dot in the
+# header makes what git prints for a blob, even an empty one, longer than the
+# `OID missing` it prints in its place.
+BLOB_HEADER='%(objectname) %(objecttype) %(objectsize) .'
 history_candidates() {
   local tmp status bytes
   tmp=$(mktemp -d) || return 1
   history_blobs >"$tmp/blobs" \
-    && git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' \
+    && git cat-file --batch-check="$BLOB_HEADER" \
       <"$tmp/blobs" >"$tmp/sizes" \
     && bytes=$(awk '{ n += length($0) + 1 + $3 + 1 } END { printf "%.0f\n", n }' "$tmp/sizes") \
     && blob_offsets "$bytes" "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
@@ -397,7 +400,7 @@ history_candidates() {
 # `blob_offsets BYTES RE [in_caller_locale]`: fails unless the stream is BYTES
 # long, which the last line, one added to match, gives away by its offset.
 blob_offsets() {
-  { git cat-file --batch && echo end-of-blobs; } \
+  { git cat-file --batch="$BLOB_HEADER" && echo end-of-blobs; } \
     | "${@:3}" grep -abiE -e "$2" -e '^end-of-blobs$' \
     | cut -d: -f1 \
     | awk -v bytes="$1" 'NR > 1 { print last } { last = $1 } END { exit last != bytes }'
@@ -1346,19 +1349,21 @@ case "$MODE" in
       # its place, and git exits 0.
       real_git=$(command -v git)
       mkdir "$repo/.git/shim"
-      # shellcheck disable=SC2016 # expanded by the shim
-      printf '#!/bin/sh\n[ "$*" = "cat-file --batch" ] || exec %s "$@"\nsed s/%s/%s/ | %s "$@"\n' \
-        "$real_git" "$(git rev-parse "$unleak^:old.md")" "$gone" "$real_git" >"$repo/.git/shim/git"
-      chmod +x "$repo/.git/shim/git"
-      out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" PATH="$repo/.git/shim:$PATH" \
-        bash "$script" --history "$root..$tip" 2>&1)
-      status=$?
-      if [ "$status" = 2 ]; then
-        echo "ok    a blob missing from the stream stops the scan"
-      else
-        echo "FAIL  a blob missing from the stream stops the scan — exit $status"
-        fails=$((fails + 1))
-      fi
+      for of in "$unleak^:old.md $root..$tip" "HEAD:a3 $tip..HEAD"; do
+        # shellcheck disable=SC2016 # expanded by the shim
+        printf '#!/bin/sh\ncase "$*" in "cat-file --batch="*) ;; *) exec %s "$@" ;; esac\nsed s/%s/%s/ | %s "$@"\n' \
+          "$real_git" "$(git rev-parse "${of% *}")" "$gone" "$real_git" >"$repo/.git/shim/git"
+        chmod +x "$repo/.git/shim/git"
+        out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" PATH="$repo/.git/shim:$PATH" \
+          bash "$script" --history "${of#* }" 2>&1)
+        status=$?
+        if [ "$status" = 2 ]; then
+          echo "ok    a blob missing from the stream stops the scan (${of%% *})"
+        else
+          echo "FAIL  a blob missing from the stream stops the scan (${of%% *}) — exit $status"
+          fails=$((fails + 1))
+        fi
+      done
       exit "$fails"
     ) || fails=$((fails + 1))
     # --fix must never touch a file the checker calls clean. Every negative

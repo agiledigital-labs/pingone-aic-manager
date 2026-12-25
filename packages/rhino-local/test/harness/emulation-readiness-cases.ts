@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { runChild } from "./emulation-child.ts";
+import { CHILD_TEST_MS, runChild } from "./emulation-child.ts";
 
 const native = ["--configLoader", "native", "--no-cache"];
 
@@ -14,7 +14,7 @@ export function readinessCases(pool: "forks" | "threads"): void {
     expect(result.code, result.output + result.report).toBe(0);
     const report = JSON.parse(result.report) as { numPassedTests: number };
     expect(report.numPassedTests).toBe(2);
-  }, 30_000);
+  }, CHILD_TEST_MS);
 
   it.each(modes.flatMap((mode) => ["ours", "plain"].flatMap((runner) => ["setup", "collect"].map((source) => ({ ...mode, runner, source }))))) (
     "R7 precollection $source import under $runner runner in $pool isolate=$isolate", async ({ pool, isolate, runner, source }) => {
@@ -22,7 +22,7 @@ export function readinessCases(pool: "forks" | "threads"): void {
       expect(result.code, result.output + result.report).toBe(0);
       const report = JSON.parse(result.report) as { numPassedTests: number };
       expect(report.numPassedTests).toBe(1);
-    }, 30_000,
+    }, CHILD_TEST_MS,
   );
 
   // Upgrade canary: Vitest 5.0.5 installs the current collector file synchronously
@@ -57,5 +57,5 @@ export function readinessCases(pool: "forks" | "threads"): void {
     }
     expect(workers.size).toBe(1);
     expect([...readyFiles].sort()).toEqual(report.testResults.map((file) => file.name).sort());
-  }, 30_000);
+  }, CHILD_TEST_MS);
 }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { runChild } from "./emulation-child.ts";
+import { CHILD_TEST_MS, runChild } from "./emulation-child.ts";
 
 /**
  * Every case under one pool. Each case runs a child Vitest, and a file's cases
@@ -13,7 +13,7 @@ export function backstopCases(pool: "forks" | "threads"): void {
       expect(result.code, result.output + result.report).toBe(scenario === "all" || scenario === "tenant" ? 0 : 1);
       if (scenario === "missing-second" || scenario === "broad") expect(result.output + result.report).toContain("spawned thread outlived its job");
       if (scenario === "substring") expect(result.output + result.report).toContain("prefix-require-suffix");
-    }, 30_000,
+    }, CHILD_TEST_MS,
   );
 
   it.each(modes.flatMap((mode) => ["import", "unowned-outstanding", "fails", "retry", "skip", ...(mode.isolate ? [] : ["late"])].map((scenario) => ({ ...mode, scenario }))))(
@@ -33,7 +33,7 @@ export function backstopCases(pool: "forks" | "threads"): void {
         expect(result.output + result.report).toContain("original late owner");
         expect(report.testResults.flatMap((file) => file.assertionResults).find((test) => test.title === "clean later file")?.status).toBe("passed");
       }
-    }, 30_000,
+    }, CHILD_TEST_MS,
   );
 
   it.each(modes)("R5 main reporter enforces discarded worker verdict in $pool isolate=$isolate", async ({ pool, isolate }) => {
@@ -43,7 +43,7 @@ export function backstopCases(pool: "forks" | "threads"): void {
     expect(result.output).toContain("fails missing");
     const report = JSON.parse(result.report) as { testResults: Array<{ assertionResults: Array<{ status: string }> }> };
     expect(report.testResults[0]?.assertionResults[0]?.status).toBe("passed");
-  }, 30_000);
+  }, CHILD_TEST_MS);
   // The worker's run backstop is deferred to Vitest's final flush. When no flush
   // send carries it the worker's throw is lost, and the run must still fail with
   // the message. The message is the main reporter's, from its own audit copy; the
@@ -53,5 +53,5 @@ export function backstopCases(pool: "forks" | "threads"): void {
     const result = await runChild("fails", pool, isolate, { R9_FLUSH_DROPPED: "true" });
     expect(result.code, result.output + result.report).toBe(1);
     expect(result.output).toContain("Emulation run backstop: expected-fail cannot invert emulation");
-  }, 30_000);
+  }, CHILD_TEST_MS);
 }
