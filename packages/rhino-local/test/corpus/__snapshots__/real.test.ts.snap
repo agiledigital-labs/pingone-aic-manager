@@ -21,28 +21,7 @@ exports[`real scripted-decision corpus > known local-vs-AIC gaps > binding-actio
 }
 `;
 
-exports[`real scripted-decision corpus > known local-vs-AIC gaps > binding-callbacks-getters — differs on getChoiceCallbacks, getConsentMappingCallbacks > getChoiceCallbacks 1`] = `
-{
-  "first": {
-    "array": false,
-    "string": "0",
-    "type": "number",
-  },
-  "list": {
-    "array": false,
-    "keys": [
-      "0",
-    ],
-    "length": 1,
-    "size": 1,
-    "string": "[0]",
-    "type": "object",
-  },
-  "ok": true,
-}
-`;
-
-exports[`real scripted-decision corpus > known local-vs-AIC gaps > binding-callbacks-getters — differs on getChoiceCallbacks, getConsentMappingCallbacks > getConsentMappingCallbacks 1`] = `
+exports[`real scripted-decision corpus > known local-vs-AIC gaps > binding-callbacks-getters — differs on getConsentMappingCallbacks > getConsentMappingCallbacks 1`] = `
 {
   "first": null,
   "list": {

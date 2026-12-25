@@ -74,7 +74,9 @@ second engine would be a second mechanism to maintain.
 - A case with `given.engine: "legacy"` fails `validateCase` / `defineCase` /
   `runCase` at once, with fault id `case-invalid/engine-legacy` and a message
   naming the removal. It never falls through to next-gen. Drop `given.engine`
-  (or leave it as `"next-gen"`) after upgrading the script.
+  (or leave it as `"next-gen"`) after upgrading the script. To assert that a
+  case is refused, call `validateCase(…)` from `./case`: it is the check `runCase`
+  makes first, and it needs no runner and so no JVM.
 - `ENGINES` is now `["next-gen"]` and `Engine` is `"next-gen"`.
 - The legacy-only bindings are gone: `sharedState`/`transientState` on a
   decision node, the legacy `JsonValue` construction route and `UserInfoClaims`
@@ -1097,8 +1099,8 @@ hook names the harness does not know count for every write), or
 `openidm-managed-policy/<type>` when the type declares only policies
 (`required`, an `enum`, property `policies`, `conditionalPolicies` or
 `fallbackPolicies`; a delete is not judged on policy). Declarations nested
-under a property's `properties` or `items` count as well, since what AIC does
-with them was never measured: a nested hook faults every write as
+under a property's `properties` or `items` count as well, though AIC ignores a nested
+policy: a nested hook faults every write as
 `openidm-managed-unmeasured-hook/<type>.<path>.<hook>`, and a nested policy or
 non-empty `required` as `openidm-managed-policy/<type>`. A write a test stubs with `given.openidmFailures`
 never reaches the store and does not fault. A type with neither keeps writing
@@ -1763,7 +1765,9 @@ Timing rows include JVM startups, transport borrows and eval jobs. A
 Overlapping `useLease` calls that use an already open transport do not add
 another row. When a later file opens a fresh connection to the same JVM,
 its borrow row has the same `jvmId`. Use that ID to join pooled `spawn`,
-`borrow` and `pool-discard` rows. A launch that fails before the ready
+`borrow` and `pool-discard` rows. Each of these, and each job row, names its test file in `file`: a
+pooled `spawn` the file it was started for, a `pool-discard` the last file to hold
+the JVM. A launch that fails before the ready
 line can have a discard row without a spawn row.
 
 A job row carries the bytes written (`lineBytes`), the source text shipped with it
@@ -1787,8 +1791,11 @@ audit, and `faultIds` names the faults. A `defineCase` or `validateCase`
 refusal is a job row with its fault id too, though no JVM ran. `runCase`
 validates through that same call, so one refusal is one row.
 
-The summary adds a table of module-body time per library and of JVM time per
-test source. `--share` replaces every library id and source name with a salted
+The summary counts the JVMs the pool dropped, by reason, and the spawns made
+outside it, and lists the test files behind both: a file there with a spawn of its
+own calls `RhinoRunner.spawn()`, or runs with the pool off. It adds a table of
+module-body time per library and of JVM time per test source. `--share` replaces
+every library id, source name and test file with a salted
 hash, so the summary can be sent to someone outside the project; the salt is
 random unless you pass `--salt=<text>`, which makes two summaries comparable.
 Timing is off unless the variable is set, and it never changes a response or a
@@ -1903,6 +1910,26 @@ What reuse guarantees:
   case can still leave Java-level state for a later case in the same file.
 
 `test/harness/isolation.e2e.test.ts` and `pool-files.e2e.test.ts` pin these.
+
+`useLease` borrows from the pool by itself. For the journey and IDM emulators,
+which take a runner, use `useRunner()` in place of `RhinoRunner.spawn()`:
+
+```ts
+import { useRunner } from "@agiledigital/pingone-aic-script-tester";
+
+const jvm = useRunner(); // at the top of the file, or in a describe
+
+it("logs in", async () => {
+  const idm = new IdmEmulator(idmConfig, jvm.runner);
+  const journey = new JourneyEmulator(journeyConfig, jvm.runner, idm);
+  // …
+});
+```
+
+It closes the runner after the tests, and starts a JVM of its own when there is
+no pool. Journey scripts run behind the class shutter, so files that run only
+those pass one JVM along. A managed hook, endpoint or other IDM script does not,
+and a file that runs one costs the next file a new JVM.
 
 The pool runs in the main Vitest process, so it and the JVMs it launches read
 **that** process's environment: set `AIC_SCRIPT_TESTER_JVM_POOL`,
@@ -2126,7 +2153,7 @@ A failed call uses an error reply instead of `result`:
 ## Experimental IDM emulator core
 
 `@agiledigital/pingone-aic-script-tester/experimental/idm` exports `IdmConfig`,
-`IdmEmulator` and their REST/config types. The `experimental` in the path is the
+`readExportedIdm`, `IdmEmulator` and their REST/config types. The `experimental` in the path is the
 contract: these types and results can change in any release.
 The core has no dependency on a test framework.
 
@@ -2264,31 +2291,34 @@ An absent id in an implemented collection continues to read as null. The built-i
 `updateLastSync` are explicit missing boundaries. Readable ids remain supported
 except on measured `alpha_user` and `bravo_user`, which require UUID syntax.
 
-Declaration shape/location validation runs first across supplied configuration,
-before routing. Tuple/array-form `items`, malformed schemas/scripts and nested
-property hooks/file references/defaults are missing; only immediate property
-hooks/defaults are implemented. Type-mismatched defaults, including recursively typed object/array members, are
-missing until schema activation/unavailability is modeled; nested activation is
-unmeasured, and the scalar 404 measurement is not generalized. Routing, known absence, and implemented
-rejections (including unknown collection actions and invalid query selectors)
-then run before storage-capability checks. Schema `id` remains unmeasured and
-refused when storage is reached; it cannot block a known-absent record read or
-the implemented unknown-action rejection.
+**A managed schema is accepted as the tenant exports it**, so pass
+`config/managed` or an fr-config-manager export unedited. What a schema declares costs
+nothing until a request reaches it. What each key does was measured (doc 10, "What each
+schema key does"): private and virtual properties, unset relationships, `required`,
+`minLength`, `pattern`, `enum` and the policies `minimum-length`, `maximum-length`,
+`not-empty`, `cannot-contain-characters`, `valid-email-address-format` and
+`valid-username` behave as on AIC. So do the display keys, which change nothing, and
+policies nested below a top-level property, which AIC ignores.
+
+Two things are still refused for the whole configuration, before routing: a malformed
+schema or script, and a `default` AIC would call invalid or that no probe covered, because AIC
+keeps serving an earlier configuration then. A hook nested below a top-level property is
+missing too; only immediate property hooks run.
 
 Updates retain pre-read/retrieval hooks before revision validation, including
 stale revisions. The stale-case ordering is explicitly assumed until measured;
 a stale revision cannot hide an unsupported retrieval hook.
 
-Storage capability checks retain the conservative whole-schema refusal rule. Writes with
-`encryption` or `secureHash`, and reads/writes with `isVirtual`,
-`returnByDefault`, `viewable`, `userEditable`, `scope`, unknown types or declarations
-are missing until implemented and measured. Checks include nested properties and
-array items; they conservatively refuse the declared capability even if that
-request supplies no value. Relationships remain missing. `searchable` is the
-measured UI/schema setting, not an index declaration. Display metadata and supported immediate defaults/hooks remain implemented. Declared `enum`, `required` and `policies` require the
-explicit policy evaluator on writes; without one they are missing rather than
-silently accepted. Schemas without such declarations get the implicit checks
-described under "Policy" below (E15a). HTTP reads/queries omit `alpha_user.password`;
+These are missing only when a write puts a value there: a link in a relationship (none are
+stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
+`secureHash`, a policy or an unknown key on a relationship (an empty value included), an empty value for a relationship that `schema.required` names, a null for one in a schema with no `required` list, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
+a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array. It names one
+relationship of the type in `referencedRelationshipFields` and holds nothing else, as on `alpha_user.effectiveRoles`,
+`flattenProperties: true`, or `referencedObjectFields` with `flattenProperties`; or it names two, at least one of them the
+type's, with `referencedObjectFields` alone, as on `effectiveAssignments`. Such a property reads `[]`, and a create or a PUT
+drops what it sends for it (assumed for the shapes doc 10 says were sent less). Any PATCH operation on it, `remove` included, is missing, and so are a
+filter or a sort on it and returning a property with another `queryConfig`. Reading `_meta`
+or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
 from a randomly keyed HMAC-SHA512, stored at commit. Orchestrator p25 (2026-11-02)
@@ -2529,35 +2559,30 @@ where they were measured, and faults where they were not (E15a,
     the declared `string`, `boolean`, `number`, `integer`, `object` or `array`
     is `VALID_TYPE` (`invalidType`, `validTypes`). Every JSON number is
     `"number"`, so **any number sent to an `integer` is refused**, `3` as much
-    as `3.5`. Schemas under `properties` and `items` are **not** enforced, and
-    nested values are stored as sent;
+    as `3.5`. Schemas under `properties` and `items` are **not** enforced, but for a
+    top-level array's `items.enum`, and nested values are stored as sent;
   - a `null` on a property with a non-null `default` is `NOT_NULL`;
-  - a `null` passes the type check only when the schema's `required` key
-    exists and does not name the property (without an evaluator a `required`
-    array can only be empty). With no `required` key it is `VALID_TYPE`,
+  - a `null` passes the type check where `type` is a list with `"null"` in it, and
+    otherwise only when the schema's `required` key exists and does not name the property. With no `required` key it is `VALID_TYPE`,
     `invalidType "null"`, after any `NOT_NULL` for the same property;
     otherwise an undefaulted property's `null` is stored as `null`;
   - a `default: null` is applied on create, and a `null` sent to such a
-    property passes with no `NOT_NULL`; on an array both store `[]`. With no
+    property passes with no `NOT_NULL`; on an array both store `[]`, but a `null` sent for one in `required` is `VALID_TYPE`. With no
     `required` key a string's sent `null` is still `VALID_TYPE`, while its
     applied default is stored.
-- A PATCH `remove` of an undefaulted, non-required property commits (measured
-  200).
-- Faults (`idm-policy/*`), because unmeasured: a mismatch on any write but a
-  new record's create, and any value for a property with no `type`
-  (`idm-policy/valid-type`); a defaulted `null` outside a new record's create,
-  or an undefaulted one when the schema has no `required` array
-  (`idm-policy/not-null`, `idm-policy/valid-type`); a non-string's
-  `default: null` when the schema has no `required` array, and a `null` sent
-  to a null-defaulted array outside a create (`idm-policy/valid-type`); a
-  property whose `type` lists two concrete types is not checked at all; a
-  refusal naming more than
-  one property, whose order is unmeasured; a PATCH `remove` of a defaulted
-  property (`idm-policy/required`); and an item of a top-level array that is
-  not the declared `items.type` (`idm-policy/valid-array-items`: only nested
-  `items` were measured unenforced).
-- A `null` on an undefaulted property outside a create, where a create would
-  accept it, is accepted with that assumption (the probe measured create only).
+- `required`, `minLength`, `pattern`, `enum` and a property's `policies` are enforced as
+  measured, each failing requirement an entry of its own: in schema order on a create or
+  PUT, in operation order on a PATCH (doc 10, "What each schema key does").
+- A PATCH `remove` is `REQUIRED` on a required property and on any that declares a
+  `default`; elsewhere it commits. A PUT may leave out a required property only when it
+  declares a `default`.
+- Faults (`idm-policy/*`), because unmeasured: a value for a property with no `type`
+  (`idm-policy/valid-type`); a non-string's `default: null` when the schema has no
+  `required` array (`idm-policy/valid-type`); a policy id nothing measured, or an email
+  address of a shape no probe covered (`idm-policy/unmeasured`); and a property that fails only
+  after a hook of a PATCH changed it (`idm-policy/not-null`, `idm-policy/unmeasured`).
+- A `valid-username` value that another record took between this write's policy and its
+  commit is `missing`: what AIC does with two such writes at once is unmeasured.
 - A PATCH is checked only on the properties its operations name or whose value
   changed, as AIC's enum check is measured to do.
 
@@ -2919,7 +2944,7 @@ directly. Scalar bindings (`realm`, `scriptName`, `cookieName`) start as
 ### Experimental journey emulator core (J1/J2)
 
 `@agiledigital/pingone-aic-script-tester/experimental/journey` exports
-`JourneyConfig`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
+`JourneyConfig`, `readExportedJourneys`, `JourneyEmulator`, `journeyHttp`, `SUCCESS_NODE_ID`,
 `FAILURE_NODE_ID` and their types; as with `experimental/idm`, they can change in
 any release. Use the mandatory Vitest setup/runner/reporter
 described above when testing it. Its requests, runner evaluations and shared IDM
@@ -2933,7 +2958,17 @@ const config = new JourneyConfig({
   scripts: { [scriptId]: scriptDocument }, // script is REST base64, evaluatorVersion "2.0"
 });
 const journey = new JourneyEmulator(config, runner, idm, {
-  declaredOutcomes: { [unimplementedNodeId]: "true" },
+  declaredOutcomes: {
+    [protectNodeId]: "true",
+    // A journey that goes back to it: what it did each time, in order.
+    [pushNodeId]: ["TIMEOUT", "TRUE"],
+    // What the node did to state, for the nodes after it to read.
+    [socialNodeId]: {
+      outcome: "ACCOUNT_EXISTS",
+      shared: { objectAttributes: { mail: "a@example.com" } },
+      transient: { socialToken: "t-1" },
+    },
+  },
   // wire.bodyText is the body as AIC would send it: `1` goes out as `1.0`.
   http: async (url, options, wire) => mockResponse(url, options, wire.bodyText),
 });
@@ -2944,6 +2979,27 @@ const result = await journey.request({
   body: {},
 });
 ```
+
+From a checkout in the layout fr-config-manager writes, read the config instead of
+assembling it. `root` is the directory that holds `realms/`:
+
+```ts
+const config = new JourneyConfig(readExportedJourneys(root, "alpha"));
+const idm = new IdmEmulator(
+  new IdmConfig({ ...readExportedIdm(root), sync: { mappings: [] } }),
+  jvm.runner,
+);
+```
+
+`readExportedJourneys` reads the realm's journeys with every node under their
+`nodes/`, all its scripts, and the Node Designer types in `custom-nodes/`.
+`readExportedIdm` (from `./experimental/idm`) reads `managed-objects/` and
+`endpoints/` with the scripts beside them; a hook whose `file` is not there names
+one of IDM's own scripts, and keeps it. One named as a pull names them
+(`alpha_user.onCreate.js` in `alpha_user/`) is an error when it is not there. Links to files and
+directories are followed. Both return plain objects, so a test can
+change a node or a hook before building the config. `sync` stays yours to state,
+because writes on a mapping's source type depend on it.
 
 A scripted decision routes by `action.goTo` or, when it never calls it, by its
 global `outcome`, which must be a string: `outcome = false` fails the journey, as
@@ -2964,6 +3020,24 @@ name passes and the old one does not. For a user they do not hold, the fixture s
 session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
+
+A node type the emulator does not run (`SocialProviderHandlerNodeV2`, the PingOne
+Protect nodes, `ConfigProviderNode`, any other) is a fault until
+`declaredOutcomes` says what it did: its outcome, or `{ outcome, shared,
+transient }` with the state it left. Each key given replaces the whole value that
+was there, `objectAttributes` included. The node sends no callbacks, and the
+result's `provenance` labels the declaration `assumed`. What your tenant's node
+writes is for you to find out: log `nodeState` in a script after it once.
+
+A list of these gives one for each time a journey reaches the node, in order, which is what a
+journey that retries needs: a social login interrupted, then completed. Each journey starts the list
+again, and a visit past its end is a fault. A captcha counts as visited when its answer is accepted.
+
+`JourneyOptions.esv` takes an ESV's full name (`esv.my.flag`) or, as `defineSuite`
+does, what follows `esv.` (`my.flag`), so both can be given the same map. A script that
+reads an ESV the map does not name fails the test, as in `defineSuite`. Give it as `null`
+to say the environment lacks it, or set `JourneyOptions.esvUndeclared: "absent"` to say that of
+every ESV not named.
 
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
@@ -3062,7 +3136,8 @@ explicit `cookieName`; unknown cookies fail missing instead of inventing session
 properties. Newly issued tokenIds do not synthesize such a session fixture.
 
 Declared outcomes are assumptions, not implementations of the named node. They
-carry `assumed: declared by test: <tree>/<node> -> <outcome>`. Known type
+carry `assumed: declared by test: <tree>/<node> -> <outcome>`, with the node's type in place of the tree for a
+type the emulator otherwise runs or knows as a node of its own (Validated Username, Captcha, `extra-nodes.ts`). Known type
 vocabularies come from doc 25, including Page's last stored child's outcomes.
 Undeclared types are missing. Basic Name/Password/TextInput/TextOutput/HiddenValue
 callback wire shapes reuse the AM binding runtime; other wire types remain
@@ -3086,7 +3161,9 @@ with a `RangeError` carrying the measured `400 Invalid config: Only the last
 node in a page can have more than one outcome` diagnostic. Construction is the
 local config-loading boundary; this core does not expose node PUT. Declaring an
 outcome for any emulated node (including a Page child) throws `TypeError` when
-constructing `JourneyEmulator`, so declarations cannot bypass its implementation.
+constructing `JourneyEmulator`, so declarations cannot bypass its implementation. The one
+exception is `ValidatedUsernameNode` (below): declared on its own it is used, and declared as a
+Page child it is missing when the Page runs.
 
 Username/Password collectors write shared username/transient password.
 AttributeCollector (`validateInputs: false`) uses string-property titles from
@@ -3125,7 +3202,8 @@ space rule (another managed type, `sw`, `co`, non-ASCII folding, repeated
 interior spaces), on Unicode normalisation, on an unmeasured type mismatch (a
 quoted integer is decided only on `alpha_user`, and a quoted literal against a
 number only on a type `repo` declares generic), on a decimal literal against a
-number, on `pr` of an explicitly empty string, array or object, on a pointer
+number, on `pr` of an explicitly empty string or object, on `pr` of an empty array outside
+`alpha_user` (absent) and a type `repo` declares generic (present), on a pointer
 through an array, or on `telephoneNumber`, a date or an integer attribute beyond
 what the 2026-11-06 probe measured on `alpha_user` (`docs/rhino-local-gaps.md`) is the
 `openidm-query-filter` fault, since either answer could be a false pass; one
@@ -3192,14 +3270,22 @@ Also implemented from the second batch (doc 25 sections of the same date):
 `AnonymousUserNode`, `SetSuccessUrlNode`, `SetStateNode`, `ModifyAuthLevelNode`,
 `AuthLevelDecisionNode`, `MessageNode`, `ChoiceCollectorNode` (new
 `ConfirmationCallback` and `ChoiceCallback` support),
-`ValidatedUsernameNode` (`validateInput: false` only; `true` must be declared),
+`ValidatedUsernameNode` (below),
 `OneTimePasswordCollectorDecisionNode` and `PersistentCookieDecisionNode`
 (reads the request cookie). Username and Password collectors re-prompt on an
 empty answer. Stubs whose outcome comes from `declaredOutcomes`: push nodes,
 `PollingWaitNode`, `product-Saml2Node`, the OTP senders and a few display
 nodes.
 
-`ValidatedUsernameNode` (with `validateInput: false`), `MessageNode` and
+`ValidatedUsernameNode` with `validateInput: true` sends the property's policies from
+the schema in `IdmConfig` (the tree's identity resource) and judges the answer by them
+and by the users in the store, as an IDM write is judged; `JourneyOptions.attributePolicies`
+is not used. A property with a `pattern`, an `enum`, a `default`, no title or a policy of
+your own is `missing`, and so is an `IdmEmulator` with its own `policy`. For those, and for a
+test that wants to skip the callback, declare its outcome in `declaredOutcomes`, which
+always stands in for the node (standalone only).
+
+`ValidatedUsernameNode`, `MessageNode` and
 `GetAuthenticatorAppNode` run standalone and as `PageNode` children, as measured
 (doc 25, "Nodes as Page children"). A `MessageNode` must be the last child, and a
 page whose only child is a display node, a one-time-password collector or a choice
@@ -3247,8 +3333,9 @@ unlisted outcome takes `Script Error` when `errorOutcome` is set; without it the
 journey fails with `401` at the top level, and in an inner tree, which is
 unmeasured, it is `missing` (`inner tree script exception`). Not modelled:
 the `inputs` read restriction, and `outputs` (also unrestrictive on the tenant).
-The OTP expiry boundary, cookie expiry and `idleTimeout`, and `ValidatedPasswordNode`
-or Page children for the new nodes are unmeasured or unsupported.
+The OTP expiry boundary, cookie expiry and `idleTimeout` are
+unmeasured. In a Page, a `ValidatedPasswordNode` with `validateInput: true` is
+judged as it is alone, which the run reports as assumed, and a validate-only answer to one is `missing`.
 
 An Attribute Collector accepts a slash path (`preferences/otp`): the schema is
 walked a segment at a time, the callback is named by the path and the value is
@@ -3267,14 +3354,14 @@ writes nothing, as measured (docs/api/25).
 Gaps in this set: the persistent cookie's `secretLabelIdentifier` signing, claims
 and `idleTimeout` are not modelled.
 
-validateOnly on a passing attribute value, a policy requirement other than `REQUIRED` / `VALID_EMAIL_ADDRESS_FORMAT`, validated-password validation inside
-a Page or beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
+validateOnly on a passing attribute value, a policy requirement other than `REQUIRED` / `VALID_EMAIL_ADDRESS_FORMAT`, validated-password validation beyond the `JourneyOptions.passwordPolicy` fields (`minLength`,
 `characterSets` as `"0:<chars>"`, `minCharacterSets`), a key held as an object in both split objectAttributes maps, conflicting identity
 sources for Patch, a null identity source for Patch, `httpClient.send` with no URL, Patch with neither an
 identity value nor objectAttributes, a non-object shared objectAttributes under
 AttributeCollector or Identify, `ValidatedPasswordNode` over an existing
-transient objectAttributes, a `ValidatedUsernameNode` Page child with
-`validateInput: true`, callbacks
+transient objectAttributes, a `ValidatedUsernameNode` Page child with a
+declared outcome, a Page with more than one `ValidatedUsernameNode` that validates, a
+scripted decision whose script has another `context`, callbacks
 posted without an authId to an entry node other than a scripted decision, a
 non-array `outcomes` configuration and Patch patchAsObject (and `ignoredFields` that is not a list of plain attribute names)
 remain fatal missing behavior when
@@ -3395,6 +3482,7 @@ the tenant settings every engine the driver makes is given, the same ones a
   "idm": { "sync": { "mappings": [] }, "managed": { "objects": [] } },
   "engine": {
     "esv": { "esv.my.variable": "value", "esv.unset.one": null },
+    "esvUndeclared": "error",
     "declaredOutcomes": { "<node id>": "<outcome>" },
     "passwordPolicy": {
       "minLength": 8,
@@ -3418,10 +3506,13 @@ the tenant settings every engine the driver makes is given, the same ones a
 ```
 
 `esv` names are full (`esv.` first) and feed both `systemEnv.getProperty` in
-scripts and `&{esv.…}` placeholders in node configuration. A `declaredOutcomes`
+scripts and `&{esv.…}` placeholders in node configuration. A script that reads an ESV not named
+there is an error, unless `esvUndeclared` is `"absent"`. A `declaredOutcomes`
+value is an outcome or `{ outcome, shared, transient }`, or a list of them, one for each visit, and its
 id must name a node in the journeys (a tree's node, or any node in the `nodes`
 buckets, which is where a page's children are), and one for a node type the emulator
-implements stops the start (the engine refuses it). Unknown keys and wrong types
+implements, other than a `ValidatedUsernameNode` outside a page, stops the start (the engine
+refuses it). Unknown keys and wrong types
 are refused with their path in the file, all at once. The driver's own hooks
 (`http`, `logSink`, `now`, `origin`, `latencyMs`, `failAt`) are not settings and
 are refused here, as are `sessions` (a per-request fixture) and the engine
@@ -3531,8 +3622,8 @@ or count), so journeys whose user ranges overlap in one object share people,
 and two journeys that would give the same person different records are refused
 when the mix is parsed. Different domains over the same object therefore
 conflict as soon as a record carries `{email}`. The IDM emulator runs without a
-policy evaluator here, so a schema with `required` or `enum` faults each write
-as unmodelled (501): keep those out of a demo's `idm` schema.
+policy evaluator here, so a write its schema's measured policies refuse stops
+the start, and one that reaches unmodelled behaviour is a 501.
 
 A journey's `users.first` (a whole number, default 0) gives it its own range of
 people: its person `i` is global person `first + i`, and the username, email,

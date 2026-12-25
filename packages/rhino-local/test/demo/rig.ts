@@ -14,8 +14,9 @@ export const T0 = parseRfc3339Ns("2026-11-18T00:00:00Z");
 export const HOUR = 3_600_000_000_000n;
 export const MINUTE = 60_000_000_000n;
 
+let scripts = 0;
 export const scriptDoc = (source: string) => ({
-  name: "demo-script",
+  name: `demo-script-${++scripts}`, // AIC refuses two of one name.
   evaluatorVersion: "2.0",
   language: "JAVASCRIPT",
   script: Buffer.from(source).toString("base64"),

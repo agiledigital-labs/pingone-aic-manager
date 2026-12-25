@@ -31,8 +31,11 @@ export type ScriptState = {
   javaMaps?: { shared: boolean; transient: boolean };
   /** LIBRARY script sources by name: what `require(name)` loads, as on the tenant. */
   libraries?: Record<string, string>;
+  /** LIBRARY scripts that cannot be run here, by name: why requiring one is a fault. */
+  unusableLibraries?: Record<string, string>;
   /** The environment's ESVs, as `systemEnv.getProperty` reads them. */
   esv?: Record<string, string | null>;
+  esvUndeclared?: "error" | "absent";
   /**
    * A custom (node designer) node's script: it sees only the bindings doc 25 measured there
    * (`properties`, `nodeState.get` / `putShared`, `systemEnv.getProperty` and the assigned
@@ -238,7 +241,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
   const cookies = { ...state.cookies };
   // The runtime adds the session's cookie itself.
   if (state.existingSession && state.sessionCookie) delete cookies[state.sessionCookie.name];
-  const given: Given & { sessionCookie?: string } = {
+  const given: Given & { sessionCookie?: string; unusableLibraries?: Record<string, string> } = {
     engine: "next-gen",
     sharedState: state.shared,
     transientState: state.transient,
@@ -249,12 +252,12 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     requestHeaders: state.headers ?? {},
     requestCookies: cookies,
     requestParameters: state.parameters ?? {},
-    // An ESV the environment does not define reads as null (docs/api/12, library section).
     esv: state.esv ?? {},
-    esvUndeclared: "absent",
+    esvUndeclared: state.esvUndeclared ?? "error",
     ...(state.libraries && Object.keys(state.libraries).length
       ? { libraries: state.libraries }
       : {}),
+    ...(state.unusableLibraries ? { unusableLibraries: state.unusableLibraries } : {}),
     ...(state.cookieName === undefined ? {} : { cookieName: state.cookieName }),
     ...(state.existingSession ? { existingSession: state.existingSession } : {}),
     ...(state.existingSession && state.sessionCookie

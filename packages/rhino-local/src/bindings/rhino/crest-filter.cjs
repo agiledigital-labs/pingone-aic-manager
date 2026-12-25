@@ -492,6 +492,10 @@ var __rhinoLocalCrestFilter = (function () {
         lane.label("measured", "pr reads an explicitly written [] on alpha_user " + fieldName(field) + " as absent", PROBE);
         return false;
       }
+      if (isArray(value) && value.length === 0 && lane.rule && lane.rule(field) === "json") {
+        lane.label("measured", "pr reads a stored [] on a generic type as present", GENERIC_PROBE);
+        return true;
+      }
       if (value === "" || (isArray(value) && value.length === 0) || isEmptyObject(value)) {
         return unknown(field, op, "presence");
       }
@@ -776,6 +780,7 @@ var __rhinoLocalCrestFilter = (function () {
   // ordering only on the instant fields, the one ordering measured through
   // that binding.
   var PROBE = "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)";
+  var GENERIC_PROBE = "docs/api/10-managed-objects.md (What each schema key does, 2026-12-24)";
   var PHONE_OPS = { eq: true, sw: true, co: true };
   var INSTANT_OPS = { eq: true, gt: true, lt: true };
   var DECIDED_INTEGER_OPS = { eq: true, gt: true, ge: true, lt: true, le: true };

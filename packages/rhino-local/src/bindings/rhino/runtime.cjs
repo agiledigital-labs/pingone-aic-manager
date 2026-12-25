@@ -47,6 +47,7 @@ var __rhinoLocal = {
   identityCustomAttrsOwnedKeys: {},
   identityGenerations: {},
   libraries: {},
+  unusableLibraries: {},
   requireCache: {},
 };
 
@@ -2449,6 +2450,10 @@ function __rhinoLocalCallbackList(items, format) {
   __rhinoLocalHide(list, "toArray", function () {
     return __rhinoLocalArrayLike(items);
   });
+  // JSON.stringify writes an array (docs/api/25-journey-runtime.md, "Validated Username", 2026-12-24).
+  __rhinoLocalHide(list, "toJSON", function () {
+    return items;
+  });
   __rhinoLocalHide(list, "toString", function () {
     var values = [];
     var j;
@@ -2717,7 +2722,26 @@ callbacks.getConsentMappingCallbacks = function () {
 
 callbacks.getChoiceCallbacks = function () {
   __rhinoLocalExpectArity("callbacks.getChoiceCallbacks", arguments, 0);
-  return __rhinoLocalSubmittedValues("ChoiceCallback");
+  // Each is a Java int[] of the chosen indexes, whose text is its identity
+  // (docs/api/25-journey-runtime.md, "Validated Username", 2026-12-24).
+  return __rhinoLocalCallbackList(
+    __rhinoLocalSubmittedValues("ChoiceCallback").toArray().map(function (value) {
+      var chosen = [].concat(value);
+      var out = __rhinoLocalArrayLike(chosen);
+      __rhinoLocalHide(out, "toJSON", function () {
+        return chosen;
+      });
+      __rhinoLocalHide(out, "toString", function () {
+        return "[I@1b2c3d4";
+      });
+      // It has no methods of its own: size() on one threw (cases/real, binding-callbacks-getters).
+      __rhinoLocalHide(out, "__noSuchMethod__", function (name) {
+        throw new TypeError("Cannot find function " + name + " in object " + String(out) + ".");
+      });
+      return out;
+    }),
+    String
+  );
 };
 
 function __rhinoLocalSplitResource(id) {
@@ -4677,7 +4701,7 @@ systemEnv = {
     if (!declared && __rhinoLocal.esvUndeclared !== "absent") {
       throw __rhinoLocalFixtureFault("esv", 
         "rhino-local: systemEnv.getProperty: no given.esv entry for " +
-          JSON.stringify(k) + "; declare it in given.esv or use given.esvUndeclared: \"absent\" (.esvUndeclared(\"absent\"))"
+          JSON.stringify(k) + "; declare it in given.esv or use given.esvUndeclared: \"absent\" (.esvUndeclared(\"absent\")); for a journey, both are JourneyOptions"
       );
     }
     var value = declared ? __rhinoLocal.esv[k] : null;
@@ -5054,6 +5078,11 @@ var __rhinoLocalLoadLibrary = (function (host) {
     var id = String(name);
     if (__rhinoLocalHas(__rhinoLocal.requireCache, id)) {
       return __rhinoLocal.requireCache[id];
+    }
+    if (__rhinoLocalHas(__rhinoLocal.unusableLibraries, id)) {
+      throw __rhinoLocalFixtureFault("library",
+        "rhino-local: require: library " + JSON.stringify(id) + " cannot be run here: " + __rhinoLocal.unusableLibraries[id]
+      );
     }
     var seeded = __rhinoLocalHas(__rhinoLocal.libraries, id);
     var loader = host === null ? undefined : host(id);
@@ -5478,6 +5507,7 @@ function __rhinoLocalSeed(given) {
   __rhinoLocal.libraries = given.libraries
     ? __rhinoLocalClone(given.libraries)
     : {};
+  __rhinoLocal.unusableLibraries = __rhinoLocalClone(given.unusableLibraries || {});
   __rhinoLocal.requireCache = {};
   require = function (name) {
     __rhinoLocalExpectArity("require", arguments, 1);

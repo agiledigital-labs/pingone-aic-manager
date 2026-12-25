@@ -83,7 +83,7 @@ describe("an alpha_user password's encoded body", () => {
 });
 
 describe("a journey engine's idmIds", () => {
-  const script = (source: string) => ({ name: "s", evaluatorVersion: "2.0", language: "JAVASCRIPT", script: Buffer.from(source).toString("base64") });
+  const script = (source: string) => ({ evaluatorVersion: "2.0", language: "JAVASCRIPT", script: Buffer.from(source).toString("base64") });
   const users = () =>
     new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: "alpha_user", schema: { properties: { userName: { type: "string" } } } }] } }), runner, { newId: counter("own") });
   const config = new JourneyConfig({

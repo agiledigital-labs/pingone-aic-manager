@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { JourneyConfig } from "../journey/config.ts";
 import type { JourneyOptions } from "../journey/engine.ts";
+import { declaredOutcomeProblem, type DeclaredOutcomes } from "../journey/options.ts";
 import type { AttributePolicy, JourneyConfigInput, PasswordPolicy } from "../journey/types.ts";
 import type { ConfigInput } from "../idm/types.ts";
 import { Check } from "./check.ts";
@@ -24,7 +25,7 @@ import { Check } from "./check.ts";
 /** The tenant settings a journeys file may carry for the engine. */
 export type EngineSettings = Pick<
   JourneyOptions,
-  "esv" | "declaredOutcomes" | "passwordPolicy" | "cookieName" | "termsAndConditions" | "attributePolicies"
+  "esv" | "esvUndeclared" | "declaredOutcomes" | "passwordPolicy" | "cookieName" | "termsAndConditions" | "attributePolicies"
 >;
 
 export type LoadedJourneys = { readonly config: JourneyConfig; readonly idm: ConfigInput; readonly engine: EngineSettings };
@@ -41,13 +42,13 @@ export class JourneysError extends Error {
 const REQUIREMENTS = ["REQUIRED", "VALID_EMAIL_ADDRESS_FORMAT"];
 type Requirement = AttributePolicy["requirements"][number];
 
-function stringMap(c: Check, value: unknown, path: string, nullable: boolean): Record<string, string | null> | undefined {
+function esvMap(c: Check, value: unknown, path: string): Record<string, string | null> | undefined {
   const rec = c.object(value, path, Object.keys((value ?? {}) as object));
   if (rec === undefined) return undefined;
   const out: Record<string, string | null> = {};
   for (const [k, v] of Object.entries(rec)) {
-    if (typeof v === "string" || (nullable && v === null)) out[k] = v;
-    else c.bad(`${path}[${JSON.stringify(k)}]`, nullable ? "must be a string or null" : "must be a string");
+    if (typeof v === "string" || v === null) out[k] = v;
+    else c.bad(`${path}[${JSON.stringify(k)}]`, "must be a string or null");
   }
   return out;
 }
@@ -102,22 +103,29 @@ function attributePolicies(c: Check, value: unknown, path: string): Record<strin
 /** Validates the `engine` key. `nodeIds` are every node the journeys define, for `declaredOutcomes`. */
 export function engineSettings(c: Check, value: unknown, nodeIds: ReadonlySet<string>): EngineSettings {
   const path = "engine";
-  const rec = c.object(value, path, ["esv", "declaredOutcomes", "passwordPolicy", "cookieName", "termsAndConditions", "attributePolicies"]);
+  const rec = c.object(value, path, ["esv", "esvUndeclared", "declaredOutcomes", "passwordPolicy", "cookieName", "termsAndConditions", "attributePolicies"]);
   if (rec === undefined) return {};
   const out: { -readonly [K in keyof EngineSettings]: EngineSettings[K] } = {};
   if (rec["esv"] !== undefined) {
-    const esv = stringMap(c, rec["esv"], `${path}.esv`, true);
+    const esv = esvMap(c, rec["esv"], `${path}.esv`);
     for (const name of Object.keys(esv ?? {})) {
       if (!/^esv\.[a-z0-9][a-z0-9.-]*$/.test(name)) c.bad(`${path}.esv[${JSON.stringify(name)}]`, 'must be a full ESV name such as "esv.my.variable"');
     }
     if (esv !== undefined) out.esv = esv;
   }
+  if (rec["esvUndeclared"] !== undefined) {
+    const mode = rec["esvUndeclared"];
+    if (mode === "error" || mode === "absent") out.esvUndeclared = mode;
+    else c.bad(`${path}.esvUndeclared`, 'must be "error" or "absent"');
+  }
   if (rec["declaredOutcomes"] !== undefined) {
-    const declared = stringMap(c, rec["declaredOutcomes"], `${path}.declaredOutcomes`, false);
-    for (const id of Object.keys(declared ?? {})) {
+    const declared = c.object(rec["declaredOutcomes"], `${path}.declaredOutcomes`, Object.keys((rec["declaredOutcomes"] ?? {}) as object));
+    for (const [id, outcome] of Object.entries(declared ?? {})) {
+      const wrong = declaredOutcomeProblem(outcome);
+      if (wrong) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]${wrong.at}`, wrong.problem);
       if (!nodeIds.has(id)) c.bad(`${path}.declaredOutcomes[${JSON.stringify(id)}]`, "names no node in the journeys");
     }
-    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, string>;
+    if (declared !== undefined) out.declaredOutcomes = declared as Record<string, DeclaredOutcomes>;
   }
   if (rec["passwordPolicy"] !== undefined) {
     const policy = passwordPolicy(c, rec["passwordPolicy"], `${path}.passwordPolicy`);
@@ -156,7 +164,7 @@ export function parseJourneys(text: string): LoadedJourneys {
   let settings: EngineSettings = {};
   if (engine !== undefined) {
     // A page's children are not in their tree's node map, only in the `nodes` buckets, and the engine
-    // honours a declaration on one; so both places name a node.
+    // honours a declaration on one (or refuses it, for a ValidatedUsernameNode); so both places name a node.
     const nodeIds = new Set([
       ...Object.values(config.trees).flatMap((tree) => Object.keys(tree.nodes)),
       ...Object.values(config.nodes).flatMap((bucket) => Object.keys(bucket ?? {})),

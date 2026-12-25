@@ -4,15 +4,17 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
-import type { JsonStorage, SyncMapping } from "./config.ts";
-import { checkCapabilities } from "./capabilities.ts";
-import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail } from "./policy.ts";
-import { applyPatch, document, fields, own, project, refuseNullPatch } from "./document.ts";
+import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
+import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
+import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
+import type { ValueVerdict } from "./policy.ts";
+import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
-import { type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter } from "./filter.ts";
+import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
+import { computed, isPrivate, isVirtual, keptByPut, type Lane, relationship, unsetRelationship, view } from "./visibility.ts";
 
 /** The encoded password body is unmeasured beyond its shape; its HMAC key is the id source, random unless seeded. */
 const PASSWORD_BODY_ASSUMED = "opaque password body uses 70 hex characters from an HMAC-SHA512 keyed by the IDM id source (random unless seeded); commit timing is unmeasured";
@@ -37,6 +39,20 @@ export function revision(request: RestRequest): string | undefined {
   return body && !Array.isArray(body) && typeof body === "object" && typeof own(body, "_rev") === "string" ? own(body, "_rev") as string : undefined;
 }
 
+/** The top-level property each operation of a PATCH names. */
+const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
+  raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
+
+/** Fifty PATCHes at once took up to forty attempts each (docs/api/10-managed-objects.md). */
+const MAX_ATTEMPTS = 100;
+
+/** Whether all a PATCH does with the has-many relationship `name`, unset in `object`, is `replace` it with `[]`. */
+function emptiesUnset(type: ManagedType, object: Document, operations: JsonValue | undefined, name: string): boolean {
+  if (!Object.hasOwn(type.schema.properties, name) || relationship(type.schema.properties[name]) !== "many" || Object.hasOwn(object, name)) return false;
+  const own = (Array.isArray(operations) ? operations : []).filter((one) => patchedNames([one]).includes(name));
+  return own.length > 0 && own.every((one) => isDeepStrictEqual(one, { operation: "replace", field: `/${name}`, value: [] }));
+}
+
 export class ManagedStore {
   private cookieKey = randomBytes(32);
   // Body syntax is unmeasured: recognize our opaque tokens by issuance, not a guessed regex.
@@ -51,6 +67,8 @@ export class ManagedStore {
   private readonly jsonStored: (type: string, field: string) => JsonStorage;
   /** The sync mappings with this type as source (`IdmConfig.syncMappings`). */
   private readonly syncMappings: (type: string) => readonly SyncMapping[];
+  /** How the repository stores a type (`IdmConfig.storage`): only an explicitly mapped one reads unset properties as null. */
+  private readonly storage: (type: string) => StorageKind;
   private readonly newId: () => string;
   constructor(
     records: Map<string, Document>,
@@ -59,6 +77,7 @@ export class ManagedStore {
     policy: PolicyEvaluator | undefined,
     jsonStored: (type: string, field: string) => JsonStorage,
     syncMappings: (type: string) => readonly SyncMapping[],
+    storage: (type: string) => StorageKind,
     /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
   ) {
@@ -69,6 +88,7 @@ export class ManagedStore {
     this.policy = policy;
     this.jsonStored = jsonStored;
     this.syncMappings = syncMappings;
+    this.storage = storage;
   }
 
   /**
@@ -122,7 +142,7 @@ export class ManagedStore {
     }
     const noneMatch = header(request, "If-None-Match");
     if (noneMatch !== undefined && noneMatch !== "*") missing(this.evidence, "If-None-Match other than star");
-    if (request.method !== "GET") checkCapabilities(type, request.method !== "DELETE", this.evidence, this.policy !== undefined);
+    checkRead(type, this.evidence);
     this.evidence.measured("managed CRUD status and response shapes", "docs/api/10-managed-objects.md");
     if (request.method === "GET") {
       if (id !== undefined) return { status: 200, body: await this.read(type, id, op) };
@@ -186,10 +206,20 @@ export class ManagedStore {
     }
   }
 
+  /** Whether an unset property of the type reads as null or `[]` (a user, an explicitly mapped type) or is left out. */
+  private wide(type: ManagedType): boolean {
+    const storage = this.storage(type.name);
+    if (storage === "unknown") this.evidence.assumed(`${type.name} is stored as a generic type, whose unset properties are left out: no supplied config/repo.ds says`);
+    else if (storage === "explicit" && type.name !== "alpha_user") this.evidence.assumed(`${type.name} is explicitly mapped, so its unset properties read as null or [] as alpha_user's do`);
+    else this.evidence.measured(storage === "generic" ? "an unset property of a generic type is left out of every read, even when named" :
+      "an unset alpha_user property reads as null or []", "docs/api/10-managed-objects.md");
+    return storage === "explicit";
+  }
+
   private materialize(type: ManagedType, object: Document, injected?: Set<string>): Document {
-    this.evidence.assumed("generic scalar/array materialization follows measured user null/array shape");
+    if (!this.wide(type)) return object;
     for (const [name, config] of Object.entries(type.schema.properties)) {
-      if (!Object.hasOwn(object, name)) {
+      if (!Object.hasOwn(object, name) && !relationship(config) && !isVirtual(config)) {
         Object.defineProperty(object, name, {
           value: config.type === "array" ? [] : null, writable: true, enumerable: true, configurable: true,
         });
@@ -225,22 +255,26 @@ export class ManagedStore {
   }
 
   private async read(type: ManagedType, id: string, op: Operation, readHook = true, selectors = fields(op.request.query?._fields)): Promise<Document> {
+    return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op);
+  }
+
+  /** The record as its read hooks leave it, before anything is hidden. */
+  private async retrieve(type: ManagedType, id: string, op: Operation, readHook: boolean, selectors: string[]): Promise<Document> {
     const object = this.stored(type, id);
-    checkCapabilities(type, false, this.evidence, this.policy !== undefined);
     if (!readHook) this.evidence.assumed("executeOnRetrieve request.method is query");
     this.evidence.measured(readHook ? "managed read hook order and bindings" : "query executeOnRetrieve hook order and bindings");
     const invocation = this.invocation(type, id, op, readHook ? "read" : "query", object, null, null);
     await this.scripts.hook(type, "onRetrieve", invocation);
     await this.scripts.properties(type, "onRetrieve", invocation, selectors);
     if (readHook) await this.scripts.hook(type, "onRead", invocation);
-    return this.projectVisible(type, object, selectors, op);
+    return object;
   }
 
   private encodePassword(type: ManagedType, object: Document, prior: Document | null = null): void {
     if (!Object.hasOwn(object, "password")) return;
     // A record created without a password is stored with `password: null` (materialize fills every schema
     // property). Writing it back unchanged is not a password write; a change to or from null stays loud.
-    if (type.name === "alpha_user" && object.password === null && prior?.password === null) return;
+    if (["alpha_user", "bravo_user"].includes(type.name) && object.password === null && prior?.password === null) return;
     if (type.name === "bravo_user") missing(this.evidence, "bravo_user password semantics");
     if (type.name !== "alpha_user") return;
     if (typeof object.password !== "string") missing(this.evidence, "alpha_user password without measured string value");
@@ -261,10 +295,14 @@ export class ManagedStore {
     return this.passwordTokens.get(token) === candidate;
   }
 
-  private projectVisible(type: ManagedType, object: Document, selectors: string[], op: Operation): Document {
-    if (type.name === "bravo_user" && Object.hasOwn(object, "password")) missing(this.evidence, "bravo_user password semantics");
-    const result = project(object, selectors, this.evidence);
-    if (type.name !== "alpha_user") return result;
+  private lane(op: Operation): Lane { return op.internal ? op.journey ? "journey" : "script" : "rest"; }
+
+  /** What `op`'s caller sees of a record, in a read, a query or a write's response. */
+  private projectVisible(type: ManagedType, object: Document, selectors: string[], op: Operation, changedByPatch = false): Document {
+    if (type.name === "bravo_user" && typeof object.password === "string") missing(this.evidence, "bravo_user password semantics");
+    const result = view(type, object, selectors, { lane: this.lane(op), wide: this.wide(type), changedByPatch }, this.evidence);
+    if (type.name === "bravo_user") this.evidence.assumed("a bravo_user without a password reads as an alpha_user without one does");
+    else if (type.name !== "alpha_user") return result;
     if (op.internal && op.journey) {
       // Measured 2026-11-25 inside a journey script: openidm.read (default, ["*"], ["password"]) and
       // openidm.query (default and _fields "password") never return `password`, for a user created with
@@ -276,6 +314,10 @@ export class ManagedStore {
       delete result.password;
     } else if (op.internal) {
       if (Object.hasOwn(result, "password")) {
+        if (result.password === null) {
+          this.evidence.measured("an IDM script reads a null password on a user created without one", "docs/api/10-managed-objects.md");
+          return result;
+        }
         if (typeof result.password !== "string") missing(this.evidence, "alpha_user password without measured string value");
         if (!result.password.startsWith("{PBKDF2-HMAC-SHA256}")) missing(this.evidence, "alpha_user password representation after retrieval hooks");
         this.evidence.measured("alpha_user internal read/query exposes encoded password prefix", "orchestrator p22/p23, 2026-11-02; docs/api/10-managed-objects.md");
@@ -298,7 +340,12 @@ export class ManagedStore {
       }
       return raw;
     }) : operations;
-    return applyPatch(object, normalized, this.evidence);
+    const patched = applyPatch(object, normalized, this.evidence);
+    for (const name of new Set(patchedNames(operations))) if (emptiesUnset(type, object, operations, name)) {
+      this.evidence.measured("a PATCH replace of an unset has-many relationship with [] changes nothing", "docs/api/10-managed-objects.md");
+      delete patched[name];
+    }
+    return patched;
   }
 
   private async prepare(type: ManagedType, id: string, op: Operation, oldObject: Document | null, method: "create" | "update"): Promise<Document> {
@@ -310,6 +357,8 @@ export class ManagedStore {
       this.evidence.measured("undeclared request attributes are rejected", "docs/api/10-managed-objects.md");
       throw new IdmError(400, `Request content includes undeclared attributes: ${JSON.stringify(undeclared)}`);
     }
+    const patch = op.request.method === "PATCH" && oldObject ? this.patched(type, op.request.body, object) : undefined;
+    checkWrite(type, object, patch ?? Object.keys(object), this.evidence);
     const applied: string[] = [];
     if (method === "create") {
       this.evidence.measured("declared defaults apply on create before policy", "docs/api/10-managed-objects.md");
@@ -320,12 +369,13 @@ export class ManagedStore {
           Object.defineProperty(object, name, { value: structuredClone(config.default) as JsonValue,
             writable: true, enumerable: true, configurable: true });
         }
-        if (emptyOnNull(type, config) && object[name] === null) {
-          this.evidence.measured(POLICY_MEASURED.arrayNullDefault, POLICY_SOURCE);
-          this.evidence.assumed(ARRAY_NULL_TIMING);
-          object[name] = [];
-        }
       }
+    }
+    if (!patch) for (const [name, config] of Object.entries(type.schema.properties)) {
+      if (object[name] !== null || !emptyOnNull(type, name, config, applied.includes(name))) continue;
+      this.evidence.measured(POLICY_MEASURED.arrayNullDefault, POLICY_SOURCE);
+      this.evidence.assumed(ARRAY_NULL_TIMING);
+      object[name] = [];
     }
     this.evidence.measured(`managed ${method} hook order and bindings`);
     const invocation = this.invocation(type, id, op, op.request.method === "PATCH" ? "patch" : method, object, oldObject, object);
@@ -341,23 +391,107 @@ export class ManagedStore {
         if (error instanceof HostCallError) throw new IdmError(error.code, error.message, error.detail);
         throw error;
       }
-    } else {
-      const patching = op.request.method === "PATCH" && oldObject !== null;
-      const verdict = implicitPolicy(type, object, {
-        creating: method === "create" && !this.records.has(this.key(type, id)),
-        applied,
-        ...(patching ? { patchedFrom: oldObject, operations: op.request.body } : {}),
-      });
-      if (verdict.kind === "fault") missing(this.evidence, `implicit policy: ${verdict.reason}`, verdict.id);
-      for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
-      if (verdict.kind === "refuse") throw new IdmError(403, "Policy validation failed", policyRefusalDetail(verdict.failed));
-      for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
-      this.evidence.assumed(ASSUMED_POLICY);
+    } else this.judge(type, id, op, object, oldObject, method === "create" && !this.records.has(this.key(type, id)), applied);
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      if (relationship(config) !== "many" || object[name] !== null) continue;
+      if (method === "create") this.evidence.measured("a null on a has-many relationship is refused after policy", "docs/api/10-managed-objects.md");
+      else this.evidence.assumed("an update refuses a null on a has-many relationship as a create does");
+      throw new IdmError(400, `Relationship collection cannot be null: ${name}`);
     }
     this.evidence.measured("property onStore always replaces the property including absent and undefined values");
     await this.scripts.properties(type, "onStore", invocation);
     await this.scripts.hook(type, "onStore", invocation);
+    checkWrite(type, object, patch && oldObject ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], oldObject[name])) : Object.keys(object),
+      this.evidence);
     return object;
+  }
+
+  /** Refuses a write as the type's own policies do. */
+  private judge(type: ManagedType, id: string, op: Operation, object: Document, oldObject: Document | null, creating: boolean, applied: string[]): void {
+    const patching = op.request.method === "PATCH" && oldObject !== null;
+    const verdict = implicitPolicy(type, object, {
+      creating,
+      applied,
+      ...(patching ? { patchedFrom: oldObject, operations: op.request.body } : {}),
+      kept: patching ? [] : Object.keys(this.keptValues(type, object, this.records.get(this.key(type, id)), op)),
+      usernameTaken: (name, value) => this.taken(type, id, name, value),
+    });
+    if (verdict.kind === "fault") missing(this.evidence, `implicit policy: ${verdict.reason}`, verdict.id);
+    for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
+    for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
+    if (verdict.kind === "refuse") throw new IdmError(403, "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
+    this.evidence.assumed(ASSUMED_POLICY);
+  }
+
+  /** The properties a PATCH names. One that leaves a value in a relationship is refused: the emulator stores none. */
+  private patched(type: ManagedType, operations: JsonValue | undefined, object: Document): string[] {
+    const names = patchedNames(operations);
+    for (const name of names) {
+      const kind = Object.hasOwn(type.schema.properties, name) ? relationship(type.schema.properties[name]) : undefined;
+      if (kind === "one" && !Object.hasOwn(object, name)) {
+        this.evidence.measured("a PATCH whose operations leave an unset has-one relationship unset changes nothing there", "docs/api/10-managed-objects.md");
+      } else if (kind && !emptiesUnset(type, object, operations, name)) {
+        missing(this.evidence, `managed relationship: ${type.name}/${name}: the PATCH changes a relationship, and the emulator stores none`, "idm-relationship/write");
+      }
+    }
+    return names;
+  }
+
+  /** The stored values a PUT that leaves them out does not drop. An IDM script's `openidm.update` drops a private one. */
+  private keptValues(type: ManagedType, object: Document, stored: Document | undefined, op: Operation): Document {
+    const kept: Document = {};
+    if (!stored) return kept;
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      if (Object.hasOwn(object, name) || stored[name] === undefined || !keptByPut(config, this.lane(op))) continue;
+      this.evidence.measured("a PUT keeps an omitted virtual property, and an omitted private one unless an IDM script sent it", "docs/api/10-managed-objects.md");
+      setOwn(kept, name, structuredClone(stored[name]) as JsonValue);
+    }
+    return kept;
+  }
+
+  /** Whether another record of the type holds `value` in `name`; undefined where only spaces or a Unicode form differ. */
+  private taken(type: ManagedType, id: string, name: string, value: string): boolean | undefined {
+    const fold = (text: string) => text.toLowerCase();
+    const loose = (text: string) => fold(text.normalize("NFKC")).replace(/\s+/g, " ").trim();
+    let close = false;
+    for (const [key, record] of this.records) {
+      const other = record[name];
+      if (!key.startsWith(`managed/${type.name}/`) || key === this.key(type, id) || typeof other !== "string") continue;
+      if (fold(other) === fold(value)) return true;
+      close ||= loose(other) === loose(value);
+    }
+    return !close ? false : spellingKnown(type.name, name) ? true : undefined;
+  }
+
+  /** Judges a value no record holds yet by the property's policies, as AM has IDM do for a validated username. */
+  judgeNewValue(type: ManagedType, name: string, value: string | null): ValueVerdict {
+    if (this.policy) return { kind: "fault", reason: "the caller's PolicyEvaluator judges whole writes, not one value" };
+    return judgeValue(type, name, value, (property, text) => this.taken(type, "", property, text));
+  }
+
+  /** Faults when another record took a `valid-username` value after this write's policy let it through. */
+  private checkClaims(type: ManagedType, id: string, object: Document, before?: Document): void {
+    if (this.policy) return;
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      const value = object[name];
+      if (typeof value !== "string" || value === "" || value === before?.[name]) continue;
+      const unique = Array.isArray(config.policies) && config.policies.some((one) => isDocument(one) && one.policyId === "valid-username");
+      if (unique && this.taken(type, id, name, value) !== false) {
+        missing(this.evidence, `valid-username ${type.name}.${name}: another record took the name after this write's policy passed (two writes at once, or an onStore script)`);
+      }
+    }
+  }
+
+  /** Relationship values that only say "none" are not stored, and neither is what a write sends for a computed property. */
+  private dropUnset(type: ManagedType, object: Document, stored?: Document): void {
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      if (computed(type, config) && Object.hasOwn(object, name)) {
+        if (stored && Object.hasOwn(stored, name)) setOwn(object, name, structuredClone(stored[name]) as JsonValue);
+        else delete object[name];
+      }
+      const kind = relationship(config);
+      if (kind && Object.hasOwn(object, name) && unsetRelationship(kind, object[name])) delete object[name];
+    }
   }
 
   private async create(type: ManagedType, id: string, op: Operation): Promise<Reply> {
@@ -375,49 +509,88 @@ export class ManagedStore {
     this.evidence.measured("server-assigned managed ids are UUIDs", "docs/api/10-managed-objects.md");
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.evidence.assumed("recreated records restart revision at 0");
+    this.checkClaims(type, id, object);
     this.implicitSync(type, "create");
+    this.dropUnset(type, object);
     this.encodePassword(type, object);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: "0" }, injected);
+    this.projectVisible(type, record, fields(op.request.query?._fields), op); // Faults before the record is stored.
     this.records.set(this.key(type, id), structuredClone(record));
     this.remember(this.key(type, id), record, injected);
     await this.afterWrite(type, id, op, record, null, "create");
-    return { status: 201, body: project(record, fields(op.request.query?._fields), this.evidence) };
+    return { status: 201, body: this.projectVisible(type, record, fields(op.request.query?._fields), op) };
   }
 
+  /** An update that names no revision (`*` is any) is tried again on the record another write left; one that names one is refused. */
   private async update(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply> {
+    for (let attempts = 1; ; attempts++) {
+      const reply = await this.attempt(type, id, op, skipRead);
+      if (reply) return reply;
+      if (![undefined, "*"].includes(revision(op.request))) {
+        this.evidence.assumed("concurrent writes are checked again after hooks");
+        throw new IdmError(412, "Revision mismatch");
+      }
+      if (attempts === MAX_ATTEMPTS) missing(this.evidence, `a ${op.request.method} of ${this.key(type, id)} that found the record changed on each of ${attempts} attempts; a hook that writes the record it runs for does that`);
+      if (op.request.method === "PATCH") this.evidence.measured("a PATCH without a revision is applied again, onUpdate included, when another write changed the record first", "docs/api/10-managed-objects.md");
+      else this.evidence.assumed("a PUT without a revision runs its hooks again when another write changed the record first (that each answers 200 and the last one wins was measured)");
+      this.evidence.assumed("an update applied again runs its read hooks again too");
+    }
+  }
+
+  /** One attempt at an update; undefined when another write changed the record meanwhile. */
+  private async attempt(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply | undefined> {
     const original = this.records.get(this.key(type, id));
     const oldObject = this.stored(type, id);
     if (!skipRead) {
       this.evidence.assumed("update pre-read and retrieval hooks run before revision validation, including stale revisions");
-      await this.read(type, id, op, true, []);
+      await this.retrieve(type, id, op, true, []);
       this.evidence.measured("write pre-read mutations are discarded");
-      if (this.records.get(this.key(type, id)) !== original) throw new IdmError(412, "Revision mismatch");
+      if (this.records.get(this.key(type, id)) !== original) return undefined;
     }
     this.checkRevision(oldObject, op.request);
     if (op.request.method === "PATCH") {
+      // AIC drops it, yet counts all but an empty list as a change (docs/api/10-managed-objects.md).
+      for (const name of patchedNames(op.request.body)) if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig")) {
+        missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a PATCH of a property AIC computes is not modelled`);
+      }
+      for (const name of patchedNames(op.request.body)) {
+        const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name] : undefined;
+        if (config && relationship(config)) checkRelationship(config, `${type.name}/${name}`, this.evidence);
+        if (emptiesUnset(type, oldObject, op.request.body, name)) checkUnset(type, name, [], this.evidence);
+      }
+      for (const one of Array.isArray(op.request.body) ? op.request.body : []) {
+        if (!isDocument(one) || one.operation !== "remove") continue;
+        const [name = "", ...rest] = pointerParts(String(one.field ?? ""));
+        if (rest.length > 0 || !Object.hasOwn(type.schema.properties, name) || relationship(type.schema.properties[name]) !== "many") continue;
+        this.evidence.measured("a PATCH remove of an unset has-many relationship is refused", "docs/api/10-managed-objects.md");
+        throw new IdmError(400, "Invalid value format for relationship array");
+      }
       const patched = this.patch(type, oldObject, op);
       if (isDeepStrictEqual(oldObject, patched)) {
+        // Operations that cancel out are judged by what they leave, not by what they passed through.
+        if (!this.policy) this.judge(type, id, op, patched, oldObject, false, []);
         this.encodePassword(type, patched, oldObject);
         this.evidence.measured("no-change PATCH only runs read hooks");
-        return { status: 200, body: project(oldObject, fields(op.request.query?._fields), this.evidence) };
+        return { status: 200, body: this.projectVisible(type, oldObject, fields(op.request.query?._fields), op) };
       }
     } else this.evidence.assumed("equal-content PUT still runs the write chain");
     const object = await this.prepare(type, id, op, oldObject, "update");
-    if (this.records.get(this.key(type, id)) !== original || this.records.get(this.key(type, id))?._rev !== oldObject._rev) {
-      this.evidence.assumed("concurrent writes are checked again after hooks");
-      throw new IdmError(412, "Revision mismatch");
-    }
+    if (this.records.get(this.key(type, id)) !== original || this.records.get(this.key(type, id))?._rev !== oldObject._rev) return undefined;
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
+    this.checkClaims(type, id, object, oldObject);
     this.implicitSync(type, "update");
+    if (op.request.method !== "PATCH") for (const [name, value] of Object.entries(this.keptValues(type, object, oldObject, op))) setOwn(object, name, value as JsonValue);
+    this.dropUnset(type, object, oldObject);
     this.encodePassword(type, object, oldObject);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: String(Number(oldObject._rev) + 1) }, injected);
+    this.projectVisible(type, record, fields(op.request.query?._fields), op, op.request.method === "PATCH"); // Faults before the record is stored.
     this.records.set(this.key(type, id), structuredClone(record));
     this.remember(this.key(type, id), record, injected, op.request.method === "PATCH" ? op.request.body ?? [] : undefined);
     await this.afterWrite(type, id, op, record, oldObject, "update");
     this.evidence.assumed("managed update and patch return the stored object with status 200");
-    return { status: 200, body: project(record, fields(op.request.query?._fields), this.evidence) };
+    return { status: 200, body: this.projectVisible(type, record, fields(op.request.query?._fields), op, op.request.method === "PATCH") };
   }
 
   private async afterWrite(type: ManagedType, id: string, op: Operation, record: Document, oldObject: Document | null, method: "create" | "update"): Promise<void> {
@@ -444,6 +617,7 @@ export class ManagedStore {
       this.evidence.assumed("concurrent writes are checked again after hooks");
       throw new IdmError(412, "Revision mismatch");
     }
+    this.projectVisible(type, object, fields(op.request.query?._fields), op); // Faults before the record goes.
     this.implicitSync(type, "delete");
     this.records.delete(this.key(type, id));
     this.materialized.delete(this.key(type, id));
@@ -455,7 +629,7 @@ export class ManagedStore {
       this.evidence.assumed("post-hook failure after commit keeps the write");
       throw error;
     }
-    return { status: 200, body: project(object, fields(op.request.query?._fields), this.evidence) };
+    return { status: 200, body: this.projectVisible(type, object, fields(op.request.query?._fields), op) };
   }
 
   private async action(type: ManagedType, id: string | undefined, op: Operation): Promise<Reply> {
@@ -474,6 +648,17 @@ export class ManagedStore {
     const invocation = this.invocation(type, id, op, "action", object, null, null);
     await this.scripts.evaluate(script, { object, request: invocation.request, context: op.context, resourceName: invocation.resourceName }, "action");
     return { status: 200, body: await this.read(type, id, op) };
+  }
+
+  /** Nobody may filter on a `scope: private` property, an IDM script included; sorting by one is accepted. */
+  private refusePrivateFilter(type: ManagedType, filter: Filter): void {
+    for (const field of filterFields(filter)) {
+      const name = pointerParts(field)[0] ?? "";
+      // `password pr` answers in a journey (docs/api/25-journey-runtime.md).
+      if (!Object.hasOwn(type.schema.properties, name) || !isPrivate(type.schema.properties[name]) || name === "password" && this.wide(type)) continue;
+      this.evidence.measured("a filter on a scope: private property is refused in every lane", "docs/api/10-managed-objects.md");
+      throw new IdmError(400, "Invalid Query Filter");
+    }
   }
 
   private async query(type: ManagedType, op: Operation): Promise<Document> {
@@ -506,7 +691,12 @@ export class ManagedStore {
     this.evidence.measured("CREST filter syntax and documented parse failures", "docs/api/10-managed-objects.md");
     this.evidence.assumed("CREST comparison uses existential array matching");
     const filter = classified.filter;
-    checkCapabilities(type, false, this.evidence, this.policy !== undefined);
+    this.refusePrivateFilter(type, filter);
+    for (const field of [...filterFields(filter), ...fields(query._sortKeys).map((key) => key.replace(/^[+-]/, ""))]) {
+      const name = pointerParts(field)[0] ?? "";
+      if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig"))
+        missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a filter or a sort on a property AIC computes was not measured`);
+    }
     const policy = stringPolicy(type.name, this.evidence, (field) => this.jsonStored(type.name, field));
     // AIC converts each assertion to its attribute's syntax before reading a record, so a literal
     // it cannot convert is a 400 on an empty collection too (docs/api/10, 2026-11-06).
@@ -572,6 +762,15 @@ export class ManagedStore {
     this.evidence.measured("query counts and internal omission of remainingPagedResults", "docs/api/10-managed-objects.md");
     if (!op.internal) result.remainingPagedResults = -1;
     return result;
+  }
+}
+
+function filterFields(filter: Filter): string[] {
+  switch (filter.kind) {
+    case "and": case "or": return [...filterFields(filter.left), ...filterFields(filter.right)];
+    case "not": return filterFields(filter.inner);
+    case "pr": case "cmp": return [filter.field];
+    default: return [];
   }
 }
 

@@ -172,3 +172,13 @@ if (typeof existingSession !== "undefined" && existingSession) {
   var sessionUserMustExist = existingSession.get("UserId"); // expect: TS2322 — an absent key is null
   logger.info("{}", sessionUserMustExist);
 }
+
+// --- callback getters whose elements are not strings ------------------------
+var chosen = callbacks.getChoiceCallbacks().get(0);
+if (chosen) {
+  chosen.size(); // expect: TS2339 — a Java int[], not a list
+}
+var typedPassword = callbacks.getValidatedPasswordCallbacks().get(0);
+if (typedPassword) {
+  typedPassword.length; // expect: TS2339 — a map of value and validateOnly
+}

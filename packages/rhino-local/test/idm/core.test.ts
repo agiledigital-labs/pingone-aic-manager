@@ -24,19 +24,18 @@ describe("repository and REST seam", () => {
     await send(emu, { method: "GET", path: "managed/widget/one" }, 404);
   });
 
-  it("projects id/rev and nulls, handles nested pointers and array patch operations", async () => {
+  it("projects id/rev, leaves out what was never set, handles nested pointers and array patch operations", async () => {
     const emu = emulator(runner);
     await create(emu, { text: "a", nested: { a: 1, b: 2 }, list: ["a", "c"] });
     const body = await send(emu, { method: "GET", path: "managed/widget/one", query: { _fields: "text,other" } });
-    expect(body).toEqual({ _id: "one", _rev: "0", text: "a", other: null });
+    expect(body).toEqual({ _id: "one", _rev: "0", text: "a" });
     const patched = await send(emu, { method: "PATCH", path: "managed/widget/one", body: [
       { operation: "replace", field: "/nested/a", value: 3 },
       { operation: "remove", field: "/nested/b" },
-      { operation: "add", field: "/list/1", value: "b" },
       { operation: "add", field: "/list/-", value: "d" },
-      { operation: "remove", field: "/list/0" },
+      { operation: "remove", field: "/list", value: "a" },
     ] });
-    expect(patched).toMatchObject({ nested: { a: 3 }, list: ["b", "c", "d"] });
+    expect(patched).toMatchObject({ nested: { a: 3 }, list: ["c", "d"] });
     const projected = await send(emu, { method: "GET", path: "managed/widget/one", query: { _fields: "nested/a" } });
     expect(projected).toEqual({ _id: "one", _rev: "1", nested: { a: 3 } });
   });
@@ -144,7 +143,7 @@ describe("provenance and explicit boundaries", () => {
     expect(result.provenance.some((entry) => entry.behavior === ASSUMED_POLICY)).toBe(false);
   });
 
-  it.each(["increment", "move", "copy", "transform"])("unsupported patch %s fails loudly", async (operation) => {
+  it.each(["move", "copy", "transform"])("unsupported patch %s fails loudly", async (operation) => {
     expectEmulationFailure(`patch operation ${operation}`);
     const emu = emulator(runner);
     await create(emu);

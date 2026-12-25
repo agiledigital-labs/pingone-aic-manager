@@ -43,10 +43,10 @@ describe("measured lifecycle order", () => {
     expect((await trace(emu)).map((row) => row.phase)).toEqual(phases);
     if (request.method === "PATCH" && phases.length > 3) {
       expect(result.pstore).toBe("null-stored-stored");
-      expect(result.readMutation).toBeNull();
+      expect(result.readMutation).toBeUndefined();
     }
     if (request.method === "PUT" && !request.headers && !(request.body as Document)?._rev) {
-      expect(result.created).toBeNull();
+      expect(result.created).toBeUndefined();
     }
     if (request.method === "POST" && status !== 412) {
       expect(result.discarded).toBeUndefined();

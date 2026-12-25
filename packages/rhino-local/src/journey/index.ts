@@ -3,6 +3,7 @@
  * change in any release, unlike the entries outside `experimental/`.
  */
 export { JourneyConfig } from "./config.ts";
+export { readExportedJourneys } from "./exported.ts";
 export type {
   JourneyConfigInput,
   TreeDocument,
@@ -18,6 +19,7 @@ export type {
 } from "./types.ts";
 export { JourneyEmulator } from "./engine.ts";
 export type { JourneyOptions } from "./engine.ts";
+export type { DeclaredOutcome, DeclaredOutcomes } from "./options.ts";
 export { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 export type { CustomNodeType } from "./extra-nodes.ts";
 export type {

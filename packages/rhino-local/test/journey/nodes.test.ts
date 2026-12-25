@@ -1309,21 +1309,19 @@ it("a scripted Page child after a rejecting sibling is missing before it runs", 
   });
   expect(await widgetCount(idm)).toBe(1);
 });
-it("a ValidatedUsernameNode Page child that does not say validateInput: false is missing", async () => {
-  const cause = "ValidatedUsernameNode validateInput: true as a PageNode child";
+it("a ValidatedUsernameNode Page child with a declared outcome is missing", async () => {
+  const cause = "ValidatedUsernameNode with a declared outcome as a PageNode child";
   expectEmulationFailure(cause);
-  const emu = make(
-    collectorPage(
-      [
-        ["vu", "ValidatedUsernameNode"],
-        ["pass", "PasswordCollectorNode"],
-      ],
-      { ...COLLECTORS, ValidatedUsernameNode: { vu: {} } },
-    ),
-    { declaredOutcomes: { vu: "outcome" } },
-    storage(),
+  const input = collectorPage(
+    [
+      ["vu", "ValidatedUsernameNode"],
+      ["pass", "PasswordCollectorNode"],
+    ],
+    { ...COLLECTORS, ValidatedUsernameNode: { vu: { usernameAttribute: "userName" } } },
   );
-  expect(await request(emu)).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  expect(await request(make(input, { declaredOutcomes: { vu: "outcome" } }, storage()))).toMatchObject({ status: 501, emulation: { missing: [cause] } });
+  // Control: undeclared, and validateInput absent, it collects as `false` does.
+  expect(JSON.stringify((await request(make(input, {}, storage()))).body)).toContain("User Name");
 });
 it("ValidatedPasswordNode over existing transient objectAttributes is missing", async () => {
   const cause = "ValidatedPasswordNode over existing transient objectAttributes";

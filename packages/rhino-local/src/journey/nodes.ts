@@ -33,6 +33,8 @@ export type NodeResult = {
   session?: SessionDelta;
   outcome: string | null;
   callbacks: CallbackEffect[];
+  /** The outcome is the test's own, so the state declared beside it is written too. */
+  declared?: true;
   /** A Page's resolved `pageHeader` / `pageDescription`, sent beside its callbacks. */
   header?: string;
   description?: string;
@@ -213,8 +215,10 @@ export class JourneyNodes {
       failed.push(
         `{ "policyRequirement": "LENGTH_BASED", "params": { "max-password-length": 0, "min-password-length": ${policy.minLength} } }`,
       );
-    if (answer.validateOnly)
+    if (answer.validateOnly) {
+      this.evidence.assumed("a validated password sent back after a validate-only answer has a false validateOnly input; only its output was measured");
       return { outcome: null, callbacks: [callback(failed, true)] };
+    }
     if (failed.length)
       return { outcome: null, callbacks: [callback(failed, false)] };
     setOwn(transient, "password", value);
@@ -257,6 +261,7 @@ export class JourneyNodes {
     id: string,
     cookies?: Readonly<Record<string, string>>,
     acceptLanguage = false,
+    visits = 0,
   ): Promise<NodeResult> {
     if (EXTRA_TYPES.includes(type))
       return this.extra.run(
@@ -269,6 +274,7 @@ export class JourneyNodes {
         defaultResource,
         cookies,
         acceptLanguage,
+        visits,
       );
     const done = (outcome: string): NodeResult => ({ outcome, callbacks: [] });
     if (

@@ -229,8 +229,8 @@ const MEASURED_TYPES = new Set(["string", "object", "array", "boolean", "number"
  * - `itemTypes`: array property → its `items.type`. An item of another type faults: nested `items`
  *   were measured unenforced, a top-level array's own items were not tested.
  * - `defaulted`: every property that declares a `default`, `null` included. AIC's 403 `REQUIRED`
- *   for a PATCH `remove` was measured only with the property in `schema.required` too; without it
- *   the answer is unmeasured, so the lane faults the rest.
+ *   for a PATCH `remove` was first measured with the property in `schema.required` too, and on
+ *   2026-12-24 without it (doc 10); this lane still faults the second case.
  *   Removing any other (non-required) property is a measured 200.
  *
  * The lane decides only what it alone knows: the method and whether the record exists.
@@ -298,13 +298,15 @@ const INTEGER_NOTE = ' (IDM types every JSON number as "number", so an integer a
 
 /**
  * Why a property's declaration is one AIC refuses or might, if it is (judged by {@link judgeDefault}).
- * A default nested under `items` or `properties` is unmeasured whatever its value, as in the IDM
- * emulator (`nested property behavior default`): no probe declared one.
+ * A default nested under `items` or `properties` that matches its type does nothing (measured
+ * 2026-12-24); what AIC does with one that does not match is unmeasured, as in the IDM emulator.
  */
 function declarationProblem(name: string, property: PropertySchema, depth = 0): { kind: "invalid" | "unmeasured"; why: string } | undefined {
   if (property.default !== undefined) {
-    if (depth > 0) return { kind: "unmeasured", why: `${name} declares a default nested inside items or properties, which nothing measured` };
     const verdict = judgeDefault(property.default, declared(property));
+    if (verdict !== "valid" && depth > 0) {
+      return { kind: "unmeasured", why: `${name} declares a default that does not match its type, nested inside items or properties, which nothing measured` };
+    }
     if (verdict !== "valid") {
       const type = JSON.stringify(property.types ?? property.type) + (property.nullable && !property.types ? " (nullable)" : "");
       // An array default that is an array can be invalid only for an item: name the items' type.

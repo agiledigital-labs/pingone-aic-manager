@@ -275,3 +275,19 @@ if (typeof existingSession !== "undefined" && existingSession) {
   var sessionUser = existingSession.get("UserId");
   logger.info("{} {}", sessionUser, existingSession.containsKey("UserId"));
 }
+
+// --- callback getters, as doc 12 measured them ------------------------------
+var choices = callbacks.getChoiceCallbacks().get(0);
+if (choices && choices.length > 0 && choices[0] === 1) {
+  logger.info("second choice");
+}
+var typedName = callbacks.getValidatedUsernameCallbacks().get(0);
+if (typedName && !typedName.validateOnly) {
+  logger.info("{}", typedName.value.length);
+}
+if (callbacks.getTermsAndConditionsCallbacks().get(0) === true && callbacks.getNumberAttributeInputCallbacks().get(0) === 7) {
+  logger.info("agreed");
+}
+if (callbacks.getBooleanAttributeInputCallbacks().get(0) === true || callbacks.getConsentMappingCallbacks().get(0) === false) {
+  logger.info("answered");
+}

@@ -16,6 +16,7 @@ function record(value: unknown, label: string): asserts value is Record<string, 
   )
     throw new TypeError(`Invalid journey configuration: ${label} must be a plain object`);
 }
+export const REALM_NAME = /^[a-zA-Z0-9_-]+$/;
 export class JourneyConfig {
   readonly realm: string;
   readonly trees: JourneyConfigInput["trees"];
@@ -24,7 +25,7 @@ export class JourneyConfig {
   readonly customNodeTypes: NonNullable<JourneyConfigInput["customNodeTypes"]>;
   constructor(input: JourneyConfigInput) {
     record(input, "input");
-    if (typeof input.realm !== "string" || !/^[a-zA-Z0-9_-]+$/.test(input.realm))
+    if (typeof input.realm !== "string" || !REALM_NAME.test(input.realm))
       throw new TypeError("Invalid journey configuration: realm must be a simple realm name");
     for (const key of ["trees", "nodes", "scripts"] as const) record(input[key], key);
     if (input.customNodeTypes !== undefined) {
@@ -54,7 +55,14 @@ export class JourneyConfig {
         validateExtraNode(type, node);
       }
     }
-    for (const [id, script] of Object.entries(input.scripts)) record(script, `scripts/${id}`);
+    const named = new Set<unknown>();
+    for (const [id, script] of Object.entries(input.scripts)) {
+      record(script, `scripts/${id}`);
+      if (typeof script.name !== "string") continue;
+      // Measured (docs/api/04-scripts.md): a name is one script's in its realm.
+      if (named.has(script.name)) throw new RangeError(`409 Script with name ${script.name} already exist in realm /${input.realm}`);
+      named.add(script.name);
+    }
     for (const page of Object.values(input.nodes.PageNode ?? {})) {
       if (!Array.isArray(page.nodes)) continue;
       // Measured (docs/api/09-journeys.md, PageNode children): a page cannot hold a page.

@@ -68,12 +68,13 @@ describe("review round 1 core", () => {
     await create(emu, { nested: {} });
     const child = emu.fork();
     try {
-      const rejected = await child.request({ method: "PATCH", path: "managed/widget/one", body: [{ operation: "add", field: `/nested/${key}/round1Marker`, value: "polluted" }] });
-      expect(rejected.status).toBe(400);
+      // AIC makes an absent parent (docs/api/10-managed-objects.md): here an own property of that name.
+      const made = await child.fork().request({ method: "PATCH", path: "managed/widget/one", body: [{ operation: "add", field: `/nested/${key}/round1Marker`, value: "made" }] });
+      expect(made).toMatchObject({ status: 200, body: { nested: JSON.parse(`{"${key}":{"round1Marker":"made"}}`) } });
       expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
       const projection = await send(child, { method: "GET", path: "managed/widget/one", query: { _fields: `nested/${key}/round1Marker` } });
       expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
-      expect(projection.nested).toEqual(JSON.parse(`{"${key}":{"round1Marker":null}}`));
+      expect(projection.nested).toBeUndefined();
       await send(child, { method: "PATCH", path: "managed/widget/one", body: [
         { operation: "add", field: `/nested/${key}`, value: {} },
         { operation: "add", field: `/nested/${key}/round1Marker`, value: "data" },
@@ -169,8 +170,7 @@ it.each(["__proto__", "constructor", "prototype"])("#5 stores a literal top-leve
   expect(read[key]).toEqual({ round1Marker: "data" });
   expect(Object.hasOwn(Object.prototype, "round1Marker")).toBe(false);
   const absent = await create(emu, {}, "empty");
-  expect(Object.hasOwn(absent, key)).toBe(true);
-  expect(absent[key]).toBeNull();
+  expect(Object.hasOwn(absent, key)).toBe(false);
 });
 
 
