@@ -133,6 +133,7 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
       }
       if (Array.isArray(parent) && /^\d+$/.test(part) && operation !== "increment" && next !== null && !(removing && next !== undefined)) {
         evidence.measured("a PATCH add or replace below a list item that is not there, or is not an object, is a 500; a remove below one that is not there does nothing", PATCH_SOURCE);
+        if (operation === "add" && next !== undefined) evidence.assumed("a PATCH add below a list item that is not an object answers as the measured replace does");
         if (!removing) throw new IdmError(500, "", undefined, "");
         parent = undefined;
         break;

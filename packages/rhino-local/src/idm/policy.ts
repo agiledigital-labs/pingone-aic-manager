@@ -176,22 +176,44 @@ function enumFails(path: string, allowed: unknown, value: JsonValue): boolean {
   return !allowed.includes(value);
 }
 
-/** The requirements an explicit `policies` entry fails, given whether the property has already failed `REQUIRED`. */
-function explicitPolicy(context: Context, name: string, path: string, declaration: unknown, value: JsonValue, refused: boolean): Requirement[] {
+/** The parameters each measured policy was declared with. */
+const POLICY_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  "not-empty": [], "minimum-length": ["minLength"], "maximum-length": ["maxLength"],
+  "cannot-contain-characters": ["forbiddenChars"], "valid-email-address-format": [], "valid-username": [],
+};
+
+/** What a `policies` entry declares that no probe covered. */
+function unprobed(declaration: unknown): string | undefined {
   const policy = isDocument(declaration) ? declaration : {};
   const id = String(policy.policyId);
-  const other = Object.keys(policy).filter((key) => key !== "policyId" && key !== "params");
-  if (other.length > 0) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id} with ${other.join(", ")}, which no probe covered`);
+  if (!Object.hasOwn(POLICY_PARAMS, id)) return `policy ${id}, whose rule is not measured`;
+  if (policy.params !== undefined && !isDocument(policy.params)) return `policy ${id} with params that are not an object, which no probe covered`;
+  const other = [...Object.keys(policy).filter((key) => key !== "policyId" && key !== "params"),
+    ...Object.keys(policy.params ?? {}).filter((key) => !POLICY_PARAMS[id]!.includes(key)).map((key) => `params.${key}`)];
+  return other.length > 0 ? `policy ${id} with ${other.join(", ")}, which no probe covered` : undefined;
+}
+
+/** What a `policies` entry says, or a fault where no probe covered it: checked whatever the value is. */
+function declared(path: string, declaration: unknown): { id: string; params: Document; length: number; characters: string[] } {
+  const odd = unprobed(declaration);
+  if (odd !== undefined) unmeasured("idm-policy/unmeasured", `${path} declares ${odd}`);
+  const policy = declaration as Document;
+  const id = String(policy.policyId);
   const params = isDocument(policy.params) ? policy.params : {};
-  const text = typeof value === "string" ? value : undefined;
-  const known = ["not-empty", "minimum-length", "maximum-length", "cannot-contain-characters", "valid-email-address-format", "valid-username"];
-  if (!known.includes(id)) unmeasured("idm-policy/unmeasured", `${path} declares policy ${id}, whose rule is not measured`);
   const lengthKey = id === "minimum-length" ? "minLength" : id === "maximum-length" ? "maxLength" : undefined;
   const length = lengthKey === undefined ? NaN : lengthOf(`${path} policy ${id}`, lengthKey, params[lengthKey]);
   const forbidden = params.forbiddenChars;
-  if (id === "cannot-contain-characters" && !(Array.isArray(forbidden) && forbidden.every((character) => typeof character === "string"))) return unmeasured("idm-policy/unmeasured", `${path} declares ${id} without a list of forbiddenChars`);
+  if (id !== "cannot-contain-characters") return { id, params, length, characters: [] };
+  if (Array.isArray(forbidden) && forbidden.every((character) => typeof character === "string")) return { id, params, length, characters: forbidden as string[] };
+  return unmeasured("idm-policy/unmeasured", `${path} declares ${id} without a list of forbiddenChars`);
+}
+
+/** The requirements an explicit `policies` entry fails, given whether the property has already failed `REQUIRED`. */
+function explicitPolicy(context: Context, name: string, path: string, declaration: unknown, value: JsonValue, refused: boolean): Requirement[] {
+  const { id, params, length, characters } = declared(path, declaration);
+  const text = typeof value === "string" ? value : undefined;
   if (value !== null && text === undefined) {
-    if (lengthKey === undefined && id !== "not-empty") {
+    if (Number.isNaN(length) && id !== "not-empty") {
       if (typeof value === "number") context.measured.add(POLICY_MEASURED.policiesNumber);
       else context.assumed.add(`policy ${id} adds nothing for a value that is not a string`);
       return [];
@@ -207,14 +229,13 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
       return text === undefined || text === "" ? [{ policyRequirement: "REQUIRED" }] : [];
     case "minimum-length":
     case "maximum-length": {
-      const key = lengthKey!;
+      const key = id === "minimum-length" ? "minLength" : "maxLength";
       if (!text && refused) context.measured.add(POLICY_MEASURED.lengthAfterRequired);
       else if (text === undefined) return [];
       const fails = !text && refused || (key === "minLength" ? text!.length < length : text!.length > length);
       return fails ? [{ params: { [key]: params[key] as JsonValue }, policyRequirement: key === "minLength" ? "MIN_LENGTH" : "MAX_LENGTH" }] : [];
     }
     case "cannot-contain-characters": {
-      const characters = forbidden as string[];
       return text !== undefined && characters.some((character) => text.includes(character))
         ? [{ params: { forbiddenChars: characters.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
     }
@@ -263,11 +284,12 @@ function failures(context: Context, name: string, config: PropertyConfig, value:
     if (unsetRelationship(kind, value)) return [];
     if (kind === "one" && !isDocument(value)) {
       measured.add(POLICY_MEASURED.topLevelType);
-      if (typeof value === "boolean") assumed.add("a boolean on a has-one relationship is refused as a string or a number is");
+      if (typeof value !== "string") assumed.add("anything but an object on a has-one relationship is refused as a string is");
       return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
     }
     // A has-many null passes policy here; the store refuses it (managed.ts).
     if (value === null || kind === "one") return [];
+    if (!Array.isArray(value)) assumed.add("anything but a list on a has-many relationship is refused as a string on any other array is");
   }
   const types = typeof config.type === "string" ? [config.type] : Array.isArray(config.type) ? config.type as string[] : [];
   if (types.length === 0) unmeasured("idm-policy/valid-type", `${path} declares no type; what AIC does with a write to an untyped property is unmeasured`);
@@ -338,6 +360,7 @@ function absent(context: Context, name: string, config: PropertyConfig): Require
   const required = Array.isArray(type.schema.required) && type.schema.required.includes(name);
   const defaulted = Object.hasOwn(config, "default");
   if (write.patchedFrom !== undefined) {
+    for (const policy of Array.isArray(config.policies) ? config.policies : []) declared(path, policy);
     if (required || defaulted) {
       measured.add(POLICY_MEASURED.removeRequired);
       return [{ policyRequirement: "REQUIRED" }];
@@ -402,6 +425,8 @@ export function policyDocument(type: ManagedType, name: string): Document | stri
   for (const listed of Array.isArray(config.policies) ? config.policies as JsonValue[] : []) {
     const requirement = isDocument(listed) && typeof listed.policyId === "string" && Object.hasOwn(LISTED_REQUIREMENT, listed.policyId) ? LISTED_REQUIREMENT[listed.policyId] : undefined;
     if (!isDocument(listed) || requirement === undefined) return `${path} lists the policy ${JSON.stringify(listed)}`;
+    const odd = unprobed(listed);
+    if (odd !== undefined) return `${path} declares ${odd}`;
     policies.push({ ...structuredClone(listed), policyRequirements: [requirement] });
   }
   return {

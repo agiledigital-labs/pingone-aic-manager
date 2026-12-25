@@ -86,6 +86,10 @@ const TYPE = '{ "params": { "invalidType": "null", "validTypes": [ "string" ] },
 const TAKEN = '{ "policyRequirement": "VALID_USERNAME" }';
 const EMAIL = '{ "policyRequirement": "VALID_EMAIL_ADDRESS_FORMAT" }';
 
+const IN_PAGE = "a ValidatedPasswordNode that validates is judged in a Page as it is alone; only a short password beside a refused username was measured there";
+const provenance = (reply: { provenance: readonly { kind: string; behavior: string }[] }) =>
+  reply.provenance.filter((one) => one.kind === "assumed" && one.behavior === IN_PAGE).map((one) => one.behavior);
+
 describe("validated username", () => {
   it("sends the property's policies, as AIC does for userName", async () => {
     const [callback] = callbacks(await post(await journey()));
@@ -187,6 +191,20 @@ describe("validated username", () => {
     const blank = await post(emu, { authId: (refused.body as { authId: string }).authId });
     expect(brief(blank)).toEqual(sent(""));
     expect(output(callbacks(blank)[1]!).failedPolicies).toEqual([]);
+    expect(provenance(refused)).toEqual([IN_PAGE]);
+  });
+
+  it("in a Page beside a validating password, takes a good pair as an assumption and faults on a validate-only password", async () => {
+    expectEmulationFailure("a validate-only ValidatedPasswordNode answer in a PageNode");
+    const emu = await journey({ page: "ValidatedPasswordNode", options: { passwordPolicy: { minLength: 8 } } });
+    const first = await post(emu);
+    const done = await post(emu, fill(first, "good", { password: "Aa1Aa1Aa1" }));
+    // The script reads the transient objectAttributes, which the password made, before the shared one.
+    expect(state(done)).toEqual({ username: "good", attributes: { password: "Aa1Aa1Aa1" } });
+    expect(provenance(done)).toEqual([IN_PAGE]);
+    const asked = fill(first, "good", { password: "Aa1Aa1Aa1" }) as { callbacks: { input: { value: unknown }[] }[] };
+    asked.callbacks[1]!.input[1]!.value = true;
+    expect((await post(emu, asked as never)).status).toBe(501);
   });
 
   it("refuses a validateInput that is null, as any that is not a boolean", async () => {

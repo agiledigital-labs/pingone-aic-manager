@@ -43,6 +43,16 @@ export function revision(request: RestRequest): string | undefined {
 const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
   raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
 
+/** Fifty PATCHes at once took up to forty attempts each (docs/api/10-managed-objects.md). */
+const MAX_ATTEMPTS = 100;
+
+/** Whether all a PATCH does with the has-many relationship `name`, unset in `object`, is `replace` it with `[]`. */
+function emptiesUnset(type: ManagedType, object: Document, operations: JsonValue | undefined, name: string): boolean {
+  if (!Object.hasOwn(type.schema.properties, name) || relationship(type.schema.properties[name]) !== "many" || Object.hasOwn(object, name)) return false;
+  const own = (Array.isArray(operations) ? operations : []).filter((one) => patchedNames([one]).includes(name));
+  return own.length > 0 && own.every((one) => isDeepStrictEqual(one, { operation: "replace", field: `/${name}`, value: [] }));
+}
+
 export class ManagedStore {
   private cookieKey = randomBytes(32);
   // Body syntax is unmeasured: recognize our opaque tokens by issuance, not a guessed regex.
@@ -325,7 +335,12 @@ export class ManagedStore {
       }
       return raw;
     }) : operations;
-    return applyPatch(object, normalized, this.evidence);
+    const patched = applyPatch(object, normalized, this.evidence);
+    for (const name of new Set(patchedNames(operations))) if (emptiesUnset(type, object, operations, name)) {
+      this.evidence.measured("a PATCH replace of an unset has-many relationship with [] changes nothing", "docs/api/10-managed-objects.md");
+      delete patched[name];
+    }
+    return patched;
   }
 
   private async prepare(type: ManagedType, id: string, op: Operation, oldObject: Document | null, method: "create" | "update"): Promise<Document> {
@@ -410,7 +425,7 @@ export class ManagedStore {
       const kind = Object.hasOwn(type.schema.properties, name) ? relationship(type.schema.properties[name]) : undefined;
       if (kind === "one" && !Object.hasOwn(object, name)) {
         this.evidence.measured("a PATCH whose operations leave an unset has-one relationship unset changes nothing there", "docs/api/10-managed-objects.md");
-      } else if (kind) {
+      } else if (kind && !emptiesUnset(type, object, operations, name)) {
         missing(this.evidence, `managed relationship: ${type.name}/${name}: the PATCH changes a relationship, and the emulator stores none`, "idm-relationship/write");
       }
     }
@@ -502,14 +517,30 @@ export class ManagedStore {
     return { status: 201, body: this.projectVisible(type, record, fields(op.request.query?._fields), op) };
   }
 
+  /** A PATCH that names no revision is tried again on the record another write left; anything else is refused. */
   private async update(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply> {
+    for (let attempts = 1; ; attempts++) {
+      const reply = await this.attempt(type, id, op, skipRead);
+      if (reply) return reply;
+      if (op.request.method !== "PATCH" || revision(op.request) !== undefined) {
+        this.evidence.assumed("concurrent writes are checked again after hooks");
+        throw new IdmError(412, "Revision mismatch");
+      }
+      if (attempts === MAX_ATTEMPTS) missing(this.evidence, `a PATCH of ${this.key(type, id)} that found the record changed on each of ${attempts} attempts; a hook that writes the record it runs for does that`);
+      this.evidence.measured("a PATCH without a revision is applied again, onUpdate included, when another write changed the record first", "docs/api/10-managed-objects.md");
+      this.evidence.assumed("a PATCH applied again runs its read hooks again too");
+    }
+  }
+
+  /** One attempt at an update; undefined when another write changed the record meanwhile. */
+  private async attempt(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply | undefined> {
     const original = this.records.get(this.key(type, id));
     const oldObject = this.stored(type, id);
     if (!skipRead) {
       this.evidence.assumed("update pre-read and retrieval hooks run before revision validation, including stale revisions");
       await this.read(type, id, op, true, []);
       this.evidence.measured("write pre-read mutations are discarded");
-      if (this.records.get(this.key(type, id)) !== original) throw new IdmError(412, "Revision mismatch");
+      if (this.records.get(this.key(type, id)) !== original) return undefined;
     }
     this.checkRevision(oldObject, op.request);
     if (op.request.method === "PATCH") {
@@ -534,10 +565,7 @@ export class ManagedStore {
       }
     } else this.evidence.assumed("equal-content PUT still runs the write chain");
     const object = await this.prepare(type, id, op, oldObject, "update");
-    if (this.records.get(this.key(type, id)) !== original || this.records.get(this.key(type, id))?._rev !== oldObject._rev) {
-      this.evidence.assumed("concurrent writes are checked again after hooks");
-      throw new IdmError(412, "Revision mismatch");
-    }
+    if (this.records.get(this.key(type, id)) !== original || this.records.get(this.key(type, id))?._rev !== oldObject._rev) return undefined;
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.checkClaims(type, id, object, oldObject);
     this.implicitSync(type, "update");
@@ -653,6 +681,11 @@ export class ManagedStore {
     this.evidence.assumed("CREST comparison uses existential array matching");
     const filter = classified.filter;
     this.refusePrivateFilter(type, filter);
+    for (const field of [...filterFields(filter), ...fields(query._sortKeys).map((key) => key.replace(/^[+-]/, ""))]) {
+      const name = pointerParts(field)[0] ?? "";
+      if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig"))
+        missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a filter or a sort on a property AIC computes was not measured`);
+    }
     const policy = stringPolicy(type.name, this.evidence, (field) => this.jsonStored(type.name, field));
     // AIC converts each assertion to its attribute's syntax before reading a record, so a literal
     // it cannot convert is a 400 on an empty collection too (docs/api/10, 2026-11-06).

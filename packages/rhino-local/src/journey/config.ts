@@ -16,6 +16,7 @@ function record(value: unknown, label: string): asserts value is Record<string, 
   )
     throw new TypeError(`Invalid journey configuration: ${label} must be a plain object`);
 }
+export const REALM_NAME = /^[a-zA-Z0-9_-]+$/;
 export class JourneyConfig {
   readonly realm: string;
   readonly trees: JourneyConfigInput["trees"];
@@ -24,7 +25,7 @@ export class JourneyConfig {
   readonly customNodeTypes: NonNullable<JourneyConfigInput["customNodeTypes"]>;
   constructor(input: JourneyConfigInput) {
     record(input, "input");
-    if (typeof input.realm !== "string" || !/^[a-zA-Z0-9_-]+$/.test(input.realm))
+    if (typeof input.realm !== "string" || !REALM_NAME.test(input.realm))
       throw new TypeError("Invalid journey configuration: realm must be a simple realm name");
     for (const key of ["trees", "nodes", "scripts"] as const) record(input[key], key);
     if (input.customNodeTypes !== undefined) {

@@ -215,8 +215,10 @@ export class JourneyNodes {
       failed.push(
         `{ "policyRequirement": "LENGTH_BASED", "params": { "max-password-length": 0, "min-password-length": ${policy.minLength} } }`,
       );
-    if (answer.validateOnly)
+    if (answer.validateOnly) {
+      this.evidence.assumed("a validated password sent back after a validate-only answer has a false validateOnly input; only its output was measured");
       return { outcome: null, callbacks: [callback(failed, true)] };
+    }
     if (failed.length)
       return { outcome: null, callbacks: [callback(failed, false)] };
     setOwn(transient, "password", value);

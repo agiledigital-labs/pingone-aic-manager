@@ -2311,13 +2311,13 @@ a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
-`secureHash`, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered, and
-a key the emulator does not know. The `queryConfig` that was measured is on a virtual array and holds
-`referencedRelationshipFields`, at least one of them a relationship of the type, perhaps with
-`referencedObjectFields` and `flattenProperties`, as `alpha_user.effectiveRoles` and
-`effectiveAssignments` do. Such a property reads `[]`, and a create or a PUT
-drops what it sends for it, as on AIC. Any PATCH operation on it, `remove` included, is missing, and so is
-returning a property with another `queryConfig`. Reading `_meta`
+`secureHash`, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
+a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array and names one
+relationship of the type in `referencedRelationshipFields`. It holds nothing else, as on `alpha_user.effectiveRoles`;
+`referencedObjectFields`, with or without `flattenProperties`, or with one more relationship that the type lacks, as on
+`effectiveAssignments`; or `flattenProperties: true`. Such a property reads `[]`, and a create or a PUT
+drops what it sends for it, as on AIC. Any PATCH operation on it, `remove` included, is missing, and so are a
+filter or a sort on it and returning a property with another `queryConfig`. Reading `_meta`
 or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
@@ -3332,8 +3332,9 @@ unlisted outcome takes `Script Error` when `errorOutcome` is set; without it the
 journey fails with `401` at the top level, and in an inner tree, which is
 unmeasured, it is `missing` (`inner tree script exception`). Not modelled:
 the `inputs` read restriction, and `outputs` (also unrestrictive on the tenant).
-The OTP expiry boundary, cookie expiry and `idleTimeout`, and `ValidatedPasswordNode`
-or Page children for the new nodes are unmeasured or unsupported.
+The OTP expiry boundary, cookie expiry and `idleTimeout` are
+unmeasured. In a Page, a `ValidatedPasswordNode` with `validateInput: true` is
+judged as it is alone, which the run reports as assumed, and a validate-only answer to one is `missing`.
 
 An Attribute Collector accepts a slash path (`preferences/otp`): the schema is
 walked a segment at a time, the callback is named by the path and the value is

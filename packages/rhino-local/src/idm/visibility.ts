@@ -35,27 +35,25 @@ export function relationship(config: PropertyConfig | undefined): "one" | "many"
 export const isPrivate = (config: PropertyConfig | undefined): boolean => config?.scope === "private";
 export const isVirtual = (config: PropertyConfig | undefined): boolean => config?.isVirtual === true;
 
-const names = (value: unknown): boolean => Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === "string" && name !== "");
+const names = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === "string" && name !== "");
 
-/** What a `queryConfig` may hold for {@link computed}, `referencedRelationshipFields` being required. */
-const QUERY: Readonly<Record<string, (value: unknown) => boolean>> = {
-  referencedRelationshipFields: names,
-  referencedObjectFields: names,
-  flattenProperties: (value) => typeof value === "boolean",
-};
-export const COMPUTED_SHAPE = "only a virtual array was measured, with a queryConfig of referencedRelationshipFields, one of them a relationship of the type, and perhaps referencedObjectFields and flattenProperties";
+export const COMPUTED_SHAPE = "only a virtual array was measured, whose queryConfig names one relationship of the type in referencedRelationshipFields, and holds: nothing else; referencedObjectFields, with or without flattenProperties, or with one more relationship the type lacks; or flattenProperties: true";
 
 /**
- * Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured.
- * `alpha_user.effectiveAssignments` names one relationship the type has and one it lacks. A value sent
- * for a property naming none that exists was stored, which is left a fault.
+ * Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured,
+ * each whole, since how the keys combine is not known. `alpha_user.effectiveAssignments` names one relationship the
+ * type has and one it lacks. A value sent for a property naming none that exists was stored, which is left a fault.
  */
-export const computed = (type: ManagedType, config: PropertyConfig | undefined): boolean =>
-  config !== undefined && config.type === "array" && isVirtual(config) && isDocument(config.queryConfig) &&
-  Object.hasOwn(config.queryConfig, "referencedRelationshipFields") &&
-  Object.entries(config.queryConfig).every(([key, value]) => Object.hasOwn(QUERY, key) && QUERY[key]!(value)) &&
-  (config.queryConfig.referencedRelationshipFields as string[]).some((name) =>
-    Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
+export function computed(type: ManagedType, config: PropertyConfig | undefined): boolean {
+  if (config === undefined || config.type !== "array" || !isVirtual(config) || !isDocument(config.queryConfig)) return false;
+  const { referencedRelationshipFields: from, referencedObjectFields: picked, flattenProperties: flat, ...other } = config.queryConfig;
+  if (Object.keys(other).length > 0 || !names(from) || picked !== undefined && !names(picked) || flat !== undefined && typeof flat !== "boolean") return false;
+  const lacking = from.filter((name) => !Object.hasOwn(type.schema.properties, name));
+  const real = from.filter((name) => Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
+  if (real.length !== 1 || real.length + lacking.length !== from.length) return false;
+  if (lacking.length > 0) return lacking.length === 1 && picked !== undefined && flat === undefined;
+  return flat !== false || picked !== undefined;
+}
 
 /** The empty value a relationship reads as, and may be written as. */
 export function unsetRelationship(kind: "one" | "many", value: JsonValue | undefined): boolean {
@@ -116,7 +114,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     const returned = heads.has(name) || (everything && !byName.has(name));
     if (!returned) continue;
     // Whether or not the record holds a value, so that the answer does not turn on what a hook left.
-    if (Object.hasOwn(config, "queryConfig") && !computed(type, config) && (kind || isVirtual(config) || heads.has(name)))
+    if (Object.hasOwn(config, "queryConfig") && !computed(type, config))
       missing(evidence, `property behavior queryConfig: ${type.name}/${name}: ${COMPUTED_SHAPE}`);
     if (Object.hasOwn(source, name)) continue;
     if (kind) {

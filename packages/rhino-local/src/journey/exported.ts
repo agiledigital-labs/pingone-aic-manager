@@ -1,6 +1,7 @@
 /** Reads the journeys of a pulled configuration checkout into the shape `JourneyConfig` takes. */
 import { join } from "node:path";
 import { directories, jsonFiles, once, readObject, scriptFile, sourceUnder, text } from "../files.ts";
+import { REALM_NAME } from "./config.ts";
 import type { CustomNodeType } from "./extra-nodes.ts";
 import type { JourneyConfigInput, NodeDocument, ScriptDocument, TreeDocument } from "./types.ts";
 
@@ -14,6 +15,7 @@ import type { JourneyConfigInput, NodeDocument, ScriptDocument, TreeDocument } f
  * - `custom-nodes/nodes/<name>/<name>.json`, for journeys that use Node Designer types.
  */
 export function readExportedJourneys(root: string, realm = "alpha"): JourneyConfigInput {
+  if (!REALM_NAME.test(realm)) throw new Error(`rhino-local: ${JSON.stringify(realm)} is not a realm name`);
   const base = join(root, "realms", realm);
   const trees: Record<string, TreeDocument> = {};
   const nodes: Record<string, Record<string, NodeDocument>> = {};

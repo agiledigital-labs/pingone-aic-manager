@@ -288,3 +288,6 @@ if (typedName && !typedName.validateOnly) {
 if (callbacks.getTermsAndConditionsCallbacks().get(0) === true && callbacks.getNumberAttributeInputCallbacks().get(0) === 7) {
   logger.info("agreed");
 }
+if (callbacks.getBooleanAttributeInputCallbacks().get(0) === true || callbacks.getConsentMappingCallbacks().get(0) === false) {
+  logger.info("answered");
+}

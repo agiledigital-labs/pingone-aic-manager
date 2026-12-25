@@ -617,9 +617,10 @@ wherever both ran.
 
 Not measured: `PATCH replace` with `null` beyond the existing 400 rows, a
 `PATCH` operation with no `value` key (rhino-local treats it as `value: null`
-in both lanes, an inference), a hook, `enum`, `policies` or `required`
+in both lanes, an inference), a hook
 declared under `properties` or `items` (rhino-local faults such a write in
-both lanes rather than guess), a whole-record `PUT` with `null`, the next-gen
+both lanes rather than guess; `enum`, `policies` and `required` there were measured on
+2026-12-24, below), a whole-record `PUT` with `null`, the next-gen
 journey `openidm` lane for these cases, and a default-less boolean sent `null`. Open remainder: Q18 in
 `99-quirks-and-open-questions.md`.
 
@@ -627,12 +628,10 @@ Three consequences worth carrying:
 
 - **Removing `required` will not make a `default` "start working"** — the
   default already applies on create. It does not make an explicit `null`
-  acceptable. Whether it also loses the `PATCH remove` guard is **unmeasured**
-  (inference, 2026-11-08): the 403 `REQUIRED` above was taken with the property
-  still in `schema.required`; without it, whether the remove is refused has
-  not been measured. See Q18 in `99-quirks-and-open-questions.md`.
-- **`null` is never a substitute for "unset".** A caller that sends `null` for
-  an untouched field gets a 403 that reads like "you must supply a value", when
+  acceptable, and it does not lose the `PATCH remove` guard: any property with a
+  `default` is `403 REQUIRED` there (2026-12-24, below).
+- **`null` is not a substitute for "unset" where there is a `default`.** A caller that
+  sends `null` for an untouched field that declares one, or that is required, gets a 403 that reads like "you must supply a value", when
   the fix is to _omit_ the key and let the default land. Strip null-valued keys
   from create bodies rather than adding `default`s to satisfy them.
 - **`undefined` from a journey script is `null`, not "omitted".** Measured
@@ -753,9 +752,9 @@ breaks them: all were stored and returned as sent, to REST and to an IDM script,
 default was applied. The one exception is a top-level array's `items.enum`.
 
 **Relationships on a write.** `null` for a has-one and `[]` for a has-many are accepted. A
-has-many `null` is `400 Relationship collection cannot be null: <property>`. A string or a
-number is `403 VALID_TYPE`, with `validTypes` `["object"]` for a has-one and `["array"]` for a
-has-many, and a target that does not exist is `400`. A link
+has-many `null` is `400 Relationship collection cannot be null: <property>`. A string for a
+has-one is `403 VALID_TYPE`, with `validTypes` `["object"]` (a number for it, and a string or a number
+for a has-many, were not sent), and a target that does not exist is `400`. A link
 without `_refProperties` is accepted.
 
 **Encrypted and computed properties on a write.** A `null` for a property with `encryption`
@@ -769,8 +768,10 @@ A `queryConfig` with only `referencedRelationshipFields`, as on `alpha_user.effe
 `referencedObjectFields` and no `flattenProperties`, as on `effectiveAssignments`, behaves the same
 (2026-12-24, `PARTS=shapes scripts/experiment-managed-exported-schema.sh`): with nothing linked it
 reads `[]` in REST, a script and a query, and a create or a PUT drops `null`, `[]`, `["x"]` or
-`[{"_ref": …}]`. A new `alpha_user` reads `[]` in both. So does one with `flattenProperties: true` and no
-`referencedObjectFields`, and one with `flattenProperties: false` (`PARTS=extras`). One naming only a
+`[{"_ref": …}]`. A new `alpha_user` reads `[]` in both. One with `flattenProperties: true` and no
+`referencedObjectFields`, and one with `flattenProperties: false` and `referencedObjectFields`, also
+read `[]` in REST and a script, and drop a create's `["x"]` (`PARTS=extras`; nothing else was sent to
+those two, and no query was tried). A filter or a sort on any of them was not tried. One naming only a
 relationship the type does not have is stored as sent. Other shapes of `queryConfig` were not tried.
 
 **Policies on values that are not strings** (2026-12-24, `PARTS=shapes`). `minimum-length` and

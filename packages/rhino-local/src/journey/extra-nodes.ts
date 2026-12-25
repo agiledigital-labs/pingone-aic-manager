@@ -742,9 +742,11 @@ export class ExtraNodes {
       if (again) return again;
     } else {
       this.ctx.evidence.measured(
-        "ValidatedUsernameNode with validateInput false or absent sends a NameCallback (prompt User Name) and accepts any answer",
+        "ValidatedUsernameNode with validateInput false or absent sends a NameCallback (prompt User Name), and with false accepts any answer",
         USERNAME_SOURCE,
       );
+      if (answer && config.validateInput === undefined)
+        this.ctx.evidence.assumed("ValidatedUsernameNode without validateInput takes an answer as one with validateInput false does");
       if (!answer)
         return { outcome: null, callbacks: [{ type: "NameCallback", prompt: "User Name" }] };
       if (answer.type !== "NameCallback")

@@ -763,7 +763,8 @@ trees and `alpha_user` records (`zzr6-`, deleted), replacing a shorter probe of
 2026-11-25.
 
 **`validateInput: false`, or absent.** One `NameCallback`, prompt `User Name`
-whatever `usernameAttribute` names. Any text is accepted, and
+whatever `usernameAttribute` names. With `false`, any text is accepted (only the first
+callback was seen with the key absent), and
 `usernameAttribute` need not exist in the schema.
 
 **`validateInput: true`.** One `ValidatedCreateUsernameCallback`:

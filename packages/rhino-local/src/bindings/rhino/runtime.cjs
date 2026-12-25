@@ -47,6 +47,7 @@ var __rhinoLocal = {
   identityCustomAttrsOwnedKeys: {},
   identityGenerations: {},
   libraries: {},
+  unusableLibraries: {},
   requireCache: {},
 };
 
@@ -5078,6 +5079,11 @@ var __rhinoLocalLoadLibrary = (function (host) {
     if (__rhinoLocalHas(__rhinoLocal.requireCache, id)) {
       return __rhinoLocal.requireCache[id];
     }
+    if (__rhinoLocalHas(__rhinoLocal.unusableLibraries, id)) {
+      throw __rhinoLocalFixtureFault("library",
+        "rhino-local: require: library " + JSON.stringify(id) + " cannot be run here: " + __rhinoLocal.unusableLibraries[id]
+      );
+    }
     var seeded = __rhinoLocalHas(__rhinoLocal.libraries, id);
     var loader = host === null ? undefined : host(id);
     if (loader === undefined && !seeded) {
@@ -5501,6 +5507,7 @@ function __rhinoLocalSeed(given) {
   __rhinoLocal.libraries = given.libraries
     ? __rhinoLocalClone(given.libraries)
     : {};
+  __rhinoLocal.unusableLibraries = __rhinoLocalClone(given.unusableLibraries || {});
   __rhinoLocal.requireCache = {};
   require = function (name) {
     __rhinoLocalExpectArity("require", arguments, 1);

@@ -143,6 +143,16 @@ describe("G1: require of library scripts and systemEnv", () => {
     expect(JSON.stringify(result.body)).toContain("lib-nowhere");
   });
 
+  it.each([
+    ["script language: GROOVY", { language: "GROOVY" }], ["script evaluatorVersion: 1.0", { evaluatorVersion: "1.0" }],
+    ["script evaluatorVersion: undefined", { evaluatorVersion: undefined as unknown as string }],
+  ])("a library with %s faults when it is required, and only then", async (cause, more) => {
+    expectEmulationFailure(new RegExp(`^.*library "lib-odd" cannot be run here: ${cause}.*$`));
+    const odd = { odd: { ...library("lib-odd", "exports.x = 1;"), ...more } };
+    expect((await start(make(`nodeState.putShared("username", "u"); try { require("lib-odd"); } catch (e) {} action.goTo("true");`, odd))).status).toBe(501);
+    expect((await start(make(`nodeState.putShared("username", "u"); action.goTo("true");`, odd))).status).toBe(200);
+  });
+
   it("a decision node does not run a script of another context", async () => {
     expectEmulationFailure("a ScriptedDecisionNode running a script whose context is LIBRARY");
     expect((await start(make("", { main: library("not-a-decision", `action.goTo("true");`) }))).status).toBe(501);

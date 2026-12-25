@@ -41,6 +41,9 @@ describe("useRunner", () => {
     // A reused worker's first publish of a file comes before the setup file names it; each file still opens with its own.
     const order = of("publish").map((row) => row.file).filter((file, index, all) => file !== all[index - 1]);
     expect(order).toEqual([at("a-journey"), at("b-hook"), at("c-journey")]);
+    // The first and last fixtures are the same file but for the name, so one that also counted the next file's first publish would have more.
+    const [first, , last] = ["a-journey", "b-hook", "c-journey"].map((name) => of("publish").filter((row) => String(row.file).includes(name)).length);
+    expect(first).toBe(last);
     expect(rows.every((row) => typeof row.file === "string")).toBe(true);
     expect(summarizeTiming(text)).toMatchObject({ spawns: 2, unpooledSpawns: 0, borrows: 3, discards: [{ reason: "JVM ran unshuttered work", jvms: 1 }] });
   }, 90_000);

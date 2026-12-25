@@ -57,6 +57,11 @@ function checkout(): void {
   put("endpoints/hello/hello.js", "({ hello: true })");
 }
 
+it.each(["../alpha", "other/../alpha", "", "."])("refuses the realm %j before reading anything", (realm) => {
+  checkout();
+  expect(() => readExportedJourneys(root, realm)).toThrow("is not a realm name");
+});
+
 it("a pulled checkout runs: page children, a library, a custom node, a managed hook and an endpoint", async () => {
   checkout();
   const idm = new IdmEmulator(new IdmConfig({ ...readExportedIdm(root), sync: { mappings: [] } }), jvm.runner);

@@ -209,15 +209,23 @@ export function listOutcomes(
   if (dynamic) return dynamic;
   return Object.hasOwn(OUTCOMES, type) ? OUTCOMES[type] : undefined;
 }
-/** The config's LIBRARY scripts keyed by script name, decoded; a script with no name cannot be required. */
-function libraryBodies(config: JourneyConfig): Record<string, string> {
-  const out: Record<string, string> = Object.create(null) as Record<string, string>;
+/** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
+function unusableLibrary(script: ScriptDocument): string | undefined {
+  if (script.language && script.language !== "JAVASCRIPT") return `script language: ${script.language}`;
+  return script.evaluatorVersion === "2.0" ? undefined : `script evaluatorVersion: ${script.evaluatorVersion}`;
+}
+/** The config's LIBRARY scripts keyed by script name: the decoded body, or why requiring it is a fault. One with no name cannot be required. */
+function libraryBodies(config: JourneyConfig): { libraries: Record<string, string>; unusable: Record<string, string> } {
+  const libraries: Record<string, string> = Object.create(null) as Record<string, string>;
+  const unusable: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const script of Object.values(config.scripts)) {
     if (script.context !== "LIBRARY" || typeof script.name !== "string") continue;
     if (typeof script.script !== "string") continue;
-    out[script.name] = Buffer.from(script.script, "base64").toString("utf8");
+    const why = unusableLibrary(script);
+    if (why === undefined) libraries[script.name] = Buffer.from(script.script, "base64").toString("utf8");
+    else unusable[script.name] = why;
   }
-  return out;
+  return { libraries, unusable };
 }
 const PLACEHOLDER = new RegExp(ESV_PLACEHOLDER.source, "g");
 /**
@@ -370,7 +378,7 @@ export class JourneyEmulator {
   private key = randomBytes(32);
   private snapshots = new Map<string, State>();
   /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
-  private readonly libraries: Record<string, string>;
+  private readonly libraries: ReturnType<typeof libraryBodies>;
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
@@ -1188,7 +1196,8 @@ export class JourneyEmulator {
             shared: Boolean(state.javaMap),
             transient: Boolean(frame.javaMap),
           },
-          libraries: this.libraries,
+          libraries: this.libraries.libraries,
+          unusableLibraries: this.libraries.unusable,
           esv: { ...this.esv },
           ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
           ...(synthetic ? { customNode: true } : {}),
@@ -1554,6 +1563,11 @@ export class JourneyEmulator {
         if (!previous)
           this.measured("a throw in a Page child's discovery run fails the first POST with 401");
         return result;
+      }
+      if (previous && own[0]?.type === "ValidatedCreatePasswordCallback") {
+        // Its input comes back false on a lone node here, which a page's client would send on as a real answer.
+        if (own[0].validateOnly === true) this.missing("a validate-only ValidatedPasswordNode answer in a PageNode");
+        this.evidence.assumed("a ValidatedPasswordNode that validates is judged in a Page as it is alone; only a short password beside a refused username was measured there");
       }
       if (state.errorMessage !== message && result.callbacks.length) {
         if (previous) this.missing("action.withErrorMessage in a re-sent PageNode child");
