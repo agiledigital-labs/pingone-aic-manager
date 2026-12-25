@@ -143,6 +143,31 @@ describe("download", () => {
       warn.mockRestore();
     }
   });
+
+  it("waits 1, 4 and 8 s unless told otherwise, says so, and ignores a body that will not cancel", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const at: number[] = [];
+    const start = Date.now();
+    vi.stubGlobal("fetch", async () => {
+      at.push((Date.now() - start) / 1000);
+      const cancel = (): never => {
+        throw new Error("already errored");
+      };
+      return new Response(new ReadableStream({ cancel }), { status: 429 });
+    });
+    try {
+      const failed = expect(download("https://jars.example.com/x.jar")).rejects.toThrow("returned 429");
+      await vi.runAllTimersAsync();
+      await failed;
+      expect(at).toEqual([0, 1, 5, 13]);
+      expect(warn.mock.calls.map(([line]) => /trying again in (.*)$/.exec(String(line))?.[1])).toEqual(["1 s", "4 s", "8 s"]);
+    } finally {
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 // A cold fetch or a javac compile on a loaded CI runner outlasts the 5 s default.

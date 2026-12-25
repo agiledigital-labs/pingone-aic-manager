@@ -205,11 +205,16 @@ fi
 # `aHR0cHM6Ly9zc28uYWNtZS5jb20uYXU` fixture is 31 characters, so it needs one
 # `=`, and it is exactly the case that failed only in CI.
 decode_base64url() {
-  _b64_value=$(printf '%s' "$1" | tr '_-' '/+')
+  local status
+  _b64_value=$(printf '%s' "$1" | tr '_-' '/+') || scan_failed "tr exited $?"
   while [ $(( ${#_b64_value} % 4 )) -ne 0 ]; do
     _b64_value="${_b64_value}="
   done
   printf '%s' "$_b64_value" | base64 -d 2>/dev/null | tr -d '\0'
+  # 1 is a value that is not base64; more is a decoder that did not run.
+  status=("${PIPESTATUS[@]}")
+  [ "${status[1]}" -le 1 ] && [ "${status[2]}" = 0 ] || scan_failed "decoding exited ${status[*]}"
+  return "${status[1]}"
 }
 
 # Cheap pre-filter: only lines that could possibly match a rule are worth the
@@ -242,15 +247,19 @@ scan_failed() {
   kill -TERM "$MAIN_PID"
   exit 2
 }
-# Every `grep` below: one that fails (2) stops the scan, because a rule's "no
-# match" and "could not look" otherwise read alike, and `scan_text` remembers
-# the line as clean. A grep a pipe cut short has a status above 128.
+# Every `grep` and `sed` below: one that fails, or is killed, stops the scan,
+# because a rule's "no match" and "could not look" otherwise read alike, and
+# `scan_text` remembers the line as clean. So no pipe may close on one early:
+# that is a death by SIGPIPE.
 grep() {
   local status
   command grep "$@"
   status=$?
-  [ "$status" != 2 ] || scan_failed "grep exited 2"
+  [ "$status" -le 1 ] || scan_failed "grep exited $status"
   return "$status"
+}
+sed() {
+  command sed "$@" || scan_failed "sed exited $?"
 }
 
 # Binary handling differs by mode. Tracked and history scans skip binary
@@ -270,7 +279,7 @@ candidates() {
   fi
   tmp=$(mktemp -d) || scan_failed "mktemp failed"
   cat >"$tmp/in" || scan_failed "could not buffer the input"
-  grep "$GREP_BINARY" -niE "$CANDIDATE_RE" -- "$tmp/in" >"$tmp/shape"
+  command grep "$GREP_BINARY" -niE "$CANDIDATE_RE" -- "$tmp/in" >"$tmp/shape"
   status=$?
   [ "$status" -le 1 ] || { rm -rf "$tmp"; scan_failed "grep exited $status"; }
   in_caller_locale grep "$GREP_BINARY" -niE -e "$DENY_RE" -- "$tmp/in" >"$tmp/deny"
@@ -341,13 +350,16 @@ tracked_candidates() {
 with_candidates() {
   local tmp status file
   tmp=$(mktemp -d) || return 1
-  while IFS= read -r -d '' file; do
-    if [ -f "$file" ] || [ ! -e "$file" ]; then
-      printf '%s\0' "$file"
-    else
-      printf '%s\0' "$file" >&3
-    fi
-  done >"$tmp/in" 3>"$tmp/out" \
+  # A subshell, so that one failed write ends the loop with its failure.
+  (
+    while IFS= read -r -d '' file; do
+      if [ -f "$file" ] || [ ! -e "$file" ]; then
+        printf '%s\0' "$file" || exit 1
+      else
+        printf '%s\0' "$file" >&3 || exit 1
+      fi
+    done
+  ) >"$tmp/in" 3>"$tmp/out" \
     && files_matching "$CANDIDATE_RE" <"$tmp/in" >>"$tmp/out" \
     && { [ -z "$DENY_RE" ] || files_matching "$DENY_RE" in_caller_locale <"$tmp/in" >>"$tmp/out"; } \
     && sort -zu "$tmp/out"
@@ -625,7 +637,7 @@ redact_stream() {
       # A failure here would print an empty line and carry on: exit, so
       # pipefail reports it instead of a redaction that dropped the text.
       line=$(sed -E "s#$CLIENT_CHECKOUT_RE#<client-checkout>#g" <<<"$line") || exit 1
-      printf '%s\n' "$line"
+      printf '%s\n' "$line" || exit 1
     done
   }
 }
@@ -669,7 +681,7 @@ is_placeholder_host() {
 # not judged again. A file's history repeats most of its lines in every version.
 declare -A clean_lines=()
 scan_text() {
-  local file="$1" line content host uuid cand decoded before
+  local file="$1" line content host uuid cand decoded path before
   while IFS= read -r rec; do
     line=${rec%%:*}
     content=${rec#*:}
@@ -746,8 +758,8 @@ scan_text() {
     # swapping the client's name for `<client>` leaves the path shape, and the
     # shape is what says a client corpus exists and roughly what is in it.
     if grep -qE "$CLIENT_CHECKOUT_RE" <<<"$content"; then
-      report "$file" "$line" "client-checkout-path" \
-        "$(grep -oE "$CLIENT_CHECKOUT_RE[^ \`\"',)]*" <<<"$content" | head -1)" \
+      path=$(grep -oE "$CLIENT_CHECKOUT_RE[^ \`\"',)]*" <<<"$content")
+      report "$file" "$line" "client-checkout-path" "${path%%$'\n'*}" \
         "cite the evidence, not the path; \`.ai/local.md\` records where it lives"
     fi
     [ "$findings" != "$before" ] || clean_lines[":$content"]=1
@@ -1051,6 +1063,44 @@ case "$MODE" in
         SENSITIVE_DENYLIST_CONTENT=acme bash "$script" --tracked
       run "a denylist grep that fails stops the scan" 2 \
         -u LC_ALL SENSITIVE_DENYLIST_CONTENT=acme PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/exit 2/kill -9 $$/' "$repo/.git/grepshim/grep"
+      run "a denylist grep that is killed stops the scan" 2 \
+        -u LC_ALL SENSITIVE_DENYLIST_CONTENT=acme PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/no-such-pattern/entityid/' "$repo/.git/grepshim/grep"
+      run "a rule whose grep is killed stops the scan" 2 \
+        PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      # The far end of a rule's pipe, on a line that is a finding: without it
+      # the rule reads no host, and the line would be remembered as clean.
+      mkdir "$repo/.git/ruleshim"
+      # shellcheck disable=SC2016 # expanded by the shim
+      printf '#!/bin/sh\ncase "$2" in "s|https?://||") exit 3 ;; esac\nexec %s "$@"\n' \
+        "$(type -P sed)" >"$repo/.git/ruleshim/sed"
+      printf '#!/bin/sh\nexit 127\n' >"$repo/.git/ruleshim/base64"
+      chmod +x "$repo/.git/ruleshim/sed"
+      printf 'entityID="https://sso.acme.com/x"\n' >clean.md && git add clean.md
+      run "control: the line is a finding" 1 bash "$script" --tracked
+      run "a rule whose sed fails stops the scan" 2 \
+        PATH="$repo/.git/ruleshim:$PATH" bash "$script" --tracked
+      rm "$repo/.git/ruleshim/sed" && chmod +x "$repo/.git/ruleshim/base64"
+      printf '"_id": "aHR0cHM6Ly9zc28uYWNtZS5jb20uYXU"\n' >clean.md && git add clean.md
+      run "a decoder that does not run stops the scan" 2 \
+        PATH="$repo/.git/ruleshim:$PATH" bash "$script" --tracked
+      # A disk that fills while the paths are listed. The link's path goes to
+      # another file, whose write works. The list reads back as empty, which
+      # an xargs that reads nothing stands in for: /dev/full reads as zeros.
+      if [ -c /dev/full ]; then
+        mkdir "$repo/.git/fullshim" && ln -s /dev/null zz-null && git add zz-null
+        # shellcheck disable=SC2016 # expanded by the shim
+        printf '#!/bin/sh\nd=$(%s "$@") && echo "$d"\n[ "$1" != -d ] || ln -s /dev/full "$d/in"\n' \
+          "$(type -P mktemp)" >"$repo/.git/fullshim/mktemp"
+        printf '#!/bin/sh\nexit 0\n' >"$repo/.git/fullshim/xargs"
+        chmod +x "$repo/.git/fullshim/mktemp" "$repo/.git/fullshim/xargs"
+        run "a path that cannot be written down stops the scan" 2 \
+          PATH="$repo/.git/fullshim:$PATH" bash "$script" --tracked
+        git rm -qf zz-null >/dev/null
+      else
+        echo "skip  a path that cannot be written down stops the scan (no /dev/full)"
+      fi
       git rm -qf clean.md >/dev/null
       # An awk that fails, ahead of the real one on PATH.
       mkdir "$repo/.git/shim" && printf '#!/bin/sh\nexit 3\n' >"$repo/.git/shim/awk"
@@ -1059,7 +1109,7 @@ case "$MODE" in
         PATH="$repo/.git/shim:$PATH" bash "$script" --redact <<<"$leak"
       # A sed that fails only on the redactor's last substitution, so every
       # earlier step still runs: the one failure that printed an empty line.
-      real_sed=$(command -v sed)
+      real_sed=$(type -P sed)
       mkdir "$repo/.git/sedshim"
       printf '#!/bin/sh\ncase "$*" in *client-checkout*) exit 3 ;; esac\nexec %s "$@"\n' \
         "$real_sed" >"$repo/.git/sedshim/sed"
