@@ -645,6 +645,7 @@ mod tests {
             ("/loop", "a redirect that was not followed"),
         ] {
             let sent: reqwest::Url = format!("http://127.0.0.1:{port}{path}").parse().unwrap();
+            #[expect(clippy::disallowed_methods)] // The outcome alone is under test.
             let reply = reqwest::get(sent.clone()).await;
             assert_eq!(direct_outcome(&sent, &reply), expected);
         }

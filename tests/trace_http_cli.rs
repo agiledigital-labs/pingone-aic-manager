@@ -75,6 +75,7 @@ impl Project {
         command
             .current_dir(&self.0)
             .env_remove("AIC_PROJECT")
+            .env_remove("AIC_TEST_UNSET_BEARER")
             .arg("--no-prompt")
             .args(args);
         command
