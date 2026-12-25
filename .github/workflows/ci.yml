@@ -341,13 +341,10 @@ jobs:
       # harness itself only insists on Java 25; pinning the patch here is what
       # makes a divergence mean "host JVM vs image JVM" and not "whatever CI
       # got".
-      # setup-java matches Adoptium's full version string, so "25.0.4+7" finds
-      # nothing, and a bare "25.0.4" would take the 25.0.4+101 rebuild.
+      # Copied out of the Temurin image rather than fetched by setup-java, which
+      # needs Adoptium's API: the script says why.
       - name: Install Java (Temurin)
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "25.0.4+7.0.LTS"
+        run: scripts/ci-install-jdk.sh "$RUNNER_TEMP/jdk"
 
       - name: Install Node
         uses: actions/setup-node@v7
