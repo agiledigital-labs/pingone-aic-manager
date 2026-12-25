@@ -7,7 +7,7 @@ import { JvmPool } from "../../src/pool.ts";
 import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 import { TIMING_ENV } from "../../src/timing.ts";
-import { runChild } from "./emulation-child.ts";
+import { CHILD_TEST_MS, runChild } from "./emulation-child.ts";
 import { PID_PROBE } from "./isolation-scripts.ts";
 
 it("compiles one cold build for four slots and reuses all four JVMs", async () => {
@@ -134,7 +134,7 @@ it.skipIf(process.platform === "win32")("the backstop identifies the JVM lost wi
   expect(JSON.parse(report).testResults[0].assertionResults).toContainEqual(
     expect.objectContaining({ title: "the next borrow runs on a replacement JVM", status: "passed" })
   );
-}, 60_000);
+}, CHILD_TEST_MS);
 
 it("closing a shared borrow cancels its job and preserves an in-flight sibling job", async () => {
   const directory = mkdtempSync(join(tmpdir(), "rhino-pool-close-"));
@@ -196,7 +196,7 @@ it("a nested useLease can time out during teardown without closing its outer lea
     expect.objectContaining({ title: "the outer lease can run after the inner teardown", status: "passed" })
   );
   expect(output).toContain("its jobs cancelled");
-}, 60_000);
+}, CHILD_TEST_MS);
 
 it("pending work retains the reason for a borrower-triggered JVM discard", async () => {
   const pool = await JvmPool.start();

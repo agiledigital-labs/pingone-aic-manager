@@ -162,8 +162,14 @@ jobs:
         run: scripts/npm-audit-templates.sh
 
   gate:
-    name: fmt + clippy + test
+    name: fmt + clippy + test (${{ matrix.features }})
     runs-on: ubuntu-22.04
+    # The two feature sets share no build output worth waiting for, so each has
+    # its own runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, logs-store]
     steps:
       - uses: actions/checkout@v7
 
@@ -190,22 +196,29 @@ jobs:
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
 
       - name: Format
+        if: matrix.features == 'default'
         run: cargo fmt --all -- --check
 
       - name: Clippy (default)
+        if: matrix.features == 'default'
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Test (default)
+        if: matrix.features == 'default'
         run: cargo test
 
       # The DuckDB local log-store is behind the opt-in `logs-store` feature;
       # exercise it too so the gated code can't rot.
       - name: Clippy (logs-store)
+        if: matrix.features == 'logs-store'
         run: cargo clippy --all-targets --features logs-store -- -D warnings
 
       - name: Test (logs-store)
+        if: matrix.features == 'logs-store'
         run: cargo test --features logs-store
 
   # The declared MSRV was asserted by no gate, so a test calling a 1.89 API
@@ -311,9 +324,16 @@ jobs:
   # JVM (AIC_SCRIPT_TESTER_JVM=both), and a job the two answer differently
   # fails. That is the evidence that leaving the container changed nothing a
   # script can see — a host-only run here would prove nothing about the image.
+  #
+  # Each runner takes a third of the test files; the checks that are not tests
+  # run on the first alone.
   rhino-local:
-    name: rhino-local harness
+    name: rhino-local harness (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -363,15 +383,17 @@ jobs:
             "$(node --input-type=module -e 'import("./packages/rhino-local/src/jvm.ts").then((m) => console.log(m.DEFAULT_REFERENCE_IMAGE))')" -version
 
       - name: rhino-local typecheck
+        if: matrix.shard == 1
         run: npm -w packages/rhino-local run typecheck
 
       - name: rhino-local lint
+        if: matrix.shard == 1
         run: npm -w packages/rhino-local run lint && npm -w packages/rhino-local run lint:am
 
       - name: rhino-local tests (host vs reference JVM image)
         env:
           AIC_SCRIPT_TESTER_JVM: both
-        run: npm -w packages/rhino-local test
+        run: npm -w packages/rhino-local test -- --shard=${{ matrix.shard }}/3
 
       # The suite above imports the harness from source; this installs the
       # packed tarball into a consumer outside the checkout and runs it there
@@ -379,4 +401,5 @@ jobs:
       # fails here. After the tests, because the build it runs leaves the
       # prebuilt classes that the tests would otherwise pick up.
       - name: rhino-local package smoke (installed, no javac)
+        if: matrix.shard == 1
         run: scripts/rhino-local-pack-smoke.sh

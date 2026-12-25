@@ -9,14 +9,17 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_ENVIRONMENT,
   RHINO_JAR,
   cacheDir,
   checkEnvironment,
+  download,
   ensureRhinoJar,
   ensureRunnerClasses,
   buildPrebuiltClasses,
@@ -98,6 +101,72 @@ describe("JVM configuration", () => {
       javaVendorVersion: "Temurin-24",
     };
     expect(() => checkEnvironment(environment, "host")).toThrow("AIC_SCRIPT_TESTER_JAVA_HOME");
+  });
+});
+
+describe("download", () => {
+  /** Answers each request with the next status, repeating the last. */
+  async function against(statuses: readonly number[], retryMs: readonly number[]) {
+    let requests = 0;
+    const server = createServer((_request, response) => {
+      response.statusCode = statuses[Math.min(requests, statuses.length - 1)]!;
+      requests += 1;
+      response.end("body");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const result = await download(`http://127.0.0.1:${port}/x.jar`, retryMs).then(
+        (bytes) => new TextDecoder().decode(bytes),
+        (error: Error) => error.message.replace(/^.* returned /, "returned ")
+      );
+      return { result, requests };
+    } finally {
+      server.close();
+    }
+  }
+
+  it.each([
+    { name: "a success needs one request", statuses: [200], result: "body", requests: 1 },
+    { name: "a 429 is tried again", statuses: [429, 200], result: "body", requests: 2 },
+    { name: "a 5xx is tried again", statuses: [503, 500, 200], result: "body", requests: 3 },
+    { name: "a 404 is final", statuses: [404, 200], result: "returned 404", requests: 1 },
+    { name: "the retries run out", statuses: [429], result: "returned 429", requests: 3 },
+  ])("$name", async ({ statuses, result, requests }) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(await against(statuses, [1, 1])).toEqual({ result, requests });
+      expect(warn.mock.calls.map(([line]) => /returned (\d+); trying/.exec(String(line))?.[1])).toEqual(
+        Array.from({ length: requests - 1 }, (_, n) => String(statuses[Math.min(n, statuses.length - 1)]))
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("waits 1, 4 and 8 s unless told otherwise, says so, and ignores a body that will not cancel", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const at: number[] = [];
+    const start = Date.now();
+    vi.stubGlobal("fetch", async () => {
+      at.push((Date.now() - start) / 1000);
+      const cancel = (): never => {
+        throw new Error("already errored");
+      };
+      return new Response(new ReadableStream({ cancel }), { status: 429 });
+    });
+    try {
+      const failed = expect(download("https://jars.example.com/x.jar")).rejects.toThrow("returned 429");
+      await vi.runAllTimersAsync();
+      await failed;
+      expect(at).toEqual([0, 1, 5, 13]);
+      expect(warn.mock.calls.map(([line]) => /trying again in (.*)$/.exec(String(line))?.[1])).toEqual(["1 s", "4 s", "8 s"]);
+    } finally {
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -205,11 +205,16 @@ fi
 # `aHR0cHM6Ly9zc28uYWNtZS5jb20uYXU` fixture is 31 characters, so it needs one
 # `=`, and it is exactly the case that failed only in CI.
 decode_base64url() {
-  _b64_value=$(printf '%s' "$1" | tr '_-' '/+')
+  local status
+  _b64_value=$(printf '%s' "$1" | tr '_-' '/+') || scan_failed "tr exited $?"
   while [ $(( ${#_b64_value} % 4 )) -ne 0 ]; do
     _b64_value="${_b64_value}="
   done
   printf '%s' "$_b64_value" | base64 -d 2>/dev/null | tr -d '\0'
+  # 1 is a value that is not base64; more is a decoder that did not run.
+  status=("${PIPESTATUS[@]}")
+  [ "${status[1]}" -le 1 ] && [ "${status[2]}" = 0 ] || scan_failed "decoding exited ${status[*]}"
+  return "${status[1]}"
 }
 
 # Cheap pre-filter: only lines that could possibly match a rule are worth the
@@ -242,6 +247,21 @@ scan_failed() {
   kill -TERM "$MAIN_PID"
   exit 2
 }
+# Every `grep` and `sed` below: one that fails, or is killed, stops the scan,
+# because a rule's "no match" and "could not look" otherwise read alike, and
+# `scan_text` remembers the line as clean. So no pipe may close on one early:
+# that is a death by SIGPIPE.
+grep() {
+  local status
+  command grep "$@"
+  status=$?
+  [ "$status" -le 1 ] || scan_failed "grep exited $status"
+  return "$status"
+}
+sed() {
+  command sed "$@" || scan_failed "sed exited $?"
+}
+
 # Binary handling differs by mode. Tracked and history scans skip binary
 # content (`-I`): they audit text, and a full read of images and archives
 # would only add noise. Staged mode reads everything (`-a`), because a
@@ -259,10 +279,10 @@ candidates() {
   fi
   tmp=$(mktemp -d) || scan_failed "mktemp failed"
   cat >"$tmp/in" || scan_failed "could not buffer the input"
-  grep "$GREP_BINARY" -niE "$CANDIDATE_RE" -- "$tmp/in" >"$tmp/shape"
+  command grep "$GREP_BINARY" -niE "$CANDIDATE_RE" -- "$tmp/in" >"$tmp/shape"
   status=$?
   [ "$status" -le 1 ] || { rm -rf "$tmp"; scan_failed "grep exited $status"; }
-  in_caller_locale grep "$GREP_BINARY" -niE "$DENY_RE" -- "$tmp/in" >"$tmp/deny"
+  in_caller_locale grep "$GREP_BINARY" -niE -e "$DENY_RE" -- "$tmp/in" >"$tmp/deny"
   status=$?
   [ "$status" -le 1 ] || { rm -rf "$tmp"; scan_failed "denylist grep exited $status"; }
   sort -t: -k1,1n -u "$tmp/shape" "$tmp/deny" \
@@ -299,6 +319,110 @@ history_blobs() {
     | git cat-file --batch-check='%(objectname) %(objecttype)' \
     | awk '$2 == "blob" {print $1}' \
     | sort -u
+}
+
+# The tree-wide form of the pre-filter: which files, or blobs, hold any line a
+# rule could match. Per item the pre-filter costs several processes, which was
+# nearly all of a scan's time, and most items hold nothing. These only narrow
+# the list: what is left still goes through `filtered`, so they must never drop
+# an item that would keep a line. They run the same two patterns, each in its
+# own locale, over the same bytes, and read binary content as text (`-a`),
+# which can only list more; `filtered` decides what is binary.
+
+# The tracked files worth scanning, NUL-delimited.
+tracked_candidates() {
+  local file
+  git ls-files -z \
+    | while IFS= read -r -d '' file; do
+        [ "$file" = "$SELF" ] && continue
+        # A tracked file deleted from the work tree has nothing to scan;
+        # anything else that cannot be read fails the scan.
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        # `./`, so that a file named `-` is not read as stdin.
+        printf './%s\0' "$file"
+      done \
+    | with_candidates \
+    | sed -z 's|^\./||'
+}
+
+# NUL-delimited paths in, those with a candidate line out, each once. A link to
+# a pipe can be read only once, so what is not a regular file is listed unread.
+with_candidates() {
+  local tmp status file
+  tmp=$(mktemp -d) || return 1
+  # A subshell, so that one failed write ends the loop with its failure.
+  (
+    while IFS= read -r -d '' file; do
+      if [ -f "$file" ] || [ ! -e "$file" ]; then
+        printf '%s\0' "$file" || exit 1
+      else
+        printf '%s\0' "$file" >&3 || exit 1
+      fi
+    done
+  ) >"$tmp/in" 3>"$tmp/out" \
+    && files_matching "$CANDIDATE_RE" <"$tmp/in" >>"$tmp/out" \
+    && { [ -z "$DENY_RE" ] || files_matching "$DENY_RE" in_caller_locale <"$tmp/in" >>"$tmp/out"; } \
+    && sort -zu "$tmp/out"
+  status=$?
+  rm -rf "$tmp"
+  return "$status"
+}
+# `files_matching RE [in_caller_locale]`. xargs reports "no match" (1) and
+# "could not read" (2) alike, so the shell it runs tells them apart.
+files_matching() {
+  # shellcheck disable=SC2016 # expanded by the inner sh
+  "${@:2}" xargs -0 -r sh -c 're=$1; shift; grep -alZiE -e "$re" -- "$@"; [ $? -le 1 ]' sh "$1"
+}
+
+# The blobs worth scanning, one per line. All of them go through grep as one
+# `git cat-file --batch` stream: a header line, the content, a newline, per
+# blob. grep gives each matching line's byte offset, and the blobs' sizes say
+# whose bytes those are. git reports a blob it cannot read in the stream and
+# exits 0, so the stream has to be as long as the sizes say. The dot in the
+# header makes what git prints for a blob, even an empty one, longer than the
+# `OID missing` it prints in its place.
+BLOB_HEADER='%(objectname) %(objecttype) %(objectsize) .'
+history_candidates() {
+  local tmp status bytes
+  tmp=$(mktemp -d) || return 1
+  history_blobs >"$tmp/blobs" \
+    && git cat-file --batch-check="$BLOB_HEADER" \
+      <"$tmp/blobs" >"$tmp/sizes" \
+    && bytes=$(awk '{ n += length($0) + 1 + $3 + 1 } END { printf "%.0f\n", n }' "$tmp/sizes") \
+    && blob_offsets "$bytes" "$CANDIDATE_RE" <"$tmp/blobs" >"$tmp/offsets" \
+    && { [ -z "$DENY_RE" ] || blob_offsets "$bytes" "$DENY_RE" in_caller_locale <"$tmp/blobs" >>"$tmp/offsets"; } \
+    && sort -nu "$tmp/offsets" >"$tmp/sorted" \
+    && blobs_at "$tmp/sorted" "$tmp/sizes"
+  status=$?
+  rm -rf "$tmp"
+  return "$status"
+}
+# `blob_offsets BYTES RE [in_caller_locale]`: fails unless the stream is BYTES
+# long, which the last line, one added to match, gives away by its offset.
+blob_offsets() {
+  { git cat-file --batch="$BLOB_HEADER" && echo end-of-blobs; } \
+    | "${@:3}" grep -abiE -e "$2" -e '^end-of-blobs$' \
+    | cut -d: -f1 \
+    | awk -v bytes="$1" 'NR > 1 { print last } { last = $1 } END { exit last != bytes }'
+}
+# `blobs_at OFFSETS SIZES`: the blob each offset falls in. An offset past the
+# last blob means the layout is not what this expects, and fails.
+blobs_at() {
+  # Not `-v`, which reads a backslash in the path as an escape.
+  OFFSETS="$1" awk '
+    BEGIN {
+      offsets = ENVIRON["OFFSETS"]
+      n = i = end = 0
+      while ((got = (getline line <offsets)) > 0) at[n++] = line + 0
+      if (got < 0) { unread = 1; exit 1 }
+    }
+    {
+      end += length($0) + 1 + $3 + 1
+      if (i < n && at[i] < end) print $1
+      while (i < n && at[i] < end) i++
+    }
+    END { if (unread || i < n) exit 1 }
+  ' "$2"
 }
 
 # The added lines of one staged file, numbered as `N:line`.
@@ -516,7 +640,7 @@ redact_stream() {
       # A failure here would print an empty line and carry on: exit, so
       # pipefail reports it instead of a redaction that dropped the text.
       line=$(sed -E "s#$CLIENT_CHECKOUT_RE#<client-checkout>#g" <<<"$line") || exit 1
-      printf '%s\n' "$line"
+      printf '%s\n' "$line" || exit 1
     done
   }
 }
@@ -555,11 +679,17 @@ is_placeholder_host() {
 # placeholder). The staged passes map NUL to a space before this; the
 # tracked and history pre-filter drops binary content with `grep -I`; the
 # redactor's loop below likewise expects text.
+#
+# Every rule judges a line by its text alone, so a line already found clean is
+# not judged again. A file's history repeats most of its lines in every version.
+declare -A clean_lines=()
 scan_text() {
-  local file="$1" line content host uuid cand decoded
+  local file="$1" line content host uuid cand decoded path before
   while IFS= read -r rec; do
     line=${rec%%:*}
     content=${rec#*:}
+    [ -z "${clean_lines[":$content"]+seen}" ] || continue
+    before=$findings
 
     # Rule 1 — AIC tenant hostname. `openam-<tenant>.forgeblocks.com` names a
     # real tenant; only a bracketed placeholder is allowed.
@@ -613,9 +743,17 @@ scan_text() {
     # Rule 5 — literal deny patterns held outside the repo (compiled once
     # into DENY_RE at startup, never echoed, so a finding does not reprint
     # the very name it is protecting).
-    if [ -n "$DENY_RE" ] && in_caller_locale grep -qiE "$DENY_RE" <<<"$content"; then
-      report "$file" "$line" "denylist" "matched an external deny pattern" \
-        "remove the value; see \$SENSITIVE_DENYLIST"
+    if [ -n "$DENY_RE" ]; then
+      in_caller_locale grep -qiE -e "$DENY_RE" <<<"$content"
+      case $? in
+        0)
+          report "$file" "$line" "denylist" "matched an external deny pattern" \
+            "remove the value; see \$SENSITIVE_DENYLIST"
+          ;;
+        1) ;;
+        # Run through `env`, this is not the `grep` above that checks itself.
+        *) scan_failed "denylist grep failed" ;;
+      esac
     fi
 
     # Rule 7 — a client checkout's path, placeholder and all. Unlike every
@@ -623,10 +761,11 @@ scan_text() {
     # swapping the client's name for `<client>` leaves the path shape, and the
     # shape is what says a client corpus exists and roughly what is in it.
     if grep -qE "$CLIENT_CHECKOUT_RE" <<<"$content"; then
-      report "$file" "$line" "client-checkout-path" \
-        "$(grep -oE "$CLIENT_CHECKOUT_RE[^ \`\"',)]*" <<<"$content" | head -1)" \
+      path=$(grep -oE "$CLIENT_CHECKOUT_RE[^ \`\"',)]*" <<<"$content")
+      report "$file" "$line" "client-checkout-path" "${path%%$'\n'*}" \
         "cite the evidence, not the path; \`.ai/local.md\` records where it lives"
     fi
+    [ "$findings" != "$before" ] || clean_lines[":$content"]=1
   done
 }
 
@@ -777,6 +916,17 @@ case "$MODE" in
       echo "FAIL  denylist folds non-ASCII case in the caller's locale"
       fails=$((fails + 1))
     fi
+    # An entry that starts with a dash is a pattern, not an option of grep's.
+    if (
+      DENY_RE='--synthetic'
+      out=$(findings=0; scan_text "selftest" < <(printf 'a --synthetic\n' | candidates -n); echo "F=$findings")
+      [ "${out##*F=}" = 1 ]
+    ); then
+      echo "ok    a denylist entry may start with a dash"
+    else
+      echo "FAIL  a denylist entry may start with a dash"
+      fails=$((fails + 1))
+    fi
     # A pre-filter that cannot run must fail the scan, not empty it: in a
     # process substitution its status is invisible, so it kills the main
     # shell. Driven in a subshell standing in for main, with mktemp made to
@@ -823,6 +973,9 @@ case "$MODE" in
     feeder_fails "an input that cannot be opened stops the scan" filtered -n cat -- /nonexistent/file
     feeder_fails "a failing producer stops the scan" filtered -n false
     feeder_fails "a failing listing stops the scan" listing false
+    # An offset beyond the blobs listed: the stream was not laid out as read.
+    feeder_fails "a blob stream that does not add up stops the scan" \
+      listing blobs_at <(echo 99) <(echo 'aaaa blob 3')
     (
       CANDIDATE_RE='('
       fails=0
@@ -862,6 +1015,18 @@ case "$MODE" in
       run "a quoted file name is tracked-scanned" 1 bash "$script" --tracked
       rm -f -- *.md && git commit -qam clean >/dev/null
       run "control: the clean tree passes" 0 bash "$script" --tracked
+      # Choosing which files to scan reads them all, so it must neither take a
+      # name for an option or stdin, nor pass over a file it could not read.
+      printf '%s\n' "$leak" >./- && git add ./- >/dev/null
+      run "a file named - is tracked-scanned" 1 bash "$script" --tracked
+      git rm -qf ./- >/dev/null
+      printf 'clean\n' >unread.md && git add unread.md && chmod 000 unread.md
+      if [ -r unread.md ]; then
+        echo "skip  an unreadable tracked file stops the scan (running as root)"
+      else
+        run "an unreadable tracked file stops the scan" 2 bash "$script" --tracked
+      fi
+      git rm -qf unread.md >/dev/null
       run "a denylist that is not a file stops the scan" 2 \
         SENSITIVE_DENYLIST=/nonexistent/denylist bash "$script" --tracked
       printf 'acme\n' >"$repo/.git/deny" && chmod 000 "$repo/.git/deny"
@@ -874,6 +1039,72 @@ case "$MODE" in
       printf '# only comments\n\n' >"$repo/.git/empty"
       run "control: a denylist of comments only is empty, not an error" 0 \
         SENSITIVE_DENYLIST="$repo/.git/empty" bash "$script" --tracked
+      # A link to a pipe gives its content once.
+      ln -s /proc/self/fd/7 piped && git add piped
+      if [ -e /proc/self/fd/0 ]; then
+        run "a tracked link to a pipe is scanned" 1 \
+          bash -c 'bash "$1" --tracked 7< <(printf "%s\n" "$2")' _ "$script" "$leak"
+      else
+        echo "skip  a tracked link to a pipe is scanned (no /proc)"
+      fi
+      git rm -qf piped >/dev/null
+      # A rule's own grep that fails, on a line every rule finds clean. The
+      # denylist is matched in the caller's locale, by a grep of its own.
+      # With no LC_ALL to restore, that one runs through `env`.
+      printf 'https://<your-tenant>.forgeblocks.com/am\n' >clean.md && git add clean.md
+      real_grep=$(type -P grep)
+      mkdir "$repo/.git/grepshim"
+      # shellcheck disable=SC2016 # expanded by the shim
+      printf '#!/bin/sh\ncase "$1 $2 $3" in "-qiE entityid"* | "-qiE -e acme"*) exit 2 ;; esac\nexec %s "$@"\n' \
+        "$real_grep" >"$repo/.git/grepshim/grep"
+      chmod +x "$repo/.git/grepshim/grep"
+      run "control: the line is clean" 0 bash "$script" --tracked
+      run "a rule whose grep fails stops the scan" 2 \
+        PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/entityid/no-such-pattern/' "$repo/.git/grepshim/grep"
+      run "control: a denylist the line does not match" 0 \
+        SENSITIVE_DENYLIST_CONTENT=acme bash "$script" --tracked
+      run "a denylist grep that fails stops the scan" 2 \
+        -u LC_ALL SENSITIVE_DENYLIST_CONTENT=acme PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/exit 2/kill -9 $$/' "$repo/.git/grepshim/grep"
+      run "a denylist grep that is killed stops the scan" 2 \
+        -u LC_ALL SENSITIVE_DENYLIST_CONTENT=acme PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      sed -i 's/no-such-pattern/entityid/' "$repo/.git/grepshim/grep"
+      run "a rule whose grep is killed stops the scan" 2 \
+        PATH="$repo/.git/grepshim:$PATH" bash "$script" --tracked
+      # The far end of a rule's pipe, on a line that is a finding: without it
+      # the rule reads no host, and the line would be remembered as clean.
+      mkdir "$repo/.git/ruleshim"
+      # shellcheck disable=SC2016 # expanded by the shim
+      printf '#!/bin/sh\ncase "$2" in "s|https?://||") exit 3 ;; esac\nexec %s "$@"\n' \
+        "$(type -P sed)" >"$repo/.git/ruleshim/sed"
+      printf '#!/bin/sh\nexit 127\n' >"$repo/.git/ruleshim/base64"
+      chmod +x "$repo/.git/ruleshim/sed"
+      printf 'entityID="https://sso.acme.com/x"\n' >clean.md && git add clean.md
+      run "control: the line is a finding" 1 bash "$script" --tracked
+      run "a rule whose sed fails stops the scan" 2 \
+        PATH="$repo/.git/ruleshim:$PATH" bash "$script" --tracked
+      rm "$repo/.git/ruleshim/sed" && chmod +x "$repo/.git/ruleshim/base64"
+      printf '"_id": "aHR0cHM6Ly9zc28uYWNtZS5jb20uYXU"\n' >clean.md && git add clean.md
+      run "a decoder that does not run stops the scan" 2 \
+        PATH="$repo/.git/ruleshim:$PATH" bash "$script" --tracked
+      # A disk that fills while the paths are listed. The link's path goes to
+      # another file, whose write works. The list reads back as empty, which
+      # an xargs that reads nothing stands in for: /dev/full reads as zeros.
+      if [ -c /dev/full ]; then
+        mkdir "$repo/.git/fullshim" && ln -s /dev/null zz-null && git add zz-null
+        # shellcheck disable=SC2016 # expanded by the shim
+        printf '#!/bin/sh\nd=$(%s "$@") && echo "$d"\n[ "$1" != -d ] || ln -s /dev/full "$d/in"\n' \
+          "$(type -P mktemp)" >"$repo/.git/fullshim/mktemp"
+        printf '#!/bin/sh\nexit 0\n' >"$repo/.git/fullshim/xargs"
+        chmod +x "$repo/.git/fullshim/mktemp" "$repo/.git/fullshim/xargs"
+        run "a path that cannot be written down stops the scan" 2 \
+          PATH="$repo/.git/fullshim:$PATH" bash "$script" --tracked
+        git rm -qf zz-null >/dev/null
+      else
+        echo "skip  a path that cannot be written down stops the scan (no /dev/full)"
+      fi
+      git rm -qf clean.md >/dev/null
       # An awk that fails, ahead of the real one on PATH.
       mkdir "$repo/.git/shim" && printf '#!/bin/sh\nexit 3\n' >"$repo/.git/shim/awk"
       chmod +x "$repo/.git/shim/awk"
@@ -881,7 +1112,7 @@ case "$MODE" in
         PATH="$repo/.git/shim:$PATH" bash "$script" --redact <<<"$leak"
       # A sed that fails only on the redactor's last substitution, so every
       # earlier step still runs: the one failure that printed an empty line.
-      real_sed=$(command -v sed)
+      real_sed=$(type -P sed)
       mkdir "$repo/.git/sedshim"
       printf '#!/bin/sh\ncase "$*" in *client-checkout*) exit 3 ;; esac\nexec %s "$@"\n' \
         "$real_sed" >"$repo/.git/sedshim/sed"
@@ -1093,6 +1324,46 @@ case "$MODE" in
       range "an all-zeros range base falls back and finds the leak" 1 1 "$zero..$tip"
       range "a non-ancestor range base falls back and finds the leak" 1 1 "$side..$tip"
       range "a missing range tip stops the scan" 2 0 "$unleak..$gone"
+      # The blobs to scan are chosen from one stream of them all, by offset. A
+      # leak must be found at either end of a blob and beside blobs that are
+      # empty, end without a newline, or are binary; and its neighbours not.
+      printf 'zebracorp first' >a1 && printf 'x\nlast zebracorp' >a2
+      : >a3 && printf 'clean' >a4 && printf '\0\1\n\2clean' >a5
+      printf 'x\n\nzebracorp\n\n' >a6 && printf 'tail\n' >a7
+      # Enough small ones that an offset one byte out per blob lands elsewhere.
+      for n in {1..40}; do
+        printf 'zebracorp %s' "$n" >"a-leak$n" && printf '%s' "$n" >"a-clean$n"
+      done
+      git add a? a-* && git commit -qm shapes >/dev/null
+      out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" \
+        bash "$script" --history "$tip..HEAD" 2>&1)
+      status=$?
+      got=$(grep -c 'rule:' <<<"$out")
+      if [ "$got/$status" = 43/1 ]; then
+        echo "ok    a leak is found wherever it sits among the blobs"
+      else
+        echo "FAIL  a leak is found wherever it sits among the blobs — $got of 43, exit $status"
+        fails=$((fails + 1))
+      fi
+      # A blob git can size and then cannot read: the stream says "missing" in
+      # its place, and git exits 0.
+      real_git=$(command -v git)
+      mkdir "$repo/.git/shim"
+      for of in "$unleak^:old.md $root..$tip" "HEAD:a3 $tip..HEAD"; do
+        # shellcheck disable=SC2016 # expanded by the shim
+        printf '#!/bin/sh\ncase "$*" in "cat-file --batch="*) ;; *) exec %s "$@" ;; esac\nsed s/%s/%s/ | %s "$@"\n' \
+          "$real_git" "$(git rev-parse "${of% *}")" "$gone" "$real_git" >"$repo/.git/shim/git"
+        chmod +x "$repo/.git/shim/git"
+        out=$(env -u SENSITIVE_DENYLIST_CONTENT "${deny[@]}" PATH="$repo/.git/shim:$PATH" \
+          bash "$script" --history "${of#* }" 2>&1)
+        status=$?
+        if [ "$status" = 2 ]; then
+          echo "ok    a blob missing from the stream stops the scan (${of%% *})"
+        else
+          echo "FAIL  a blob missing from the stream stops the scan (${of%% *}) — exit $status"
+          fails=$((fails + 1))
+        fi
+      done
       exit "$fails"
     ) || fails=$((fails + 1))
     # --fix must never touch a file the checker calls clean. Every negative
@@ -1198,12 +1469,8 @@ case "$MODE" in
   tracked)
     check_ignores worktree
     while IFS= read -r -d '' file; do
-      [ "$file" = "$SELF" ] && continue
-      # A tracked file deleted from the work tree has nothing to scan;
-      # anything else that cannot be read fails the scan.
-      [ -e "$file" ] || [ -L "$file" ] || continue
-      scan_text "$file" < <(filtered -n cat -- "$file")
-    done < <(listing git ls-files -z)
+      scan_text "$file" < <(filtered -n cat -- "./$file")
+    done < <(listing tracked_candidates)
     ;;
   redact)
     # Output already written cannot be recalled, so a failure part way is
@@ -1250,7 +1517,7 @@ case "$MODE" in
   history)
     while IFS= read -r obj; do
       scan_text "blob:$obj" < <(filtered -n git cat-file -p "$obj")
-    done < <(listing history_blobs)
+    done < <(listing history_candidates)
     ;;
 esac
 
