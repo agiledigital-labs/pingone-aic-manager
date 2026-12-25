@@ -1,0 +1,7 @@
+# `--trace-http` promises to show every request `aic` sends itself, so a request
+# goes through `crate::http`, which traces it.
+disallowed-methods = [
+  { path = "reqwest::RequestBuilder::send", reason = "use `send_traced`, or `--trace-http` leaves the request out" },
+  { path = "reqwest::Client::execute", reason = "use `execute_traced`, or `--trace-http` leaves the request out" },
+  { path = "reqwest::get", reason = "use a client and `send_traced`, or `--trace-http` leaves the request out" },
+]

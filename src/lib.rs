@@ -9,6 +9,7 @@ pub mod error;
 pub mod esv;
 pub(crate) mod fcm;
 pub(crate) mod http;
+pub(crate) mod http_trace;
 pub mod idmstore;
 pub mod journey;
 pub mod jsondiff;

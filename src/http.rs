@@ -14,14 +14,42 @@ pub(crate) fn transaction_id() -> String {
     format!("aic-{}", uuid::Uuid::new_v4())
 }
 
+/// Execute an already-built request, seen by `--trace-http`. `clippy.toml`
+/// refuses reqwest's own ways to send, so this is the one place that uses them.
+#[expect(clippy::disallowed_methods)]
+pub(crate) async fn execute_traced(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+) -> reqwest::Result<reqwest::Response> {
+    let Some(exchange) = crate::http_trace::Exchange::direct(&request) else {
+        return client.execute(request).await;
+    };
+    let sent = request.url().clone();
+    let reply = client.execute(request).await;
+    exchange.finish(&crate::http_trace::direct_outcome(&sent, &reply));
+    reply
+}
+
 /// Add a fresh, recognisably `aic` transaction id to one outbound request.
 pub(crate) trait RequestBuilderExt {
     fn aic_transaction_id(self) -> Self;
+
+    /// `send`, seen by `--trace-http`. A request `aic` sends a tenant itself
+    /// goes through here or, once built, through [`execute_traced`], so that a
+    /// trace leaves none out; `clippy.toml` refuses any other way.
+    fn send_traced(
+        self,
+    ) -> impl std::future::Future<Output = reqwest::Result<reqwest::Response>> + Send;
 }
 
 impl RequestBuilderExt for reqwest::RequestBuilder {
     fn aic_transaction_id(self) -> Self {
         self.header(TRANSACTION_ID_HEADER, transaction_id())
+    }
+
+    async fn send_traced(self) -> reqwest::Result<reqwest::Response> {
+        let (client, request) = self.build_split();
+        execute_traced(&client, request?).await
     }
 }
 

@@ -108,6 +108,41 @@ aic <command> <subcommand> --help
   operator name is optional: non-interactive commands use the best fallback for
   that run and leave the setting unset for a later real terminal.
 
+### See the HTTP requests a command makes
+
+```bash
+aic sync queue --trace-http
+```
+
+The global `--trace-http` flag prints each request a command makes to the tenant on
+stderr before sending it, and its status when it returns. Stdout is unchanged, so `--json` still
+parses. The number pairs the two lines when calls overlap:
+
+```text
+http #1 > GET /openidm/sync/queue?_queryFilter=true&_countOnly=true [accept-api-version: protocol=2.2,resource=1.0; authorization: [redacted]] via agent, tenant sandbox
+http #1 < 2xx in 130 ms
+```
+
+- Credential headers are redacted, and so are path segments and query values that
+  are a credential or a URL by name or shape (`access_token=`, a JWT, a
+  session token, a SAML entity id), or that name a host in your configuration. A body
+  is counted, never shown, and neither is the host.
+- **Read a trace before sharing it.** The rest of a path or a filter is printed as
+  sent. It may hold a user's name, a record id, or a short opaque token you searched for.
+- `via agent` lines are the call handed to the daemon, which adds the bearer and a
+  transaction id. The daemon reports a status only for a refusal, so a success is
+  `2xx`. Its own gateway retries and token requests are not listed, and a status
+  `reported by the agent` may be the token request's. Requests
+  `aic` sends itself (`--bearer-env`, the log API, SAML metadata export) show the
+  exact status, every retry `aic` makes and the transaction id. Of these, log reads
+  (`aic logs tail`, `sources`) and the token exchange of `aic auth` follow a redirect, inside one pair of
+  lines: the hops are not listed, and the status is given with the path that answered.
+- A call a command stops waiting for ends in `given up waiting`. Other lines on
+  stderr are the command's own messages.
+- The TUI does not take the flag. `RUST_LOG` is not read: `AIC_EDIT_LOG` sets the
+  level of the log file in `~/.local/share/aic/` (`$XDG_DATA_HOME/aic/` when that is
+  set), which names some requests that failed or were retried, and no others.
+
 ### Use a bearer from your environment
 
 ```bash

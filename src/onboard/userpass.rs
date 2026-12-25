@@ -554,7 +554,7 @@ async fn run_bootstrap(
                 .header("Content-Type", "application/json")
                 .aic_transaction_id()
                 .body("{}")
-                .send()
+                .send_traced()
                 .await
             {
                 Ok(r) => r,
@@ -667,7 +667,7 @@ async fn run_bootstrap(
                     .header("Content-Type", "application/json")
                     .aic_transaction_id()
                     .json(&filled)
-                    .send()
+                    .send_traced()
                     .await
                 {
                     Ok(r) => r,

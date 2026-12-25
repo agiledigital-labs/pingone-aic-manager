@@ -288,7 +288,7 @@ async fn get_json<T: DeserializeOwned>(
             .header("x-api-secret", &key.api_key_secret)
             .header("Accept", "application/json")
             .aic_transaction_id()
-            .send()
+            .send_traced()
             .await?;
         let status = response.status();
 

@@ -49,7 +49,7 @@ const AFTER_HELP: &str = "\
 Environment:
   AIC_PROJECT     Project directory to root at; same as --project, which wins.
   AIC_NO_PROMPT   Set to 1/true/yes to imply --no-prompt.
-  AIC_EDIT_LOG    Log level for .aic/agent.log (default: info).
+  AIC_EDIT_LOG    Log level for ~/.local/share/aic/aic.<date>.log (default: info).
 
 aic roots itself at the nearest ancestor directory containing .aic/, so it works
 from any subdirectory of a project. Use --project (or AIC_PROJECT) to run it
@@ -84,6 +84,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_prompt: bool,
 
+    /// Print each HTTP request to the tenant, and its status, on stderr.
+    ///
+    /// Shows the method, path, query and Accept-API-Version. Bodies are counted
+    /// rather than shown, the host is left out, and what is a credential or a
+    /// URL by name or shape is redacted. The rest of a path or a filter is
+    /// shown as sent, so read a trace before sharing it.
+    #[arg(long, global = true)]
+    pub trace_http: bool,
+
     /// Read a supplied bearer token from this environment variable.
     #[arg(long, global = true, value_name = "VAR")]
     pub bearer_env: Option<String>,
@@ -98,7 +107,10 @@ pub struct Cli {
 
 impl Cli {
     pub fn starts_tui(&self) -> bool {
-        self.command.is_none() && self.bearer_env.is_none() && self.bearer_host.is_none()
+        self.command.is_none()
+            && self.bearer_env.is_none()
+            && self.bearer_host.is_none()
+            && !self.trace_http
     }
 }
 
@@ -436,6 +448,28 @@ impl Command {
 
 pub async fn run(cli: Cli) -> Result<()> {
     NO_PROMPT.store(cli.no_prompt, Ordering::Relaxed);
+    if cli.trace_http {
+        if cli.command.is_none() {
+            return Err(Error::Config(
+                "--trace-http needs a subcommand; the TUI has nowhere to print a trace".into(),
+            ));
+        }
+        if matches!(cli.command, Some(Command::Agent { .. })) {
+            return Err(Error::Config(
+                "--trace-http traces a command's own calls; the agent does not take it".into(),
+            ));
+        }
+        // Not this flag's error to report: a command that reaches a tenant
+        // loads the config too, and fails on it before it sends anything.
+        // `session stop` does not load it, and has to work.
+        let config = ProjectConfig::load().unwrap_or_default();
+        crate::http_trace::enable(
+            config
+                .iter()
+                .flat_map(|config| &config.tenants)
+                .map(|tenant| tenant.base_url.as_str()),
+        );
+    }
     if let Some(variable) = cli.bearer_env {
         return external::run(cli.command, &variable, cli.bearer_host.as_deref()).await;
     }
@@ -3336,6 +3370,19 @@ scopes = []
             .unwrap();
         let cli = Cli::from_arg_matches(&matches).unwrap();
         assert!(cli.no_prompt);
+    }
+
+    #[tokio::test]
+    async fn trace_http_is_global_and_never_starts_the_tui() {
+        let cli = Cli::try_parse_from(["aic", "sync", "queue", "--trace-http"]).unwrap();
+        assert!(cli.trace_http);
+        let cli = Cli::try_parse_from(["aic", "--trace-http"]).unwrap();
+        assert!(!cli.starts_tui());
+        let error = run(cli).await.unwrap_err();
+        assert!(error.to_string().contains("needs a subcommand"), "{error}");
+        let cli = Cli::try_parse_from(["aic", "agent", "--trace-http"]).unwrap();
+        let error = run(cli).await.unwrap_err();
+        assert!(error.to_string().contains("does not take it"), "{error}");
     }
 
     #[test]
