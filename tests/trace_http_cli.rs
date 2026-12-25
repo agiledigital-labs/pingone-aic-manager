@@ -3,9 +3,10 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 struct Project(PathBuf);
@@ -37,34 +38,15 @@ impl Project {
 
     fn with_agent_answering(
         base_url: &str,
-        reply: impl Fn(&str) -> serde_json::Value + Send + 'static,
+        reply: impl Fn(&str) -> serde_json::Value + Send + Sync + 'static,
     ) -> Self {
         let project = Self::new(base_url);
+        let reply = Arc::new(reply);
         let listener = UnixListener::bind(project.0.join(".aic/agent.sock")).unwrap();
         std::thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                // Only asking whether anything listens.
-                if line.is_empty() {
-                    continue;
-                }
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let reply = match request["op"].as_str().unwrap() {
-                    "api_call" => reply(request["path"].as_str().unwrap()),
-                    "get_secret" => serde_json::json!({
-                        "type": "secret",
-                        "value": {"api_key_id": "key-id", "api_key_secret": "key-secret"}
-                    }),
-                    "status" => serde_json::json!({
-                        "type": "status", "unlocked": true, "project_dir": "/tmp",
-                        "tenants": ["stub"], "cached_tokens": [],
-                        "idle_remaining_secs": 100, "idle_timeout_secs": 3600
-                    }),
-                    "shutdown" => serde_json::json!({"type": "ok"}),
-                    _ => serde_json::json!({"type": "pong", "version": "test", "pid": 1}),
-                };
-                writeln!(&stream, "{reply}").unwrap();
+                let reply = Arc::clone(&reply);
+                std::thread::spawn(move || answer(&stream, &*reply));
             }
         });
         project
@@ -84,6 +66,32 @@ impl Project {
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
+}
+
+fn answer(stream: &UnixStream, reply: impl Fn(&str) -> serde_json::Value) {
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    // Only asking whether anything listens.
+    if line.is_empty() {
+        return;
+    }
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let reply = match request["op"].as_str().unwrap() {
+        "api_call" => reply(request["path"].as_str().unwrap()),
+        "get_secret" => serde_json::json!({
+            "type": "secret",
+            "value": {"api_key_id": "key-id", "api_key_secret": "key-secret"}
+        }),
+        "status" => serde_json::json!({
+            "type": "status", "unlocked": true, "project_dir": "/tmp",
+            "tenants": ["stub"], "cached_tokens": [],
+            "idle_remaining_secs": 100, "idle_timeout_secs": 3600
+        }),
+        "shutdown" => serde_json::json!({"type": "ok"}),
+        _ => serde_json::json!({"type": "pong", "version": "test", "pid": 1}),
+    };
+    let mut stream = stream;
+    writeln!(stream, "{reply}").unwrap();
 }
 
 impl Drop for Project {
@@ -156,12 +164,23 @@ fn what_the_agent_says_of_a_refusal_ends_the_trace() {
 #[test]
 fn calls_that_overlap_close_under_their_own_numbers() {
     // The queries that overlap are the ones that sort or page. Each is refused
-    // with a status that says which it was.
+    // with a status that says which it was, the first once a second has arrived.
     let status = |path: &str| 400 + path.len() % 97;
+    let arrived = (Mutex::new(0), Condvar::new());
     let project = Project::with_agent_answering("https://tenant.example.com", move |path| {
         if path.contains("_countOnly") || path.contains("/config/") {
             serde_json::json!({"type": "json", "value": {"result": [], "totalPagedResults": 0}})
         } else {
+            let mut count = arrived.0.lock().unwrap();
+            *count += 1;
+            arrived.1.notify_all();
+            // A limit, so that calls made one by one fail the assertion below.
+            let limit = Duration::from_secs(10);
+            drop(
+                arrived
+                    .1
+                    .wait_timeout_while(count, limit, |count| *count < 2),
+            );
             serde_json::json!({"type": "api_error", "status": status(path), "body": ""})
         }
     });
