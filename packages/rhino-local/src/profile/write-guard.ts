@@ -229,8 +229,8 @@ const MEASURED_TYPES = new Set(["string", "object", "array", "boolean", "number"
  * - `itemTypes`: array property → its `items.type`. An item of another type faults: nested `items`
  *   were measured unenforced, a top-level array's own items were not tested.
  * - `defaulted`: every property that declares a `default`, `null` included. AIC's 403 `REQUIRED`
- *   for a PATCH `remove` was measured only with the property in `schema.required` too; without it
- *   the answer is unmeasured, so the lane faults the rest.
+ *   for a PATCH `remove` was first measured with the property in `schema.required` too, and on
+ *   2026-12-24 without it (doc 10); this lane still faults the second case.
  *   Removing any other (non-required) property is a measured 200.
  *
  * The lane decides only what it alone knows: the method and whether the record exists.

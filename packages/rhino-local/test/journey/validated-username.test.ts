@@ -26,6 +26,9 @@ const PROPERTIES = {
   untitled: S,
   cond: { ...S, title: "Conditional", conditionalPolicies: [] },
   odd: { ...S, title: "Odd", policies: [{ policyId: "own-rule" }] },
+  short: { ...S, title: "Short", policies: [{ policyId: "minimum-length", params: {} }] },
+  chars: { ...S, title: "Chars", policies: [{ policyId: "cannot-contain-characters", params: { forbiddenChars: 5 } }] },
+  extra: { ...S, title: "Extra", policies: [{ policyId: "minimum-length", params: { minLength: 1, other: 1 } }] },
 };
 async function store(type = "alpha_user", policy = false): Promise<IdmEmulator> {
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: type, schema: { properties: PROPERTIES, required: ["userName", "mail"] } }] } }),
@@ -331,6 +334,9 @@ describe("validated username", () => {
     ["no title", { node: { usernameAttribute: "untitled" } }, "untitled has no title"],
     ["a key an IDM write faults for", { node: { usernameAttribute: "cond" } }, "conditionalPolicies"],
     ["an ESV nothing names", { node: { usernameAttribute: "&{esv.zz.none}" } }, "esv.zz.none"],
+    ["a policy without its parameter", { node: { usernameAttribute: "short" } }, "alpha_user.short policy minimum-length declares minLength undefined"],
+    ["a policy whose parameter is no list", { node: { usernameAttribute: "chars" } }, "alpha_user.chars declares cannot-contain-characters without a list of forbiddenChars"],
+    ["a policy with a parameter of its own", { node: { usernameAttribute: "extra" } }, "alpha_user.extra declares policy minimum-length with params.other"],
     ["a policy of another kind", { node: { usernameAttribute: "odd" } }, 'alpha_user.odd lists the policy {"policyId":"own-rule"}'],
   ])("faults for %s, until its outcome is declared", async (_name, setup, reason) => {
     expectEmulationFailure(new RegExp(`^.*${reason.replace(/[{}.]/g, "\\$&")}.*$`));

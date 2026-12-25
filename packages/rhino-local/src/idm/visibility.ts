@@ -37,7 +37,7 @@ export const isVirtual = (config: PropertyConfig | undefined): boolean => config
 
 const names = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === "string" && name !== "");
 
-export const COMPUTED_SHAPE = "only a virtual array was measured, whose queryConfig names one relationship of the type in referencedRelationshipFields, and holds: nothing else; referencedObjectFields, with or without flattenProperties, or with one more relationship the type lacks; or flattenProperties: true";
+export const COMPUTED_SHAPE = "only a virtual array was measured, whose queryConfig names one relationship of the type in referencedRelationshipFields, and holds nothing else, flattenProperties: true, or referencedObjectFields with flattenProperties; or names two, at least one the type has, with referencedObjectFields alone";
 
 /**
  * Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured,
@@ -50,9 +50,16 @@ export function computed(type: ManagedType, config: PropertyConfig | undefined):
   if (Object.keys(other).length > 0 || !names(from) || picked !== undefined && !names(picked) || flat !== undefined && typeof flat !== "boolean") return false;
   const lacking = from.filter((name) => !Object.hasOwn(type.schema.properties, name));
   const real = from.filter((name) => Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
-  if (real.length !== 1 || real.length + lacking.length !== from.length) return false;
-  if (lacking.length > 0) return lacking.length === 1 && picked !== undefined && flat === undefined;
-  return flat !== false || picked !== undefined;
+  if (real.length === 0 || real.length + lacking.length !== from.length) return false;
+  // `alpha_user.effectiveAssignments` and a probe's copy of it: two names, the fields picked, and no flattenProperties.
+  if (picked !== undefined && flat === undefined) return from.length === 2;
+  return from.length === 1 && lacking.length === 0 && (flat !== false || picked !== undefined);
+}
+
+/** Whether a PUT, or any value but `["x"]`, was sent for a property of this computed shape. */
+export function computedWritesMeasured(type: ManagedType, config: PropertyConfig): boolean {
+  const { referencedRelationshipFields: from, referencedObjectFields: picked, flattenProperties: flat } = config.queryConfig as Document;
+  return (from as string[]).every((name) => Object.hasOwn(type.schema.properties, name)) && (flat === undefined || flat === true && picked !== undefined);
 }
 
 /** The empty value a relationship reads as, and may be written as. */

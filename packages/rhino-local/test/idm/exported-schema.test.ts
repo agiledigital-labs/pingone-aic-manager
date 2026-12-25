@@ -95,7 +95,7 @@ const types = [
   type("made", {
     links: rel(),
     plain: S, enc: { ...S, encryption: { purpose: "idm.password.encryption" } },
-    calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] } },
+    calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"], flattenProperties: true } },
   }),
   // The two shapes of an exported alpha_user, the first being its effectiveRoles.
   type("user", {
@@ -103,7 +103,9 @@ const types = [
     roles: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["links"] } },
     assign: { type: "array", isVirtual: true, returnByDefault: true, items: { type: "object" }, queryConfig: { referencedRelationshipFields: ["links", "nowhere"], referencedObjectFields: ["*"] } },
     flat: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], flattenProperties: true } },
-    unflat: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"], flattenProperties: false } },
+    unflat: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links"], referencedObjectFields: ["label"], flattenProperties: false } },
+    pair: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig: { referencedRelationshipFields: ["links", "one"], referencedObjectFields: ["*"] } },
+    one: { type: "relationship", returnByDefault: false },
   }),
   type("shapes", shapes),
   type("extras", {
@@ -155,7 +157,7 @@ describe("what a create of a property's value answers", () => {
     ["hidden", "not an address", 201], ["hidden", null, 201],
     ["minLen", "ab", "MIN_LENGTH"], ["minLen", "", "REQUIRED MIN_LENGTH"], ["minLen", null, "REQUIRED MIN_LENGTH"],
     ["patt", "bbb", "MATCH_REGEXP"], ["patt", "", 201], ["patt", null, 201],
-    ["box", { a: "1" }, 201], ["oneF", 5, "VALID_TYPE"], ["manyF", "x", "VALID_TYPE"],
+    ["box", { a: "1" }, 201], ["oneF", 5, "VALID_TYPE"], ["manyF", "x", "VALID_TYPE"], ["manyF", 5, "VALID_TYPE"],
     ["pMin", "ab", "MIN_LENGTH"], ["pMin", "abc", 201], ["pMin", null, 201], ["pMin", "", "MIN_LENGTH"], ["pMin", 5, "VALID_TYPE"],
     ["pMax", "abcd", "MAX_LENGTH"], ["pMax", "abc", 201], ["pMax", null, 201], ["pMax", "", 201],
     ["pNotEmpty", "", "REQUIRED"], ["pNotEmpty", null, "REQUIRED"], ["pNotEmpty", " ", 201],
@@ -210,7 +212,7 @@ describe("what a create of a property's value answers", () => {
     const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("alpha_user", { userName: { ...S, policies: [{ policyId: "valid-username" }] }, sn: S })] } }), runner);
     const [a, b] = ["1", "2"].map((n) => `alpha_user/00000000-0000-4000-8000-00000000000${n}`) as [string, string];
     expect(verdict(await put(own, a, { userName: "ann caf\u00e9" }, true))).toBe(201);
-    for (const userName of ["ANN CAF\u00c9", " ann  caf\u00e9 ", "ann cafe\u0301"]) {
+    for (const userName of ["ANN CAF\u00c9", " ann  caf\u00e9 ", "ann cafe\u0301", "\uff41nn caf\u00e9"]) {
       expect(verdict(await put(own, b, { userName }, true))).toEqual(["userName VALID_USERNAME"]);
       expect(verdict(await patch(own.fork(), a, ["replace", "/sn", "s"], ["replace", "/userName", userName]))).toBe(200);
     }
@@ -232,7 +234,7 @@ describe("what a write stores", () => {
   });
   it("reads alpha_user's computed properties as empty, and drops what a write sends for them", async () => {
     const own = emu.fork();
-    const none = { _id: "a", plain: "p", roles: [], assign: [], flat: [], unflat: [] };
+    const none = { _id: "a", plain: "p", roles: [], assign: [], flat: [], unflat: [], pair: [] };
     for (const value of [null, [], ["x"], [{ _ref: "a/b" }]] as JsonValue[]) {
       expect(await put(own.fork(), "user/a", { plain: "p", roles: value, assign: value, flat: value, unflat: value }, true)).toMatchObject({ status: 201, body: none });
       await put(own.fork(), "user/a", { plain: "p" }, true);
@@ -411,17 +413,50 @@ describe("PATCH on lists and below absent properties", () => {
     await patch(own, "extras/a", ["increment", "/count", 1]);
     expect(await get(own, "extras/a", "count")).toEqual({ _id: "a", count: 6 });
   });
-  it("applies every increment of ten sent at once, onUpdate once an attempt and postUpdate once a commit", async () => {
+  it.each<[string, (own: IdmEmulator) => Promise<unknown>]>([
+    ["REST", async (own) => expect((await patch(own, "tally/a", ["increment", "/n", 1])).status).toBe(200)],
+    ["an IDM script that passes no revision", (own) => own.onCall({ method: "patch", args: ["managed/tally/a", null, [{ operation: "increment", field: "/n", value: 1 }]] } as never)],
+  ])("applies every increment of ten sent at once from %s, onUpdate once an attempt and postUpdate once a commit", async (_name, increment) => {
     const mark = (kind: string) => ({ type: "text/javascript", source: `openidm.create("managed/mark", null, { kind: "${kind}" });` });
     const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [
-      { ...type("tally", { n: { type: "number" } }), onUpdate: mark("try"), postUpdate: mark("commit") } as unknown as ManagedType, type("mark", { kind: S })] } }), runner);
+      { ...type("tally", { n: { type: "number" }, runs: { type: "number" } }), onUpdate: { type: "text/javascript", source: `${mark("try").source} object.runs = (oldObject.runs || 0) + 1;` }, postUpdate: mark("commit") } as unknown as ManagedType, type("mark", { kind: S })] } }), runner);
     await put(own, "tally/a", { n: 1 }, true);
-    const all = await Promise.all(Array.from({ length: 10 }, () => patch(own, "tally/a", ["increment", "/n", 1])));
-    expect(all.map((one) => one.status)).toEqual(Array(10).fill(200));
-    expect(await get(own, "tally/a")).toEqual({ _id: "a", n: 11 });
+    await Promise.all(Array.from({ length: 10 }, () => increment(own)));
+    // `runs` counts commits: an attempt that lost leaves nothing, and each one is given the record it changes.
+    expect(await get(own, "tally/a")).toEqual({ _id: "a", n: 11, runs: 10 });
     const count = async (kind: string) => (await send(own, { method: "GET", path: "managed/mark", query: { _queryFilter: `kind eq "${kind}"` } })).resultCount;
     expect(await count("commit")).toBe(10);
     expect(await count("try")).toBeGreaterThan(10);
+  });
+  it("accepts every PUT of several sent at once without a revision, the last one winning", async () => {
+    const own = emu.fork();
+    await put(own, "extras/a", { str: "s" }, true);
+    const all = await Promise.all(["a", "b", "c"].map((str) => put(own, "extras/a", { str })));
+    expect(all.map((one) => one.status)).toEqual([200, 200, 200]);
+    expect(["a", "b", "c"]).toContain((await get(own, "extras/a", "str")).str);
+  });
+  it("faults on a relationship declared with what no probe covered, even for an unset one", async () => {
+    expectEmulationFailure(/^.*policies on a relationship were not measured.*$/);
+    expectEmulationFailure(/^.*property behavior zzOther: rels\/many.*$/);
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("rels", {
+      one: { type: "relationship", policies: pol("not-empty") }, many: { type: "array", items: { type: "relationship" }, zzOther: true }, fine: { type: "relationship", policies: [] } })] } }), runner);
+    expect((await put(own, "rels/a", { one: null }, true)).status).toBe(501);
+    expect((await put(own, "rels/a", { many: [] }, true)).status).toBe(501);
+    expect((await put(own, "rels/a", { fine: null }, true)).status).toBe(201);
+  });
+  it.each<[string, Document]>([
+    ["one relationship with fields picked", { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] }],
+    ["two relationships alone", { referencedRelationshipFields: ["links", "more"] }],
+    ["two relationships, flattened", { referencedRelationshipFields: ["links", "more"], referencedObjectFields: ["*"], flattenProperties: true }],
+  ])("faults on a computed property of a shape no probe covered: %s", async (_name, queryConfig) => {
+    expectEmulationFailure(/^.*property behavior queryConfig: odd\/calc.*$/);
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { plain: S, links: { type: "relationship" }, more: { type: "relationship" },
+      calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig } })] } }), runner);
+    expect((await put(own, "odd/a", { calc: ["keep"] }, true)).status).toBe(501);
+    // A write that neither sends it nor returns it goes through.
+    const only = { query: { _fields: "plain" } };
+    expect((await own.request({ method: "PUT", path: "managed/odd/a", headers: { "If-None-Match": "*" }, body: { plain: "p" }, ...only })).status).toBe(201);
+    expect(await own.request({ method: "PATCH", path: "managed/odd/a", body: [{ operation: "replace", field: "/plain", value: "q" }], ...only })).toMatchObject({ status: 200, body: { plain: "q" } });
   });
   it("gives up on a PATCH whose own hook changes the record it runs for", async () => {
     expectEmulationFailure(/^.*a PATCH of managed\/loop\/a that found the record changed on each of.*$/);
@@ -434,7 +469,9 @@ describe("PATCH on lists and below absent properties", () => {
     [{}, 201], [{ arrEmptyNe: [] }, ["arrEmptyNe REQUIRED"]], [{ arrEmptyNe: null }, ["arrEmptyNe NOT_NULL", "arrEmptyNe REQUIRED"]],
     [{ arrMax: ["x", "y"] }, 201], [{ arrMax: ["long"] }, 201], [{ numText: 5 }, 201],
   ])("%j under policies on a list or a number", async (body, expected) => {
-    expect(verdict(await put(emu.fork(), "extras/a", body, true))).toEqual(expected);
+    const result = await put(emu.fork(), "extras/a", body, true);
+    expect(verdict(result)).toEqual(expected);
+    if (expected === 201) expect(result.body).toMatchObject({ arrEmptyNe: [], ...body });
   });
   it("faults on a policy whose parameter it cannot read, whatever the value", async () => {
     expectEmulationFailure(/^.*without a list of forbiddenChars.*$/);

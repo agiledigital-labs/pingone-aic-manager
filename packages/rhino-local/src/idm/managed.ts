@@ -255,6 +255,11 @@ export class ManagedStore {
   }
 
   private async read(type: ManagedType, id: string, op: Operation, readHook = true, selectors = fields(op.request.query?._fields)): Promise<Document> {
+    return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op);
+  }
+
+  /** The record as its read hooks leave it, before anything is hidden. */
+  private async retrieve(type: ManagedType, id: string, op: Operation, readHook: boolean, selectors: string[]): Promise<Document> {
     const object = this.stored(type, id);
     if (!readHook) this.evidence.assumed("executeOnRetrieve request.method is query");
     this.evidence.measured(readHook ? "managed read hook order and bindings" : "query executeOnRetrieve hook order and bindings");
@@ -262,7 +267,7 @@ export class ManagedStore {
     await this.scripts.hook(type, "onRetrieve", invocation);
     await this.scripts.properties(type, "onRetrieve", invocation, selectors);
     if (readHook) await this.scripts.hook(type, "onRead", invocation);
-    return this.projectVisible(type, object, selectors, op);
+    return object;
   }
 
   private encodePassword(type: ManagedType, object: Document, prior: Document | null = null): void {
@@ -517,18 +522,19 @@ export class ManagedStore {
     return { status: 201, body: this.projectVisible(type, record, fields(op.request.query?._fields), op) };
   }
 
-  /** A PATCH that names no revision is tried again on the record another write left; anything else is refused. */
+  /** An update that names no revision (`*` is any) is tried again on the record another write left; one that names one is refused. */
   private async update(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply> {
     for (let attempts = 1; ; attempts++) {
       const reply = await this.attempt(type, id, op, skipRead);
       if (reply) return reply;
-      if (op.request.method !== "PATCH" || revision(op.request) !== undefined) {
+      if (![undefined, "*"].includes(revision(op.request))) {
         this.evidence.assumed("concurrent writes are checked again after hooks");
         throw new IdmError(412, "Revision mismatch");
       }
-      if (attempts === MAX_ATTEMPTS) missing(this.evidence, `a PATCH of ${this.key(type, id)} that found the record changed on each of ${attempts} attempts; a hook that writes the record it runs for does that`);
-      this.evidence.measured("a PATCH without a revision is applied again, onUpdate included, when another write changed the record first", "docs/api/10-managed-objects.md");
-      this.evidence.assumed("a PATCH applied again runs its read hooks again too");
+      if (attempts === MAX_ATTEMPTS) missing(this.evidence, `a ${op.request.method} of ${this.key(type, id)} that found the record changed on each of ${attempts} attempts; a hook that writes the record it runs for does that`);
+      if (op.request.method === "PATCH") this.evidence.measured("a PATCH without a revision is applied again, onUpdate included, when another write changed the record first", "docs/api/10-managed-objects.md");
+      else this.evidence.assumed("a PUT without a revision runs its hooks again when another write changed the record first (that each answers 200 and the last one wins was measured)");
+      this.evidence.assumed("an update applied again runs its read hooks again too");
     }
   }
 
@@ -538,7 +544,7 @@ export class ManagedStore {
     const oldObject = this.stored(type, id);
     if (!skipRead) {
       this.evidence.assumed("update pre-read and retrieval hooks run before revision validation, including stale revisions");
-      await this.read(type, id, op, true, []);
+      await this.retrieve(type, id, op, true, []);
       this.evidence.measured("write pre-read mutations are discarded");
       if (this.records.get(this.key(type, id)) !== original) return undefined;
     }

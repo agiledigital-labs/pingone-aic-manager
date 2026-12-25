@@ -284,12 +284,12 @@ function failures(context: Context, name: string, config: PropertyConfig, value:
     if (unsetRelationship(kind, value)) return [];
     if (kind === "one" && !isDocument(value)) {
       measured.add(POLICY_MEASURED.topLevelType);
-      if (typeof value !== "string") assumed.add("anything but an object on a has-one relationship is refused as a string is");
+      if (typeof value !== "string" && typeof value !== "number") assumed.add("a boolean or a list on a has-one relationship is refused as a string is");
       return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
     }
     // A has-many null passes policy here; the store refuses it (managed.ts).
     if (value === null || kind === "one") return [];
-    if (!Array.isArray(value)) assumed.add("anything but a list on a has-many relationship is refused as a string on any other array is");
+    if (typeof value === "boolean" || isDocument(value)) assumed.add("a boolean or an object on a has-many relationship is refused as a string is");
   }
   const types = typeof config.type === "string" ? [config.type] : Array.isArray(config.type) ? config.type as string[] : [];
   if (types.length === 0) unmeasured("idm-policy/valid-type", `${path} declares no type; what AIC does with a write to an untyped property is unmeasured`);
@@ -425,8 +425,8 @@ export function policyDocument(type: ManagedType, name: string): Document | stri
   for (const listed of Array.isArray(config.policies) ? config.policies as JsonValue[] : []) {
     const requirement = isDocument(listed) && typeof listed.policyId === "string" && Object.hasOwn(LISTED_REQUIREMENT, listed.policyId) ? LISTED_REQUIREMENT[listed.policyId] : undefined;
     if (!isDocument(listed) || requirement === undefined) return `${path} lists the policy ${JSON.stringify(listed)}`;
-    const odd = unprobed(listed);
-    if (odd !== undefined) return `${path} declares ${odd}`;
+    try { declared(path, listed); }
+    catch (error) { if (error instanceof Unmeasured) return error.message; throw error; }
     policies.push({ ...structuredClone(listed), policyRequirements: [requirement] });
   }
   return {

@@ -1,5 +1,5 @@
 /** Reads the journeys of a pulled configuration checkout into the shape `JourneyConfig` takes. */
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import { directories, jsonFiles, once, readObject, scriptFile, sourceUnder, text } from "../files.ts";
 import { REALM_NAME } from "./config.ts";
 import type { CustomNodeType } from "./extra-nodes.ts";
@@ -35,11 +35,17 @@ export function readExportedJourneys(root: string, realm = "alpha"): JourneyConf
     }
   }
   const scripts: Record<string, ScriptDocument> = {};
+  const owners = new Map<string, string>();
   for (const file of jsonFiles(join(base, "scripts", "scripts-config"))) {
     const script = readObject(file);
     // AIC refuses a script without any one of these (docs/api/04-scripts.md), so no checkout holds one.
     for (const key of ["name", "context", "language"]) text(script, key, file);
-    const body = Buffer.from(sourceUnder(join(base, "scripts"), scriptFile(script, file), file)).toString("base64");
+    const named = scriptFile(script, file);
+    // Two names a pull writes to one file (`a*b` and `ab`) leave one body, and nothing says whose.
+    const id = text(script, "_id", file), owner = owners.get(normalize(named));
+    if (owner !== undefined && owner !== id) throw new Error(`rhino-local: ${file} and script ${owner} both name ${named}, so one script's source was written over the other's`);
+    owners.set(normalize(named), id);
+    const body = Buffer.from(sourceUnder(join(base, "scripts"), named, file)).toString("base64");
     once(scripts, text(script, "_id", file), { ...script, script: body } as unknown as ScriptDocument, file);
   }
   const customNodeTypes: Record<string, CustomNodeType> = {};

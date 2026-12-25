@@ -2311,12 +2311,12 @@ a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
-`secureHash`, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
-a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array and names one
-relationship of the type in `referencedRelationshipFields`. It holds nothing else, as on `alpha_user.effectiveRoles`;
-`referencedObjectFields`, with or without `flattenProperties`, or with one more relationship that the type lacks, as on
-`effectiveAssignments`; or `flattenProperties: true`. Such a property reads `[]`, and a create or a PUT
-drops what it sends for it, as on AIC. Any PATCH operation on it, `remove` included, is missing, and so are a
+`secureHash`, a policy or an unknown key on a relationship (an empty value included), a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
+a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array. It names one
+relationship of the type in `referencedRelationshipFields` and holds nothing else, as on `alpha_user.effectiveRoles`,
+`flattenProperties: true`, or `referencedObjectFields` with `flattenProperties`; or it names two, at least one of them the
+type's, with `referencedObjectFields` alone, as on `effectiveAssignments`. Such a property reads `[]`, and a create or a PUT
+drops what it sends for it (assumed for the shapes doc 10 says were sent less). Any PATCH operation on it, `remove` included, is missing, and so are a
 filter or a sort on it and returning a property with another `queryConfig`. Reading `_meta`
 or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
@@ -2567,7 +2567,7 @@ where they were measured, and faults where they were not (E15a,
     `invalidType "null"`, after any `NOT_NULL` for the same property;
     otherwise an undefaulted property's `null` is stored as `null`;
   - a `default: null` is applied on create, and a `null` sent to such a
-    property passes with no `NOT_NULL`; on an array both store `[]`. With no
+    property passes with no `NOT_NULL`; on an array both store `[]`, but a `null` sent for one in `required` is `VALID_TYPE`. With no
     `required` key a string's sent `null` is still `VALID_TYPE`, while its
     applied default is stored.
 - `required`, `minLength`, `pattern`, `enum` and a property's `policies` are enforced as
@@ -3136,7 +3136,8 @@ explicit `cookieName`; unknown cookies fail missing instead of inventing session
 properties. Newly issued tokenIds do not synthesize such a session fixture.
 
 Declared outcomes are assumptions, not implementations of the named node. They
-carry `assumed: declared by test: <tree>/<node> -> <outcome>`. Known type
+carry `assumed: declared by test: <tree>/<node> -> <outcome>`, with the node's type in place of the tree for a
+type the emulator otherwise runs or knows as a node of its own (Validated Username, Captcha, `extra-nodes.ts`). Known type
 vocabularies come from doc 25, including Page's last stored child's outcomes.
 Undeclared types are missing. Basic Name/Password/TextInput/TextOutput/HiddenValue
 callback wire shapes reuse the AM binding runtime; other wire types remain

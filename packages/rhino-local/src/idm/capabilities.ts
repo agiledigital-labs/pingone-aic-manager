@@ -10,7 +10,7 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { COMPUTED_SHAPE, computed, relationship, unsetRelationship } from "./visibility.ts";
+import { COMPUTED_SHAPE, computed, computedWritesMeasured, relationship, unsetRelationship } from "./visibility.ts";
 
 /** Keys measured to change neither a write nor a read (docs/api/10-managed-objects.md, 2026-12-24). */
 const METADATA = new Set(["title", "description", "order", "options", "iconClass", "searchable", "viewable", "userEditable",
@@ -73,10 +73,16 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     const kind = relationship(config);
     if (Object.hasOwn(config, "queryConfig") && !computed(type, config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
-    if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) continue;
+    if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) {
+      // No probe declared either of these on a relationship, whatever the write sends for it.
+      flags(config, path, false, evidence, value);
+      if (Object.hasOwn(config, "policies") && !(Array.isArray(config.policies) && config.policies.length === 0)) missing(evidence, `property behavior policies: ${path}: policies on a relationship were not measured`);
+      continue;
+    }
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
     if (computed(type, config)) {
-      evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
+      if (computedWritesMeasured(type, config)) evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
+      else evidence.assumed("a write drops whatever it sends for a computed property of a shape only read, or only sent one value on a create");
     }
     walk(config, value, path, 1, evidence);
   }

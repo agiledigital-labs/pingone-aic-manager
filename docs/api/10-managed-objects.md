@@ -620,7 +620,7 @@ Not measured: `PATCH replace` with `null` beyond the existing 400 rows, a
 in both lanes, an inference), a hook
 declared under `properties` or `items` (rhino-local faults such a write in
 both lanes rather than guess; `enum`, `policies` and `required` there were measured on
-2026-12-24, below), a whole-record `PUT` with `null`, the next-gen
+2026-12-24, below), the next-gen
 journey `openidm` lane for these cases, and a default-less boolean sent `null`. Open remainder: Q18 in
 `99-quirks-and-open-questions.md`.
 
@@ -743,7 +743,8 @@ of its operations. Within a property the order is `NOT_NULL`, the schema's `minL
   declares a `default`, a `null` default included. On any other it is a 200, under
   `minLength` too.
 - **PATCH `add` with `null`** is `400` "not a valid JSON patch", as `replace` is.
-- `default: null`: a sent `null` is stored, as `[]` on an array, on create and PUT alike.
+- `default: null`: a sent `null` is stored, as `[]` on an array, on create and PUT alike. In
+  `schema.required`, an array's sent `null` is refused (below).
 
 **Below the top level nothing is enforced.** Under `properties`, under `items`, and in
 objects inside arrays, `minLength`, `pattern`, `enum`, `policies`, `required` in either
@@ -753,8 +754,8 @@ default was applied. The one exception is a top-level array's `items.enum`.
 
 **Relationships on a write.** `null` for a has-one and `[]` for a has-many are accepted. A
 has-many `null` is `400 Relationship collection cannot be null: <property>`. A string for a
-has-one is `403 VALID_TYPE`, with `validTypes` `["object"]` (a number for it, and a string or a number
-for a has-many, were not sent), and a target that does not exist is `400`. A link
+has-one is `403 VALID_TYPE`, with `validTypes` `["object"]`, and so is a number; a string or a number
+for a has-many is too, with `["array"]` (`PARTS=edges`). A target that does not exist is `400`. A link
 without `_refProperties` is accepted.
 
 **Encrypted and computed properties on a write.** A `null` for a property with `encryption`

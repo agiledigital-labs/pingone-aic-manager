@@ -194,3 +194,11 @@ it("names the path of anything it cannot read", () => {
   rmSync(join(root, `${REALM}/scripts/scripts-content/LIBRARY/greeting.js`));
   expect(() => readExportedJourneys(root)).toThrow(/cannot read .*greeting\.js/);
 });
+
+it("refuses two scripts whose sources a pull wrote to one file", () => {
+  checkout();
+  const path = `${REALM}/scripts/scripts-config/`;
+  const library = JSON.parse(readFileSync(join(root, path, `${LIBRARY}.json`), "utf8")) as object;
+  put(`${path}other.json`, { ...library, _id: "00000000-0000-4000-8000-000000000009", name: "greet*ing" });
+  expect(() => readExportedJourneys(root)).toThrow(/both name scripts-content\/LIBRARY\/greeting\.js/);
+});
