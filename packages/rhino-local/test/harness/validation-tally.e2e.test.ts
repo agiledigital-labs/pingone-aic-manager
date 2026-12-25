@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import type { FaultTally } from "../../src/harness/fault-tally.ts";
 import { CASE_VALIDATION_FAULTS } from "../../src/case/validation-fault.ts";
+import { CHILD_TEST_MS } from "./emulation-child.ts";
 
 it("a refused case is a tally row and a caught refusal is not", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rl-validation-tally-"));
@@ -57,4 +58,4 @@ it("a refused case is a tally row and a caught refusal is not", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 60_000);
+}, CHILD_TEST_MS);
