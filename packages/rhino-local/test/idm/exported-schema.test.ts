@@ -428,10 +428,10 @@ describe("PATCH on lists and below absent properties", () => {
     expect(await count("commit")).toBe(10);
     expect(await count("try")).toBeGreaterThan(10);
   });
-  it("accepts every PUT of several sent at once without a revision, the last one winning", async () => {
+  it.each<[string, Record<string, string>]>([["without a revision", {}], ["for any revision", { "If-Match": "*" }]])("accepts every PUT of several sent at once %s, the last one winning", async (_name, headers) => {
     const own = emu.fork();
     await put(own, "extras/a", { str: "s" }, true);
-    const all = await Promise.all(["a", "b", "c"].map((str) => put(own, "extras/a", { str })));
+    const all = await Promise.all(["a", "b", "c"].map((str) => own.request({ method: "PUT", path: "managed/extras/a", headers, body: { str } })));
     expect(all.map((one) => one.status)).toEqual([200, 200, 200]);
     expect(["a", "b", "c"]).toContain((await get(own, "extras/a", "str")).str);
   });
@@ -444,8 +444,40 @@ describe("PATCH on lists and below absent properties", () => {
     expect((await put(own, "rels/a", { many: [] }, true)).status).toBe(501);
     expect((await put(own, "rels/a", { fine: null }, true)).status).toBe(201);
   });
+  it.each<[string, string[] | undefined, Document]>([
+    ["a null for a required has-one", ["one"], { one: null }],
+    ["an empty list for a required has-many", ["many"], { many: [] }],
+    ["a null for a has-one with no required list", undefined, { one: null }],
+  ])("faults on %s", async (_name, required, body) => {
+    expectEmulationFailure(/^.*required relationship: rels\/.*$/);
+    const rels = type("rels", { one: { type: "relationship" }, many: { type: "array", items: { type: "relationship" } } });
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...rels, schema: { properties: rels.schema.properties, ...(required && { required }) } } as ManagedType] } }), runner);
+    expect((await put(own, "rels/a", body, true)).status).toBe(501);
+  });
+  it("faults on a PATCH that empties an unset required has-many", async () => {
+    expectEmulationFailure(/^.*required relationship: rels\/many.*$/);
+    const rels = type("rels", { a: S, many: { type: "array", items: { type: "relationship" } } });
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...rels, schema: { ...rels.schema, required: ["many"] } } as ManagedType] } }),
+      runner);
+    // No create leaves the list out, so the record is put in place.
+    (own as unknown as { records: Map<string, Document> }).records.set("managed/rels/a", { _id: "a", _rev: "0", a: "old" });
+    expect((await patch(own, "rels/a", ["replace", "/many", []])).status).toBe(501);
+  });
+  it.each<[string, string, Document, [string, string, JsonValue?][]]>([
+    ["an emptying PATCH of an unset list", "rels/many", { type: "array", items: { type: "relationship" }, zzOther: true }, [["replace", "/many", []]]],
+    ["the same beside an ordinary edit", "rels/many", { type: "array", items: { type: "relationship" }, policies: pol("not-empty") }, [["replace", "/many", []], ["replace", "/a", "new"]]],
+    ["a value set and removed again", "rels/many", { type: "relationship", zzOther: true }, [["replace", "/many", { _ref: "managed/rels/b" }], ["remove", "/many"]]],
+    ["a key on the items of a list", "rels/many\\[\\]", { type: "array", items: { type: "relationship", zzOther: true } }, [["replace", "/many", []]]],
+  ])("faults on such a declaration for %s, and stores nothing", async (_name, at, many, edits) => {
+    expectEmulationFailure(new RegExp(`^.*${at}.*$`));
+    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("rels", { a: S, many })] } }), runner);
+    await put(own, "rels/a", { a: "old" }, true);
+    expect((await patch(own, "rels/a", ...edits)).status).toBe(501);
+    expect(await get(own, "rels/a", "a")).toEqual({ _id: "a", a: "old" });
+  });
   it.each<[string, Document]>([
     ["one relationship with fields picked", { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] }],
+    ["one relationship named twice", { referencedRelationshipFields: ["links", "links"], referencedObjectFields: ["*"] }],
     ["two relationships alone", { referencedRelationshipFields: ["links", "more"] }],
     ["two relationships, flattened", { referencedRelationshipFields: ["links", "more"], referencedObjectFields: ["*"], flattenProperties: true }],
   ])("faults on a computed property of a shape no probe covered: %s", async (_name, queryConfig) => {

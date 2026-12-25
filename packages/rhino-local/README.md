@@ -2311,7 +2311,7 @@ a stale revision cannot hide an unsupported retrieval hook.
 
 These are missing only when a write puts a value there: a link in a relationship (none are
 stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
-`secureHash`, a policy or an unknown key on a relationship (an empty value included), a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
+`secureHash`, a policy or an unknown key on a relationship (an empty value included), an empty value for a relationship that `schema.required` names, a null for one in a schema with no `required` list, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
 a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array. It names one
 relationship of the type in `referencedRelationshipFields` and holds nothing else, as on `alpha_user.effectiveRoles`,
 `flattenProperties: true`, or `referencedObjectFields` with `flattenProperties`; or it names two, at least one of them the

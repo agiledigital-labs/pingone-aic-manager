@@ -57,6 +57,23 @@ function walk(config: Record<string, unknown>, value: JsonValue | undefined, pat
   if (isDocument(config.items) && Array.isArray(value)) for (const item of value) walk(config.items, item, `${path}[]`, depth + 1, evidence);
 }
 
+/** Refuses a relationship, or a list of them, that declares what no probe did, whatever is sent for it. */
+export function checkRelationship(config: PropertyConfig, path: string, evidence: Evidence): void {
+  for (const [part, at] of [[config, path], ...(isDocument(config.items) ? [[config.items, `${path}[]`]] : [])] as [Document, string][]) {
+    // Not null: an encrypted or a hashed relationship is not a measured null.
+    flags(part, at, false, evidence, []);
+    if (Object.hasOwn(part, "policies") && !(Array.isArray(part.policies) && part.policies.length === 0)) missing(evidence, `property behavior policies: ${at}: policies on a relationship were not measured`);
+  }
+}
+
+/** Refuses the empty value sent for a relationship where the type's `required` leaves AIC's answer unknown. */
+export function checkUnset(type: ManagedType, name: string, value: JsonValue, evidence: Evidence): void {
+  const path = `${type.name}/${name}`;
+  const required = type.schema.required as string[] | undefined;
+  if (required?.includes(name)) missing(evidence, `required relationship: ${path}: an empty value sent for a relationship that schema.required names was not measured`);
+  if (required === undefined && value === null) missing(evidence, `required relationship: ${path}: a null sent for a relationship of a schema with no required list was not measured`);
+}
+
 /** Root keys that nothing measured: a read goes on, a write does not. */
 export function checkRead(type: ManagedType, evidence: Evidence): void {
   for (const key of Object.keys(type.schema)) if (!ROOT.has(key)) evidence.assumed(`schema key ${key} of ${type.name} changes nothing about a read`);
@@ -74,9 +91,8 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     if (Object.hasOwn(config, "queryConfig") && !computed(type, config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
     // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
     if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) {
-      // No probe declared either of these on a relationship, whatever the write sends for it.
-      flags(config, path, false, evidence, value);
-      if (Object.hasOwn(config, "policies") && !(Array.isArray(config.policies) && config.policies.length === 0)) missing(evidence, `property behavior policies: ${path}: policies on a relationship were not measured`);
+      checkRelationship(config, path, evidence);
+      if (unsetRelationship(kind, value)) checkUnset(type, name, value, evidence);
       continue;
     }
     if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");

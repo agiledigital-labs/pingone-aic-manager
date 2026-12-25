@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
-import { checkRead, checkWrite } from "./capabilities.ts";
+import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
 import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
@@ -553,6 +553,11 @@ export class ManagedStore {
       // AIC drops it, yet counts all but an empty list as a change (docs/api/10-managed-objects.md).
       for (const name of patchedNames(op.request.body)) if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig")) {
         missing(this.evidence, `property behavior queryConfig: ${type.name}/${name}: a PATCH of a property AIC computes is not modelled`);
+      }
+      for (const name of patchedNames(op.request.body)) {
+        const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name] : undefined;
+        if (config && relationship(config)) checkRelationship(config, `${type.name}/${name}`, this.evidence);
+        if (emptiesUnset(type, oldObject, op.request.body, name)) checkUnset(type, name, [], this.evidence);
       }
       for (const one of Array.isArray(op.request.body) ? op.request.body : []) {
         if (!isDocument(one) || one.operation !== "remove") continue;

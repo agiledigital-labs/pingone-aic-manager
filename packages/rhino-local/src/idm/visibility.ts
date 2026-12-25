@@ -52,7 +52,7 @@ export function computed(type: ManagedType, config: PropertyConfig | undefined):
   const real = from.filter((name) => Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
   if (real.length === 0 || real.length + lacking.length !== from.length) return false;
   // `alpha_user.effectiveAssignments` and a probe's copy of it: two names, the fields picked, and no flattenProperties.
-  if (picked !== undefined && flat === undefined) return from.length === 2;
+  if (picked !== undefined && flat === undefined) return from.length === 2 && from[0] !== from[1];
   return from.length === 1 && lacking.length === 0 && (flat !== false || picked !== undefined);
 }
 
