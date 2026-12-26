@@ -1396,7 +1396,9 @@ nodeState.get = function (key) {
   // stored (measured 2026-12-27, docs/api/12); one inside a stored object keeps
   // the script's own ConsString.
   var value = __rhinoLocalLookupState(String(key));
-  return typeof value === "string" ? String(value) : value;
+  // A concatenation held in a top-level variable is stored wrapped as a Java object.
+  return typeof value === "string" || (value !== null && typeof value === "object" &&
+    __rhinoLocalScriptSignature([value]) === "org.mozilla.javascript.ConsString") ? String(value) : value;
 };
 
 nodeState.isDefined = function (key) {
@@ -4085,7 +4087,8 @@ function __rhinoLocalCustomBag(resource, record) {
   }
   var bag = {};
   Object.keys(record).forEach(function (key) {
-    if (key.indexOf("custom_") === 0) {
+    // An IDM read shows null for a custom property the bag does not hold.
+    if (key.indexOf("custom_") === 0 && !(record[key] === null && __rhinoLocal.identityHost)) {
       bag[key] = record[key];
     }
   });
@@ -4445,6 +4448,19 @@ idRepository.getIdentity = function (userName) {
   // AM's names for these differ, so a read by the IDM name finds nothing (measured).
   var IDM_ONLY = ["userName", "accountStatus", "postalAddress", "city", "stateProvince", "country", "aliasList",
     "profileImage", "preferences", "password", "_rev"];
+  // AM's names for these are documented, and only their empty reads were measured. An empty field is a relationship,
+  // whose links the record does not show.
+  var UNREAD = {
+    "fr-idm-kbainfo": "kbaInfo", "fr-idm-consentedmapping": "consentedMappings", "pwdchangedtime": "passwordLastChangedTime",
+    "pwdexpirationtime": "passwordExpirationTime", "fr-idm-managed-user-memberoforgid": "memberOfOrgIDs",
+    "fr-idm-effectiverole": "effectiveRoles", "fr-idm-effectiveassignment": "effectiveAssignments", "assigneddashboard": "assignedDashboard",
+    "deviceprofiles": "deviceProfiles", "deviceprintprofiles": "devicePrintProfiles", "webauthndeviceprofiles": "webauthnDeviceProfiles",
+    "oathdeviceprofiles": "oathDeviceProfiles", "pushdeviceprofiles": "pushDeviceProfiles",
+    "fr-idm-managed-application-member": "", "fr-idm-managed-application-owner": "", "fr-idm-managed-assignment-member": "",
+    "fr-idm-managed-user-manager": "", "fr-idm-managed-user-groups": "", "fr-idm-managed-user-roles": "", "fr-idm-managed-organization-admin": "",
+    "fr-idm-managed-organization-owner": "", "fr-idm-managed-organization-member": "", "fr-idm-managed-user-task-principals": "",
+    "fr-idm-managed-user-notifications": "", "fr-idm-managed-user-meta": ""
+  };
   function field(name) {
     var key = String(name);
     if (key.indexOf("custom_") === 0) {
@@ -4533,6 +4549,16 @@ idRepository.getIdentity = function (userName) {
       throw __rhinoLocalFault("identity-attribute-unread", "rhino-local: idRepository.getIdentity().getAttributeValues: AM may have a value for " +
         JSON.stringify(String(name)) + " that the IDM record does not show, so the local lane cannot give it");
     }
+    if (host !== null && !layout && key !== "_id") {
+      var folded = String(name).toLowerCase();
+      var held = __rhinoLocalHas(UNREAD, folded) ? UNREAD[folded] : null;
+      var there = held ? found[held] : null;
+      if (held === "" || (there !== undefined && there !== null && !(Array.isArray(there) && there.length === 0))) {
+        throw __rhinoLocalFault("identity-attribute-unread", "rhino-local: idRepository.getIdentity().getAttributeValues: how AM shows " +
+          JSON.stringify(String(name)) + " when the user has a value is unmeasured, so the local lane cannot give it");
+      }
+      return [];
+    }
     // AM reads the persisted identity until store(), even after setAttribute.
     if (layout && layout.syntax === "bag") {
       return __rhinoLocalCustomBag(resource, found);
@@ -4604,6 +4630,12 @@ idRepository.getIdentity = function (userName) {
       if (!Array.isArray(attributeValues)) {
         throw __rhinoLocalFault("identity-set-attribute-non-array", "rhino-local: setAttribute requires an array of strings");
       }
+      for (var at = 0; at < attributeValues.length; at += 1) {
+        if (typeof attributeValues[at] !== "string") {
+          throw __rhinoLocalFault("identity-set-attribute-non-string", "rhino-local: idRepository.getIdentity().setAttribute: element " + at +
+            " is " + (attributeValues[at] === null ? "null" : typeof attributeValues[at]) + "; only strings and numbers were measured. Pass strings");
+        }
+      }
       writable("setAttribute", attributeName);
       pending[canonical(attributeName)] = attributeValues.map(String);
     },
@@ -4646,6 +4678,9 @@ idRepository.getIdentity = function (userName) {
         var layout = __rhinoLocalIdentityLayout(names[i]);
         var given = pending[names[i]];
         var rule = given.length === 0 ? layout.none : given.length === 1 ? layout.one : layout.many;
+        if (rule === "null error") {
+          throw new InternalError("null");
+        }
         if (rule === "unmeasured") {
           throw unmeasured(
             "store",
@@ -4698,6 +4733,19 @@ idRepository.getIdentity = function (userName) {
       }
       if (codes.length === 1) {
         throw __rhinoLocalIdentityUpdateError(codes[0]);
+      }
+      if (host !== null) {
+        plan.forEach(function (step) {
+          if (step.rule !== "bag") { return; }
+          var bag = step.converted[0];
+          // The IDM record is the only store a journey has, so a bag must be one its custom_* properties can hold.
+          if (step.given.length !== 1 || !__rhinoLocalIsPlainObject(bag) || Object.keys(bag).some(function (key) {
+            return key.indexOf("custom_") !== 0 || bag[key] === null || (Array.isArray(bag[key]) && bag[key].length === 0);
+          })) {
+            throw __rhinoLocalFault("identity-bag-in-journey", "rhino-local: idRepository.getIdentity().store: a journey keeps fr-idm-custom-attrs as the IDM record's custom_* properties, " +
+              "which cannot hold this value. Store one JSON object of custom_* keys with values that are not null or []; {} clears them all");
+          }
+        });
       }
       var prepared = __rhinoLocalPlanIdentityStore(resource, found, plan);
       if (host !== null) {

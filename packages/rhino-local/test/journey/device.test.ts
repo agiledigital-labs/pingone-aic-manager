@@ -208,6 +208,17 @@ describe("DeviceSaveNode", () => {
     expect(await seen(3)).toEqual([["d3", 2], ["d2", 4], ["d1", 9]]);
     expect(await seen(2)).toEqual([["d2", 4], ["d1", 9]]);
   });
+  it("a fork has the profiles saved before it, and its own after", async () => {
+    const { emulator, answer } = await journey({ then: "save" });
+    await answer(PROFILE);
+    const fork = emulator.fork();
+    expect(fork.deviceProfiles(ID)).toEqual(emulator.deviceProfiles(ID));
+    expect(fork.deviceProfiles(ID)).toHaveLength(1);
+  });
+  it.each([0, -1, 1.5])("fails loudly on maxSavedProfiles %s", async (maxSavedProfiles) => {
+    expectEmulationFailure(/^.*DeviceSaveNode maxSavedProfiles.*$/s);
+    expect(await (await journey({ then: "save", node: { maxSavedProfiles } })).answer(PROFILE)).toMatchObject({ status: 501 });
+  });
   it.each<[string, Setup]>([["an unknown user", { username: "nobody" }], ["no user", { username: null }]])("fails the login for %s", async (_name, setup) => {
     expect(await (await journey({ then: "save", ...setup })).answer(PROFILE)).toMatchObject(LOGIN_FAILURE);
   });

@@ -1425,7 +1425,9 @@ node then behaves as a `nodeType` node with that configuration.
 - A throw, no `config`, a `config` that is not a map, or a required value that is missing or
   can't be parsed gives `CONFIGURATION_FAILED`. If that outcome is not wired, the response is a
   500 with an empty body. State the script set before failing is kept.
-- `"5"` is accepted for a number. Unknown keys are ignored.
+- For Modify Auth Level's number, `"5"`, `"+5"` and `"-5"` are accepted, and `5.5` and `-5.5` are
+  cut to `5` and `-5`. `" 5"`, `"5.0"`, `"+"` and `"abc"` give `CONFIGURATION_FAILED`. Unknown keys
+  are ignored, and Set State with no `attributes` sets nothing.
 - Set State, Modify Auth Level, Message and Username Collector work wrapped. Choice Collector
   lists only `CONFIGURATION_FAILED`, and a journey that reaches it fails to log in.
 

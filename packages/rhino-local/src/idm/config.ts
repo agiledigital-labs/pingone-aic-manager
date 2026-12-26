@@ -12,12 +12,23 @@ export type StorageKind = "generic" | "explicit" | "unknown";
 /** How a property is JSON-stored (`IdmConfig.jsonStored`): via `managed/*` alone, via the type's own entry, or not. */
 export type JsonStorage = "wildcard" | "own" | false;
 /**
+ * How `config/repo.ds` stores one end of a link (`IdmConfig.linkStorage`): `reference`, in an attribute of the record;
+ * `reverse`, read through the `reference` of the other end; `generic`, in an entry of its own; `unknown`, no `repo` says.
+ */
+export type LinkStorage = "reference" | "reverse" | "generic" | "unknown";
+/**
  * What the emulator uses of a `config/sync` mapping (docs/api/16-sync-mappings.md). `queued`: `queuedSync.enabled` is
  * true, so a write only enqueues it. `disabled`: `enableSync` is false, so a write does not run it at all.
  */
 export type SyncMapping = { readonly name: string; readonly source: string; readonly target: string; readonly queued: boolean; readonly disabled: boolean };
 
 const USER_TYPES = ["alpha_user", "bravo_user"];
+/** The relationships Ping's own `config/repo.ds` maps, for a configuration supplied without one. */
+const STOCK_LINKS: Readonly<Record<string, Readonly<Record<string, LinkStorage>>>> = {
+  user: { _meta: "reference", _notifications: "reference", adminOfOrg: "reference", authzRoles: "reference", manager: "reference",
+    memberOfOrg: "reference", ownerOfOrg: "reference", reports: "reverse", roles: "reference" },
+  role: { members: "reverse" },
+};
 
 function section(repo: Readonly<Record<string, JsonValue>> | undefined, name: string): Record<string, JsonValue> | undefined {
   const mapping = repo?.resourceMapping;
@@ -142,6 +153,20 @@ export class IdmConfig {
     if (explicit && own) return "unknown";
     if (explicit) return "explicit";
     return own || has(generic, "managed/*") ? "generic" : "unknown";
+  }
+
+  /** How a relationship property's links are stored (see `LinkStorage`). */
+  linkStorage(type: string, field: string): LinkStorage {
+    const entry = section(this.repo, "genericMapping")?.[`managed/${type}`] ?? section(this.repo, "explicitMapping")?.[`managed/${type}`];
+    if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+      const { properties } = entry;
+      const mapped = properties !== null && typeof properties === "object" && !Array.isArray(properties) && has(properties, field) ? properties[field] : undefined;
+      const kind = mapped !== null && typeof mapped === "object" && !Array.isArray(mapped) ? mapped.type : undefined;
+      return kind === "reference" ? "reference" : kind === "reverseReference" ? "reverse" : "generic";
+    }
+    const stock = /^(?:alpha|bravo)_(user|role)$/.exec(type)?.[1];
+    if (stock !== undefined) return STOCK_LINKS[stock]![field] ?? "generic";
+    return this.repo === undefined ? "unknown" : "generic";
   }
 
   /**

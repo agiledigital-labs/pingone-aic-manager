@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { IdmConfig, SyncMapping } from "./config.ts";
+import type { IdmEmulator } from "./emulator.ts";
 import { IdmError, missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document } from "./types.ts";
@@ -26,8 +27,11 @@ export type SyncEvent = {
 };
 /** What a declared mapping did: it worked (`targetId` is what `syncResults` then names), or it failed with this message. */
 export type SyncOutcome = "ok" | { readonly targetId: string } | { readonly fail: string };
-/** A mapping's outcome, or a function that decides it, which can also write a stand-in target through the emulator. */
-export type DeclaredSync = SyncOutcome | ((event: SyncEvent) => SyncOutcome | void | Promise<SyncOutcome | void>);
+/**
+ * A mapping's outcome, or a function that decides it. The function can write a stand-in target through `idm`, the
+ * emulator the mapping runs in, which after a `fork()` is the fork.
+ */
+export type DeclaredSync = SyncOutcome | ((event: SyncEvent, idm: IdmEmulator) => SyncOutcome | void | Promise<SyncOutcome | void>);
 /** One entry of `IdmEmulator.syncRuns`. */
 export type SyncRun = SyncEvent & { readonly result: "ok" | "failed"; readonly message?: string };
 
@@ -49,6 +53,7 @@ export class DeclaredSyncs {
   private readonly config: IdmConfig;
   private readonly evidence: Evidence;
   private readonly record: (path: string) => Document | undefined;
+  private readonly idm: IdmEmulator;
   private declared = new Map<string, DeclaredSync>();
   /** The target id of each (mapping, source record) whose last run left them linked; null when nobody named the target. */
   private links = new Map<string, string | null>();
@@ -56,10 +61,11 @@ export class DeclaredSyncs {
   private log: SyncRun[] = [];
   private recons = 0;
 
-  constructor(config: IdmConfig, evidence: Evidence, record: (path: string) => Document | undefined, declared: Readonly<Record<string, DeclaredSync>> = {}) {
+  constructor(config: IdmConfig, evidence: Evidence, record: (path: string) => Document | undefined, idm: IdmEmulator, declared: Readonly<Record<string, DeclaredSync>> = {}) {
     this.config = config;
     this.evidence = evidence;
     this.record = record;
+    this.idm = idm;
     for (const [name, outcome] of Object.entries(declared)) this.declare(name, outcome);
   }
 
@@ -79,15 +85,15 @@ export class DeclaredSyncs {
 
   get runs(): readonly SyncRun[] { return structuredClone(this.log); }
 
-  /** Before a write commits: every mapping it will run has a declared outcome. */
-  check(type: string, method: Notify): void {
+  /** Before a write commits: every mapping it will run has a declared outcome. `notified`: the update of a record a changed link notifies. */
+  check(type: string, method: Notify, notified = false): void {
     const mappings = this.config.syncMappings(type);
     if (mappings.length === 0) this.evidence.assumed("the supplied config/sync has no mapping with this type as its source, so no implicit sync runs");
     const undeclared = mappings.filter((mapping) => !mapping.disabled && !this.declared.has(mapping.name));
     if (undeclared.length === 0) return;
     const names = undeclared.map((mapping) => mapping.name).join(", ");
     missing(this.evidence, `implicit sync: managed/${type} is the source of sync mapping${undeclared.length > 1 ? "s" : ""} ${names}; ` +
-      `on AIC the committed ${method} runs ${undeclared.length > 1 ? "them" : "it"} and the emulator does not know with what outcome, so the ${method} is refused before it commits: ` +
+      `on AIC the committed ${method} runs ${undeclared.length > 1 ? "them" : "it"} and the emulator does not know with what outcome, so the ${method} is refused${notified ? "; it is of a record that another write notified, and that write has committed" : " before it commits"}: ` +
       `declare one for each, as new IdmEmulator(config, runner, { declaredSync: { ${JSON.stringify(undeclared[0]!.name)}: "ok" } })`,
     `idm-implicit-sync/${undeclared[0]!.name}`);
   }
@@ -115,9 +121,11 @@ export class DeclaredSyncs {
       if (run.action !== "CREATE" || run.result === "ok" && typeof target !== "string") this.evidence.assumed("syncDetails of a declared mapping leave out what only the target knows: targetId unless declared, and oldTargetValue");
       details.push({ reconId, mapping: mapping.name,
         situation: { CREATE: "ABSENT", UPDATE: "CONFIRMED", DELETE: "SOURCE_MISSING" }[run.action], action: run.action, sourceId: id,
-        linkQualifier: "default", ...(typeof target === "string" ? { targetId: target } : {}), ambiguousTargetIds: null, oldTargetValue: null,
+        linkQualifier: "default", ...(typeof target === "string" ? { targetId: target } : {}), ambiguousTargetIds: null,
+        ...(run.action === "CREATE" ? { oldTargetValue: null } : {}),
         ...(run.message === undefined ? {} : { cause: { code: 409, reason: "Conflict", message: run.message } }),
         result: run.result === "ok" ? "SUCCESSFUL" : "FAILED", targetObjectSet: mapping.target });
+      if (run.message !== undefined) this.evidence.assumed("a declared failure's cause has the code 409 and the reason Conflict");
       success = run.result === "ok";
       if (!success) break;
     }
@@ -126,7 +134,10 @@ export class DeclaredSyncs {
 
   /** Runs what `queuedSync` mappings hold, oldest first, as AIC does a moment after the write. */
   async drain(): Promise<void> {
-    for (let entry = this.queue.shift(); entry; entry = this.queue.shift()) await this.run(entry.mapping, entry.id, entry.source, entry.deleted, "queue");
+    for (let entry = this.queue[0]; entry; entry = this.queue[0]) {
+      await this.run(entry.mapping, entry.id, entry.source, entry.deleted, "queue");
+      this.queue.shift();
+    }
   }
 
   private async run(mapping: SyncMapping, id: string, source: Document | null, deleted: boolean, trigger: SyncEvent["trigger"]): Promise<{ run?: SyncRun; before: string | null | undefined }> {
@@ -139,7 +150,7 @@ export class DeclaredSyncs {
     const event: SyncEvent = { mapping: mapping.name, action: deleted ? "DELETE" : before === undefined ? "CREATE" : "UPDATE", sourceId: id, source: structuredClone(source), trigger };
     this.evidence.assumed("a sync mapping has the outcome the test declared for it");
     const declared = this.declared.get(mapping.name)!;
-    const outcome = checked(mapping.name, typeof declared === "function" ? await declared(event) : declared);
+    const outcome = checked(mapping.name, typeof declared === "function" ? await declared(event, this.idm) : declared);
     const failure = outcome && "fail" in outcome ? outcome.fail : undefined;
     if (failure === undefined) {
       if (deleted) this.links.delete(link);

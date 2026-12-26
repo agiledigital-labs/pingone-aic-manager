@@ -23,8 +23,8 @@ const user = {
   schema: {
     properties: {
       ...Object.fromEntries(["userName", "givenName", "sn", "mail", "accountStatus", "city", "country", "displayName", "description",
-        "frUnindexedString1", "custom_tier", "password"].map((name) => [name, text])),
-      preferences: { type: "object" },
+        "frUnindexedString1", "custom_tier", "custom_other", "password"].map((name) => [name, text])),
+      preferences: { type: "object" }, kbaInfo: { type: "array", items: { type: "object" } }, memberOfOrgIDs: { type: "array", items: text },
       aliasList: { type: "array", items: text },
       frIndexedMultivalued1: { type: "array", items: text },
     },
@@ -67,6 +67,7 @@ describe("idRepository in a journey script", () => {
     ["iplanet-am-user-alias-list", ["a1", "a2"]], ["fr-idm-custom-attrs", ['{"custom_tier":"gold"}']],
     // AM knows none of these: they are IDM's names, or nobody's.
     ["userName", []], ["city", []], ["aliasList", []], ["frUnindexedString1", []], ["description", []], ["zzNope", []],
+    ["memberOfOrgIDs", []], ["fr-idm-kbaInfo", []], ["pwdChangedTime", []],
   ])("reads %s", async (name, expected) => {
     expect(await value(`get(${JSON.stringify(name)})`, await idmWithUser())).toEqual(expected);
   });
@@ -119,6 +120,28 @@ describe("idRepository in a journey script", () => {
       "threw InternalError: java.lang.Double",
     ]);
   });
+  it("replaces the whole custom bag with one JSON object, and shows no property the bag does not hold", async () => {
+    const idm = await idmWithUser();
+    const store = (bag: string) => `(function(){id.setAttribute('fr-idm-custom-attrs',['${bag}']);id.store();return get('fr-idm-custom-attrs')[0];})()`;
+    expect(await value(store('{"custom_other":"o"}'), idm)).toBe('{"custom_other":"o"}');
+    expect(await stored(idm)).toMatchObject({ custom_other: "o", custom_tier: null });
+    expect(await value(store("{}"), idm)).toBe("{}");
+    expect(await value("get('fr-idm-custom-attrs')", idm)).toEqual(["{}"]);
+  });
+  it("clearing inetUserStatus throws", async () => {
+    expect(await value("caught(function(){id.setAttribute('inetUserStatus',[]);id.store();})", await idmWithUser())).toBe("threw InternalError: null");
+  });
+  it.each(['[]', `['{"plain":"x"}']`, `['"x"']`, `['1']`, `['null']`, `['{"custom_tier":null}']`])("fails loudly on a custom bag of %s, which the record cannot hold", async (bag) => {
+    const idm = await idmWithUser(), before = await stored(idm);
+    expectEmulationFailure(/^.*identity-bag-in-journey.*$|^.*a journey keeps fr-idm-custom-attrs.*$/s);
+    expect(await run(`var id=idRepository.getIdentity('${ID}');id.setAttribute('fr-idm-custom-attrs',${bag});id.store();action.goTo('true');`, idm)).toMatchObject({ status: 501 });
+    expect(await stored(idm)).toEqual(before);
+  });
+  it("fails loudly on an attribute whose populated form was not measured", async () => {
+    const idm = await idmWithUser();
+    expectEmulationFailure(/^.*fr-idm-managed-user-roles.*$/s);
+    expect(await run(`idRepository.getIdentity('${ID}').getAttributeValues('fr-idm-managed-user-roles');`, idm)).toMatchObject({ status: 501 });
+  });
   it("createUser is refused as AIC refuses it", async () => {
     expect(await value("caught(function(){idRepository.createUser('a','b',{});})", await idmWithUser()))
       .toBe("threw InternalError: User creation through identity repository is not allowed in this environment");
@@ -129,7 +152,9 @@ describe("idRepository in a journey script", () => {
     [/may have a value for "dn"/, "id.getAttributeValues('dn')"],
     [/may have a value for "cn"/, "id.getAttributeValues('cn')"],
     [/AM stores "cn" outside the IDM managed record/, "id.setAttribute('cn',['x'])"],
-    [/0 values of "inetUserStatus" is unmeasured/, "(id.setAttribute('inetUserStatus',[]),id.store())"],
+    [/element 1 is null/, "id.setAttribute('mail',['a',null])"],
+    [/element 0 is undefined/, "id.setAttribute('mail',[undefined])"],
+    [/element 0 is boolean/, "id.setAttribute('mail',[true])"],
     [/a uid another user has/, "(id.setAttribute('uid',['taken']),id.store())"],
   ])("%s: %s fails the test even when the script catches it", async (fault, expression) => {
     const idm = await idmWithUser();

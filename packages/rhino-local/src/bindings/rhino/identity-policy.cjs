@@ -124,7 +124,7 @@ var __rhinoLocalIdentityPolicy = (function () {
     },
     inetUserStatus: {
       field: "accountStatus",
-      none: "unmeasured",
+      none: "null error",
       one: "scalar",
       many: "unmeasured",
       syntax: "status",

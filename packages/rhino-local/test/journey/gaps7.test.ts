@@ -87,13 +87,17 @@ describe("openidm from a journey script", () => {
 });
 
 describe("a concatenated string in shared state", () => {
-  const PUT = "var c='a-'+String(nodeState.get('realm')).length;nodeState.putShared('k',c);";
+  const PUT = "var r=String(nodeState.get('realm'));var c=r+r;nodeState.putShared('k',c);";
   const SEND = (value: string) =>
     REPORT(`httpClient.send('https://service.example.com/x',{method:'GET',headers:{'x-probe':${value}}}).get().status`);
   const http = { http: () => ({ status: 200 }) };
   it("read back with nodeState.get works as a header value, in the same node and the next", async () => {
     expect(await report([PUT + SEND("nodeState.get('k')")], newIdm(), http)).toBe(200);
     expect(await report([PUT + NEXT, SEND("nodeState.get('k')")], newIdm(), http)).toBe(200);
+  });
+  // Measured in one node; how a string nested in state reads in the next was not.
+  it.each([["itself, from a top-level variable", "c"], ["from inside a stored object", "nodeState.get('o').h"]])("is refused as a header value: %s", async (_name, value) => {
+    expect(await report([`${PUT}nodeState.putShared('o',{h:c});${SEND(value)}`], newIdm(), http)).toBe("threw Cannot add values for key 'x-probe': /alpha/alpha");
   });
 });
 

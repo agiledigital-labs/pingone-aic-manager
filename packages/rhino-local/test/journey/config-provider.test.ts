@@ -66,6 +66,7 @@ describe("ConfigProviderNode", () => {
   });
   it.each<[string, string, string, string]>([
     ["a state the wrapped node sets", "SetStateNode", "config={attributes:{x:'fromnode'}};", 'ok {"x":"fromnode","u":null,"a":0}'],
+    ["no state to set", "SetStateNode", "config={};", 'ok {"x":"set","u":null,"a":0}'],
     ["a number", "ModifyAuthLevelNode", "config={authLevelIncrement:5};", 'ok {"x":"set","u":null,"a":5}'],
     ["a number as text", "ModifyAuthLevelNode", "config={authLevelIncrement:'5'};", 'ok {"x":"set","u":null,"a":5}'],
     ["text that is no number", "ModifyAuthLevelNode", "config={authLevelIncrement:'abc'};", 'failed {"x":"set","u":null,"a":0}'],
@@ -88,6 +89,14 @@ describe("ConfigProviderNode", () => {
     const options = { declaredOutcomes: { p: { outcome: "outcome", shared: { username: "zed" } } } };
     expect(shown(await journey("EmailTemplateNode", `${X}config={};`, { options })())).toBe('ok {"x":"set","u":"zed","a":0}');
     expect(shown(await journey("EmailTemplateNode", `${X}throw 1;`, { options })())).toBe('failed {"x":"set","u":null,"a":0}');
+  });
+  it.each<[JsonValue, number | "failed"]>([["+5", 5], ["-5", -5], [5.5, 5], [-5.5, -5], [" 5", "failed"], ["5.0", "failed"], ["+", "failed"]])("reads the number %j as %s", async (number, expected) => {
+    expect(shown(await journey("ModifyAuthLevelNode", `config={authLevelIncrement:${JSON.stringify(number)}};`)()))
+      .toBe(expected === "failed" ? 'failed {"x":null,"u":null,"a":0}' : `ok {"x":null,"u":null,"a":${expected}}`);
+  });
+  it("fails loudly on a number no int holds", async () => {
+    expectEmulationFailure(/^.*authLevelIncrement out of range.*$/s);
+    expect(await journey("ModifyAuthLevelNode", "config={authLevelIncrement:3e9};")()).toMatchObject({ status: 501 });
   });
   it.each<[string, RegExp, Record<string, JsonValue>?]>([
     ["EmailTemplateNode", /^.*wrapped by a ConfigProviderNode: EmailTemplateNode.*$/s],

@@ -65,9 +65,9 @@ export type View = {
   /** The response of an update, which without `_fields` shows no relationship but those the store attached. */
   readonly attachedOnly?: boolean;
   /** A linked record's default fields, for a selector below a relationship. */
-  readonly far?: (record: string) => Far | undefined;
+  readonly far?: (record: string, through: string) => Far | undefined;
 };
-/** `revision`: whether the record's type is one whose expansion also carries `_refResourceRev`. */
+/** `revision`: whether the link is one `config/repo.ds` maps, whose expansion also carries `_refResourceRev`. */
 export type Far = { readonly fields: Document; readonly revision: boolean;
   /** Virtual properties the record's default read leaves out: what naming one through a link returns was not measured. */
   readonly undecided: ReadonlySet<string> };
@@ -124,7 +124,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     }
     if (kind && Object.hasOwn(source, name)) {
       const children = named.filter((selector) => head(selector) === name).map((selector) => pointerParts(selector).slice(1)).filter((rest) => rest.length > 0);
-      if (children.length > 0) source[name] = expanded(kind, source[name] as JsonValue, children, starred, options, evidence);
+      if (children.length > 0) source[name] = expanded(name, kind, source[name] as JsonValue, children, starred, options, evidence);
       continue;
     }
     if (Object.hasOwn(source, name)) continue;
@@ -166,11 +166,11 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
 }
 
 /** A relationship's value with what its selectors ask of the linked records merged into each reference. */
-function expanded(kind: "one" | "many", value: JsonValue, children: readonly string[][], starred: boolean, options: View, evidence: Evidence): JsonValue {
+function expanded(through: string, kind: "one" | "many", value: JsonValue, children: readonly string[][], starred: boolean, options: View, evidence: Evidence): JsonValue {
   const whole = children.some((rest) => rest.length === 1 && rest[0] === "*") || kind === "many" && starred;
   const one = (item: JsonValue): JsonValue => {
     if (!isDocument(item) || typeof item._ref !== "string") return item;
-    const far = options.far?.(item._ref);
+    const far = options.far?.(item._ref, through);
     if (!far) return item;
     const merged: Document = { ...item };
     if (far.revision) merged._refResourceRev = far.fields._rev ?? null;

@@ -895,8 +895,9 @@ query filter`.
 A top-level string read back from `nodeState` is an ordinary string, in the same node or a
 later one, shared or transient, and works as an `httpClient` header value. One held **inside
 a stored object** is not converted: as a header it throws `InternalError: Cannot add values for
-key 'x-probe': a-b`, exactly as the original does. Wrap it in `String(...)`; `+ ""` builds
-another one.
+key 'x-probe': a-b`, exactly as the original does, a top-level `var` included. The next node in
+the same request gets the same error; after a round trip to the client the value is an ordinary
+string. Wrap it in `String(...)`; `+ ""` builds another one.
 
 ## Handing a decision node's bindings to a library (verified 2026-10-19)
 

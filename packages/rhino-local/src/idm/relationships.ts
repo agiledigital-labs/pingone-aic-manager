@@ -31,11 +31,14 @@ export type Relation = {
   readonly reverse: string | null;
   readonly validate: boolean;
   readonly notifySelf: boolean;
-  readonly notifyRelationships: readonly string[];
   /** The schema of `_refProperties`' own properties. */
   readonly declared: Document;
   readonly byDefault: boolean;
 };
+
+/** The relationships a property's change is passed on through. A has-many's is read from the property, not from its `items`. */
+export const passedOn = (type: ManagedType, name: string): readonly string[] =>
+  Object.hasOwn(type.schema.properties, name) ? strings(type.schema.properties[name]!.notifyRelationships) : [];
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : [];
 
@@ -52,7 +55,6 @@ export function relation(type: ManagedType, name: string): Relation | undefined 
     reverse: node.reverseRelationship === true && typeof node.reversePropertyName === "string" ? node.reversePropertyName : null,
     validate: node.validate === true,
     notifySelf: node.notifySelf === true,
-    notifyRelationships: strings(node.notifyRelationships),
     declared: isDocument(properties) ? properties : {},
     byDefault: config.returnByDefault === true,
   };
@@ -124,10 +126,11 @@ export class Links {
   }
 
   /** Points an edge at another record, keeping its id. */
-  retarget(link: Link, far: string): Link {
+  retarget(link: Link, far: string, properties: Document): Link {
     const near = link.edge.ends[0].record === link.far && link.edge.ends[0].field === link.farField ? 1 : 0;
     const moved: End = { record: far, field: link.farField };
     link.edge.ends = near === 0 ? [link.edge.ends[0], moved] : [moved, link.edge.ends[1]];
+    link.edge.properties = withoutIdentity(properties);
     link.edge.rev += 1;
     return seen(link.edge, near);
   }
@@ -187,6 +190,7 @@ export function wanted(relation: Relation, value: JsonValue, known: Known): Want
     throw refuse(400, `Relationship ref, '${ref}', maps to an invalid collection of '${collection}', for field '${relation.name}' when it was expected to receive one of: '[${relation.targets.map((one) => one.path).join(", ")}]'`);
   }
   if (!known.modelled(collection)) missing(evidence, `managed relationship: ${path}: a link to ${collection}, which the supplied config/managed does not declare`, "idm-relationship/write");
+  if (relation.validate && !known.exists(ref)) evidence.measured("a link to a record that does not exist, the record being created included, is a 400", RELATIONSHIPS);
   if (relation.validate && !known.exists(ref)) throw refuse(400, `The referenced object '${ref}', does not exist`);
   if (!relation.validate) evidence.measured("validate: false accepts a link to a record that does not exist, which reads as no link", RELATIONSHIPS);
   const properties = value._refProperties;
@@ -197,6 +201,9 @@ export function wanted(relation: Relation, value: JsonValue, known: Known): Want
 
 /** How the links a property has become the value a write leaves in it. */
 export function compare(relation: Relation, current: readonly Link[], value: JsonValue, known: Known): Change {
+  if (relation.kind === "many" && !Array.isArray(value)) {
+    missing(known.evidence, `managed relationship: ${relation.type.name}/${relation.name}: a value that is not a list, which the caller's PolicyEvaluator let through and AIC's own policy refuses`, "idm-relationship/write");
+  }
   const items = (relation.kind === "one" ? value === null ? [] : [value] : value as JsonValue[]).map((item) => wanted(relation, item, known));
   const left = [...current];
   const added: Wanted[] = [];
@@ -248,6 +255,18 @@ export function computation(type: ManagedType, config: PropertyConfig | undefine
   if (!found.some((path) => relation(type, path[0]!))) return undefined;
   if (found.some((path) => Object.hasOwn(type.schema.properties, path[0]!) && !relation(type, path[0]!))) return undefined;
   return { paths: found, picked: picked === undefined ? undefined : strings(picked), flat: flat === true };
+}
+
+/**
+ * Whether the type computes a property from what `changed` names on a record it reaches through `field`: a relationship
+ * the path goes on through, or a field it picks there.
+ */
+export function computesFrom(type: ManagedType, field: string, changed: ReadonlySet<string>): boolean {
+  return Object.values(type.schema.properties).some((config) => {
+    const how = computation(type, config);
+    return how !== undefined && how.paths.some(([first, next]) => first === field &&
+      (next !== undefined ? changed.has(next) : how.picked?.some((name) => name === "*" || changed.has(name)) === true));
+  });
 }
 
 /** The records a computed property's paths lead to from `record`, each once. */

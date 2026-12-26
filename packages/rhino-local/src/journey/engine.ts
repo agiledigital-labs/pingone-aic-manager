@@ -235,11 +235,13 @@ function wrappedConfig(type: string, config: NodeDocument, missing: (name: strin
   const out: Record<string, unknown> = { ...config };
   for (const key of WRAPPED_NUMBERS[type] ?? []) {
     const value = out[key];
-    const number = typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value;
-    if (typeof number === "number" && !Number.isInteger(number)) missing(`a ConfigProviderNode script's fractional ${key}`);
+    const number = typeof value === "string" && /^[+-]?\d+$/.test(value) ? Number(value) : value;
     if (typeof number !== "number") return null;
-    out[key] = number;
+    const whole = Math.trunc(number) + 0;
+    if (Math.abs(whole) > 0x7fffffff) missing(`a ConfigProviderNode script's ${key} out of range`);
+    out[key] = whole;
   }
+  if (type === "SetStateNode" && !Object.hasOwn(out, "attributes")) out.attributes = {};
   return out as NodeDocument;
 }
 /** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
@@ -493,6 +495,8 @@ export class JourneyEmulator {
     fork.ended = new Set(this.ended);
     fork.failures = this.failures;
     fork.logs = this.logs;
+    fork.devices.clear();
+    for (const [user, profiles] of this.devices) fork.devices.set(user, structuredClone(profiles));
     return fork;
   }
   get emulationFailures() {
@@ -1720,6 +1724,8 @@ export class JourneyEmulator {
       }
       state.page = { counts, effects: structuredClone(collected) };
       const display = lonePageChild(config.nodes);
+      if (config.nodes.length === 1 && isDocument(config.nodes[0]) && config.nodes[0].nodeType === "DeviceProfileCollectorNode")
+        this.evidence.assumed("a Page whose only child is a DeviceProfileCollectorNode records it in pageNodeCallbacks");
       const children = counts.flatMap((count, index) => Array<number>(count).fill(index));
       if (
         config.nodes.some((child) => isDocument(child) && child.nodeType === "ScriptedDecisionNode")

@@ -4,7 +4,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
-import type { JsonStorage, StorageKind } from "./config.ts";
+import type { JsonStorage, LinkStorage, StorageKind } from "./config.ts";
 import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
@@ -12,7 +12,7 @@ import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn 
 import { IdmError, invalidInput, missing } from "./errors.ts";
 import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
-import { type Change, changes, collectionOf, compare, computation, compute, COMPUTED, idOf, type Known, type Link, Links, mistyped, reached, reference, type Relation, relation, relations, relationship, RELATIONSHIPS, wanted } from "./relationships.ts";
+import { type Change, changes, collectionOf, compare, computation, compute, COMPUTED, computesFrom, idOf, type Known, type Link, Links, mistyped, passedOn, reached, reference, type Relation, relation, relations, relationship, RELATIONSHIPS, wanted } from "./relationships.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { DeclaredSyncs } from "./sync.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
@@ -77,6 +77,8 @@ export class ManagedStore {
   private readonly sync: DeclaredSyncs;
   /** How the repository stores a type (`IdmConfig.storage`): only an explicitly mapped one reads unset properties as null. */
   private readonly storage: (type: string) => StorageKind;
+  /** How a relationship property's links are stored (`IdmConfig.linkStorage`). */
+  private readonly linkStorage: (type: string, field: string) => LinkStorage;
   private readonly newId: () => string;
   /** The type a collection's records have, or undefined for one the supplied config does not declare. */
   private readonly typeOf: (name: string) => ManagedType | undefined;
@@ -89,6 +91,7 @@ export class ManagedStore {
     jsonStored: (type: string, field: string) => JsonStorage,
     sync: DeclaredSyncs,
     storage: (type: string) => StorageKind,
+    linkStorage: (type: string, field: string) => LinkStorage,
     typeOf: (name: string) => ManagedType | undefined,
     /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
@@ -101,6 +104,7 @@ export class ManagedStore {
     this.jsonStored = jsonStored;
     this.sync = sync;
     this.storage = storage;
+    this.linkStorage = linkStorage;
     this.typeOf = typeOf;
     this.links = new Links(newId);
   }
@@ -286,6 +290,13 @@ export class ManagedStore {
     return object;
   }
 
+  /** Whether `config/repo.ds` maps the relationship to attributes of its own. */
+  private mapped(type: ManagedType, name: string): boolean {
+    const storage = this.linkStorage(type.name, name);
+    if (storage === "unknown") this.evidence.assumed(`${type.name}/${name} is a generic relationship: no supplied config/repo.ds says`);
+    return storage === "reference" || storage === "reverse";
+  }
+
   /** The relationships a read with these selectors returns. */
   private selected(type: ManagedType, selectors: readonly string[]): Relation[] {
     const everything = selectors.length === 0 || selectors.includes("*");
@@ -294,14 +305,14 @@ export class ManagedStore {
   }
 
   /** The default fields of a record at the other end of a link, without its own relationships. */
-  private far(record: string, op: Operation): Far | undefined {
+  private far(record: string, op: Operation, mapped: boolean): Far | undefined {
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
     const fields = this.projectVisible(type, stored, [], op);
     for (const one of relations(type)) delete fields[one.name];
     const undecided = Object.entries(type.schema.properties).filter(([, config]) => isVirtual(config) && config.returnByDefault !== true).map(([name]) => name);
-    return { fields, revision: this.wide(type), undecided: new Set(undecided) };
+    return { fields, revision: mapped, undecided: new Set(undecided) };
   }
 
   /** What a computed property reads of a record its paths lead to. */
@@ -356,6 +367,7 @@ export class ManagedStore {
       if (value === undefined || Object.hasOwn(loaded, one.name) && isDeepStrictEqual(value, loaded[one.name])) continue;
       this.evidence.assumed("a write's links are checked after policy and the store hooks");
       const change = compare(one, this.links.from(record, one.name), value, this.known());
+      if (change.added.some((item) => item.far === record)) missing(this.evidence, `managed relationship: ${type.name}/${one.name}: a link from ${record} to itself`, "idm-relationship/write");
       this.checkFree(change);
       if (changes(change)) planned.push(change);
     }
@@ -363,7 +375,7 @@ export class ManagedStore {
   }
 
   /** Applies a plan's links and says which are new, and what each changed link names at its other end. */
-  private relink(plan: Plan): { readonly added: Set<string>; readonly touched: Touched[] } {
+  private relink(type: ManagedType, plan: Plan): { readonly added: Set<string>; readonly touched: Touched[]; readonly moved: boolean } {
     const added = new Set<string>();
     const touched: Touched[] = [];
     for (const { relation: by, removed, added: news, edited } of plan.changes) {
@@ -381,42 +393,83 @@ export class ManagedStore {
         touched.push({ by, link });
       }
     }
-    return { added, touched };
+    const holders = new Set(touched.flatMap(({ by, link }) => this.holders(type, plan.record, by.name, link)));
+    const moved = holders.delete(plan.record);
+    for (const far of holders) this.moveRevision(far);
+    return { added, touched, moved };
+  }
+
+  /** The records whose `_rev` a change of the link moves: the ends that hold it in an attribute of their own. */
+  private holders(type: ManagedType, record: string, name: string, link: Link): string[] {
+    const other = this.typeOf(collectionOf(link.far).slice("managed/".length));
+    const near = this.linkStorage(type.name, name);
+    const far = other && link.farField !== null ? this.linkStorage(other.name, link.farField) : "generic";
+    if (near === "unknown") this.evidence.assumed(`${type.name}/${name} is a generic relationship, whose links are in no record's _rev: no supplied config/repo.ds says`);
+    else this.evidence.measured(near === "generic" ? "a change of a generic relationship's links leaves _rev as it was on both records" :
+      "a change of a mapped relationship's links, from either end, moves the _rev of the record that holds the reference", RELATIONSHIPS);
+    return [...(near === "reference" ? [record] : []), ...(far === "reference" ? [link.far] : [])];
+  }
+
+  private moveRevision(key: string): void {
+    const row = this.records.get(key);
+    if (row) this.records.set(key, { ...row, _rev: String(Number(row._rev) + 1) });
+  }
+
+  /** What an update left different in a record, by property. */
+  private changed(before: Document | undefined, after: Document | undefined): string[] {
+    const names = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
+    return [...names].filter((name) => name !== "_id" && name !== "_rev" && !isDeepStrictEqual(before?.[name], after?.[name]));
   }
 
   /**
-   * Runs an update of each record a changed link is configured to notify: the far record where the property's
-   * `resourceCollection` says `notify`, then whatever `notifyRelationships` leads to from either end.
+   * Runs an update of each record that a write of `record` notifies: what `passOn` finds, then the far record of a
+   * changed link where the property's `resourceCollection` says `notify`. `changed` is empty where the write did not
+   * update `record` itself. A record is updated once for each way the change reaches it, and not again on the way it came.
    */
-  private async spread(record: string, touched: readonly Touched[], op: Operation, seen = new Set([record])): Promise<void> {
-    const cascade = async (from: string, by: Relation | undefined): Promise<void> => {
-      for (const name of by?.notifyRelationships ?? []) {
-        const next = by && relation(by.type, name);
-        if (!next) missing(this.evidence, `managed relationship: ${by?.type.name}/${by?.name}: notifyRelationships names ${name}, which is not a relationship`, "idm-relationship/write");
-        for (const link of this.linked(from, next)) await reach(link);
-      }
-    };
-    const reach = async (link: Link): Promise<void> => {
-      if (seen.has(link.far)) return;
-      seen.add(link.far);
-      await this.touch(link.far, op);
-      const type = this.typeOf(collectionOf(link.far).slice("managed/".length));
-      await cascade(link.far, type && link.farField !== null ? relation(type, link.farField) : undefined);
-    };
+  private async spread(record: string, touched: readonly Touched[], changed: readonly string[], op: Operation): Promise<void> {
+    // In this order, a two-record cycle gives each record the two updates that were measured.
+    await this.passOn(record, changed, op, []);
     for (const { by, link } of touched) {
-      if (by.targets.some((one) => one.path === collectionOf(link.far) && one.notify)) {
-        this.evidence.measured("a changed link updates the record at its other end only where its resourceCollection entry has notify: true", RELATIONSHIPS);
-        await reach(link);
-      }
-      if (this.records.has(record)) await cascade(record, by);
+      if (!by.targets.some((one) => one.path === collectionOf(link.far) && one.notify)) continue;
+      this.evidence.measured("a changed link updates the record at its other end only where its resourceCollection entry has notify: true", RELATIONSHIPS);
+      await this.reach(link, op, []);
     }
   }
 
-  /** The update AIC runs on a record it notifies. One that fails leaves the record as it was, and says nothing. */
-  private async touch(record: string, op: Operation): Promise<void> {
+  private async reach(link: Link, op: Operation, way: readonly string[]): Promise<void> {
+    if (way.includes(link.far)) return;
+    const changed = await this.touch(link.far, op);
+    if (changed) await this.passOn(link.far, [...new Set([...changed, ...(link.farField === null ? [] : [link.farField])])], op, [...way, link.far]);
+  }
+
+  /**
+   * Follows `notifyRelationships` from each changed property of an updated record. Where only relationships that have it
+   * changed, it reaches the records that compute a property from something that changed, and otherwise every record.
+   */
+  private async passOn(record: string, changed: readonly string[], op: Operation, way: readonly string[]): Promise<void> {
+    const type = this.typeOf(collectionOf(record).slice("managed/".length));
+    if (!type || !this.records.has(record)) return;
+    const from = changed.filter((name) => passedOn(type, name).length > 0);
+    if (from.length === 0) return;
+    this.evidence.measured("a changed property's notifyRelationships updates the records they link to: all of them for an ordinary property, those that compute from the change for a relationship", RELATIONSHIPS);
+    if (from.filter((name) => relation(type, name)).length > 1) this.evidence.assumed("two changed relationships with notifyRelationships each update a linked record");
+    const all = from.some((name) => !relation(type, name));
+    const names = new Set(changed);
+    for (const name of from) for (const through of passedOn(type, name)) {
+      const next = relation(type, through);
+      if (!next) missing(this.evidence, `property behavior notifyRelationships: ${type.name}/${name}: it names ${through}, which is not a relationship`, "idm-relationship/write");
+      for (const link of this.linked(record, next)) {
+        const far = this.typeOf(collectionOf(link.far).slice("managed/".length));
+        if (all || far && link.farField !== null && computesFrom(far, link.farField, names)) await this.reach(link, op, way);
+      }
+    }
+  }
+
+  /** The update AIC runs on a record it notifies, and what it changed. One that fails leaves the record as it was, and says nothing. */
+  private async touch(record: string, op: Operation): Promise<string[] | undefined> {
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
-    if (!stored || !type) return;
+    if (!stored || !type) return undefined;
     this.evidence.measured("a notified record runs a whole update, hooks included, and its failure is not the writer's", RELATIONSHIPS);
     this.evidence.assumed("a notified record's stored values are not judged by policy again, and it is notified after the writer's commit and before its post hook");
     try {
@@ -426,7 +479,10 @@ export class ManagedStore {
       const fatal = emulationFailure(error);
       if (fatal) throw new EmulationFailure(fatal);
       if (!(error instanceof IdmError) && !(error instanceof HostCallError)) throw error;
+      this.evidence.assumed("a notified record whose update fails passes nothing on");
+      return undefined;
     }
+    return this.changed(stored, this.records.get(record));
   }
 
   /** The record as its read hooks leave it, before anything is hidden. */
@@ -473,7 +529,7 @@ export class ManagedStore {
   private projectVisible(type: ManagedType, object: Document, selectors: string[], op: Operation, shown?: Shown): Document {
     if (type.name === "bravo_user" && typeof object.password === "string") missing(this.evidence, "bravo_user password semantics");
     const result = view(type, object, selectors, { lane: this.lane(op), wide: this.wide(type), changedByPatch: shown?.changedByPatch === true,
-      attachedOnly: shown?.named === true, far: (record) => this.far(record, op) }, this.evidence);
+      attachedOnly: shown?.named === true, far: (record, through) => this.far(record, op, this.mapped(type, through)) }, this.evidence);
     if (type.name === "bravo_user") this.evidence.assumed("a bravo_user without a password reads as an alpha_user without one does");
     else if (type.name !== "alpha_user") return result;
     if (op.internal && op.journey) {
@@ -677,11 +733,12 @@ export class ManagedStore {
     const record = this.materialize(type, { ...object, _id: id, _rev: "0" }, injected);
     this.projectVisible(type, record, fields(op.request.query?._fields), op); // Faults before the record is stored.
     this.records.set(key, structuredClone(record));
-    const { added, touched } = this.relink(plan);
+    const { added, touched } = this.relink(type, plan);
     this.recompute(type, key, record);
     this.records.set(key, structuredClone(record));
     this.remember(key, record, injected);
-    await this.spread(key, touched, op);
+    if (touched.length > 0) this.evidence.assumed("a create that makes links passes its values on through notifyRelationships as an update does");
+    await this.spread(key, touched, [...this.changed(undefined, record), ...touched.map(({ by }) => by.name)], op);
     const posted = this.attach(key, structuredClone(record), sent, added);
     await this.afterWrite(type, id, op, posted, null, "create", record);
     const selectors = fields(op.request.query?._fields);
@@ -712,7 +769,7 @@ export class ManagedStore {
     const selectors = fields(op.request.query?._fields);
     const patching = op.request.method === "PATCH";
     // The content of the update AIC runs itself is the record as it stands, _id and _rev included.
-    if (op.notified) op = { ...op, request: { ...op.request, body: structuredClone(stored) } };
+    if (op.notified) op = { ...op, request: { ...op.request, body: this.attach(key, structuredClone(stored), relations(type).filter((one) => one.byDefault)) } };
     if (!skipRead && !patching && !op.notified && revision(op.request) === "*") {
       this.evidence.measured("a PUT with If-Match: * runs no read hook", RELATIONSHIPS);
       skipRead = true;
@@ -732,7 +789,8 @@ export class ManagedStore {
     }
     const loaded = this.attach(key, {}, loading);
     const before = this.edges(key, loading);
-    const oldObject: Document = { ...stored, ...loaded };
+    if (op.notified && loading.length > 0) this.evidence.measured("a notified record's onUpdate sees its returnByDefault relationships in object and not in oldObject", RELATIONSHIPS);
+    const oldObject: Document = op.notified ? structuredClone(stored) : { ...stored, ...loaded };
     if (patching) {
       // AIC drops it, yet counts all but an empty list as a change (docs/api/10-managed-objects.md).
       for (const name of patchedNames(op.request.body)) if (Object.hasOwn(type.schema.properties, name) && Object.hasOwn(type.schema.properties[name]!, "queryConfig")) {
@@ -765,7 +823,7 @@ export class ManagedStore {
     if (this.records.get(key) !== original) return undefined;
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.checkClaims(type, id, object, oldObject);
-    this.sync.check(type.name, "update");
+    this.sync.check(type.name, "update", op.notified);
     const plan = this.planned(type, key, object, loaded);
     // A link another write made or took since would be undone by this one, whose list does not know of it.
     if (plan.changes.length > 0 && !isDeepStrictEqual(before, this.edges(key, loading))) return undefined;
@@ -779,13 +837,13 @@ export class ManagedStore {
     this.projectVisible(type, record, selectors, op, shown); // Faults before the record is stored.
     // Before `recompute`, which reads the record back where a path leads to itself.
     this.records.set(key, structuredClone(record));
-    const { added, touched } = this.relink(plan);
+    const { added, touched, moved } = this.relink(type, plan);
     this.recompute(type, key, record);
-    if (isDeepStrictEqual(record, stored)) this.evidence.measured("an update that changes only links leaves the record's _rev as it was", RELATIONSHIPS);
-    else record._rev = String(Number(stored._rev) + 1);
+    if (moved || !isDeepStrictEqual(record, stored)) record._rev = String(Number(stored._rev) + 1);
     this.records.set(key, structuredClone(record));
     this.remember(key, record, injected, patching ? op.request.body ?? [] : undefined);
-    await this.spread(key, touched, op);
+    // Whoever notified this record goes on from what it changed (`reach`).
+    if (!op.notified) await this.spread(key, touched, [...new Set([...this.changed(stored, record), ...touched.map(({ by }) => by.name)])], op);
     const posted = this.attach(key, structuredClone(record), held, added);
     await this.afterWrite(type, id, op, posted, oldObject, "update", record);
     this.evidence.assumed("managed update and patch return the stored object with status 200");
@@ -846,6 +904,10 @@ export class ManagedStore {
     const object = this.attach(key, structuredClone(stored), all);
     if (all.length > 0) this.evidence.measured("a delete's hooks see every relationship of the record", RELATIONSHIPS);
     this.checkRevision(object, op.request);
+    if (/^(?:alpha|bravo)_role$/.test(type.name) && this.links.from(key, "members").length > 0) {
+      this.evidence.measured("deleting a role that a user holds is a 409", "docs/api/10-managed-objects.md");
+      throw new IdmError(409, "Cannot delete a role that is currently granted");
+    }
     this.evidence.measured("managed delete hook order; postDelete and onSync object is null");
     const original = this.records.get(key);
     const invocation = this.invocation(type, id, op, "delete", object, object, null);
@@ -861,11 +923,13 @@ export class ManagedStore {
     for (const { field, link } of this.links.naming(key)) {
       this.links.remove(link);
       const by = field === null ? undefined : relation(type, field);
-      if (by) touched.push({ by, link });
+      if (!by) continue;
+      touched.push({ by, link });
+      for (const holder of this.holders(type, key, by.name, link)) if (holder !== key) this.moveRevision(holder);
     }
     if (touched.length > 0) this.evidence.measured("deleting a record removes its links and notifies the other ends as an unlink does", RELATIONSHIPS);
     this.materialized.delete(key);
-    await this.spread(key, touched, op);
+    await this.spread(key, touched, [], op);
     this.evidence.assumed("post-hook mutations affect responses only");
     try {
       await this.scripts.hook(type, "postDelete", { ...invocation, object: null });
@@ -911,12 +975,16 @@ export class ManagedStore {
       if (collection) throw refuse("The resource collection cannot be read");
       return { status: 200, body: this.ownShape(find(), selectors, op) };
     }
-    const committed = async (link: Link): Promise<Document> => {
+    const committed = async (link: Link, left?: Link): Promise<Document> => {
+      const touched = left ? [{ by, link: left }, { by, link }] : [{ by, link }];
+      for (const holder of new Set(touched.flatMap((one) => this.holders(type, key, name, one.link)))) this.moveRevision(holder);
+      let changed: string[] = [];
       if (by.notifySelf) {
         this.evidence.measured("a write to a link's own route updates the record it is below only where the property has notifySelf: true", RELATIONSHIPS);
-        await this.touch(key, op);
+        const own = await this.touch(key, op);
+        if (own) changed = [...new Set([...own, name])];
       } else this.evidence.measured("a write to a link's own route leaves the record it is below alone where the property has no notifySelf", RELATIONSHIPS);
-      await this.spread(key, [{ by, link }], op);
+      await this.spread(key, touched, changed, op);
       return this.ownShape(link, selectors, op);
     };
     if (method === "POST" || method === "PUT") {
@@ -936,6 +1004,7 @@ export class ManagedStore {
         throw new IdmError(400, `The referenced relationship '${spaced(body)}', is invalid. A relationship reference must have the keys _refResourceId and _refResourceCollection defined. Alternatively you can reference a relationship by defining just the _ref key.`, undefined, undefined, true);
       }
       const item = wanted(by, body, this.known());
+      if (item.far === key) missing(this.evidence, `managed relationship: ${at}: a link from ${key} to itself`, "idm-relationship/write");
       this.checkProperties(by, item.properties);
       const current = this.links.from(key, by.name);
       if (by.kind === "one" && current.length > 0) {
@@ -967,16 +1036,19 @@ export class ManagedStore {
       this.evidence.assumed("a PATCH that leaves a link as it was notifies nobody");
       return { status: 200, body: this.ownShape(link, selectors, op) };
     }
-    let now = link;
     if (item.far !== link.far) {
+      if (item.far === key) missing(this.evidence, `managed relationship: ${at}: a link from ${key} to itself`, "idm-relationship/write");
+      if (this.links.from(key, name).some((one) => one.far === item.far)) {
+        this.evidence.measured("a PATCH that points a link at a record the list already holds is refused", RELATIONSHIPS);
+        throw new IdmError(412, `Managed object '${key}' has already been assigned relationship '${item.far}'.`, undefined, undefined, true);
+      }
       this.checkFree({ relation: by, removed: [link], added: [item], edited: [] });
       const left = { ...link };
-      now = this.links.retarget(link, item.far);
       this.evidence.assumed("a PATCH that points a link at another record notifies both records");
-      await this.spread(key, [{ by, link: left }], op);
+      return { status: 200, body: await committed(this.links.retarget(link, item.far, properties), left) };
     }
-    this.links.edit(now, properties);
-    return { status: 200, body: await committed(now) };
+    this.links.edit(link, properties);
+    return { status: 200, body: await committed(link) };
   }
 
   /** Refuses a `_refProperties` value of another type than its schema declares, where policy has not. */
@@ -987,7 +1059,7 @@ export class ManagedStore {
   /** A link as its own route returns it. Any `_fields` adds `_refResourceRev`; those of the linked record add to it. */
   private ownShape(link: Link, selectors: readonly string[], op: Operation): Document {
     const { _id, _rev, _ref, _refProperties, ...ids } = reference(link, true) as Record<string, JsonValue>;
-    const far = selectors.length > 0 ? this.far(link.far, op) : undefined;
+    const far = selectors.length > 0 ? this.far(link.far, op, true) : undefined;
     if (!far) return { _id: _id!, _rev: _rev!, _ref: _ref!, ...ids, _refProperties: _refProperties! };
     this.evidence.measured("_fields on a link's own route adds _refResourceRev and the linked record's fields that it names", RELATIONSHIPS);
     const picked: Document = {};
@@ -1008,13 +1080,24 @@ export class ManagedStore {
     const own = ["_ref", "_refResourceId", "_refResourceCollection"];
     const names = filterFields(filter).map((field) => pointerParts(field).join("/"));
     const far = names.filter((name) => !own.includes(name));
-    if (far.length > 0 && (far.length < names.length || by.targets.some((one) => one.path !== "managed/alpha_user"))) {
-      missing(this.evidence, `a query of ${at} that filters by ${far.join(", ")}: a linked record's own properties were measured on alpha_user only`, "openidm-query-filter");
+    const storage = this.linkStorage(type.name, by.name);
+    const mapped = storage === "reference" || storage === "reverse";
+    if (storage === "unknown" && names.some((name) => name !== "_refResourceId")) {
+      missing(this.evidence, `a query of ${at} that filters by ${names.join(", ")}: AIC finds the link where config/repo.ds maps the relationship and nothing where it does not, and no repo was supplied`, "openidm-query-filter");
     }
-    const farType = far.length > 0 ? this.typeOf("alpha_user") : undefined;
+    if (far.length > 0 && mapped && (far.length < names.length || by.targets.length !== 1)) {
+      missing(this.evidence, `a query of ${at} that filters by ${far.join(", ")} beside a reference key, or of links to several types`, "openidm-query-filter");
+    }
+    if (!mapped && names.some((name) => name !== "_refResourceId")) {
+      if (!positive(filter)) missing(this.evidence, `a query of ${at} that negates a filter by something other than _refResourceId`, "openidm-query-filter");
+      if (names.includes("_refResourceCollection")) this.evidence.assumed("a filter by _refResourceCollection on a generic relationship matches nothing, as one by _ref does");
+      this.evidence.measured("a query of a generic relationship's links matches on _refResourceId alone", "docs/api/10-managed-objects.md (Querying a relationship collection)");
+    }
+    const farType = far.length > 0 && mapped ? this.typeOf(by.targets[0]!.path.slice("managed/".length)) : undefined;
     if (farType) this.refusePrivateFilter(farType, filter);
     const policy = stringPolicy(farType?.name ?? at, this.evidence, (field) => farType ? this.jsonStored(farType.name, field) : false);
-    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, farType ? this.queried(link.far, this.records.get(link.far)!) : reference(link), policy));
+    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, farType ? this.queried(link.far, this.records.get(link.far)!) :
+      mapped ? reference(link) : { _refResourceId: idOf(link.far) }, policy));
     const { page, cookie } = this.page(rows, `${key}/${by.name}`, query);
     const total = query._totalPagedResultsPolicy;
     const counted = total !== undefined && total !== "NONE";

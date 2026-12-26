@@ -2274,17 +2274,22 @@ quotes in the messages below.
 | `PATCH` `remove` on a has-one                                 | sets it to `null`; `replace` with `null` is a 400                                                                                                      |
 | `PUT` that omits the property                                 | leaves the links; `null` or `[]` clears them; the same targets keep their edge ids                                                                     |
 
-Both ends of a link report the same edge `_id`. A write that changes only links does not
-change the record's `_rev`.
+Both ends of a link report the same edge `_id`. What happens to `_rev` depends on how
+`config/repo.ds` stores the relationship. A generic one moves no `_rev`. A mapped one moves the
+`_rev` of the record that holds the `reference` (the user, for `roles`, `manager` and `members`),
+whichever end is written. A create that links to the record being created is 400 `The referenced
+object '…', does not exist`.
 
-**What the write returns.** A no-op `PATCH` includes the `returnByDefault` relationships. A
+**What the write returns.** Relationships are returned only when they are `returnByDefault`. A no-op `PATCH` includes the `returnByDefault` relationships. A
 changing `PATCH` that names no relationship includes the ones that are set, and `[]` for an
-empty has-many. A write that names any relationship returns none of them.
+empty has-many. A write that names relationships returns, of those it names, only the
+`returnByDefault` ones, and none it does not name.
 
 **Selectors.** `<f>/*` gives the far record's default fields plus `_rev`, `_id` and the
 reference keys. `<f>/<name>` on a has-one gives `<name>`, `_rev` and `_id`. On the throwaway
-has-many it gave only `_rev` and `_id`; on stock types it gives the field and
-`_refResourceRev`. `*_ref` selects every relationship. Queries and script reads agree.
+has-many it gave only `_rev` and `_id`. On a mapped relationship, such as the stock ones, both
+selectors add `_refResourceRev`; `<f>/<name>` gives the field on a has-one and still leaves it
+out on a has-many. `*_ref` selects every relationship. Queries and script reads agree.
 
 **Subresource routes** (`managed/T/<id>/<f>`):
 
@@ -2295,6 +2300,7 @@ has-many it gave only `_rev` and `_id`; on stock types it gives the field and
 | `GET …/<edge id>`                   | —                                                   | 200, or 404 `No Such Entry: …`                                                  |
 | `POST ?_action=create`              | 201                                                 | 201                                                                             |
 | `PUT`                               | 400 `The resource instance does not support create` | `…/<edge id>`: 201, but the id in the URL is ignored and a new one is generated |
+| `PATCH`, `DELETE` on `…/<edge id>`  | —                                                   | 200; a `PATCH` that moves `_ref` to a record already in the list is a 412       |
 | `PATCH`, `DELETE` on the collection | —                                                   | 400 `The resource collection cannot be patched` / `deleted`                     |
 
 - A property that is not a relationship is 404 `Resource 'managed/T/<id>/<f>' not found`.
@@ -2308,13 +2314,30 @@ has-many it gave only `_rev` and `_id`; on stock types it gives the field and
 - From a script, reading an unset has-one, a deleted edge or a scalar property gives `null`;
   reading a has-many collection throws the 400.
 
-**Who is notified.** Changing a link through property P of record X notifies X when P has
-`notifySelf`, and the far record when P's `resourceCollection[].notify` is `true`. A property's
-`notifyRelationships` carries the notification on down a tree. An ordinary property change
-notifies nobody. A delete removes the record's links and notifies by the same rule.
+- A collection query on a generic relationship finds an entry by `/_refResourceId` only; a filter
+  on `/_ref` or a field of the far record matches nothing. A mapped one matches all three.
 
-A notified record runs its read hooks, `onUpdate`, `postUpdate` and `onSync` (`object` and
-`oldObject` without relationships). If its `onUpdate` throws, the original write still
+**Who is notified.** Changing a link through property P of record X notifies X when P has
+`notifySelf`, and the far record when P's `resourceCollection[].notify` is `true`. A delete
+removes the record's links and notifies by the same rule.
+
+`notifyRelationships` is a list of relationship names on the **property** (for a has-many, on
+the array, not its `items`, which is where `notifySelf` and `notify` go). It acts when the record
+itself is updated, by a write or by a notification:
+
+- An ordinary property that changes value updates every record linked through each named
+  relationship, once per such property. The same value again updates nobody, and neither does a
+  property without `notifyRelationships`.
+- A relationship property that changes updates only the far records with a computed property that
+  the change affects: one whose path comes through this record and then the changed relationship,
+  or ends here and picks a field that changed. If an ordinary property with `notifyRelationships`
+  changed in the same write, every changed one counts as ordinary.
+- Records the same write unlinked are not updated.
+- An updated record passes it on by the same rules. A record reached by two paths is updated once
+  per path. In a two-record cycle each record was updated twice, and it stopped there.
+
+A notified record runs its read hooks, `onUpdate`, `postUpdate` and `onSync`. `object` holds the
+`returnByDefault` relationships and `oldObject` holds none. If its `onUpdate` throws, the original write still
 returns 200, the link change stays, and the notified record's computed values stay stale.
 
 **What hooks see on the record being written.**

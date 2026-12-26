@@ -200,8 +200,8 @@ the requests below.
 | custom action (`POST …/id?_action=<name>`)                               | a read (read hooks) → the action script → a second read; **the response is that second read; the script's return value is discarded**                                        |
 | custom action on the collection                                          | `400 Expecting String containing one of: patch triggerSyncCheck updateLastSync`                                                                                              |
 
-A `PUT` whose content equals the stored record runs **no hooks**, answers 200 and leaves `_rev`
-alone. `PUT` with `If-Match: *` ran no read hooks before `onUpdate` (both 2026-12-27).
+A `PUT` whose content equals the stored record answers 200, leaves `_rev` alone and runs no
+update hook, whatever the header. With no `If-Match` it still runs `onCreate` first. `PUT` with `If-Match: *` ran no read hooks before `onUpdate` (both 2026-12-27).
 
 `onSync` runs after every create, update and delete, with or without a sync
 mapping. A `PUT` carrying `_rev` in its body takes the update path (the read

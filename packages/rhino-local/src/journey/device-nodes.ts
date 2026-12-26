@@ -133,6 +133,7 @@ export class DeviceNodes {
     const { maxSavedProfiles: maximum, saveDeviceMetadata, saveDeviceLocation } = config;
     if (typeof maximum !== "number" || typeof saveDeviceMetadata !== "boolean" || typeof saveDeviceLocation !== "boolean")
       this.ctx.missing("DeviceSaveNode configuration");
+    if (!Number.isSafeInteger(maximum) || maximum < 1) this.ctx.missing(`DeviceSaveNode maxSavedProfiles: ${maximum}`);
     evidence.measured(
       "DeviceSaveNode stores the profile in state (identifier, and metadata and location when it saves them) against the user, replacing one of the same identifier and keeping the maxSavedProfiles most recently saved or matched; no profile in state or no user fails the login",
       SOURCE,

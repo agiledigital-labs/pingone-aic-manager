@@ -70,6 +70,17 @@ describe("a declared mapping", () => {
     expect(await send(emu, { method: "GET", path: "managed/gadget/w1" })).toMatchObject({ text: "a" });
   });
 
+  it("given to a parent is called with the fork that runs it, and a function can use that instead of its own", async () => {
+    const emu = emulator({ one: async ({ sourceId, action }, idm) => {
+      if (action === "CREATE") await send(idm, { method: "PUT", path: `managed/gadget/${sourceId}`, headers: { "If-None-Match": "*" }, body: { text: "made" } }, 201);
+      return "ok" as const;
+    } }, [mapping("one")]);
+    const fork = emu.fork();
+    await create(fork);
+    expect(await send(fork, { method: "GET", path: "managed/gadget/w1" })).toMatchObject({ text: "made" });
+    await send(emu, { method: "GET", path: "managed/gadget/w1" }, 404);
+  });
+
   it("does not run when a write changes nothing", async () => {
     const emu = emulator({ one: "ok", two: "ok" });
     await create(emu);
@@ -101,6 +112,16 @@ it("a queuedSync mapping is QUEUED to onSync, and runs when the test drains the 
   await emu.drainSyncQueue();
   await emu.drainSyncQueue();
   expect(brief(emu.syncRuns)).toEqual(["two CREATE w1 implicit ok", "one CREATE w1 queue failed"]);
+});
+
+it("a queued entry whose function throws stays queued", async () => {
+  let down = true;
+  const emu = emulator({ one: () => { if (down) throw new Error("test bug"); return "ok"; } }, [mapping("one", { queuedSync: { enabled: true } })]);
+  await create(emu);
+  await expect(emu.drainSyncQueue()).rejects.toThrow("test bug");
+  down = false;
+  await emu.drainSyncQueue();
+  expect(brief(emu.syncRuns)).toEqual(["one CREATE w1 queue ok"]);
 });
 
 describe("recon reconById from a script", () => {

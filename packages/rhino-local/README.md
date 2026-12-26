@@ -2269,12 +2269,16 @@ const idm = new IdmEmulator(config, runner, {
     managedWidget_hr: { targetId: "hr-1" }, // `targetId` in onSync's syncResults
     managedWidget_erp: { fail: "ERP is down" },
     // Or a function of the event, which can write a stand-in target.
-    managedWidget_audit: async ({ action, sourceId, source }) => "ok",
+    managedWidget_audit: async ({ action, sourceId, source }, idm) => "ok",
   },
 });
 idm.declareSync("managedWidget_crm", { fail: "timeout" }); // from here on
 idm.syncRuns; // [{ mapping, action, sourceId, source, trigger, result, message? }]
 ```
+
+A function's second argument is the emulator that ran the mapping. Use it rather than one the
+function closed over: after `fork()` it is the fork. On an update or delete, AIC's
+`oldTargetValue` is the target's record; the emulator does not know it and leaves it out.
 
 As measured (doc 16, "What a write on a mapping's source sees"), a type's mappings run
 after the write commits, in config order, and stop at the first failure. A failure never
@@ -3082,15 +3086,26 @@ records under their AM attribute names (doc 14, "`idRepository` in a journey"): 
 an `openidm.patch` made since, and `store()` is visible to `openidm`. That `store()` runs no
 IDM policy, hook or mapping is assumed.
 
+**The custom-attribute bag.** A journey keeps `fr-idm-custom-attrs` as the IDM record's `custom_*`
+properties and nothing else. `store()` of one JSON object of such keys replaces them all, and `{}`
+clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empty-list values, JSON
+that is not an object) fails the test, because the record cannot show it.
+
 **`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
 `nodeType` node with the `config` the script set (doc 25, "Configuration Provider"). A script that throws or sets
-no usable map gives `CONFIGURATION_FAILED`. Wrapping a type the emulator does not run needs
+no usable map gives `CONFIGURATION_FAILED`. The script runs even when the node's outcome is
+declared. Wrapping a type the emulator does not run needs
 `declaredOutcomes` for the node.
 
 **Device nodes.** Device Profile Collector, Device Match and Device Profile Save run as measured
 (doc 25, "Device nodes"). `JourneyOptions.deviceProfiles` says what AM already holds, by user
 `_id`, and `journey.deviceProfiles(userId)` reads it back. A match against a profile older than the
 node's `expiration`, and `useScript: true`, are missing.
+
+**Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
+emulator, a top-level variable and a member of a stored object included. One difference remains:
+stored inside an object and read by a **later node in the same request**, AIC still refuses it,
+while the emulator has an ordinary string. Wrap such values in `String(...)`.
 
 The caller supplies one IDM emulator per test, shared with the journey, so
 script `openidm` calls execute managed hooks in that instance. `fork()` shares

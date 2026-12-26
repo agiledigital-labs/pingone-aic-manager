@@ -784,7 +784,7 @@ final class AmHostBridge extends BaseFunction {
     for (Object id : map.getIds()) {
       if (!(id instanceof CharSequence)) continue;
       String key = id.toString();
-      Object value = ScriptableObject.getProperty(map, key);
+      Object value = concatenation(ScriptableObject.getProperty(map, key));
       if (value instanceof Wrapper) continue; // a Java object: the encoder decides what it is
       if (value == null || value == Undefined.instance) {
         calls.note("measured", "httpClient.send header whose value is null or undefined is omitted", CONS_SOURCE);
@@ -821,7 +821,7 @@ final class AmHostBridge extends BaseFunction {
       } else if (value instanceof NativeArray) {
         NativeArray array = (NativeArray) value;
         for (int i = 0; i < array.getLength(); i++) {
-          Object element = array.get(i, array);
+          Object element = concatenation(array.get(i, array));
           if (!(element instanceof CharSequence) || element instanceof ConsString) {
             throw missing(
                 "httpClient.send header array holding a value that is not a plain string: "
@@ -872,10 +872,20 @@ final class AmHostBridge extends BaseFunction {
     return copy;
   }
 
+  /**
+   * A concatenation held in a top-level variable reads back wrapped as a Java object; AIC refuses
+   * it just as it refuses the bare one (measured 2026-12-27, docs/api/12 §7).
+   */
+  private static Object concatenation(Object value) {
+    if (value instanceof Wrapper && ((Wrapper) value).unwrap() instanceof ConsString)
+      return ((Wrapper) value).unwrap();
+    return value;
+  }
+
   /** A ConsString where AIC needs a java.lang.String throws a ClassCastException that names loaders. */
   private void refuseConcatenation(Object options) {
     if (!(options instanceof Scriptable)) return;
-    Object method = ScriptableObject.getProperty((Scriptable) options, "method");
+    Object method = concatenation(ScriptableObject.getProperty((Scriptable) options, "method"));
     if (method instanceof ConsString)
       throw missing(
           "httpClient.send method built by concatenation (AIC throws a catchable InternalError:"
@@ -886,7 +896,7 @@ final class AmHostBridge extends BaseFunction {
       ScriptableObject map = (ScriptableObject) form;
       for (Object id : map.getIds()) {
         if (id instanceof CharSequence
-            && ScriptableObject.getProperty(map, id.toString()) instanceof ConsString)
+            && concatenation(ScriptableObject.getProperty(map, id.toString())) instanceof ConsString)
           throw missing(
               "httpClient.send form value built by concatenation: "
                   + id
