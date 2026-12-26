@@ -13,6 +13,7 @@ import { Evidence } from "../idm/provenance.ts";
 import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
+import type { DeviceProfile, DeviceProfiles } from "./device-nodes.ts";
 import { configProviderClassAllowList, decisionNodeClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
@@ -23,6 +24,7 @@ import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
 import {
   EXTRA_OUTCOMES,
+  STANDABLE,
   STUB_TYPES,
   ESV_PLACEHOLDER,
   SCRIPT_ERROR_OUTCOME,
@@ -107,6 +109,8 @@ export type JourneyOptions = {
   passwordPolicy?: PasswordPolicy;
   /** IDM policy per attribute name, which Attribute Collector evaluates when `validateInputs` is true. */
   attributePolicies?: Readonly<Record<string, AttributePolicy>>;
+  /** The device profiles AM already holds, by user `_id`; `JourneyEmulator.deviceProfiles` reads them back. */
+  deviceProfiles?: Readonly<Record<string, readonly DeviceProfile[]>>;
   maxTransitions?: number;
   timeoutMs?: number;
   /**
@@ -172,6 +176,7 @@ const PAGE_CHILDREN: readonly string[] = [
   "GetAuthenticatorAppNode",
   "OneTimePasswordCollectorDecisionNode",
   "ChoiceCollectorNode",
+  "DeviceProfileCollectorNode",
 ];
 /**
  * A node's stored outcome vocabulary, as doc 25's listOutcomes table reports it;
@@ -382,6 +387,10 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
     behavior: "a validated username that fails a policy, or only asks to be validated, re-sends the whole page, the password never echoed",
     source: "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)",
   },
+  DeviceProfileCollectorNode: {
+    behavior: "an empty device profile answer sends the same page again",
+    source: "docs/api/25-journey-runtime.md (Device nodes, 2026-12-27)",
+  },
   UsernameCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
   PasswordCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
 };
@@ -413,6 +422,11 @@ export class JourneyEmulator {
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
+  private readonly devices: DeviceProfiles = new Map();
+  /** The device profiles AM holds for a user `_id`, oldest first: a copy. */
+  deviceProfiles(userId: string): DeviceProfile[] {
+    return structuredClone(this.devices.get(userId) ?? []);
+  }
   constructor(
     config: JourneyConfig,
     runner: RhinoRunner,
@@ -426,9 +440,12 @@ export class JourneyEmulator {
     this.declared = declaredOutcomes(options.declaredOutcomes);
     this.esv = esvByFullName(options.esv);
     const nowNs = options.now;
+    for (const [user, profiles] of Object.entries(options.deviceProfiles ?? {}))
+      this.devices.set(user, structuredClone(profiles) as DeviceProfile[]);
     this.nodes = new JourneyNodes(idm, this.evidence, (name) => this.missing(name), {
       now: nowNs ? () => Number(nowNs() / 1_000_000n) : Date.now,
       declared: (nodeId, visits) => (Object.hasOwn(this.declared, nodeId) ? this.visit(nodeId, visits).outcome : undefined),
+      devices: this.devices,
       ...(options.termsAndConditions ? { terms: options.termsAndConditions } : {}),
     }, options.passwordPolicy, options.attributePolicies);
     for (const tree of Object.values(config.trees))
@@ -1473,7 +1490,7 @@ export class JourneyEmulator {
     }
     if (EMULATED.includes(type)) {
       // A declared outcome stands in for the whole node, its configuration included.
-      const stand = type === "ValidatedUsernameNode" && Object.hasOwn(this.declared, id);
+      const stand = STANDABLE.includes(type) && Object.hasOwn(this.declared, id);
       const resolved = stand ? config : resolveEsv(config, this.esv, (name) => this.missing(name));
       const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
       const result = await this.nodes.run(
@@ -1634,8 +1651,8 @@ export class JourneyEmulator {
       const childConfig = this.config.node(child.nodeType, child._id);
       if (!childConfig) this.missing(`PageNode child configuration: ${child._id}`);
       // A declared outcome sends no callback, and AM's page would send this child's beside its siblings'.
-      if (child.nodeType === "ValidatedUsernameNode" && Object.hasOwn(this.declared, child._id))
-        this.missing("ValidatedUsernameNode with a declared outcome as a PageNode child", "; leave it out of JourneyOptions.declaredOutcomes");
+      if (STANDABLE.includes(child.nodeType) && Object.hasOwn(this.declared, child._id))
+        this.missing(`${child.nodeType} with a declared outcome as a PageNode child`, "; leave it out of JourneyOptions.declaredOutcomes");
       const count = previous?.counts[index] ?? 0;
       const own = previous ? submitted.slice(offset, offset + count) : [];
       offset += count;

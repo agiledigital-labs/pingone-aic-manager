@@ -24,6 +24,7 @@ import type { Evidence } from "../idm/provenance.ts";
 import type { Document } from "../idm/types.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { NodeResult } from "./nodes.ts";
+import { DEVICE_OUTCOMES, DeviceNodes, type DeviceProfiles } from "./device-nodes.ts";
 import type { NodeDocument, SessionDelta, TermsAndConditions } from "./types.ts";
 
 /** Outcome vocabularies as `listOutcomes` reports them on the tenant (2026-11-25). */
@@ -59,15 +60,17 @@ export const EXTRA_OUTCOMES: Readonly<Record<string, readonly string[]>> = Objec
   PollingWaitNode: ["DONE"],
   PushAuthenticationSenderNode: ["SENT", "NOT_REGISTERED", "SKIPPED"],
   ChoiceCollectorNode: [],
+  ...DEVICE_OUTCOMES,
 });
 export const EXTRA_TYPES: readonly string[] = Object.keys(EXTRA_OUTCOMES);
 /**
  * Types whose outcome the harness cannot reproduce: they take it from `JourneyOptions.declaredOutcomes`.
- * `ValidatedUsernameNode` may; undeclared, it is emulated.
+ * Those in `STANDABLE` may; undeclared, they are emulated.
  */
+export const STANDABLE: readonly string[] = ["ValidatedUsernameNode", ...Object.keys(DEVICE_OUTCOMES)];
 export const STUB_TYPES: readonly string[] = [
+  ...STANDABLE,
   "product-CaptchaNode",
-  "ValidatedUsernameNode",
   "PushWaitNode",
   "PushResultVerifierNode",
   "PushRegistrationNode",
@@ -82,7 +85,7 @@ export const STUB_TYPES: readonly string[] = [
 ];
 /** Pure stubs: no behaviour at all, only a declared outcome. */
 const PURE_STUBS = STUB_TYPES.filter(
-  (type) => type !== "product-CaptchaNode" && type !== "ValidatedUsernameNode",
+  (type) => type !== "product-CaptchaNode" && !STANDABLE.includes(type),
 );
 /** Vocabularies that depend on the node's configuration, measured with `listOutcomes` (2026-11-25). */
 export function extraOutcomes(type: string, node: NodeDocument): readonly string[] | undefined {
@@ -173,14 +176,18 @@ export type ExtraContext = {
   missing: (name: string) => never;
   now: () => number;
   terms?: TermsAndConditions;
+  /** The device profiles AM holds, by user `_id`. */
+  devices: DeviceProfiles;
   /** The outcome declared for this visit to the node. */
   declared?: (nodeId: string, visits: number) => string | undefined;
 };
 
 export class ExtraNodes {
   private readonly ctx: ExtraContext;
+  private readonly devices: DeviceNodes;
   constructor(ctx: ExtraContext) {
     this.ctx = ctx;
+    this.devices = new DeviceNodes(ctx);
   }
 
   /** Records by exact attribute value, through IDM's internal view (Data Store reads the password). */
@@ -955,8 +962,15 @@ export class ExtraNodes {
     acceptLanguage = false,
     visits = 0,
   ): Promise<NodeResult> {
-    if (PURE_STUBS.includes(type)) return this.stub(type, id, visits);
+    if (PURE_STUBS.includes(type) || (Object.hasOwn(DEVICE_OUTCOMES, type) && this.ctx.declared?.(id, visits) !== undefined))
+      return this.stub(type, id, visits);
     switch (type) {
+      case "DeviceProfileCollectorNode":
+        return this.devices.collect(config, shared, submitted, acceptLanguage);
+      case "DeviceMatchNode":
+        return this.devices.match(config, shared, transient, defaultResource);
+      case "DeviceSaveNode":
+        return this.devices.save(config, shared, transient, defaultResource);
       case "AnonymousUserNode":
         return this.anonymous(config, shared);
       case "SetFailureUrlNode":
