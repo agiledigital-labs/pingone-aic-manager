@@ -446,8 +446,10 @@ if [ "$slowest" -gt "$BUDGET_MS" ]; then
 fi
 
 version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
-last_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-[ -n "$last_tag" ] || fail "no tags in this repo — cut the first one by hand"
+# `aic` tags only: the script tester releases from this repo too, and its
+# `script-tester-v*` tag is often the newer one.
+last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+[ -n "$last_tag" ] || fail "no aic release tags in this repo — cut the first one by hand"
 
 range="$last_tag..HEAD"
 count="$(git rev-list --count "$range")"
