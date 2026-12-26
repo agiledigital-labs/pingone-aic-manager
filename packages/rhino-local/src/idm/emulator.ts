@@ -114,6 +114,21 @@ export class IdmEmulator {
   }
 
   /**
+   * A user's record as AM's identity repository has it, or null for none. AM shares the directory with IDM,
+   * so no hook runs. The encoded password is left out.
+   */
+  readIdentity(resource: string, id: string): Document | null { return this.managed.readIdentity(`${resource}/${id}`); }
+
+  /** What an AM identity's `store()` leaves in the record: each property's new value, null for a removed one. */
+  async storeIdentity(resource: string, id: string, changes: Document): Promise<void> {
+    await this.evidence.run(async () => {
+      const type = this.config.managedType(resource.replace(/^managed\//, ""));
+      if (!type) missing(this.evidence, `managed type: ${resource}`);
+      this.managed.storeIdentity(type, id, changes);
+    });
+  }
+
+  /**
    * Runs `fn` with `ids` as the source of created objects' ids, for every IDM call made inside it,
    * nested script calls included; `undefined` leaves the emulator's own source.
    */
@@ -295,6 +310,7 @@ export class IdmEmulator {
       const queryAt = (index: number): Document => args[index] === null || args[index] === undefined ? {} : document(args[index]);
       const revisionHeaders = (): Record<string, string> => typeof args[1] === "string" ? { "If-Match": args[1] } : { "If-Match": "*" };
       switch (call.method) {
+        case "identity": return missing(this.evidence, "AM identity host call sent to IDM adapter");
         case "http": return missing(this.evidence, "HTTP host call sent to IDM adapter");
         case "read": {
           const query = queryAt(1);

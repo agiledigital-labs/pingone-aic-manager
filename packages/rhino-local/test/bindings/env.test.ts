@@ -104,8 +104,8 @@ describe("idRepository", () => {
       };
     };
     const byId = idRepository.getIdentity("uuid-1");
-    expect(byId.getName()).toBe("alice");
-    expect(byId.getUniversalId()).toBe("uuid-1");
+    expect(byId.getName()).toBe("uuid-1");
+    expect(byId.getUniversalId()).toMatch(/^id=uuid-1,ou=user,o=[^,]+,ou=services,ou=am-config$/);
     expect(byId.exists()).toBe(true);
     expect(byId.getAttributeValues("mail").get(0)).toBe("alice@example.com");
     const byName = idRepository.getIdentity("alice");
@@ -299,7 +299,7 @@ describe("idRepository", () => {
   });
 
   it.each([
-    ["an attribute with no measurement", 'identity.setAttribute("displayName", ["Bob"]);', /how AM stores "displayName" in IDM is unmeasured.*identityAttributes: \{ "displayName": \{ field: "<IDM property>", cardinality: "single" \| "multi" \} \}/],
+    ["an attribute with no measurement", 'identity.setAttribute("fr-idm-kbaInfo", ["Bob"]);', /how AM stores "fr-idm-kbaInfo" in IDM is unmeasured.*identityAttributes: \{ "fr-idm-kbaInfo": \{ field: "<IDM property>", cardinality: "single" \| "multi" \} \}/],
     ["cn, which AM keeps outside IDM", 'identity.setAttribute("cn", ["Bob"]);', /AM stores "cn" outside the IDM managed record/],
     ["a negative integer", 'identity.setAttribute("fr-attr-int1", ["-5"]);', /"-5" \(a signed, zero-padded or out-of-range integer\)/],
     ["a GeneralizedTime with no seconds", 'identity.setAttribute("fr-attr-date1", ["202610011200Z"]);', /GeneralizedTime other than YYYYMMDDHHMMSSZ/],

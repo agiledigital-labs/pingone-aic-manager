@@ -131,8 +131,8 @@ export interface JobError {
   lineSource: string | null;
 }
 
-/** `require` is the IDM engine's module load, sent only by jobs with `idmRequire` (E15). */
-export type HostMethod = "read" | "create" | "update" | "patch" | "delete" | "query" | "action" | "http" | "require";
+/** `identity` is an AM identity's own read or write of its record, sent only by a journey's `idRepository`. `require` is the IDM engine's module load, sent only by jobs with `idmRequire` (E15). */
+export type HostMethod = "read" | "create" | "update" | "patch" | "delete" | "query" | "action" | "http" | "identity" | "require";
 
 export interface HostCall {
   type: "call";
@@ -327,6 +327,7 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   "query",
   "action",
   "http",
+  "identity",
   "require",
 ]);
 

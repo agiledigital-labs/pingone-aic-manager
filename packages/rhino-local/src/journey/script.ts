@@ -228,10 +228,14 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
       }
     });
   })(utils, '', 0);
-  [['idRepository', idRepository], ['secrets', secrets],
-    ['cacheManager', cacheManager]].forEach(function (pair) {
-    refuse(pair[1], pair[0], []);
-  });
+  // The user records are the IDM emulator's: each identity call reads or writes them there.
+  __rhinoLocal.identityHost = host('method', 'identity');
+  __rhinoLocal.identityHost.collection = 'managed/' + realm.split('/').pop() + '_user';
+  // What AM answers with although IDM's record holds nothing for it.
+  __rhinoLocal.identityHost.unread = ['dn', 'objectclass', 'userpassword', 'cn'];
+  refuse(idRepository, 'idRepository', ['getIdentity', 'createUser']);
+  refuse(secrets, 'secrets', []);
+  refuse(cacheManager, 'cacheManager', []);
 })(__rhinoLocalJourneyHost, ${JSON.stringify(roots)}, ${JSON.stringify(MEASURED_UTILS)},
   ${JSON.stringify(maps)});
 `;

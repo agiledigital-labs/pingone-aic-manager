@@ -86,11 +86,11 @@ describe("declared layouts and coherent custom bags (round 4)", () => {
   it("the guard-only documented inventory does not enable a write layout", () => {
     const { effects, faults } = runScriptWithFaults(
       identity +
-        'try { identity.setAttribute("displayName", ["Changed"]); } catch (e) { nodeState.putShared("error", String(e)); }',
+        'try { identity.setAttribute("fr-idm-kbaInfo", ["Changed"]); } catch (e) { nodeState.putShared("error", String(e)); }',
       given,
     );
     expect(effects.sharedState.final.error).toMatch(
-      /how AM stores "displayName" in IDM is unmeasured/,
+      /how AM stores "fr-idm-kbaInfo" in IDM is unmeasured/,
     );
     expectCaughtFault({ effects, faults }, "identity-attribute-layout");
     expect(effects.managedStore).toEqual(given.managed);

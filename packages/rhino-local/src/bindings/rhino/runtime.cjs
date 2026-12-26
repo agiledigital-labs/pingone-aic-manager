@@ -4076,7 +4076,8 @@ var __rhinoLocalIdentityFamilies = __rhinoLocalIdentityPolicy.families;
 var __rhinoLocalIdentityStandard = __rhinoLocalIdentityPolicy.standard;
 var __rhinoLocalIdentityMeasuredNames =
   "fr-attr-str1..5, fr-attr-istr1..20, fr-attr-multi1..5, fr-attr-imulti1..5, fr-attr-int1..5, " +
-  "fr-attr-iint1..5, fr-attr-date1..5, fr-attr-idate1..5, givenName, sn, mail, telephoneNumber, fr-idm-custom-attrs";
+  "fr-attr-iint1..5, fr-attr-date1..5, fr-attr-idate1..5, fr-idm-custom-attrs, " +
+  Object.keys(__rhinoLocalIdentityStandard).join(", ");
 
 function __rhinoLocalCustomBag(resource, record) {
   if (__rhinoLocalHas(__rhinoLocal.identityCustomAttrs, resource)) {
@@ -4172,8 +4173,8 @@ function __rhinoLocalIdentityShape(field, cardinality, syntax) {
 // A declaration (given.identityAttributes) wins over a measurement: it is the
 // suite's statement of this tenant's mapping, and only the local lane reads it.
 function __rhinoLocalIdentityLayout(name) {
-  var key = String(name);
   var declared = __rhinoLocal.identityAttributes || {};
+  var key = __rhinoLocalHas(declared, String(name)) ? String(name) : __rhinoLocalIdentityPolicy.canonicalName(name);
   if (__rhinoLocalHas(declared, key)) {
     var shape = __rhinoLocalIdentityShape(declared[key].field, declared[key].cardinality, null);
     // What 2+ values do to an attribute nobody measured is DS schema detail
@@ -4328,6 +4329,13 @@ function __rhinoLocalIdentityConvert(syntax, raw) {
     }
     return { value: bag };
   }
+  if (syntax === "json") {
+    try {
+      return { value: JSON.parse(text) };
+    } catch (_error) {
+      return { code: 21 };
+    }
+  }
   if (syntax === "integer") {
     // Measured: "42" -> 42. "abc" and "4.5" -> errorcode=21.
     if (/^(0|[1-9][0-9]*)$/.test(text) && Number(text) <= 9007199254740991) {
@@ -4372,13 +4380,18 @@ function __rhinoLocalIdentityRender(syntax, value, name) {
     }
     return match[1] + match[2] + match[3] + match[4] + match[5] + match[6] + "Z";
   }
+  if (syntax === "json") { return JSON.stringify(value); }
+  // Measured: AM shows Active or Inactive whatever IDM holds; anything but "active" is Inactive.
+  if (syntax === "status") { return String(value).toLowerCase() === "active" ? "Active" : "Inactive"; }
   return String(value);
 }
 
 idRepository.getIdentity = function (userName) {
   __rhinoLocalExpectArity("idRepository.getIdentity", arguments, 1);
   var wanted = String(userName);
-  var collections = Object.keys(__rhinoLocal.managed);
+  // A journey keeps its records in the emulator, which the host reads and writes.
+  var host = __rhinoLocal.identityHost || null;
+  var collections = host === null ? Object.keys(__rhinoLocal.managed) : [];
   var c;
   var rows;
   var i;
@@ -4399,9 +4412,18 @@ idRepository.getIdentity = function (userName) {
       break;
     }
   }
+  if (host !== null) {
+    found = host("read", wanted);
+    resource = found === null ? null : host.collection + "/" + wanted;
+  }
   var generation = resource === null ? 0 : (__rhinoLocal.identityGenerations[resource] || 0);
   function refresh(method) {
-    if (resource !== null) {
+    if (resource !== null && host !== null) {
+      found = host("read", wanted);
+      // The record is the only store: openidm may have written it since.
+      delete __rhinoLocal.identityCustomAttrs[resource];
+      delete __rhinoLocal.identityCustomAttrsOwnedKeys[resource];
+    } else if (resource !== null) {
       var split = __rhinoLocalSplitResource(resource);
       found = __rhinoLocalFindRecord(split.collection, split.recordId).record;
       if (found && generation !== (__rhinoLocal.identityGenerations[resource] || 0)) {
@@ -4411,7 +4433,7 @@ idRepository.getIdentity = function (userName) {
   }
   function missing(method) {
     var error = new Error(
-      'Cannot invoke "org.forgerock.openam.scripting.api.ScriptedIdentity.' +
+      'Cannot invoke "org.forgerock.openam.scripting.api.identity.ScriptedIdentity.' +
         method + '" because "this.amIdentity" is null'
     );
     error.name = "InternalError";
@@ -4420,6 +4442,9 @@ idRepository.getIdentity = function (userName) {
   // Keyed by the AM attribute name the script used.
   var pending = {};
   var IDM_NAME = "<not-an-AM-attribute>";
+  // AM's names for these differ, so a read by the IDM name finds nothing (measured).
+  var IDM_ONLY = ["userName", "accountStatus", "postalAddress", "city", "stateProvince", "country", "aliasList",
+    "profileImage", "preferences", "password", "_rev"];
   function field(name) {
     var key = String(name);
     if (key.indexOf("custom_") === 0) {
@@ -4429,17 +4454,12 @@ idRepository.getIdentity = function (userName) {
     if (layout) {
       return layout.field;
     }
-    if (key === "uid") {
-      return "userName";
-    }
-    if (key === "inetUserStatus") {
-      return "accountStatus";
-    }
+    key = __rhinoLocalIdentityPolicy.canonicalName(key);
     if (key === "fr-idm-uuid") {
       return "_id";
     }
     if (
-      key === "userName" || key === "accountStatus" ||
+      IDM_ONLY.indexOf(key) !== -1 ||
       /^fr(Unindexed|Indexed)(String|Multivalued|Integer|Date)[0-9]+$/.test(key)
     ) {
       return IDM_NAME;
@@ -4460,7 +4480,9 @@ idRepository.getIdentity = function (userName) {
     if (key.indexOf("custom_") === 0) {
       return "fr-idm-custom-attrs";
     }
-    return key === "userName" ? "uid" : key === "accountStatus" ? "inetUserStatus" : key;
+    return Object.keys(__rhinoLocalIdentityStandard).filter(function (name) {
+      return __rhinoLocalIdentityStandard[name].field === key;
+    })[0] || (key === "password" ? "userPassword" : key);
   }
   function unmeasured(method, name, detail) {
     return __rhinoLocalFault("identity-attribute-layout", 
@@ -4472,6 +4494,10 @@ idRepository.getIdentity = function (userName) {
         "(defineSuite always, .run().identityAttributes(), or given.identityAttributes)"
     );
   }
+  /** The spelling every write of one attribute shares: DS names have no case. */
+  function canonical(name) {
+    return __rhinoLocalHas(__rhinoLocal.identityAttributes || {}, String(name)) ? String(name) : __rhinoLocalIdentityPolicy.canonicalName(name);
+  }
   // A wrong-name READ is measured (no values); what store() does with a
   // wrong-name WRITE is not, so the local lane refuses one rather than guess.
   function writable(method, name) {
@@ -4480,10 +4506,10 @@ idRepository.getIdentity = function (userName) {
       throw __rhinoLocalFault("identity-write-idm-field-name", 
         "rhino-local: idRepository.getIdentity()." + method + ": " +
           JSON.stringify(String(name)) + " is the IDM field name; AM names this attribute " +
-          JSON.stringify(amName(name)) + ". What AM stores for an unknown attribute name is unmeasured, so the local lane refuses it"
+          JSON.stringify(amName(name)) + ". On AIC store() throws for a name AM does not know, so the local lane refuses the write"
       );
     }
-    if (String(name) === "cn" && !__rhinoLocalHas(__rhinoLocal.identityAttributes || {}, "cn")) {
+    if (String(name).toLowerCase() === "cn" && !__rhinoLocalHas(__rhinoLocal.identityAttributes || {}, "cn")) {
       // Measured: AM stores cn and reads it back, but IDM's managed user has
       // no cn property, so the value lives outside the record this lane keeps.
       throw __rhinoLocalFault("identity-write-cn", 
@@ -4502,6 +4528,10 @@ idRepository.getIdentity = function (userName) {
     var layout = __rhinoLocalIdentityLayout(name);
     if (key === IDM_NAME) {
       return [];
+    }
+    if (host !== null && host.unread.indexOf(key.toLowerCase()) !== -1 && (found[key] === undefined || found[key] === null)) {
+      throw __rhinoLocalFault("identity-attribute-unread", "rhino-local: idRepository.getIdentity().getAttributeValues: AM may have a value for " +
+        JSON.stringify(String(name)) + " that the IDM record does not show, so the local lane cannot give it");
     }
     // AM reads the persisted identity until store(), even after setAttribute.
     if (layout && layout.syntax === "bag") {
@@ -4524,16 +4554,17 @@ idRepository.getIdentity = function (userName) {
     getName: function () {
       refresh("getName");
       if (!found) {
-        return wanted;
+        missing("getName()");
       }
-      if (found.userName !== undefined) {
-        return found.userName;
-      }
-      return found._id;
+      return String(found._id);
     },
     getUniversalId: function () {
       refresh("getUniversalId");
-      return found ? found._id : wanted;
+      if (!found) {
+        missing("getUniversalId()");
+      }
+      var name = typeof realm === "string" ? realm.split("/").pop() : "";
+      return "id=" + found._id + ",ou=user,o=" + (name || "alpha") + ",ou=services,ou=am-config";
     },
     exists: function () {
       refresh("exists");
@@ -4560,11 +4591,21 @@ idRepository.getIdentity = function (userName) {
         missing("setAttribute(String, String[])");
       }
       __rhinoLocalExpectArity("idRepository.getIdentity().setAttribute", arguments, 2);
+      if (attributeValues === null) {
+        throw new InternalError('Cannot invoke "java.util.List.toArray(java.util.function.IntFunction)" because "attributeValues" is null');
+      }
+      if (typeof attributeValues === "string" || typeof attributeValues === "number") {
+        throw new InternalError("Can't find method org.forgerock.openam.scripting.api.identity.ScriptedIdentityScriptWrapper.setAttribute(string," +
+          typeof attributeValues + ").");
+      }
+      if (Array.isArray(attributeValues) && attributeValues.some(function (one) { return typeof one === "number"; })) {
+        throw new InternalError("java.lang.Double");
+      }
       if (!Array.isArray(attributeValues)) {
         throw __rhinoLocalFault("identity-set-attribute-non-array", "rhino-local: setAttribute requires an array of strings");
       }
       writable("setAttribute", attributeName);
-      pending[String(attributeName)] = attributeValues.map(String);
+      pending[canonical(attributeName)] = attributeValues.map(String);
     },
     addAttribute: function (attributeName, attributeValue) {
       refresh("addAttribute");
@@ -4573,7 +4614,7 @@ idRepository.getIdentity = function (userName) {
       }
       __rhinoLocalExpectArity("idRepository.getIdentity().addAttribute", arguments, 2);
       writable("addAttribute", attributeName);
-      var name = String(attributeName);
+      var name = canonical(attributeName);
       var existing = __rhinoLocalHas(pending, name)
         ? pending[name].slice()
         : values(attributeName);
@@ -4659,6 +4700,17 @@ idRepository.getIdentity = function (userName) {
         throw __rhinoLocalIdentityUpdateError(codes[0]);
       }
       var prepared = __rhinoLocalPlanIdentityStore(resource, found, plan);
+      if (host !== null) {
+        var changes = {};
+        Object.keys(found).concat(Object.keys(prepared.record)).forEach(function (property) {
+          var after = prepared.record[property];
+          if (JSON.stringify(after) !== JSON.stringify(found[property])) {
+            // An attribute left with no value is gone from the directory, whatever IDM calls it.
+            changes[property] = after === undefined || (Array.isArray(after) && after.length === 0) ? null : after;
+          }
+        });
+        host("store", wanted, changes);
+      }
       Object.keys(found).forEach(function (property) { delete found[property]; });
       Object.keys(prepared.record).forEach(function (property) { found[property] = prepared.record[property]; });
       if (prepared.changed) {

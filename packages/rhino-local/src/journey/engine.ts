@@ -47,6 +47,7 @@ import type {
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
 const RESPONSE_SOURCE =
   "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
+const IDENTITY_SOURCE = "docs/api/14-am-identity-attributes.md (idRepository in a journey, 2026-12-27)";
 const HTTP_BODY_SOURCE =
   "docs/api/12-script-bindings-matrix.md (httpClient.send body serialization; §4 string escaping, 2026-11-04)";
 type Frame = {
@@ -1793,7 +1794,23 @@ export class JourneyEmulator {
     }
   }
 
+  /** `idRepository.getIdentity` reads and stores the user's record, without IDM. */
+  private async identityCall([verb, id, changes]: JsonValue[]): Promise<JsonValue> {
+    const users = `managed/${this.config.realm}_user`;
+    if (typeof id !== "string") this.missing("idRepository identity id");
+    if (verb === "read") {
+      this.evidence.measured("idRepository.getIdentity finds a user by _id only, and reads the record as it now stands", IDENTITY_SOURCE);
+      return this.idm.readIdentity(users, id);
+    }
+    if (!isDocument(changes)) this.missing("idRepository store changes");
+    this.evidence.measured("an identity's store() writes the IDM record's properties at once and moves its _rev", IDENTITY_SOURCE);
+    this.evidence.assumed("an identity's store() runs no IDM policy, hook or sync mapping: AM writes the directory entry itself");
+    await this.idm.storeIdentity(users, id, changes);
+    return null;
+  }
+
   private async host(call: HostCall): Promise<JsonValue> {
+    if (call.method === "identity") return this.identityCall(call.args);
     if (call.method !== "http") {
       try {
         // Script host calls arrive from the runner, outside the request's context.

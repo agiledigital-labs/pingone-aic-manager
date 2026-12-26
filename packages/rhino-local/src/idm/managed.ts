@@ -244,6 +244,28 @@ export class ManagedStore {
     return view;
   }
 
+  readIdentity(key: string): Document | null {
+    const row = this.records.get(key);
+    if (!row) return null;
+    const { password: _password, ...record } = structuredClone(this.queried(key, row));
+    return record;
+  }
+
+  /** AM writes the directory entry itself: no policy, hook or sync mapping sees it. */
+  storeIdentity(type: ManagedType, id: string, changes: Document): void {
+    const key = `managed/${type.name}/${id}`;
+    const row = this.stored(type, id);
+    const { userName } = changes;
+    if (typeof userName === "string" && [...this.records].some(([other, record]) => other !== key && other.startsWith(`managed/${type.name}/`) &&
+        typeof record.userName === "string" && record.userName.toLowerCase() === userName.toLowerCase()))
+      missing(this.evidence, "idRepository.getIdentity().store: a uid another user has (AIC throws an IdentityUpdateException, ldap exception 19)", "identity-store/duplicate-uid");
+    const record: Document = { ...structuredClone(this.queried(key, row)), _rev: String(Number(row._rev) + 1) };
+    for (const [name, value] of Object.entries(changes)) if (value === null) delete record[name]; else setOwn(record, name, value);
+    const injected = new Set<string>();
+    this.records.set(key, structuredClone(this.materialize(type, record, injected)));
+    this.remember(key, record, injected);
+  }
+
   private async read(type: ManagedType, id: string, op: Operation, readHook = true, selectors = fields(op.request.query?._fields)): Promise<Document> {
     return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op);
   }
