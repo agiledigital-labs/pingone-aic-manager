@@ -494,7 +494,9 @@ var out = new Packages.org.mozilla.javascript.Synchronizer(function () {
 
 - **`lib/` prefix is mandatory.** `require('lodash')` (bare) →
   `Error: Module "lodash" not found.` `require('lib/lodash.js')` also resolves
-  (suffix tolerated).
+  (suffix tolerated) and returns the same object. Its 223 exports and their arities equal
+  npm's lodash 3.10.1 (2026-12-27; the tenant's functions are minified, so their bodies were
+  not compared).
 - **No other npm libs are bundled** — uuid, jwt/jose, crypto-js, moment, ajv,
   xml parsers, jsonpath, etc. all 404. Use `utils`/`openidm`/`httpClient`
   bindings or Java (`Date.now()`, `java.*` are allowed in IDM — see Quirks)

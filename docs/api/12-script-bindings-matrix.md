@@ -861,6 +861,43 @@ instead (`docs/api/10-managed-objects.md`, defaults table).
 > on editor hover at the call site. That is the only place an author is looking
 > when they build a request body.
 
+### `openidm` write content with an undefined value (verified 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+Next-gen decision node and IDM endpoint:
+
+- An `undefined` anywhere in `create` or `update` content, including inside an object or an
+  array, is sent as `null`. So is one inside a patch operation's `value`.
+- A patch operation whose `value` is itself `undefined` throws `The request could not be
+processed because the provided content is not a valid JSON patch.`
+- An `undefined` item in a patch of `/aliasList` throws an encoding error.
+- An `undefined` query parameter throws `InternalError: /_pageSize: Expecting a value`.
+
+### `openidm.query` fields argument (verified 2026-12-27)
+
+On AM next-gen, `openidm.query(resource, params, fields)` accepts an array. The rows hold those
+fields plus `_id` and `_rev`; `[]` and `null` mean every field. An array together with
+`_fields` in `params` throws `Unrecognized request parameter '_fields'`. A string is an
+`InternalError`. On IDM the callback form also accepts it:
+[24](24-idm-script-runtime.md#openidmquery-fields-argument-verified-2026-12-27).
+
+### A single-quoted filter string (verified 2026-12-27)
+
+`userName eq 'x'` parses and matches as `userName eq "x"`, from AM, IDM and REST. An
+unterminated string, a single-quoted property name, an unquoted `eq a.b` and an `in [...]`
+list are 400 `The value '<filter>' for parameter '_queryFilter' could not be parsed as a valid
+query filter`.
+
+### `nodeState.get` of a string built with `+` (verified 2026-12-27)
+
+A top-level string read back from `nodeState` is an ordinary string, in the same node or a
+later one, shared or transient, and works as an `httpClient` header value. One held **inside
+a stored object** is not converted: as a header it throws `InternalError: Cannot add values for
+key 'x-probe': a-b`, exactly as the original does. Wrap it in `String(...)`; `+ ""` builds
+another one.
+
 ## Handing a decision node's bindings to a library (verified 2026-10-19)
 
 A `LIBRARY` script gets only the common next-gen bindings — no `nodeState`,
@@ -923,6 +960,11 @@ workspace routing slug from `src/aic/script/am.rs::slug_for`.
 | `realm` / `systemEnv` / `scriptName`     | yes                                                        | yes                                  | **D/V**   | Live AIC-lane probe, 2026-10-01 (next-gen AUTHENTICATION_TREE_DECISION_NODE): `typeof scriptName` was `"string"`; its value was the uploaded subject name. `systemEnv.getProperty("esv.rl.probe.missing")` returned `null` for an absent ESV.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `require()` / library scripts            | **no**                                                     | **yes**                              | **D/V/I** | Only next-gen can `require` libraries. Libraries can require other libraries (17 `lib/` files do). Used in 225 `src/`. **Verified beyond scripted decision (2026-07-29):** works end-to-end from next-gen **token mod, validate scope, evaluate scope and may-act** (the whole reachable OAuth2 family — see the two sections below); `typeof require === "undefined"` in the legacy (`1.0`) token-mod script (`ReferenceError: "require" is not defined.`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `JavaImporter` / Java allowlist          | yes                                                        | **no**                               | **D/I**   | Legacy only. 26 `src/` use `JavaImporter`. Next-gen has no configurable Java access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+### `realm`, `cookieName` and `journey` in a next-gen scripted decision (verified 2026-12-27)
+
+`realm` is the string `/alpha`, and `nodeState.get("realm")` is the same. `cookieName` is a
+string and `typeof journey` is `object`.
 
 ### Runtime-verified binding presence (next-gen scripted decision, 2026-06-03)
 

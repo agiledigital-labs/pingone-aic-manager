@@ -106,29 +106,52 @@ Scalars convert to JS primitives: strings `typeof "string"` (not
 
 ### `openidm.*` call forms
 
-| Call                                                       | Result                                                                                                                                                                                       |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `openidm.read(missingId)`, `openidm.read("unrouted/path")` | `null`, no throw                                                                                                                                                                             |
-| `openidm.read(5)`                                          | throws `JavaException: java.lang.NoSuchMethodException: Method not found read(Integer)`                                                                                                      |
-| `openidm.delete(id)` (one argument)                        | throws `NoSuchMethodException: Method not found delete(String)` — pass the revision (`null`) explicitly                                                                                      |
-| `openidm.delete(missingId, null)`                          | throws `JavaException: org.forgerock.json.resource.NotFoundException: …`                                                                                                                     |
-| `openidm.action(res, name, {}, null)`                      | throws `NoSuchMethodException: Method not found action(String,String,HashMap,null)` — omit the null instead                                                                                  |
-| `openidm.action("managed/<obj>", "unknown", {})`           | `BadRequestException: Expecting String containing one of: patch triggerSyncCheck updateLastSync`                                                                                             |
-| `openidm.query(res, {})`                                   | `BadRequestException: Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected`                                                                                |
-| `openidm.query(res, {…}, function (row) {…})`              | the function is called once per row; the result has **no** `result` or `resultCount` keys                                                                                                    |
-| `openidm.query(res, openidm.read, {…})`                    | a function argument that is not last is dropped; this behaves as `query(res, {…})`                                                                                                           |
-| `openidm.query(res, params, ["_id"], fn)`                  | a fields array as its own argument is a `BadRequestException: The value '[_id]' for additional parameter '_fields' is not of expected type String`; `_fields: ["_id"]` inside `params` works |
-| `_queryExpression` on a DS-backed repo                     | `NotSupportedException: Query Expressions are not supported when using DS as the repo`                                                                                                       |
-| `openidm.parseFilter('/a eq "b" and /c pr')`               | `{"subfilters":[{"field":"/a","value":"b","operator":"eq"},{"field":"/c","operator":"pr"}],"operator":"and"}`; `!` is `{"subfilter":…,"operator":"!"}`                                       |
-| `openidm.hash("x", "SHA-256")`                             | a `ScriptableMap` with one key, `$crypto`; `isHashed` true; `matches("x", h)` true                                                                                                           |
-| `openidm.encrypt("x", null, "idm.password.encryption")`    | `{$crypto: …}`; `isEncrypted` true; `decrypt` gives `"x"`                                                                                                                                    |
-| `String(openidm.read)`                                     | throws `InternalError: Primitive type expected (had …ScriptableFunction instead)`                                                                                                            |
+| Call                                                       | Result                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `openidm.read(missingId)`, `openidm.read("unrouted/path")` | `null`, no throw                                                                                                                                       |
+| `openidm.read(5)`                                          | throws `JavaException: java.lang.NoSuchMethodException: Method not found read(Integer)`                                                                |
+| `openidm.delete(id)` (one argument)                        | throws `NoSuchMethodException: Method not found delete(String)` — pass the revision (`null`) explicitly                                                |
+| `openidm.delete(missingId, null)`                          | throws `JavaException: org.forgerock.json.resource.NotFoundException: …`                                                                               |
+| `openidm.action(res, name, {}, null)`                      | throws `NoSuchMethodException: Method not found action(String,String,HashMap,null)` — omit the null instead                                            |
+| `openidm.action("managed/<obj>", "unknown", {})`           | `BadRequestException: Expecting String containing one of: patch triggerSyncCheck updateLastSync`                                                       |
+| `openidm.query(res, {})`                                   | `BadRequestException: Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected`                                          |
+| `openidm.query(res, {…}, function (row) {…})`              | the function is called once per row; the result has **no** `result` or `resultCount` keys                                                              |
+| `openidm.query(res, openidm.read, {…})`                    | a function argument that is not last is dropped; this behaves as `query(res, {…})`                                                                     |
+| `openidm.query(res, params, ["_id"], fn)`                  | works; see [below](#openidmquery-fields-argument-verified-2026-12-27) (an earlier version of this row said it was refused)                             |
+| `_queryExpression` on a DS-backed repo                     | `NotSupportedException: Query Expressions are not supported when using DS as the repo`                                                                 |
+| `openidm.parseFilter('/a eq "b" and /c pr')`               | `{"subfilters":[{"field":"/a","value":"b","operator":"eq"},{"field":"/c","operator":"pr"}],"operator":"and"}`; `!` is `{"subfilter":…,"operator":"!"}` |
+| `openidm.hash("x", "SHA-256")`                             | a `ScriptableMap` with one key, `$crypto`; `isHashed` true; `matches("x", h)` true                                                                     |
+| `openidm.encrypt("x", null, "idm.password.encryption")`    | `{$crypto: …}`; `isEncrypted` true; `decrypt` gives `"x"`                                                                                              |
+| `String(openidm.read)`                                     | throws `InternalError: Primitive type expected (had …ScriptableFunction instead)`                                                                      |
 
 A failed call throws a Rhino `JavaException`: `e.name` is `"JavaException"`,
 `e.message` is `"<exception class>: <message>"`, `Object.keys(e)` is
 `fileName,lineNumber`, and `e.javaException` is the CREST exception —
 `getCode()` gives the status (e.g. 403) and `getDetail()` the detail (e.g. a
 policy failure's `failedPolicyRequirements`).
+
+#### `openidm.query` fields argument (verified 2026-12-27)
+
+`openidm.query(res, params, fields, fn)` and `query(res, params, fields)` accept an array of
+field names. `null` and `[]` mean every field. A string, an object or a number is
+`NoSuchMethodException: Method not found query(String,HashMap,<type>)`. `openidm.read(id, null,
+"_id")` fails the same way.
+
+#### `e.javaException` (verified 2026-12-27)
+
+| Call                        | Result                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `getMessage()`, `.message`  | the message without the class name                                                   |
+| `toString()`                | `<class>: <message>`, the same as `e.message`                                        |
+| `getReason()`, `getCode()`  | the HTTP reason and status                                                           |
+| `getDetail()`               | prints `null` when there is none                                                     |
+| `getCause()`                | `null` for a filter that did not parse; set for a missing record or a policy failure |
+| `toJsonValue()`             | `{code, reason, message}`, plus `detail` and `cause: {message}` when set             |
+| `includeCauseInJsonValue()` | the exception itself                                                                 |
+| `isServerError()`           | `false` for the 4xx failures tried                                                   |
+
+A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
+is `false`).
 
 ### `logger`, `console`, `identityServer`
 
@@ -146,6 +169,12 @@ policy failure's `failedPolicyRequirements`).
 `require("lib/lodash")` returns the bundled lodash. **Its exports object is
 shared across scripts and requests**: a property set on it by one request was
 visible to the next, until deleted.
+
+#### `require` of lodash (verified 2026-12-27)
+
+`_.VERSION` is `3.10.1`, with the same 223 exports and arities as npm's lodash 3.10.1.
+`require("lib/lodash.js")` returns the same object. `require("lodash")` throws `Error: Module
+"lodash" not found.`
 
 ## Managed-object hooks
 
@@ -170,6 +199,9 @@ the requests below.
 | delete                                                                   | `onDelete` → `postDelete` → `onSync`; the response is the deleted object                                                                                                     |
 | custom action (`POST …/id?_action=<name>`)                               | a read (read hooks) → the action script → a second read; **the response is that second read; the script's return value is discarded**                                        |
 | custom action on the collection                                          | `400 Expecting String containing one of: patch triggerSyncCheck updateLastSync`                                                                                              |
+
+A `PUT` whose content equals the stored record runs **no hooks**, answers 200 and leaves `_rev`
+alone. `PUT` with `If-Match: *` ran no read hooks before `onUpdate` (both 2026-12-27).
 
 `onSync` runs after every create, update and delete, with or without a sync
 mapping. A `PUT` carrying `_rev` in its body takes the update path (the read
@@ -254,9 +286,6 @@ Measured with a throwaway `config/endpoint/zzemu-probe`.
 
 Unverified runtime hypotheses and open cases; none below was verified live:
 
-- A `PUT` whose content equals the stored record runs no hooks and does not bump
-  `_rev`. (The `PATCH` row above is verified; the `PUT` probe was confounded by
-  a `null` property failing policy.)
 - Stale-revision `PUT`/`PATCH` ordering: whether retrieval hooks run before the
   revision precondition is checked. The emulator retains pre-read-before-check
   ordering, consistent with the measured normal update sequence, and labels the
