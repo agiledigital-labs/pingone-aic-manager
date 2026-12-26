@@ -453,7 +453,7 @@ action}`, where `action` is `notifyCreate`, `notifyUpdate` or `notifyDelete`. Th
 | `ambiguousTargetIds`                         | `null`                                               |
 | `oldTargetValue`                             | `null` on a create, otherwise the target's record    |
 | `cause`                                      | only on a failure: `{code, reason, message}`         |
-| `result`                                     | `SUCCESS` or `FAILED`                                |
+| `result`                                     | `SUCCESSFUL` or `FAILED`                             |
 | `targetObjectSet`                            |                                                      |
 
 | Case                                             | Situation / action                  |

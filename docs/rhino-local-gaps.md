@@ -591,6 +591,12 @@ and even one naming `org.forgerock.openam.auth.node.api.Action` or
 `com.sun.identity.authentication.callbacks.HiddenValueCallback` (measured
 2026-10-01, `live-java-importer-scope`); the local lane matches all six.
 
+- **A string built with `+` inside a stored object.** `nodeState.get("s")` of a
+  string stored that way is a plain string on AIC and locally (2026-12-27).
+  Inside an object, `nodeState.get("o").h` is a plain string locally, while AIC
+  still refuses it as a header value. A script that does this passes locally
+  and fails on the tenant; use `String(x)`.
+
 What the 2026-09-12 ranking called the shutter gap is closed:
 `java-class-shutter`, `for-each-java-collection` and
 `lib-java-collections-consumer` now equal the live payload exactly, as does

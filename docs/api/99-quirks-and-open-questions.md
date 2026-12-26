@@ -2099,3 +2099,13 @@ when required"):
   the library.
 - **A nested `require()` does not get its own `scriptName`.** `scriptName` and
   `logger.getName()` inside the inner library are the top-level caller's.
+
+## 2026-12-27 — `openidm.query` takes a fields array, and a sync detail says `SUCCESSFUL`
+
+- `docs/api/24-idm-script-runtime.md` said an array of fields as the third
+  argument of `openidm.query` was refused. It is accepted from IDM scripts and
+  from next-gen AM scripts, and selects the fields. The row is corrected.
+- A failing implicit sync does not fail the write that caused it. Only the
+  source's `onSync` hook sees the failure (`docs/api/16-sync-mappings.md`).
+- `recon`'s `reconById` with `waitForCompletion` answers `state: "SUCCESS"` even
+  when the record failed, so a script cannot use that state to tell.
