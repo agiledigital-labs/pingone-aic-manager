@@ -1,8 +1,8 @@
 /**
  * IDM's own runtime scripts (E15): the files under the tenant's
  * `/opt/openidm/bin/defaults/script` (and the engine's bundled `lib/`), which
- * IDM runs from a hook's `file` reference or a `require(id)`. Nothing here
- * ships them. The project supplies a provider — a directory, normally one
+ * IDM runs from a hook's `file` reference or a `require(id)`. Only lodash ships
+ * here, as npm published it. For the rest, the project supplies a provider — a directory, normally one
  * fetched from the tenant and committed, or a loader function — and a script
  * the provider does not supply is the harness fault `idm-runtime-script/<path>`.
  */
@@ -10,6 +10,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, r
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emulationFailure } from "../emulation.ts";
+import { bundledLodashPath } from "../paths.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 
@@ -43,11 +44,16 @@ export const RUNTIME_SCRIPT_FETCH =
  * appended, under the script root. Rhino's loader tries `<id>.js` first; an id
  * that already ends in `.js` is taken as the file name, so both
  * `require('lib/lodash')` and `require("lib/lodash.js")` resolve. The two
- * spellings are still two module instances (the engine caches by id).
+ * spellings are still two module instances (the engine caches by id), except
+ * lodash's, which are one object (measured 2026-12-27).
  */
 export function modulePath(id: string): string {
   return id.endsWith(".js") ? id : `${id}.js`;
 }
+
+const LODASH = "lib/lodash.js";
+const LODASH_SOURCE = "docs/api/24-idm-script-runtime.md (require of lodash, 2026-12-27)";
+let bundledLodash: string | undefined;
 
 type Entry = "file" | "directory" | "symlink" | "other";
 type Lookup = { text: string } | { absent: string } | { refused: string };
@@ -145,11 +151,20 @@ export class RuntimeScripts {
     if ("refused" in found) {
       return missing(evidence, `IDM runtime script ${path} (${reach}): ${found.refused}`, RUNTIME_SCRIPT_PATH_FAULT);
     }
+    if ("absent" in found && path === LODASH) {
+      evidence.measured("lib/lodash is lodash 3.10.1: npm's build of that version, whose exports and arities match the tenant's; their bodies were not compared", LODASH_SOURCE);
+      return (bundledLodash ??= readFileSync(bundledLodashPath, "utf8"));
+    }
     if ("absent" in found) {
       return missing(evidence, `IDM runs its runtime script ${path} here (${reach}), and ${found.absent}; ${RUNTIME_SCRIPT_FETCH}`, `${RUNTIME_SCRIPT_FAULT}/${path}`);
     }
     evidence.assumed("IDM runtime scripts come from the project's provider, as fetched from the tenant; their currency is the project's");
     return found.text;
+  }
+
+  /** Whether the project's provider answers `path`; a provider that fails still faults. */
+  async supplies(path: string, reach: string, evidence: Evidence): Promise<boolean> {
+    return !("absent" in await this.#load(path, reach, evidence));
   }
 
   async #load(path: string, reach: string, evidence: Evidence): Promise<Lookup> {

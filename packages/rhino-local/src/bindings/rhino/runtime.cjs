@@ -66,21 +66,10 @@ function __rhinoLocalSetOwn(target, key, value) {
   Object.defineProperty(target, key, { value: value, enumerable: true, writable: true, configurable: true });
 }
 
-// docs/api/12 (2026-11-04), as measured on the wire: an `undefined` field of
-// openidm.create content is sent as null (only the top level was measured, so
-// nested undefined still drops), and an httpClient.send body sends undefined as
-// null at any depth, the body itself included.
-function __rhinoLocalCloneUndefinedAsNull(value, topLevelOnly) {
-  if (topLevelOnly) {
-    if (value === null || typeof value !== "object") {
-      return __rhinoLocalClone(value);
-    }
-    return JSON.parse(
-      JSON.stringify(value, function (key, field) {
-        return field === undefined && this === value ? null : field;
-      })
-    );
-  }
+// docs/api/12, as measured on the wire: `undefined` inside openidm write
+// content (create, update and patch values, 2026-12-27) and inside an
+// httpClient.send body is sent as null at any depth, the body itself included.
+function __rhinoLocalCloneUndefinedAsNull(value) {
   return JSON.parse(
     JSON.stringify(value, function (key, field) {
       return field === undefined ? null : field;
@@ -1403,8 +1392,11 @@ function __rhinoLocalIsDefined(key) {
 
 nodeState.get = function (key) {
   __rhinoLocalExpectArity("nodeState.get", arguments, 1);
-  var name = String(key);
-  return __rhinoLocalLookupState(name);
+  // A string comes back as a java.lang.String even when a concatenation was
+  // stored (measured 2026-12-27, docs/api/12); one inside a stored object keeps
+  // the script's own ConsString.
+  var value = __rhinoLocalLookupState(String(key));
+  return typeof value === "string" ? String(value) : value;
 };
 
 nodeState.isDefined = function (key) {
@@ -3348,7 +3340,9 @@ function __rhinoLocalPushOpenidm(method, resource, body, actionName) {
   var rec = { method: method, resource: resource };
   if (body !== undefined) {
     rec.body =
-      method === "create" ? __rhinoLocalCloneUndefinedAsNull(body, true) : __rhinoLocalClone(body);
+      method === "create" || method === "update" || method === "patch"
+        ? __rhinoLocalCloneUndefinedAsNull(body)
+        : __rhinoLocalClone(body);
   }
   if (actionName !== undefined) {
     rec.actionName = actionName;
@@ -3677,7 +3671,20 @@ openidm.query = function (resourceName, params, fields) {
       "rhino-local: not mocked: openidm.query _queryId " + String(params._queryId)
     );
   }
-  if (fields === undefined && params._fields !== undefined) {
+  // docs/api/12 (2026-12-27): the fields may be a third argument, an empty array
+  // or null returning every default field, but not beside a _fields parameter.
+  if (typeof fields === "string") {
+    throw __rhinoLocalInternalError(
+      "Can't find method org.forgerock.openam.integration.idm.scripting.IdmIntegrationServiceScriptWrapper.query(string,object,string)."
+    );
+  }
+  if (Array.isArray(fields) && params._fields !== undefined) {
+    throw __rhinoLocalEmulated("rhino-local: openidm.query: Unrecognized request parameter '_fields'");
+  }
+  if (Array.isArray(fields) && fields.length === 0) {
+    fields = undefined;
+  }
+  if ((fields === undefined || fields === null) && params._fields !== undefined) {
     fields = Array.isArray(params._fields) ? params._fields : [String(params._fields)];
   }
   var filter = params._queryId !== undefined ? "true" : params._queryFilter;
@@ -3776,14 +3783,14 @@ openidm.create = function (resourceName, newResourceId, content) {
   var existing = __rhinoLocalFindRecord(collection, id).record;
   // openidm.create sends an undefined value as null (docs/api/12), so judge
   // the serialised content. Policy runs before the collision is found.
-  __rhinoLocalImplicitPolicy("create", collection, __rhinoLocalCloneUndefinedAsNull(content, true), !existing);
+  __rhinoLocalImplicitPolicy("create", collection, __rhinoLocalCloneUndefinedAsNull(content), !existing);
   if (existing) {
     __rhinoLocalBagAccess("create", collection + "/" + id, existing);
     throw __rhinoLocalEmulated(
       "rhino-local: openidm.create: Entry Already Exists: " + recordedResource
     );
   }
-  var stored = __rhinoLocalCloneUndefinedAsNull(content, true);
+  var stored = __rhinoLocalCloneUndefinedAsNull(content);
   // Defaults land on a create that omits the property (docs/api/10).
   __rhinoLocalApplyDefaults(collection, stored);
   stored = __rhinoLocalOpenidmRecord(
@@ -3807,8 +3814,8 @@ openidm.update = function (id, _rev, value) {
   __rhinoLocalBagAccess("update", resource, found.record);
   __rhinoLocalCheckRev("update", _rev, found.record);
   __rhinoLocalManagedWriteFault("update", __rhinoLocalSplitResource(resource).collection);
-  __rhinoLocalImplicitPolicy("update", __rhinoLocalSplitResource(resource).collection, value, false);
-  var next = __rhinoLocalClone(value);
+  var next = __rhinoLocalCloneUndefinedAsNull(value);
+  __rhinoLocalImplicitPolicy("update", __rhinoLocalSplitResource(resource).collection, next, false);
   next = __rhinoLocalOpenidmRecord(next, found.record._id, found.record._rev);
   __rhinoLocalBagIdmWrite("update", resource, next);
   found.rows[found.index] = next;
@@ -3875,7 +3882,7 @@ openidm.patch = function (resourceName, _rev, patch) {
   for (i = 0; i < patch.length; i += 1) {
     field = String(patch[i].field).replace(/^\//, "");
     if (patch[i].operation !== "remove" && field.indexOf("/") < 0) {
-      __rhinoLocalSetOwn(written, field, patch[i].value);
+      __rhinoLocalSetOwn(written, field, __rhinoLocalCloneUndefinedAsNull(patch[i].value));
     }
   }
   __rhinoLocalImplicitPolicy("patch", collection, written, false);
@@ -3886,7 +3893,7 @@ openidm.patch = function (resourceName, _rev, patch) {
     if (op.operation === "remove") {
       delete next[field];
     } else {
-      __rhinoLocalSetOwn(next, field, op.value);
+      __rhinoLocalSetOwn(next, field, __rhinoLocalCloneUndefinedAsNull(op.value));
     }
   }
   __rhinoLocalBagIdmWrite("patch", resource, next);

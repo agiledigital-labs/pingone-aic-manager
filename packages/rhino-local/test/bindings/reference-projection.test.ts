@@ -161,9 +161,9 @@ describe("documented reference-envelope projection (round 3 #2)", () => {
     ).toThrow(/combining \* with a child selector is unmeasured/);
   });
 
-  it("the explicit fields argument still takes precedence over unmeasured params selectors", () => {
+  it("the explicit fields argument still reads nothing beyond the fields named", () => {
     const effects = runScript(
-      'nodeState.putShared("row", openidm.query("managed/alpha_user", {_queryFilter:"true", _fields:"*,_meta/lastChanged"}, ["_id"]).result[0]);',
+      'nodeState.putShared("row", openidm.query("managed/alpha_user", {_queryFilter:"true"}, ["_id"]).result[0]);',
       {
         managed: {
           "managed/alpha_user": [

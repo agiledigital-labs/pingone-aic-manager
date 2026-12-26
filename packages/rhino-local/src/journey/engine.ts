@@ -242,10 +242,13 @@ function resolveEsv(
   config: NodeDocument,
   esv: Readonly<Record<string, string | null>>,
   missing: (name: string) => never,
+  /** Whether `&{esv.x|default}` falls back to its default: measured for a tree's `enabled` only. */
+  defaults = false,
 ): NodeDocument {
   const text = (value: string): string =>
-    value.replace(PLACEHOLDER, (_all, name: string) => {
+    value.replace(PLACEHOLDER, (all, name: string) => {
       const found = Object.hasOwn(esv, `esv.${name}`) ? esv[`esv.${name}`] : undefined;
+      if (defaults && typeof found !== "string" && all.includes("|")) return all.slice(all.indexOf("|") + 1, -1);
       if (typeof found !== "string") missing(`ESV placeholder not configured: esv.${name}`);
       return found;
     });
@@ -737,8 +740,19 @@ export class JourneyEmulator {
       if (tree[flag]) this.missing(`tree ${flag}`);
     for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
-    if (tree.enabled === false) this.missing("disabled tree behavior");
+    if (!this.enabled(tree)) this.missing("disabled inner tree behavior");
     return tree;
+  }
+  /**
+   * Whether a journey runs. `enabled` is a boolean or `{"$bool": "<text>"}`, whose ESV placeholders
+   * are resolved here; the tenant refuses any other shape, and an ESV it does not have, at write time.
+   */
+  private enabled(tree: TreeDocument): boolean {
+    const { enabled } = tree;
+    if (enabled === undefined) return true;
+    const value = resolveEsv({ enabled: enabled as NodeDocument[string] }, this.esv, (name) => this.missing(name), true).enabled;
+    if (typeof value !== "boolean" || typeof enabled === "string") this.missing("tree enabled that is not a boolean");
+    return value;
   }
   private async authenticate(
     request: AuthenticateRequest,
@@ -768,6 +782,10 @@ export class JourneyEmulator {
     const tree = this.config.tree(name);
     this.measured("unknown and innerTreeOnly direct journeys return No Configuration found");
     if (!tree || tree.innerTreeOnly) return this.error(400, "No Configuration found");
+    if (!this.enabled(tree)) {
+      this.evidence.measured("a disabled journey returns No Configuration found", "docs/api/25-journey-runtime.md (a journey's enabled, 2026-12-27)");
+      return this.error(400, "No Configuration found");
+    }
     let state: State;
     if (Object.hasOwn(body, "authId")) {
       if (typeof body.authId !== "string")

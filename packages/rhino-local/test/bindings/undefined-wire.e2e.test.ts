@@ -1,6 +1,6 @@
 /**
- * docs/api/12 (2026-11-04) on the real JVM: an undefined openidm.create content field is sent as
- * null, and an httpClient.send body sends undefined as null at any depth, the body included.
+ * docs/api/12 on the real JVM: undefined anywhere in openidm write content is sent as null
+ * (2026-12-27), and an httpClient.send body sends undefined as null at any depth, the body included.
  */
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runCase } from "../../src/bindings/index.ts";
@@ -31,17 +31,17 @@ const run = async (script: string) =>
     )
   ).effects;
 
-it("an undefined top-level openidm.create field is recorded and stored as null; nested undefined still drops", async () => {
-  const effects = await run('openidm.create("managed/alpha_user", "u1", { a: 1, d: undefined, n: { u: undefined } });');
-  expect(effects.openidm).toEqual([{ method: "create", resource: "managed/alpha_user/u1", body: { a: 1, d: null, n: {} } }]);
-  expect(effects.managedStore?.["managed/alpha_user"]?.[0]).toMatchObject({ a: 1, d: null, n: {} });
+it("undefined at any depth of openidm.create content is recorded and stored as null", async () => {
+  const effects = await run('openidm.create("managed/alpha_user", "u1", { a: 1, d: undefined, n: { u: undefined, l: [1, undefined] } });');
+  expect(effects.openidm).toEqual([{ method: "create", resource: "managed/alpha_user/u1", body: { a: 1, d: null, n: { u: null, l: [1, null] } } }]);
+  expect(effects.managedStore?.["managed/alpha_user"]?.[0]).toMatchObject({ a: 1, d: null, n: { u: null, l: [1, null] } });
 });
 
-it("openidm.update keeps dropping undefined: unmeasured outside create", async () => {
+it("undefined in openidm.update content is sent as null", async () => {
   const effects = await run(
-    'openidm.create("managed/alpha_user", "u1", { a: 1 }); openidm.update("managed/alpha_user/u1", null, { a: 2, d: undefined });',
+    'openidm.create("managed/alpha_user", "u1", { a: 1 }); openidm.update("managed/alpha_user/u1", null, { a: 2, d: undefined, n: { u: undefined } });',
   );
-  expect(effects.openidm[1]).toEqual({ method: "update", resource: "managed/alpha_user/u1", body: { a: 2 } });
+  expect(effects.openidm[1]).toEqual({ method: "update", resource: "managed/alpha_user/u1", body: { a: 2, d: null, n: { u: null } } });
 });
 
 it.each([

@@ -8,8 +8,8 @@ import org.mozilla.javascript.Scriptable;
  * {@code e.javaException} for a tenant error caught in an IDM script. On AIC it is a CREST
  * ResourceException subclass; here it is {@link HostCalls.HostException}, which is not, so every
  * member that would expose the difference faults {@code idm-exception/unmeasured} instead of
- * answering for the wrong class. Measured (probe-def and probe-pol, 2026-11-08, docs/api/10):
- * {@code getCode()}, {@code getReason()} and {@code String(getDetail())}.
+ * answering for the wrong class. Measured (2026-11-08 and 2026-12-27, docs/api/24): the message,
+ * code, reason, detail and server-error getters, each also as a bean property.
  *
  * <p>{@code getClass} faults on read (sol-e15ab r6). AIC's {@code getClass().getName()} is measured,
  * but a hand-built stand-in for the method and the class it returns could not be made
@@ -18,12 +18,11 @@ import org.mozilla.javascript.Scriptable;
  * engine diagnostics that read the implementation class directly all differed, across three review
  * rounds. The CREST class is in {@code e.message} / {@code String(e)}, which are measured.
  *
- * <p>Membership and enumeration follow the same gate as a read (sol-r3 P2-2): {@code name in view}
- * is {@code true} for a measured member and for {@code getClass} (the member exists on AIC's object
- * too), and faults for every other name, because answering {@code false} (or {@code true}) would
- * be the local class's answer. Enumeration ({@code Object.keys}, {@code for…in},
- * {@code JSON.stringify}) always faults: no probe listed AIC's members, and the local list is
- * HostException's. {@code Object.getOwnPropertyNames} and {@code Object.getOwnPropertyDescriptor}
+ * <p>Membership answers from AIC's own member list (measured 2026-12-27): {@code name in view} is
+ * {@code true} for a listed name and {@code false} for any other, whose read is {@code undefined}.
+ * A listed member this class does not reproduce faults on read. Enumeration ({@code Object.keys},
+ * {@code for…in}, {@code JSON.stringify}) always faults: the probe did not record the order.
+ * {@code Object.getOwnPropertyNames} and {@code Object.getOwnPropertyDescriptor}
  * are refused by Rhino with a TypeError for every Java object before it asks the object. Symbol-keyed
  * operations are left as Rhino answers them for any Java object.
  *
@@ -40,7 +39,15 @@ import org.mozilla.javascript.Scriptable;
 final class IdmExceptionView extends NativeJavaObject {
   private static final long serialVersionUID = 1L;
   /** Members passed to the real object. Rhino's own String conversion calls Object.toString directly. */
-  private static final Set<String> ADMITTED = new HashSet<String>(Arrays.asList("getCode", "getDetail", "getReason", "toString"));
+  private static final Set<String> ADMITTED = new HashSet<String>(Arrays.asList(
+      "getCode", "getDetail", "getReason", "getMessage", "getLocalizedMessage", "isServerError", "toString",
+      "code", "detail", "reason", "message", "localizedMessage", "serverError"));
+  /** The rest of AIC's member list: they exist there, and reading one here faults. */
+  private static final Set<String> UNREPRODUCED = new HashSet<String>(Arrays.asList(
+      "addSuppressed", "asPromise", "cacheControl", "cause", "class", "equals", "fillInStackTrace", "getCacheControl",
+      "getCause", "getClass", "getResourceApiVersion", "getStackTrace", "getSuppressed", "hashCode",
+      "includeCauseInJsonValue", "initCause", "notify", "notifyAll", "printStackTrace", "resourceApiVersion",
+      "setDetail", "setReason", "setResourceApiVersion", "setStackTrace", "stackTrace", "suppressed", "toJsonValue", "wait"));
   private final transient HostCalls.HostException exception;
 
   IdmExceptionView(Scriptable scope, HostCalls.HostException exception) {
@@ -54,7 +61,14 @@ final class IdmExceptionView extends NativeJavaObject {
     if ("getClass".equals(name)) {
       throw exception.unmeasured("e.javaException.getClass (AIC's getClass().getName() is measured, but this emulator cannot reproduce the Java method and class faithfully; the CREST class is in e.message and String(e))");
     }
-    throw exception.unmeasured("e.javaException." + name + " (only getCode, getDetail, getReason and toString are measured)");
+    if (UNREPRODUCED.contains(name)) {
+      throw exception.unmeasured("e.javaException." + name + " (supported: the getters getMessage, getCode, getReason, getDetail, getLocalizedMessage and isServerError, their bean properties, and toString)");
+    }
+    // for…in asks for an __iterator__ before it enumerates.
+    if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
+    // JSON.stringify asks for a toJSON before it serializes.
+    if ("toJSON".equals(name)) throw exception.unmeasured("JSON.stringify of e.javaException");
+    return NOT_FOUND;
   }
 
   @Override
@@ -64,10 +78,11 @@ final class IdmExceptionView extends NativeJavaObject {
 
   @Override
   public boolean has(String name, Scriptable start) {
-    if (ADMITTED.contains(name) || "getClass".equals(name)) return true;
     // for…in asks for an __iterator__ before it enumerates.
-    if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (no probe listed them)");
-    throw exception.unmeasured("'" + name + "' in e.javaException (only getCode, getDetail, getReason, toString and getClass are measured members)");
+    if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
+    // JSON.stringify asks for a toJSON before it serializes.
+    if ("toJSON".equals(name)) throw exception.unmeasured("JSON.stringify of e.javaException");
+    return ADMITTED.contains(name) || UNREPRODUCED.contains(name);
   }
 
   @Override
@@ -77,6 +92,6 @@ final class IdmExceptionView extends NativeJavaObject {
 
   @Override
   public Object[] getIds() {
-    throw exception.unmeasured("enumerating e.javaException's members (no probe listed them)");
+    throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
   }
 }

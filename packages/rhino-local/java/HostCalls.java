@@ -181,6 +181,11 @@ public final class HostCalls {
       if (reason == null) throw unmeasured("getReason() of an exception that carries no reason phrase");
       return reason;
     }
+    /** Measured false for a 403 and a 404; no probe caught a 5xx. */
+    public boolean isServerError() {
+      if (getCode() >= 500) throw unmeasured("isServerError() of a 5xx exception");
+      return false;
+    }
     String exceptionClass() { return exceptionClass; }
     Object detail() { return detail; }
     @Override public String toString() { return exceptionClass + ": " + getMessage(); }

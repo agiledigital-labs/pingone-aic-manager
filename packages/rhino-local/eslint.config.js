@@ -9,6 +9,8 @@ export default tseslint.config(
       "dist/**",
       "coverage/**",
       "corpus/**",
+      // npm's file, byte for byte.
+      "vendor/**",
       "eslint.am.config.js",
       "src/bindings/rhino/**",
       "cases/**/*.cjs",

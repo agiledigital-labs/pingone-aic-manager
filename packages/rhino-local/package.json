@@ -92,7 +92,8 @@
     "src/bindings/rhino/context-oauth2-validate-scope.cjs",
     "src/bindings/rhino/context-oauth2-may-act.cjs",
     "src/bindings/rhino/context-saml2-nameid-mapper.cjs",
-    "src/bindings/rhino/context-library.cjs"
+    "src/bindings/rhino/context-library.cjs",
+    "vendor/lodash-3.10.1/"
   ],
   "engines": {
     "node": ">=24"

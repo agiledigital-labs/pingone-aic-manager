@@ -85,6 +85,10 @@ export class Scripts {
     if (["lib/lodash.js", "lib/handlebars.js", "lib/validator.js"].includes(path)) {
       this.evidence.assumed("engine-preloaded lib/lodash, lib/handlebars and lib/validator run per invocation here and see the caller's bindings; on the tenant one exports object is assumed to be shared across invocations, without the caller's bindings");
     }
+    if (id === "lodash" && !await this.runtime.supplies(path, "require(\"lodash\")", this.evidence)) {
+      this.evidence.measured("require('lodash') throws; the id is lib/lodash", "docs/api/24-idm-script-runtime.md (require of lodash, 2026-12-27)");
+      return { notFound: true };
+    }
     return { path, source: await this.runtime.source(path, `require(${JSON.stringify(id)})`, this.evidence) };
   }
 

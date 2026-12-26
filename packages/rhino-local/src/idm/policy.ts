@@ -90,6 +90,7 @@ export const POLICY_MEASURED = {
   policiesNumber: "cannot-contain-characters, valid-email-address-format and valid-username accept a number",
   policiesNotText: "on a value that is not a string, not-empty refuses only an empty list the request sent, and the length policies refuse nothing",
   schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
+  regexpMatches: "regexpMatches searches a non-empty string for the regexp under its flags, and refuses MATCH_REGEXP",
   policies: "a property's policies are enforced in the order they are listed",
   username: "valid-username refuses a value another record of the type holds in that property, ignoring case, on any type",
   usernameSpelling: "for a user's userName, valid-username also ignores leading, trailing and repeated white space and Unicode compatibility forms",
@@ -160,10 +161,10 @@ const lengthOf = (path: string, key: string, value: unknown): number => {
 };
 
 /** The schema's `pattern`, a search with JavaScript's own syntax. */
-function matches(path: string, pattern: unknown, value: string): boolean {
+function matches(path: string, pattern: unknown, value: string, flags = ""): boolean {
   // Rhino compiles it on AIC, and has none of these.
   if (typeof pattern !== "string" || /\(\?<|\\[pPk]/.test(pattern)) return unmeasured("idm-policy/unmeasured", `${path} declares a pattern the tenant's script engine may not read: ${JSON.stringify(pattern)}`);
-  try { return new RegExp(pattern).test(value); }
+  try { return new RegExp(pattern, flags).test(value); }
   catch { return unmeasured("idm-policy/unmeasured", `${path} declares an invalid pattern: ${JSON.stringify(pattern)}`); }
 }
 
@@ -180,6 +181,7 @@ function enumFails(path: string, allowed: unknown, value: JsonValue): boolean {
 const POLICY_PARAMS: Readonly<Record<string, readonly string[]>> = {
   "not-empty": [], "minimum-length": ["minLength"], "maximum-length": ["maxLength"],
   "cannot-contain-characters": ["forbiddenChars"], "valid-email-address-format": [], "valid-username": [],
+  regexpMatches: ["regexp", "flags"],
 };
 
 /** What a `policies` entry declares that no probe covered. */
@@ -238,6 +240,15 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
     case "cannot-contain-characters": {
       return text !== undefined && characters.some((character) => text.includes(character))
         ? [{ params: { forbiddenChars: characters.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
+    }
+    case "regexpMatches": {
+      const flags = params.flags ?? null;
+      if (typeof params.regexp !== "string" || (flags !== null && (typeof flags !== "string" || !/^[gi]?$/.test(flags)))) {
+        return unmeasured("idm-policy/unmeasured", `${path} declares regexpMatches with params no probe covered: ${JSON.stringify(params)}`);
+      }
+      context.measured.add(POLICY_MEASURED.regexpMatches);
+      if (!text || matches(path, params.regexp, text, flags ?? "")) return [];
+      return [{ regexp: params.regexp, flags, params, policyRequirement: "MATCH_REGEXP" }];
     }
     case "valid-email-address-format": {
       if (text === undefined || text === "") return [];

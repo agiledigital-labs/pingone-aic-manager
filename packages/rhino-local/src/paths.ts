@@ -197,6 +197,9 @@ export const bindingsCrestFilterPath = join(
   "crest-filter.cjs"
 );
 
+/** lodash 3.10.1 as npm published it (MIT): the version IDM's `require('lib/lodash')` reports. */
+export const bundledLodashPath = join(packageRoot, "vendor", "lodash-3.10.1", "index.js");
+
 /** Scripted-decision case files (author scripts + defineCase wrappers). */
 export const casesDir = join(packageRoot, "cases");
 

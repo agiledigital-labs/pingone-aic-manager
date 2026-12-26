@@ -28,11 +28,15 @@ describe("comma-joined fields (#17)", () => {
       expect(effects.sharedState.final.projected).toEqual(projected);
     });
   }
-  it("the explicit third argument takes precedence over params._fields", () => {
-    const effects = runScript('nodeState.putShared("projected", openidm.query("managed/alpha_user", {_queryFilter: "true", _fields: ["mail"]}, ["givenName"]).result[0]);', {
-      managed: { "managed/alpha_user": [record] },
-    });
-    expect(effects.sharedState.final.projected).toEqual({ _id: "example", _rev: "1", givenName: "Example" });
+  // docs/api/12 (2026-12-27): a fields array beside _fields is refused.
+  it("an explicit third argument beside params._fields is refused", () => {
+    const query = (params: string, fields: string) =>
+      runScript(`var r; try { r = openidm.query("managed/alpha_user", ${params}, ${fields}).result[0]; } catch (e) { r = String(e.message); } nodeState.putShared("r", r);`, {
+        managed: { "managed/alpha_user": [record] },
+      }).sharedState.final.r;
+    expect(query('{_queryFilter: "true", _fields: "mail"}', '["givenName"]')).toContain("Unrecognized request parameter '_fields'");
+    expect(query('{_queryFilter: "true"}', '["givenName"]')).toEqual({ _id: "example", _rev: "1", givenName: "Example" });
+    expect(query('{_queryFilter: "true"}', '"givenName"')).toContain("Can't find method ");
   });
 
 });

@@ -16,6 +16,8 @@ import { Scripts } from "./scripts.ts";
 import type { ValueVerdict } from "./policy.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest, RestResult } from "./types.ts";
 
+const QUERY_FIELDS_SOURCE = "docs/api/24-idm-script-runtime.md (openidm.query fields argument, 2026-12-27)";
+
 export class IdmEmulator {
   readonly config: IdmConfig;
   private readonly runner: RhinoRunner;
@@ -278,10 +280,16 @@ export class IdmEmulator {
         }
         case "query": {
           const query = queryAt(1);
-          if (args[2] !== undefined) {
+          if (args[2] !== undefined && args[2] !== null) {
+            // A string or object never gets here: both engines find no such method for it.
             if (!Array.isArray(args[2])) missing(this.evidence, "query separate non-array fields argument");
-            this.evidence.measured("separate fields array on IDM query is rejected");
-            throw new IdmError(400, `The value '[${Array.isArray(args[2]) ? args[2].join(", ") : String(args[2])}]' for additional parameter '_fields' is not of expected type String`);
+            if (Object.hasOwn(query, "_fields")) {
+              this.evidence.measured("openidm.query with a _fields parameter and a fields array is refused", QUERY_FIELDS_SOURCE);
+              throw new IdmError(400, "Unrecognized request parameter '_fields'");
+            }
+            if (!args[2].every((field) => typeof field === "string")) missing(this.evidence, "a query fields array holding a value that is not a string");
+            this.evidence.measured("openidm.query takes its fields as a third argument; an empty array returns every default field", QUERY_FIELDS_SOURCE);
+            if (args[2].length > 0) query._fields = args[2];
           }
           request = { method: "GET", path: resource, query };
           break;
