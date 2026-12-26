@@ -34,7 +34,8 @@ import { isDocument } from "./document.ts";
 import { validEmail } from "./email.ts";
 import { pointerParts } from "./filter.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { relationship, unsetRelationship } from "./visibility.ts";
+import { mistyped, relation, relationship } from "./relationships.ts";
+import { unsetRelationship } from "./visibility.ts";
 
 export type PolicyFaultId = "idm-policy/not-null" | "idm-policy/valid-type" | "idm-policy/required" | "idm-policy/unmeasured";
 
@@ -299,7 +300,18 @@ function failures(context: Context, name: string, config: PropertyConfig, value:
       return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
     }
     // A has-many null passes policy here; the store refuses it (managed.ts).
-    if (value === null || kind === "one") return [];
+    if (value === null) return [];
+    const by = relation(type, name)!;
+    for (const link of Array.isArray(value) ? value : [value]) {
+      const properties = isDocument(link) && isDocument(link._refProperties) ? link._refProperties : undefined;
+      for (const wrong of mistyped(by, properties)) {
+        const at = `${name}/_refProperties/${wrong}`;
+        if (kind === "many") unmeasured("idm-policy/valid-type", `${type.name}.${at} has the wrong type, which was measured on a has-one relationship only`);
+        measured.add("a _refProperties value of the wrong type is refused by policy, naming the property inside the link");
+        failed.push({ property: at, params: { invalidType: jsonType(properties![wrong] as JsonValue), validTypes: [(by.declared[wrong] as Document).type as string] }, policyRequirement: "VALID_TYPE" });
+      }
+    }
+    if (kind === "one") return failed;
     if (typeof value === "boolean" || isDocument(value)) assumed.add("a boolean or an object on a has-many relationship is refused as a string is");
   }
   const types = typeof config.type === "string" ? [config.type] : Array.isArray(config.type) ? config.type as string[] : [];

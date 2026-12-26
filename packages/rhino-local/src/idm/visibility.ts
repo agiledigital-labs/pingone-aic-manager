@@ -13,13 +13,14 @@
  * - An unset ordinary property is omitted on a generic type, even when named. On `alpha_user` it is
  *   `null` or `[]` (measured 2026-08-18).
  *
- * No relationship is ever stored here: a write carrying one is refused (`capabilities.ts`).
+ * A relationship's value is not part of the record: the store attaches it (`relationships.ts`) before `view`.
  */
 import type { JsonValue } from "../protocol.ts";
 import { isDocument, project, setOwn } from "./document.ts";
 import { missing } from "./errors.ts";
 import { pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
+import { computation, relationship, RELATIONSHIPS } from "./relationships.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
 
 const SOURCE = "docs/api/10-managed-objects.md (What each schema key does, 2026-12-24)";
@@ -27,40 +28,13 @@ const SOURCE = "docs/api/10-managed-objects.md (What each schema key does, 2026-
 /** Who is asking: REST, an IDM script, or a journey's `openidm` binding. */
 export type Lane = "rest" | "script" | "journey";
 
-/** A relationship property's cardinality, or undefined for any other property. */
-export function relationship(config: PropertyConfig | undefined): "one" | "many" | undefined {
-  if (config?.type === "relationship") return "one";
-  return config?.type === "array" && isDocument(config.items) && config.items.type === "relationship" ? "many" : undefined;
-}
 export const isPrivate = (config: PropertyConfig | undefined): boolean => config?.scope === "private";
 export const isVirtual = (config: PropertyConfig | undefined): boolean => config?.isVirtual === true;
 
-const names = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === "string" && name !== "");
+export const COMPUTED_SHAPE = "only a virtual array was measured, whose queryConfig names paths of relationships in referencedRelationshipFields, at least one starting at a relationship of the type, and holds nothing else but referencedObjectFields and flattenProperties";
 
-export const COMPUTED_SHAPE = "only a virtual array was measured, whose queryConfig names one relationship of the type in referencedRelationshipFields, and holds nothing else, flattenProperties: true, or referencedObjectFields with flattenProperties; or names two, at least one the type has, with referencedObjectFields alone";
-
-/**
- * Whether AIC computes the property from relationships, so what a write sends for it is dropped: the shapes measured,
- * each whole, since how the keys combine is not known. `alpha_user.effectiveAssignments` names one relationship the
- * type has and one it lacks. A value sent for a property naming none that exists was stored, which is left a fault.
- */
-export function computed(type: ManagedType, config: PropertyConfig | undefined): boolean {
-  if (config === undefined || config.type !== "array" || !isVirtual(config) || !isDocument(config.queryConfig)) return false;
-  const { referencedRelationshipFields: from, referencedObjectFields: picked, flattenProperties: flat, ...other } = config.queryConfig;
-  if (Object.keys(other).length > 0 || !names(from) || picked !== undefined && !names(picked) || flat !== undefined && typeof flat !== "boolean") return false;
-  const lacking = from.filter((name) => !Object.hasOwn(type.schema.properties, name));
-  const real = from.filter((name) => Object.hasOwn(type.schema.properties, name) && relationship(type.schema.properties[name]) !== undefined);
-  if (real.length === 0 || real.length + lacking.length !== from.length) return false;
-  // `alpha_user.effectiveAssignments` and a probe's copy of it: two names, the fields picked, and no flattenProperties.
-  if (picked !== undefined && flat === undefined) return from.length === 2 && from[0] !== from[1];
-  return from.length === 1 && lacking.length === 0 && (flat !== false || picked !== undefined);
-}
-
-/** Whether a PUT, or any value but `["x"]`, was sent for a property of this computed shape. */
-export function computedWritesMeasured(type: ManagedType, config: PropertyConfig): boolean {
-  const { referencedRelationshipFields: from, referencedObjectFields: picked, flattenProperties: flat } = config.queryConfig as Document;
-  return (from as string[]).every((name) => Object.hasOwn(type.schema.properties, name)) && (flat === undefined || flat === true && picked !== undefined);
-}
+/** Whether AIC computes the property from relationships, so what a write sends for it is dropped. */
+export const computed = (type: ManagedType, config: PropertyConfig | undefined): boolean => computation(type, config) !== undefined;
 
 /** The empty value a relationship reads as, and may be written as. */
 export function unsetRelationship(kind: "one" | "many", value: JsonValue | undefined): boolean {
@@ -88,7 +62,15 @@ export type View = {
   readonly wide: boolean;
   /** The response of a PATCH that changed something, which without `_fields` leaves an unset has-one relationship out. */
   readonly changedByPatch?: boolean;
+  /** The response of an update, which without `_fields` shows no relationship but those the store attached. */
+  readonly attachedOnly?: boolean;
+  /** A linked record's default fields, for a selector below a relationship. */
+  readonly far?: (record: string) => Far | undefined;
 };
+/** `revision`: whether the record's type is one whose expansion also carries `_refResourceRev`. */
+export type Far = { readonly fields: Document; readonly revision: boolean;
+  /** Virtual properties the record's default read leaves out: what naming one through a link returns was not measured. */
+  readonly undecided: ReadonlySet<string> };
 
 export function view(type: ManagedType, record: Document, selectors: readonly string[], options: View, evidence: Evidence): Document {
   const { lane, wide } = options;
@@ -102,9 +84,15 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
       evidence.measured("_fields *_ref selects every relationship property", SOURCE);
       named.push(...properties.filter(([, config]) => relationship(config)).map(([name]) => name));
       if (platformProperties(type).length > 0) platform(type, selector, evidence);
+    } else if (/^\/?\*_ref\//.test(selector)) {
+      evidence.measured("_fields *_ref/<field> reads as <relationship>/<field> of every relationship property", RELATIONSHIPS);
+      const below = selector.slice(selector.indexOf("*_ref") + 5);
+      named.push(...properties.filter(([, config]) => relationship(config)).map(([name]) => name + below));
+      if (platformProperties(type).length > 0) platform(type, selector, evidence);
     } else named.push(selector);
   }
   const heads = new Set(named.map(head));
+  const starred = named.some((selector) => pointerParts(selector).length === 2 && pointerParts(selector)[1] === "*" && relationship(type.schema.properties[head(selector)]) !== undefined);
   for (const name of platformProperties(type)) if (heads.has(name) && !Object.hasOwn(type.schema.properties, name)) platform(type, name, evidence);
 
   const hidden = new Set<string>();
@@ -123,17 +111,28 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     // Whether or not the record holds a value, so that the answer does not turn on what a hook left.
     if (Object.hasOwn(config, "queryConfig") && !computed(type, config))
       missing(evidence, `property behavior queryConfig: ${type.name}/${name}: ${COMPUTED_SHAPE}`);
-    if (Object.hasOwn(source, name)) continue;
-    if (kind) {
-      if (kind === "one" && options.changedByPatch && selectors.length === 0) {
+    if (kind && selectors.length === 0) {
+      if (kind === "one" && options.changedByPatch && (source[name] ?? null) === null) {
         evidence.measured("the response of a PATCH that changed something, without _fields, omits an unset has-one relationship", SOURCE);
+        delete source[name];
         continue;
       }
+      if (options.attachedOnly && !Object.hasOwn(source, name)) {
+        evidence.measured("the response of an update that names a relationship leaves the others out", RELATIONSHIPS);
+        continue;
+      }
+    }
+    if (kind && Object.hasOwn(source, name)) {
+      const children = named.filter((selector) => head(selector) === name).map((selector) => pointerParts(selector).slice(1)).filter((rest) => rest.length > 0);
+      if (children.length > 0) source[name] = expanded(kind, source[name] as JsonValue, children, starred, options, evidence);
+      continue;
+    }
+    if (Object.hasOwn(source, name)) continue;
+    if (kind) {
       evidence.measured("an unset relationship reads null (has-one) or [] (has-many) where it is returned", SOURCE);
       setOwn(source, name, kind === "one" ? null : []);
     } else if (isVirtual(config) || heads.has(name)) {
       if (computed(type, config)) {
-        // No relationship can be stored here for it to be computed from.
         evidence.measured("a virtual property computed from relationships reads [] when the record has none", SOURCE);
         setOwn(source, name, []);
       } else if (wide && isVirtual(config)) setOwn(source, name, config.type === "array" ? [] : null);
@@ -151,7 +150,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name] : undefined;
     return !(relationship(config) && pointerParts(selector).length > 1);
   });
-  // `rel/child` on an unset relationship reads as the bare name does.
+  // `expanded` has already dealt with what `rel/child` asks for.
   visible.push(...named.filter((selector) => {
     const name = head(selector);
     return !hidden.has(name) && !visible.includes(selector) && !visible.includes(name);
@@ -164,6 +163,27 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     for (const [key, value] of Object.entries(picked)) setOwn(result, key, value);
   }
   return result;
+}
+
+/** A relationship's value with what its selectors ask of the linked records merged into each reference. */
+function expanded(kind: "one" | "many", value: JsonValue, children: readonly string[][], starred: boolean, options: View, evidence: Evidence): JsonValue {
+  const whole = children.some((rest) => rest.length === 1 && rest[0] === "*") || kind === "many" && starred;
+  const one = (item: JsonValue): JsonValue => {
+    if (!isDocument(item) || typeof item._ref !== "string") return item;
+    const far = options.far?.(item._ref);
+    if (!far) return item;
+    const merged: Document = { ...item };
+    if (far.revision) merged._refResourceRev = far.fields._rev ?? null;
+    // A has-many list answers a named field of its records with their _id and _rev alone.
+    const picked = whole ? Object.keys(far.fields) : kind === "one" ? children.filter((rest) => rest.length === 1).map((rest) => rest[0]!) : [];
+    for (const name of picked) if (far.undecided.has(name)) missing(evidence, `_fields naming the virtual property ${name} of a linked record`, "idm-relationship/read");
+    for (const name of picked) if (Object.hasOwn(far.fields, name)) setOwn(merged, name, far.fields[name] as JsonValue);
+    setOwn(merged, "_rev", far.fields._rev ?? null);
+    setOwn(merged, "_id", far.fields._id ?? null);
+    return merged;
+  };
+  evidence.measured("_fields <relationship>/* adds the linked record's default fields; <has-one>/<field> adds that field; <has-many>/<field> adds only _id and _rev", RELATIONSHIPS);
+  return Array.isArray(value) ? value.map(one) : one(value);
 }
 
 function platform(type: ManagedType, selector: string, evidence: Evidence): never {

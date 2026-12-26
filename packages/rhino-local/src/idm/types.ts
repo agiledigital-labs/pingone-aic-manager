@@ -76,6 +76,8 @@ export type Provenance = {
   source?: string;
 };
 export type RestResult = {
+  /** The exception class a script sees, where it is not the status's own. */
+  javaClass?: string;
   emulation?: EmulationFailureInfo;
   status: number;
   body: JsonValue;

@@ -275,10 +275,7 @@ describe("what a write stores", () => {
   it("an unmeasured queryConfig faults before the write that would return it, and below the top level", async () => {
     expectEmulationFailure(/^.*queryConfig: odd\/calc: only a virtual array.*$/);
     expectEmulationFailure(/^.*queryConfig: odd\/deep\/p: it was measured on a top-level property only.*$/);
-    for (const queryConfig of [{}, false, { referencedObjectFields: ["*"] }, { referencedRelationshipFields: [] }, { referencedRelationshipFields: [""] }, { referencedRelationshipFields: ["links"], other: 1 }, { referencedRelationshipFields: ["nowhere"] }, { referencedRelationshipFields: ["plain"] },
-      // Each key was measured, but not together so.
-      { referencedRelationshipFields: ["links"], flattenProperties: false }, { referencedRelationshipFields: ["links", "nowhere"] }, { referencedRelationshipFields: ["links", "plain"], referencedObjectFields: ["*"] },
-      { referencedRelationshipFields: ["links", "nowhere"], referencedObjectFields: ["*"], flattenProperties: true }, { referencedRelationshipFields: ["links", "links"] }]) {
+    for (const queryConfig of [{}, false, { referencedObjectFields: ["*"] }, { referencedRelationshipFields: [] }, { referencedRelationshipFields: [""] }, { referencedRelationshipFields: ["links"], other: 1 }, { referencedRelationshipFields: ["nowhere"] }, { referencedRelationshipFields: ["plain"] }]) {
       const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", {
         plain: S, links: rel(), calc: { type: "array", items: S, isVirtual: true, returnByDefault: true, queryConfig }, deep: { type: "object", properties: { p: { ...S, queryConfig: {} } } } })] } }), runner);
       expect((await put(own, "odd/a", { plain: "p" }, true)).status).toBe(501);
@@ -475,21 +472,6 @@ describe("PATCH on lists and below absent properties", () => {
     expect((await patch(own, "rels/a", ...edits)).status).toBe(501);
     expect(await get(own, "rels/a", "a")).toEqual({ _id: "a", a: "old" });
   });
-  it.each<[string, Document]>([
-    ["one relationship with fields picked", { referencedRelationshipFields: ["links"], referencedObjectFields: ["*"] }],
-    ["one relationship named twice", { referencedRelationshipFields: ["links", "links"], referencedObjectFields: ["*"] }],
-    ["two relationships alone", { referencedRelationshipFields: ["links", "more"] }],
-    ["two relationships, flattened", { referencedRelationshipFields: ["links", "more"], referencedObjectFields: ["*"], flattenProperties: true }],
-  ])("faults on a computed property of a shape no probe covered: %s", async (_name, queryConfig) => {
-    expectEmulationFailure(/^.*property behavior queryConfig: odd\/calc.*$/);
-    const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("odd", { plain: S, links: { type: "relationship" }, more: { type: "relationship" },
-      calc: { type: "array", isVirtual: true, returnByDefault: true, items: S, queryConfig } })] } }), runner);
-    expect((await put(own, "odd/a", { calc: ["keep"] }, true)).status).toBe(501);
-    // A write that neither sends it nor returns it goes through.
-    const only = { query: { _fields: "plain" } };
-    expect((await own.request({ method: "PUT", path: "managed/odd/a", headers: { "If-None-Match": "*" }, body: { plain: "p" }, ...only })).status).toBe(201);
-    expect(await own.request({ method: "PATCH", path: "managed/odd/a", body: [{ operation: "replace", field: "/plain", value: "q" }], ...only })).toMatchObject({ status: 200, body: { plain: "q" } });
-  });
   it("gives up on a PATCH whose own hook changes the record it runs for", async () => {
     expectEmulationFailure(/^.*a PATCH of managed\/loop\/a that found the record changed on each of.*$/);
     const own = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...type("loop", { n: { type: "number" }, m: S }),
@@ -664,17 +646,6 @@ describe("who sees what", () => {
     const own = await seeded();
     await script(own, `openidm.update("managed/thing/a", null, { plain: "z" }); "done"`, journey);
     expect(await script(own, kept)).toEqual([priv, "v", "z", null]);
-  });
-});
-
-describe("relationships, which the emulator does not store", () => {
-  it("a real link is missing behaviour, and a has-many null is AIC's 400", async () => {
-    expectEmulationFailure(/^idm-relationship\/write: .*thing\/oneF.*$/);
-    const own = emu.fork();
-    expect(await put(own, "thing/a", { manyF: null }, true)).toMatchObject({ status: 400, body: { message: "Relationship collection cannot be null: manyF" } });
-    const linked = await put(own, "thing/a", { oneF: { _ref: "managed/target/t1", _refProperties: {} } }, true);
-    expect(linked.status).toBe(501);
-    expect((await own.request({ method: "GET", path: "managed/thing/a" })).status).toBe(404);
   });
 });
 

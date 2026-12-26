@@ -67,7 +67,7 @@ export class IdmEmulator {
       });
     this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      this.sync, (type) => config.storage(type), () => (this.ids.getStore() ?? this.newId)());
+      this.sync, (type) => config.storage(type), (name) => config.managedType(name), () => (this.ids.getStore() ?? this.newId)());
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
@@ -77,6 +77,7 @@ export class IdmEmulator {
     for (const [key, value] of this.records) fork.records.set(key, structuredClone(value));
     fork.managed.inheritCookies(this.managed);
     fork.managed.inheritMaterialized(this.managed);
+    fork.managed.inheritLinks(this.managed);
     fork.managed.inheritPasswordTokens(this.managed);
     fork.sync.inherit(this.sync);
     fork.failures = this.failures;
@@ -181,7 +182,7 @@ export class IdmEmulator {
     const absent = result.provenance.filter((entry) => entry.kind === "missing").map((entry) => entry.behavior);
     if (result.status >= 400 || absent.length > 0) {
       const body = document(result.body);
-      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail).host();
+      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass).host();
       throw new HostCallError({ class: error.class, code: error.code, message: error.message, detail: error.detail,
         ...(error.reason === undefined ? {} : { reason: error.reason }),
         ...(absent.length > 0 ? { missing: absent } : {}) });
@@ -200,10 +201,11 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body };
+        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
-          return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body };
+          return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
+            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }) };
         }
         return this.failure({ kind: "internal", message: String(error) });
       }
@@ -226,6 +228,7 @@ export class IdmEmulator {
     const parts = path.split("/");
     const recognized = new Set(["_action", "_fields", "_queryFilter", "_queryId", "_queryExpression",
       "_pageSize", "_pagedResultsOffset", "_pagedResultsCookie", "_sortKeys"]);
+    if (parts[0] === "managed" && parts.length > 3) recognized.add("_totalPagedResultsPolicy");
     for (const key of Object.keys(op.request.query ?? {})) {
       if (key.startsWith("_") && !recognized.has(key)) missing(this.evidence, `request parameter: ${key}`);
     }
@@ -246,7 +249,8 @@ export class IdmEmulator {
     if (parts[0] === "managed") {
       const type = this.config.managedType(parts[1] ?? "");
       if (!type) return this.knownAbsent("managed", path, parts.slice(0, 2).join("/"), op, forcedMethod);
-      if (parts.length > 3) missing(this.evidence, "managed subresource routing");
+      if (parts.length > 5) missing(this.evidence, "managed subresource routing");
+      if (parts.length > 3) return this.managed.relationshipRoute(type, parts[2]!, parts[3]!, parts[4], op);
       return this.managed.dispatch(type, parts[2], op);
     }
     if (parts[0] === "endpoint") {

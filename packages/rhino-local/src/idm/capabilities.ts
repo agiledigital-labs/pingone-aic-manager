@@ -10,7 +10,8 @@ import { isDocument } from "./document.ts";
 import { missing } from "./errors.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { COMPUTED_SHAPE, computed, computedWritesMeasured, relationship, unsetRelationship } from "./visibility.ts";
+import { relationship } from "./relationships.ts";
+import { COMPUTED_SHAPE, computed, unsetRelationship } from "./visibility.ts";
 
 /** Keys measured to change neither a write nor a read (docs/api/10-managed-objects.md, 2026-12-24). */
 const METADATA = new Set(["title", "description", "order", "options", "iconClass", "searchable", "viewable", "userEditable",
@@ -18,9 +19,10 @@ const METADATA = new Set(["title", "description", "order", "options", "iconClass
 /** Keys the policy, projection, default and hook code reads. */
 const MODELLED = new Set(["type", "properties", "items", "default", "required", "enum", "policies", "minLength", "pattern",
   "onValidate", "onStore", "onRetrieve", "scope", "isVirtual", "returnByDefault", "queryConfig"]);
-/** Relationship upkeep: nothing to do while no relationship is stored. `deleteQueryConfig` sits on ordinary properties too. */
-const RELATIONSHIP = new Set(["resourceCollection", "reverseRelationship", "reversePropertyName", "validate",
-  "notifyRelationships", "notifySelf", "notify", "deleteQueryConfig", "relationshipGrantTemporalConstraintsEnforced"]);
+/** What `relationships.ts` reads. */
+const RELATIONSHIP = new Set(["resourceCollection", "reverseRelationship", "reversePropertyName", "validate", "notifyRelationships", "notifySelf"]);
+/** Relationship upkeep the emulator does not do. `deleteQueryConfig` sits on ordinary properties too. */
+const UPKEEP = new Set(["notify", "deleteQueryConfig", "relationshipGrantTemporalConstraintsEnforced"]);
 /** Root keys that describe the type to the console. */
 const ROOT = new Set(["$schema", "id", "icon", "mat-icon", "type", "title", "description", "order", "viewable", "properties", "required"]);
 function flags(config: Record<string, unknown>, path: string, nested: boolean, evidence: Evidence, value: JsonValue): void {
@@ -33,8 +35,9 @@ function flags(config: Record<string, unknown>, path: string, nested: boolean, e
       if (key === "searchable") evidence.measured("searchable is UI/schema metadata, not a repository index", "docs/api/10-managed-objects.md");
       continue;
     }
-    if (RELATIONSHIP.has(key)) {
-      if (key !== "deleteQueryConfig" || setting !== false) evidence.assumed(`${key} does nothing to a record with no relationships`);
+    if (RELATIONSHIP.has(key)) continue;
+    if (UPKEEP.has(key)) {
+      if (setting !== false) evidence.assumed(`${key} on a property changes nothing about a write or a link`);
       continue;
     }
     // A role's `isConditional` and `isTemporalConstraint` properties land here, with `encryption` and `secureHash`.
@@ -49,7 +52,7 @@ function flags(config: Record<string, unknown>, path: string, nested: boolean, e
 
 function walk(config: Record<string, unknown>, value: JsonValue | undefined, path: string, depth: number, evidence: Evidence): void {
   if (value === undefined || value === null && config.type === "relationship") return;
-  if (config.type === "relationship") missing(evidence, `managed relationship: ${path}`, "idm-relationship/write");
+  if (config.type === "relationship") missing(evidence, `managed relationship: ${path}: a relationship below the top level was not measured`, "idm-relationship/write");
   flags(config, path, depth > 1, evidence, value);
   if (isDocument(config.properties) && isDocument(value)) for (const [name, child] of Object.entries(config.properties)) {
     if (isDocument(child) && Object.hasOwn(value, name)) walk(child, value[name], `${path}/${name}`, depth + 1, evidence);
@@ -89,17 +92,12 @@ export function checkWrite(type: ManagedType, object: Document, names: readonly 
     const path = `${type.name}/${name}`;
     const kind = relationship(config);
     if (Object.hasOwn(config, "queryConfig") && !computed(type, config)) missing(evidence, `property behavior queryConfig: ${path}: ${COMPUTED_SHAPE}`);
-    // A wrong-typed relationship value is the policy's VALID_TYPE; an object or a non-empty list is a link.
-    if (kind && (unsetRelationship(kind, value) || !isDocument(value) && !Array.isArray(value))) {
+    if (kind) {
       checkRelationship(config, path, evidence);
       if (unsetRelationship(kind, value)) checkUnset(type, name, value, evidence);
       continue;
     }
-    if (kind) missing(evidence, `managed relationship: ${path}: the write links records, and the emulator stores no relationships`, "idm-relationship/write");
-    if (computed(type, config)) {
-      if (computedWritesMeasured(type, config)) evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
-      else evidence.assumed("a write drops whatever it sends for a computed property of a shape only read, or only sent one value on a create");
-    }
+    if (computed(type, config)) evidence.measured("a write drops the value it sends for a property AIC computes (queryConfig)", "docs/api/10-managed-objects.md");
     walk(config, value, path, 1, evidence);
   }
 }
