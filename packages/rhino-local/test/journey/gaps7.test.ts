@@ -95,9 +95,16 @@ describe("a concatenated string in shared state", () => {
     expect(await report([PUT + SEND("nodeState.get('k')")], newIdm(), http)).toBe(200);
     expect(await report([PUT + NEXT, SEND("nodeState.get('k')")], newIdm(), http)).toBe(200);
   });
-  // Measured in one node; how a string nested in state reads in the next was not.
+  // The next node in the same request refuses it too on AIC (2026-12-27), and here does not: docs/rhino-local-gaps.md.
   it.each([["itself, from a top-level variable", "c"], ["from inside a stored object", "nodeState.get('o').h"]])("is refused as a header value: %s", async (_name, value) => {
     expect(await report([`${PUT}nodeState.putShared('o',{h:c});${SEND(value)}`], newIdm(), http)).toBe("threw Cannot add values for key 'x-probe': /alpha/alpha");
+  });
+});
+
+describe("merging a string built with + (doc 12)", () => {
+  it.each(["mergeShared", "mergeTransient"])("%s takes one, from a top-level variable too", async (merge) => {
+    expect(await report([`var r=String(nodeState.get('realm')),c=r+r;nodeState.${merge}({k:c,i:r+r,l:[c]});nodeState.mergeShared({objectAttributes:{givenName:c}});` +
+      REPORT("[nodeState.get('k'),nodeState.get('i'),nodeState.get('l')[0],nodeState.get('objectAttributes').givenName].map(String)")])).toEqual(Array(4).fill("/alpha/alpha"));
   });
 });
 

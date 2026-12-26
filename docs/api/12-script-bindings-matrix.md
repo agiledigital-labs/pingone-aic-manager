@@ -899,6 +899,10 @@ key 'x-probe': a-b`, exactly as the original does, a top-level `var` included. T
 the same request gets the same error; after a round trip to the client the value is an ordinary
 string. Wrap it in `String(...)`; `+ ""` builds another one.
 
+`mergeShared` and `mergeTransient` take one as a value, in a list or in `objectAttributes`, from a
+top-level `var` too, and `openidm.patch` stores one as an ordinary string. `setAttribute` refuses one
+(doc 14).
+
 ## Handing a decision node's bindings to a library (verified 2026-10-19)
 
 A `LIBRARY` script gets only the common next-gen bindings — no `nodeState`,

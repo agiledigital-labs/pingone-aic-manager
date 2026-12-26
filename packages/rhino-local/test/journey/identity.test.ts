@@ -120,6 +120,30 @@ describe("idRepository in a journey script", () => {
       "threw InternalError: java.lang.Double",
     ]);
   });
+  it.each<[string, string, string]>([
+    ["a string built in the list", "[a+b]", "org.mozilla.javascript.ConsString"],
+    ["a top-level variable built with +", "[top]", "org.mozilla.javascript.ConsString"],
+    ["a second element built with +", "['B',a+b]", "org.mozilla.javascript.ConsString"],
+    ["a function's variable built with +", "(function(){var v=a+b;return [v];})()", "org.mozilla.javascript.ConsString"],
+    ["a custom bag built with +", "[bag]", "org.mozilla.javascript.ConsString"],
+    ["a boolean", "[true]", "java.lang.Boolean"],
+    ["an object", "[{a:1}]", "org.mozilla.javascript.NativeObject"],
+    ["null, at store()", "[null]", "null"],
+    ["undefined, at store()", "[undefined]", "null"],
+  ])("setAttribute refuses %s, as AIC does, and nothing is stored", async (name, list, message) => {
+    const idm = await idmWithUser(), before = await stored(idm);
+    const attribute = name.startsWith("a custom bag") ? "fr-idm-custom-attrs" : "givenName";
+    const result = await run(`var a=String(Date.now()).slice(0,3),b=String(Date.now()).slice(3,6),top=a+b,bag='{"custom_tier":"'+a+'"}',at='set',said='ok';
+var id=idRepository.getIdentity('${ID}');try{id.setAttribute('${attribute}',${list});at='store';id.store();}catch(e){said=at+' '+e;}
+callbacksBuilder.hiddenValueCallback('r',said);if(!callbacks.isEmpty())action.goTo('true');`, idm);
+    expect(JSON.stringify(result.body)).toContain(`${name.endsWith("store()") ? "store" : "set"} InternalError: ${message}`);
+    expect(await stored(idm)).toEqual(before);
+  });
+  it("setAttribute takes String(a + b), and addAttribute takes a string built with +", async () => {
+    const idm = await idmWithUser();
+    await run(`var a=String(Date.now()).slice(0,1),v='x'+a+'y';var id=idRepository.getIdentity('${ID}');id.setAttribute('givenName',[String(v)]);id.setAttribute('description',[]);id.addAttribute('description',v);id.store();action.goTo('true');`, idm);
+    expect(await stored(idm)).toMatchObject({ givenName: expect.stringMatching(/^x\dy$/), description: expect.stringMatching(/^x\dy$/) });
+  });
   it("replaces the whole custom bag with one JSON object, and shows no property the bag does not hold", async () => {
     const idm = await idmWithUser();
     const store = (bag: string) => `(function(){id.setAttribute('fr-idm-custom-attrs',['${bag}']);id.store();return get('fr-idm-custom-attrs')[0];})()`;
@@ -152,9 +176,7 @@ describe("idRepository in a journey script", () => {
     [/may have a value for "dn"/, "id.getAttributeValues('dn')"],
     [/may have a value for "cn"/, "id.getAttributeValues('cn')"],
     [/AM stores "cn" outside the IDM managed record/, "id.setAttribute('cn',['x'])"],
-    [/element 1 is null/, "id.setAttribute('mail',['a',null])"],
-    [/element 0 is undefined/, "id.setAttribute('mail',[undefined])"],
-    [/element 0 is boolean/, "id.setAttribute('mail',[true])"],
+    [/element 1 is object of a kind/, "id.setAttribute('mail',['a',['b']])"],
     [/a uid another user has/, "(id.setAttribute('uid',['taken']),id.store())"],
   ])("%s: %s fails the test even when the script catches it", async (fault, expression) => {
     const idm = await idmWithUser();

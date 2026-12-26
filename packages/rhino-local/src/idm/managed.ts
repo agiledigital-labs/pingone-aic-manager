@@ -51,6 +51,7 @@ const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isA
 const MAX_ATTEMPTS = 100;
 
 /** The relationships of the type that a record's content, or a PATCH, names. */
+const empty = (value: JsonValue | undefined): boolean => value === null || value === undefined || Array.isArray(value) && value.length === 0;
 const namedRelations = (type: ManagedType, names: readonly string[]): Relation[] => [...new Set(names)].flatMap((name) => relation(type, name) ?? []);
 
 /** A write's links, ready to be applied: nothing after `planned` can refuse them. */
@@ -437,7 +438,10 @@ export class ManagedStore {
   }
 
   private async reach(link: Link, op: Operation, way: readonly string[]): Promise<void> {
-    if (way.includes(link.far)) return;
+    if (way.includes(link.far)) {
+      if (way.length > 2) this.evidence.assumed("a cycle of three or more records stops where it comes back, as a two-record one does");
+      return;
+    }
     const changed = await this.touch(link.far, op);
     if (changed) await this.passOn(link.far, [...new Set([...changed, ...(link.farField === null ? [] : [link.farField])])], op, [...way, link.far]);
   }
@@ -576,7 +580,7 @@ export class ManagedStore {
 
   private async prepare(type: ManagedType, id: string, op: Operation, oldObject: Document | null, method: "create" | "update"): Promise<Document> {
     const object = op.request.method === "PATCH" && oldObject ?
-      this.patch(type, oldObject, op) : document(op.request.body);
+      this.patch(type, oldObject, op) : structuredClone(document(op.request.body));
     this.evidence.assumed("undeclared attribute checking applies to external and internal writes");
     const undeclared = Object.keys(object).filter((key) => key !== "_id" && key !== "_rev" && !Object.hasOwn(type.schema.properties, key));
     if (undeclared.length) {
@@ -629,8 +633,8 @@ export class ManagedStore {
     this.evidence.measured("property onStore always replaces the property including absent and undefined values");
     await this.scripts.properties(type, "onStore", invocation);
     await this.scripts.hook(type, "onStore", invocation);
-    checkWrite(type, object, (patch || op.notified) && oldObject ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], oldObject[name])) : Object.keys(object),
-      this.evidence);
+    const from = op.notified ? op.request.body as Document : patch ? oldObject : null;
+    checkWrite(type, object, from ? Object.keys(object).filter((name) => !isDeepStrictEqual(object[name], from[name])) : Object.keys(object), this.evidence);
     return object;
   }
 
@@ -738,7 +742,7 @@ export class ManagedStore {
     this.records.set(key, structuredClone(record));
     this.remember(key, record, injected);
     if (touched.length > 0) this.evidence.assumed("a create that makes links passes its values on through notifyRelationships as an update does");
-    await this.spread(key, touched, [...this.changed(undefined, record), ...touched.map(({ by }) => by.name)], op);
+    await this.spread(key, touched, [...this.changed(undefined, record).filter((name) => !empty(record[name])), ...touched.map(({ by }) => by.name)], op);
     const posted = this.attach(key, structuredClone(record), sent, added);
     await this.afterWrite(type, id, op, posted, null, "create", record);
     const selectors = fields(op.request.query?._fields);
@@ -774,6 +778,17 @@ export class ManagedStore {
       this.evidence.measured("a PUT with If-Match: * runs no read hook", RELATIONSHIPS);
       skipRead = true;
     }
+    const answered = (of: readonly Relation[]): Reply =>
+      ({ status: 200, body: this.projectVisible(type, this.attach(key, stored, of), selectors, op) });
+    if (!patching && !op.notified && isDocument(op.request.body) && [undefined, "*", stored._rev].includes(revision(op.request))) {
+      const named = namedRelations(type, Object.keys(op.request.body));
+      if (this.equalContent(type, key, op, stored, this.attach(key, {}, named))) {
+        this.evidence.measured("a PUT whose content is what the record holds runs no hook but the onCreate of one without If-Match, and leaves _rev as it was", RELATIONSHIPS);
+        if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");
+        return answered(this.selected(type, selectors));
+      }
+    }
+    if (op.notified) this.evidence.assumed("a notified record's read hooks run once: one more read was logged on the tenant than its known steps account for");
     if (!skipRead) {
       this.evidence.assumed("update pre-read and retrieval hooks run before revision validation, including stale revisions");
       await this.retrieve(type, id, op, true, []);
@@ -812,12 +827,8 @@ export class ManagedStore {
         if (!this.policy) this.judge(type, id, op, patched, oldObject, false, []);
         this.encodePassword(type, patched, oldObject);
         this.evidence.measured("no-change PATCH only runs read hooks");
-        return { status: 200, body: this.projectVisible(type, this.attach(key, stored, this.selected(type, selectors)), selectors, op) };
+        return answered(this.selected(type, selectors));
       }
-    } else if (!op.notified && this.equalContent(type, key, op, stored, loaded)) {
-      this.evidence.measured("a PUT whose content is what the record holds runs no hook and leaves _rev as it was", RELATIONSHIPS);
-      if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");
-      return { status: 200, body: this.projectVisible(type, this.attach(key, stored, this.selected(type, selectors)), selectors, op) };
     }
     const object = await this.prepare(type, id, op, oldObject, "update");
     if (this.records.get(key) !== original) return undefined;
@@ -825,6 +836,7 @@ export class ManagedStore {
     this.checkClaims(type, id, object, oldObject);
     this.sync.check(type.name, "update", op.notified);
     const plan = this.planned(type, key, object, loaded);
+    if (op.notified && plan.changes.length > 0) missing(this.evidence, `a notified record whose own onUpdate changes one of its links: ${key}`, "idm-relationship/write");
     // A link another write made or took since would be undone by this one, whose list does not know of it.
     if (plan.changes.length > 0 && !isDeepStrictEqual(before, this.edges(key, loading))) return undefined;
     if (!patching) for (const [name, value] of Object.entries(this.keptValues(type, object, stored, op))) setOwn(object, name, value as JsonValue);
@@ -847,8 +859,8 @@ export class ManagedStore {
     const posted = this.attach(key, structuredClone(record), held, added);
     await this.afterWrite(type, id, op, posted, oldObject, "update", record);
     this.evidence.assumed("managed update and patch return the stored object with status 200");
-    const answered = selectors.length > 0 ? this.selected(type, selectors) : loading;
-    return { status: 200, body: this.projectVisible(type, this.attach(key, posted, answered), selectors, op, shown) };
+    const answer = selectors.length > 0 ? this.selected(type, selectors) : loading;
+    return { status: 200, body: this.projectVisible(type, this.attach(key, posted, answer), selectors, op, shown) };
   }
 
   /** The ids and versions of the links under the given relationships. */
@@ -906,6 +918,7 @@ export class ManagedStore {
     this.checkRevision(object, op.request);
     if (/^(?:alpha|bravo)_role$/.test(type.name) && this.links.from(key, "members").length > 0) {
       this.evidence.measured("deleting a role that a user holds is a 409", "docs/api/10-managed-objects.md");
+      this.evidence.assumed("that 409 comes before the role's onDelete");
       throw new IdmError(409, "Cannot delete a role that is currently granted");
     }
     this.evidence.measured("managed delete hook order; postDelete and onSync object is null");
@@ -1205,7 +1218,7 @@ export class ManagedStore {
       const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name]! : undefined;
       if (relationship(config)) {
         if (!positive(filter) || sorted.includes(field)) missing(this.evidence, `a query of ${type.name} whose filter negates or sorts by the relationship ${name}`, "openidm-query-filter");
-        this.evidence.measured("a filter on a relationship property of the queried type matches nothing", RELATIONSHIPS);
+        this.evidence.measured("a filter on a relationship property of the queried type matches nothing", "docs/api/10-managed-objects.md (Querying a relationship collection, 2026-10-31)");
       }
       if (config && computed(type, config) && type.name === "alpha_user" && comparesEqual(filter, field) && !sorted.includes(field)) {
         this.evidence.measured("an eq filter on the _refResourceId of a computed property of alpha_user matches the users whose list holds that record", COMPUTED);

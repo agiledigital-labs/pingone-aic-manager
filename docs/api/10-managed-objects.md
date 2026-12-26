@@ -2332,11 +2332,12 @@ itself is updated, by a write or by a notification:
   the change affects: one whose path comes through this record and then the changed relationship,
   or ends here and picks a field that changed. If an ordinary property with `notifyRelationships`
   changed in the same write, every changed one counts as ordinary.
-- Records the same write unlinked are not updated.
+- Records the same write unlinked are not updated through `notifyRelationships`.
 - An updated record passes it on by the same rules. A record reached by two paths is updated once
   per path. In a two-record cycle each record was updated twice, and it stopped there.
 
-A notified record runs its read hooks, `onUpdate`, `postUpdate` and `onSync`. `object` holds the
+A notified record runs its read hooks, `onUpdate`, `postUpdate` and `onSync`. (One link change logged
+one more read before the first post hook than the writer's and the notified record's account for.) `object` holds the
 `returnByDefault` relationships and `oldObject` holds none. If its `onUpdate` throws, the original write still
 returns 200, the link change stays, and the notified record's computed values stay stale.
 
@@ -2367,6 +2368,9 @@ A property with a `queryConfig` is computed from relationships and **stored** on
 - A target reached by two paths appears once. A path that resolves to nothing gives `[]`.
 - A path through a parent chain gives the ancestors, nearest first.
 - Create and patch responses include the computed value.
+
+A collection query on `alpha_user` with `/effectiveRoles/_refResourceId eq "<role id>"` finds the
+users holding that role. The same filter on `/roles/...` or `/manager/...` finds none.
 
 On the stock `alpha_user`, linking a user to a role updates `effectiveRoles` at once, and
 deleting a granted role is a 409 `Cannot delete a role that is currently granted`.

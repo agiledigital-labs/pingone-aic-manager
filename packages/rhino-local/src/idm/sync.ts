@@ -6,6 +6,7 @@
  * the mappings run after the write commits, in config order, stopping at the first that fails; a failure never fails the
  * write, and only `onSync` sees it, in `syncResults`. A mapping nobody declared is the fault `idm-implicit-sync/<mapping>`.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { IdmConfig, SyncMapping } from "./config.ts";
 import type { IdmEmulator } from "./emulator.ts";
@@ -58,6 +59,8 @@ export class DeclaredSyncs {
   /** The target id of each (mapping, source record) whose last run left them linked; null when nobody named the target. */
   private links = new Map<string, string | null>();
   private queue: Queued[] = [];
+  private draining: Promise<void> | undefined;
+  private readonly inDrain = new AsyncLocalStorage<true>();
   private log: SyncRun[] = [];
   private recons = 0;
 
@@ -134,6 +137,14 @@ export class DeclaredSyncs {
 
   /** Runs what `queuedSync` mappings hold, oldest first, as AIC does a moment after the write. */
   async drain(): Promise<void> {
+    // Called from a mapping's own function: the drain that function runs in goes on to the rest.
+    if (this.inDrain.getStore()) return;
+    while (this.draining) await this.draining;
+    this.draining = this.inDrain.run(true, () => this.runQueue()).finally(() => { this.draining = undefined; });
+    await this.draining;
+  }
+
+  private async runQueue(): Promise<void> {
     for (let entry = this.queue[0]; entry; entry = this.queue[0]) {
       await this.run(entry.mapping, entry.id, entry.source, entry.deleted, "queue");
       this.queue.shift();

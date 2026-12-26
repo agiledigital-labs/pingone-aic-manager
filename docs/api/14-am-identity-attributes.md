@@ -454,7 +454,11 @@ Next-gen scripted decision, throwaway `alpha_user`s.
 
 **Writing.** `setAttribute` needs an array. A string is `InternalError: Can't find method
 …ScriptedIdentityScriptWrapper.setAttribute(string,string).`, `null` is an `InternalError` about
-`attributeValues`, and `[5]` is `InternalError: java.lang.Double`. Values are not visible until
+`attributeValues`. An element that is not a plain string is an `InternalError` whose message is its
+Java class: `java.lang.Double` for `[5]`, `java.lang.Boolean`, `org.mozilla.javascript.NativeObject`,
+and `org.mozilla.javascript.ConsString` for a **string built with `+`** (`[a + b]`, or a variable
+holding one, anywhere in the list). Use `String(a + b)`. `[null]` and `[undefined]` fail at `store()`
+with `InternalError: null`. `addAttribute(name, a + b)` works. Values are not visible until
 `store()`, which changes `_rev`.
 
 | `setAttribute` then `store()`                                                             | Result                                                                                                                        |

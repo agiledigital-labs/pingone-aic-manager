@@ -3083,7 +3083,8 @@ JavaException the tenant throws (doc 25, "httpClient connection failures").
 
 **`idRepository`** in a decision script reads and writes the IDM emulator's `alpha_user`
 records under their AM attribute names (doc 14, "`idRepository` in a journey"): an identity sees
-an `openidm.patch` made since, and `store()` is visible to `openidm`. That `store()` runs no
+an `openidm.patch` made since, and `store()` is visible to `openidm`. Reading a relationship by its
+AM name (`fr-idm-managed-user-roles`) is missing, links or none; read it with `openidm`. That `store()` runs no
 IDM policy, hook or mapping is assumed.
 
 **The custom-attribute bag.** A journey keeps `fr-idm-custom-attrs` as the IDM record's `custom_*`
@@ -3105,7 +3106,8 @@ node's `expiration`, and `useScript: true`, are missing.
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:
 stored inside an object and read by a **later node in the same request**, AIC still refuses it,
-while the emulator has an ordinary string. Wrap such values in `String(...)`.
+while the emulator has an ordinary string. `setAttribute` refuses one in its list too. Wrap such
+values in `String(...)`.
 
 The caller supplies one IDM emulator per test, shared with the journey, so
 script `openidm` calls execute managed hooks in that instance. `fork()` shares

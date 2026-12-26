@@ -124,6 +124,24 @@ it("a queued entry whose function throws stays queued", async () => {
   expect(brief(emu.syncRuns)).toEqual(["one CREATE w1 queue ok"]);
 });
 
+describe("drainSyncQueue while it is already running", () => {
+  const queued = [mapping("one", { queuedSync: { enabled: true } })];
+  const slow = async () => { await new Promise((done) => setTimeout(done, 5)); return "ok" as const; };
+  it("runs each entry once, and both calls wait for all of them", async () => {
+    const emu = emulator({ one: slow }, queued);
+    await create(emu);
+    await change(emu, "b");
+    await Promise.all([emu.drainSyncQueue(), emu.drainSyncQueue().then(() => expect(emu.syncRuns).toHaveLength(2))]);
+    expect(brief(emu.syncRuns)).toEqual(["one CREATE w1 queue ok", "one UPDATE w1 queue ok"]);
+  });
+  it("does nothing when the mapping's own function calls it", async () => {
+    const emu = emulator({ one: async (_event, idm) => { await idm.drainSyncQueue(); return slow(); } }, queued);
+    await create(emu);
+    await emu.drainSyncQueue();
+    expect(brief(emu.syncRuns)).toEqual(["one CREATE w1 queue ok"]);
+  });
+});
+
 describe("recon reconById from a script", () => {
   const recon = async (emu: IdmEmulator, params: Record<string, unknown>) => (await send(emu, { method: "GET", path: "endpoint/recon", query: { p: JSON.stringify(params) } })).r;
 

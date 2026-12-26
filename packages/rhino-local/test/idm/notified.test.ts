@@ -181,6 +181,18 @@ describe("a notified record", () => {
     await tenant.patch("h/2", { "/m/-": ref("h/1") });
     expect(JSON.parse(String((await tenant.get("h/1", "hist")).hist))).toEqual([["_id", "_rev", "name", "od", "rd"], ["_id", "_rev", "name"]]);
   });
+  it("with an unset default has-one, in a type that requires nothing, is updated", async () => {
+    const bare = (name: string, properties: Document) => ({ name, schema: { properties: { name: S, hist: S, ...properties } }, onUpdate: js("object.hist = (object.hist || '') + 'U';") }) as unknown as ManagedType;
+    const tenant = new Tenant([bare("c", {}), bare("h", { m: many("h", "n", NOTIFY), n: many("h", "m"), od: one("c", undefined, { returnByDefault: true }) })]);
+    await tenant.make("h/1", "h/2");
+    await follow(tenant, ["h/1"], [["link", (t) => t.patch("h/2", { "/m/-": ref("h/1") }), [1]]]);
+  });
+  it("whose onUpdate changes one of its links stops the test", async () => {
+    const tenant = new Tenant([type("c", {}), type("h", { m: many("h", "n", NOTIFY), n: many("h", "m"), od: one("c", undefined, { returnByDefault: true }) }, { onUpdate: js("if (object._id === '1') object.od = {_ref: 'managed/c/1'};") })]);
+    await tenant.make("c/1", "h/1", "h/2");
+    expect((await tenant.patch("h/2", { "/m/-": ref("h/1") })).status).toBe(501);
+    expectEmulationFailure(/^.*a notified record whose own onUpdate changes one of its links: managed\/h\/1.*$/s);
+  });
   it("whose type a mapping reads runs that mapping, and stops the test when no outcome is declared", async () => {
     const types = [type("s", { m: many("t", "n", NOTIFY) }), type("t", { n: many("s", "m") })];
     const mappings = [{ name: "out", source: "managed/t", target: "system/crm/account" }];
@@ -252,7 +264,38 @@ describe("a relationship config/repo.ds maps", () => {
   });
 });
 
+describe("a write", () => {
+  it("that creates a record does not count the properties it leaves unset", async () => {
+    // An unset property of an alpha_user reads as null or [].
+    const tenant = new Tenant([type("alpha_user", { r: many("d", "m"), p: { ...S, ...passes("r") }, l: { type: "array", items: S, ...passes("r") } }), type("d", { m: many("alpha_user", "r") })]);
+    const user = (n: number, body: Document): Step[1] => (t) => t.call("PUT", `alpha_user/00000000-0000-0000-0000-00000000000${n}`, { name: "n", r: [ref("d/1")], ...body }, {}, { "If-None-Match": "*" });
+    await tenant.make("d/1");
+    await follow(tenant, ["d/1"], [["unset", user(1, {}), [0]], ["set", user(2, { p: "x" }), [1]]]);
+  });
+  it.each<[string, (rev: string) => Record<string, string>, string]>([
+    ["no header", () => ({}), "C"], ["If-Match: *", () => ({ "If-Match": "*" }), ""], ["If-Match: its revision", (rev) => ({ "If-Match": rev }), ""],
+  ])("that changes nothing runs no read or update hook with %s", async (_name, headers, ran) => {
+    const log = (letter: string) => js(`openidm.patch('managed/log/1', null, [{operation:'replace', field:'/name', value: openidm.read('managed/log/1').name + '${letter}'}]);`);
+    const tenant = new Tenant([type("log", {}, {}), type("t", {}, { onCreate: log("C"), onRead: log("R"), onRetrieve: log("T"), onUpdate: log("U") })]);
+    await tenant.make("log/1", "t/1");
+    const text = async () => String((await tenant.get("log/1", "name")).name);
+    const before = await text();
+    expect(await tenant.call("PUT", "t/1", { name: "1" }, {}, headers("0"))).toMatchObject({ status: 200, body: { _rev: "0" } });
+    expect((await text()).slice(before.length)).toBe(ran);
+  });
+});
+
 describe("refusals", () => {
+  it("a property whose notifyRelationships names itself stops the test", async () => {
+    const tenant = new Tenant([type("t", { up: one("t", undefined, passes("up")) }, {})]);
+    expect((await tenant.call("GET", "t/1")).status).toBe(501);
+    expectEmulationFailure(/^.*t\/up names itself.*$/s);
+  });
+  it("a relationship of the client's own on a stock type has unknown storage without config/repo.ds, unlike a stock one", () => {
+    const config = (repo?: unknown) => new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("alpha_user", {}, {})] }, ...(repo === undefined ? {} : { repo }) } as never);
+    const of = (at: IdmConfig) => ["custom_boss", "roles"].map((field) => at.linkStorage("alpha_user", field));
+    expect([of(config()), of(config({ resourceMapping: {} }))]).toEqual([["unknown", "reference"], ["generic", "reference"]]);
+  });
   it("a role a user holds is not deleted", async () => {
     const id = "00000000-0000-0000-0000-000000000001";
     const tenant = new Tenant([type("alpha_user", { roles: many("alpha_role", "members") }, {}), type("alpha_role", { members: many("alpha_user", "roles") }, {})]);

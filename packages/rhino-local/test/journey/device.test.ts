@@ -65,11 +65,11 @@ async function journey({ then = null, bare = false, username = "zed", collector 
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ name: "alpha_user", schema: { properties: { userName: { type: "string" } } } }] } }), runner);
   expect((await idm.request({ method: "PUT", path: `managed/alpha_user/${ID}`, body: { userName: "zed" } })).status).toBe(201);
   const emulator = new JourneyEmulator(config, runner, idm, options);
-  const send = (body: JsonValue = {}) => emulator.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body });
-  const answer = async (value: JsonValue) => {
-    const body = structuredClone((await send()).body) as { callbacks: Wire[] };
+  const send = (body: JsonValue = {}, to = emulator) => to.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body });
+  const answer = async (value: JsonValue, to = emulator) => {
+    const body = structuredClone((await send({}, to)).body) as { callbacks: Wire[] };
     body.callbacks[0]!.input![0]!.value = typeof value === "string" ? value : JSON.stringify(value);
-    return send(body as unknown as JsonValue);
+    return send(body as unknown as JsonValue, to);
   };
   return { emulator, send, answer };
 }
@@ -101,6 +101,18 @@ describe("DeviceProfileCollectorNode", () => {
   ])("fails the login for %s", async (_name, profile) => {
     expect(await (await journey()).answer(profile)).toMatchObject(LOGIN_FAILURE);
   });
+});
+
+it("a Page of the collector alone says that its pageNodeCallbacks are assumed", async () => {
+  const config = new JourneyConfig({
+    realm: "alpha",
+    trees: { t: { entryNodeId: "p", nodes: { p: { nodeType: "PageNode", connections: { outcome: SUCCESS } } } } },
+    nodes: { PageNode: { p: { nodes: [{ _id: "d", nodeType: "DeviceProfileCollectorNode", displayName: "d" }] } }, DeviceProfileCollectorNode: { d: { maximumSize: "3", deviceMetadata: true, deviceLocation: true, message: {} } } },
+    scripts: {},
+  });
+  const emulator = new JourneyEmulator(config, runner, new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner));
+  const sent = await emulator.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body: {} });
+  expect(sent.provenance).toContainEqual({ kind: "assumed", behavior: "a Page whose only child is a DeviceProfileCollectorNode records it in pageNodeCallbacks" });
 });
 
 it("a Page holds the collector beside a username, and an empty answer sends the page again", async () => {
@@ -168,6 +180,12 @@ describe("DeviceMatchNode", () => {
     expect(outcome(await answer(PROFILE))).toBe("true");
     expect(emulator.deviceProfiles(ID)).toEqual([stored("d1", 7)]);
   });
+  it("dates it in a fork alone", async () => {
+    const { answer, emulator } = await journey({ then: "match", options: { deviceProfiles: { [ID]: [stored("d1", 5)] }, now: () => 7_000_000n } });
+    const fork = emulator.fork();
+    expect(outcome(await answer(PROFILE, fork))).toBe("true");
+    expect([fork, emulator].map((one) => one.deviceProfiles(ID)[0]!.lastSelectedDate)).toEqual([7, 5]);
+  });
   it.each<[string, Setup, JsonValue]>([
     ["no metadata", {}, { identifier: "d1" }],
     ["an unknown user", { username: "nobody" }, PROFILE],
@@ -214,6 +232,8 @@ describe("DeviceSaveNode", () => {
     const fork = emulator.fork();
     expect(fork.deviceProfiles(ID)).toEqual(emulator.deviceProfiles(ID));
     expect(fork.deviceProfiles(ID)).toHaveLength(1);
+    await answer({ ...PROFILE, identifier: "d2" }, fork);
+    expect([fork, emulator].map((one) => one.deviceProfiles(ID).map(({ identifier }) => identifier))).toEqual([["d1", "d2"], ["d1"]]);
   });
   it.each([0, -1, 1.5])("fails loudly on maxSavedProfiles %s", async (maxSavedProfiles) => {
     expectEmulationFailure(/^.*DeviceSaveNode maxSavedProfiles.*$/s);

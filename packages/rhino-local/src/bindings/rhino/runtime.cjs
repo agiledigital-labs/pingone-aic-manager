@@ -795,6 +795,16 @@ var __rhinoLocalScriptSignature = (function (host) {
   };
 })(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null);
 
+// A string the script built with `+`, which Rhino holds as a ConsString. `typeof` is "string" for
+// one used where it is built and "object" for one read back from a top-level variable. Without a
+// JVM there is no such thing.
+var __rhinoLocalIsConcatenation = (function (host) {
+  return function __rhinoLocalIsConcatenation(value) {
+    return host !== null && (typeof value === "string" || (typeof value === "object" && value !== null)) &&
+      host("isConcatenation", value) === true;
+  };
+})(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null);
+
 function __rhinoLocalInternalError(message) {
   if (typeof InternalError === "function") {
     return new InternalError(message);
@@ -842,7 +852,8 @@ function __rhinoLocalIsPlainObject(value) {
   return (
     value !== null &&
     typeof value === "object" &&
-    !Array.isArray(value)
+    !Array.isArray(value) &&
+    !__rhinoLocalIsConcatenation(value)
   );
 }
 
@@ -1396,9 +1407,7 @@ nodeState.get = function (key) {
   // stored (measured 2026-12-27, docs/api/12); one inside a stored object keeps
   // the script's own ConsString.
   var value = __rhinoLocalLookupState(String(key));
-  // A concatenation held in a top-level variable is stored wrapped as a Java object.
-  return typeof value === "string" || (value !== null && typeof value === "object" &&
-    __rhinoLocalScriptSignature([value]) === "org.mozilla.javascript.ConsString") ? String(value) : value;
+  return typeof value === "string" || __rhinoLocalIsConcatenation(value) ? String(value) : value;
 };
 
 nodeState.isDefined = function (key) {
@@ -4070,7 +4079,8 @@ httpClient.send = function (uri, requestOptions) {
 // a family is assumed from its measured representative (istr1 for istr1..20).
 // `none` / `one` / `many` say what 0, 1 and 2+ values become:
 //   "remove" (the property reads null), "empty" ([]), "scalar", "array",
-//   "violation" (store throws ldap errorcode=65, nothing applied) or
+//   "violation" (store throws ldap errorcode=65, nothing applied),
+//   "null error" (store throws `InternalError: null`) or
 //   "unmeasured" (the local lane refuses).
 // `syntax` values that DS rejects throw ldap errorcode=21, nothing applied.
 // Inventory and collision policy are shared with Node validation via preamble.
@@ -4555,7 +4565,8 @@ idRepository.getIdentity = function (userName) {
       var there = held ? found[held] : null;
       if (held === "" || (there !== undefined && there !== null && !(Array.isArray(there) && there.length === 0))) {
         throw __rhinoLocalFault("identity-attribute-unread", "rhino-local: idRepository.getIdentity().getAttributeValues: how AM shows " +
-          JSON.stringify(String(name)) + " when the user has a value is unmeasured, so the local lane cannot give it");
+          JSON.stringify(String(name)) + (held === "" ? ", a relationship, is unmeasured whether or not it holds a link" : " when the user has a value is unmeasured") +
+          ", so the local lane cannot give it");
       }
       return [];
     }
@@ -4624,20 +4635,34 @@ idRepository.getIdentity = function (userName) {
         throw new InternalError("Can't find method org.forgerock.openam.scripting.api.identity.ScriptedIdentityScriptWrapper.setAttribute(string," +
           typeof attributeValues + ").");
       }
-      if (Array.isArray(attributeValues) && attributeValues.some(function (one) { return typeof one === "number"; })) {
-        throw new InternalError("java.lang.Double");
-      }
       if (!Array.isArray(attributeValues)) {
         throw __rhinoLocalFault("identity-set-attribute-non-array", "rhino-local: setAttribute requires an array of strings");
       }
+      // AIC names the Java class of the first element that is not a java.lang.String, which a
+      // string built with `+` is not (measured 2026-12-27, docs/api/14). null passes until store().
+      var taken = [];
       for (var at = 0; at < attributeValues.length; at += 1) {
-        if (typeof attributeValues[at] !== "string") {
-          throw __rhinoLocalFault("identity-set-attribute-non-string", "rhino-local: idRepository.getIdentity().setAttribute: element " + at +
-            " is " + (attributeValues[at] === null ? "null" : typeof attributeValues[at]) + "; only strings and numbers were measured. Pass strings");
+        var element = attributeValues[at];
+        if (__rhinoLocalIsConcatenation(element)) {
+          throw new InternalError("org.mozilla.javascript.ConsString");
         }
+        if (typeof element === "number") {
+          throw new InternalError("java.lang.Double");
+        }
+        if (typeof element === "boolean") {
+          throw new InternalError("java.lang.Boolean");
+        }
+        if (element !== null && element !== undefined && typeof element !== "string") {
+          if (Object.prototype.toString.call(element) === "[object Object]" && __rhinoLocalScriptSignature([element]) === "object") {
+            throw new InternalError("org.mozilla.javascript.NativeObject");
+          }
+          throw __rhinoLocalFault("identity-set-attribute-non-string", "rhino-local: idRepository.getIdentity().setAttribute: element " + at +
+            " is " + typeof element + " of a kind that was not measured. Pass strings");
+        }
+        taken.push(element === undefined ? null : element);
       }
       writable("setAttribute", attributeName);
-      pending[canonical(attributeName)] = attributeValues.map(String);
+      pending[canonical(attributeName)] = taken;
     },
     addAttribute: function (attributeName, attributeValue) {
       refresh("addAttribute");
@@ -4675,6 +4700,9 @@ idRepository.getIdentity = function (userName) {
       // leaves every attribute in it unchanged (measured, one good and one
       // bad attribute in a single store()).
       for (i = 0; i < names.length; i += 1) {
+        if (pending[names[i]].indexOf(null) !== -1) {
+          throw new InternalError("null");
+        }
         var layout = __rhinoLocalIdentityLayout(names[i]);
         var given = pending[names[i]];
         var rule = given.length === 0 ? layout.none : given.length === 1 ? layout.one : layout.many;

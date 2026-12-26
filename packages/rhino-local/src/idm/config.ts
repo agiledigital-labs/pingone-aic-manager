@@ -165,7 +165,7 @@ export class IdmConfig {
       return kind === "reference" ? "reference" : kind === "reverseReference" ? "reverse" : "generic";
     }
     const stock = /^(?:alpha|bravo)_(user|role)$/.exec(type)?.[1];
-    if (stock !== undefined) return STOCK_LINKS[stock]![field] ?? "generic";
+    if (stock !== undefined) return STOCK_LINKS[stock]![field] ?? (this.repo === undefined ? "unknown" : "generic");
     return this.repo === undefined ? "unknown" : "generic";
   }
 
