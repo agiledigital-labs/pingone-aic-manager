@@ -387,11 +387,16 @@ public final class Runner {
     final List<String> customBlocked;
     final List<String> customOutcomes;
     final String customErrorRoute;
+    final String configHarvest;
     try {
       customProperties = Json.optionalString(job, "customProperties");
       customBlocked = Json.optionalStringList(job, "customBlocked");
       customOutcomes = Json.optionalStringList(job, "customOutcomes");
       customErrorRoute = Json.optionalString(job, "customErrorRoute");
+      configHarvest = Json.optionalString(job, "configHarvest");
+      if (configHarvest != null && (bridge == null || customProperties != null)) {
+        throw new IllegalArgumentException("configHarvest goes with a journey job that is not a custom node");
+      }
       if ((customProperties == null) != (customBlocked == null)
           || (customProperties == null) != (customOutcomes == null)
           || (customProperties == null && customErrorRoute != null)
@@ -568,6 +573,11 @@ public final class Runner {
             thrown.put("value", customHarvest(cx, bridge, route));
           }
         }
+        // A Configuration Provider that throws keeps what it wrote too, and has no config.
+        if (configHarvest != null) {
+          thrown.put("valueKind", "string");
+          thrown.put("value", bridge.harvestConfig(cx, scope, null));
+        }
         return thrown;
       } catch (Error e) {
         if (isInterrupt(e)) {
@@ -596,7 +606,9 @@ public final class Runner {
                           cx,
                           bridge,
                           CustomNodeScope.route(CustomNodeScope.outcome(custom), customOutcomes, customErrorRoute))
-                      : bridge.harvest(cx)),
+                      : configHarvest != null
+                          ? bridge.harvestConfig(cx, scope, configHarvest)
+                          : bridge.harvest(cx)),
               null);
         }
         finally { Timing.add("harvest", phase); }

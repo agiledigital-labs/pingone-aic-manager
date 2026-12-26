@@ -988,6 +988,7 @@ export class RhinoRunner {
     if (job.customBlocked !== undefined) payload.customBlocked = job.customBlocked;
     if (job.customOutcomes !== undefined) payload.customOutcomes = job.customOutcomes;
     if (job.customErrorRoute !== undefined) payload.customErrorRoute = job.customErrorRoute;
+    if (job.configHarvest !== undefined) payload.configHarvest = job.configHarvest;
     const transcript: Array<{ call: HostCall; reply: HostReply | undefined }> = [];
     let transcriptFrozen = false;
     const primaryCall = bindEmulationOwner((call: HostCall): Promise<HostReply> => this.#failures.run(

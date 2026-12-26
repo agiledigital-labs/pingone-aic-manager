@@ -107,12 +107,12 @@ function __rhinoLocalCfgNoRender(out, label) {
 
 // Measured: on the request that reaches the node, callbacks.isEmpty() is
 // true. On the re-run when the wrapped node's callbacks are submitted it is
-// false; that second invocation is not emulated, and nothing else on the
+// false; only a journey gets there (`resumed`), a case being one invocation. Nothing else on the
 // binding was read.
-function __rhinoLocalCfgCallbacks() {
+function __rhinoLocalCfgCallbacks(resumed) {
   var out = __rhinoLocalCtxBare();
   __rhinoLocalCtxMethod(out, "callbacks", "ScriptedCallbacksWrapper", "isEmpty", 0, function () {
-    return true;
+    return !resumed;
   });
   __rhinoLocalCtxFaulting(out, "callbacks", __rhinoLocalCfgCallbackMethods);
   __rhinoLocalCtxToJSON(out, "callbacks");
@@ -177,7 +177,7 @@ function __rhinoLocalSeedConfigProvider(given) {
   __rhinoLocalHide(nodeState, "keys", function () {
     throw __rhinoLocalShutterError("java.util.HashSet");
   });
-  callbacks = __rhinoLocalCfgCallbacks();
+  callbacks = __rhinoLocalCfgCallbacks(given.resumed === true);
   callbacksBuilder = __rhinoLocalCfgCallbacksBuilder();
   action = __rhinoLocalCfgAction();
   __rhinoLocalCtxSeal();
@@ -275,10 +275,19 @@ function __rhinoLocalCfgResult(assigned, value) {
   return { returned: "config", config: config, refusal: null };
 }
 
-function __rhinoLocalHarvestConfigProvider() {
+function __rhinoLocalReadConfigProvider() {
   __rhinoLocalCtxAudit();
   var assigned = Object.prototype.hasOwnProperty.call(__rhinoLocalTop, "config");
-  var result = __rhinoLocalCfgResult(assigned, assigned ? __rhinoLocalTop.config : undefined);
+  return __rhinoLocalCfgResult(assigned, assigned ? __rhinoLocalTop.config : undefined);
+}
+
+// What the node in a journey does with `config` (java/AmHostBridge.java, harvestConfig).
+function __rhinoLocalJourneyConfigProvider() {
+  return JSON.stringify(__rhinoLocalReadConfigProvider());
+}
+
+function __rhinoLocalHarvestConfigProvider() {
+  var result = __rhinoLocalReadConfigProvider();
   var effects = JSON.parse(__rhinoLocalHarvest());
   // The context decides no outcome: the wrapped node does.
   effects.outcome = null;

@@ -1162,6 +1162,24 @@ final class AmHostBridge extends BaseFunction {
     return harvest(cx, true, route);
   }
 
+  /**
+   * A Configuration Provider's harvest: the state effects, plus {@code config}, the text the
+   * preamble function {@code reader} makes of the script's {@code config} global, or null after a
+   * throw. The context decides no outcome, so none is read.
+   */
+  String harvestConfig(Context cx, Scriptable scope, String reader) {
+    String effects = harvest(cx, true, null);
+    Object config = null;
+    if (reader != null) {
+      Object read = ScriptableObject.getProperty(scope, reader);
+      if (!(read instanceof Function)) throw protocol("configHarvest " + reader + " is not a function");
+      config = ((Function) read).call(cx, scope, scope, new Object[0]);
+      if (!(config instanceof CharSequence)) throw protocol("configHarvest did not answer text");
+    }
+    return effects.substring(0, effects.length() - 1)
+        + ",\"config\":" + (config == null ? "null" : config.toString()) + "}";
+  }
+
   private String harvest(Context cx, boolean custom, String customRoute) {
     if (top == null) throw protocol("journey bridge used before install");
     Object queued = ScriptableObject.getProperty(runtime, "callbacks");
@@ -1235,7 +1253,7 @@ final class AmHostBridge extends BaseFunction {
     // 2026-11-25, docs/api/25-journey-runtime.md). Absent, undefined and null mean no entry; a
     // string or a map is kept; anything else (an array, a number, a boolean) fails the tree.
     if (custom) {
-      out.append(",\"customRoute\":").append(Json.quote(customRoute));
+      out.append(",\"customRoute\":").append(customRoute == null ? "null" : Json.quote(customRoute));
       return out.append('}').toString();
     }
     Object audit = ScriptableObject.getProperty(top, "auditEntryDetail");

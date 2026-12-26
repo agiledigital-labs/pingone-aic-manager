@@ -13,7 +13,7 @@ import { Evidence } from "../idm/provenance.ts";
 import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
-import { decisionNodeClassAllowList } from "../bindings/allowlist.ts";
+import { configProviderClassAllowList, decisionNodeClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
@@ -206,9 +206,36 @@ export function listOutcomes(
     if (!def) missing(`custom node type: ${type}`);
     return customOutcomes(def);
   }
+  if (type === "ConfigProviderNode") {
+    if (typeof node.nodeType !== "string") return undefined;
+    // AM lists the wrapped type's outcomes for a configuration that does not exist yet.
+    const own = listOutcomes(config, node.nodeType, {}, missing);
+    return own && [...own, CONFIGURATION_FAILED];
+  }
   const dynamic = extraOutcomes(type, node);
   if (dynamic) return dynamic;
   return Object.hasOwn(OUTCOMES, type) ? OUTCOMES[type] : undefined;
+}
+/** The outcome a ConfigProviderNode adds to those of the node it wraps. */
+const CONFIGURATION_FAILED = "CONFIGURATION_FAILED";
+const CONFIG_PROVIDER_SOURCE = "docs/api/25-journey-runtime.md (Configuration Provider, 2026-12-27)";
+const WRAPPED_MEASURED = ["MessageNode", "SetStateNode", "ModifyAuthLevelNode", "UsernameCollectorNode"];
+/** Nodes that hold a script or other nodes: what a script-built configuration of one does is unmeasured. */
+const WRAPPED_REFUSED = ["ScriptedDecisionNode", "InnerTreeEvaluatorNode", "PageNode"];
+/** Whole numbers a wrapped type requires; AM reads one from text too. */
+const WRAPPED_NUMBERS: Readonly<Record<string, readonly string[]>> = { ModifyAuthLevelNode: ["authLevelIncrement"] };
+/** The configuration AM makes of a provider script's `config` for a node type; null when it cannot. */
+function wrappedConfig(type: string, config: NodeDocument, missing: (name: string) => never): NodeDocument | null {
+  if (ESV_PLACEHOLDER.test(JSON.stringify(config))) missing("an ESV placeholder in a ConfigProviderNode script's config");
+  const out: Record<string, unknown> = { ...config };
+  for (const key of WRAPPED_NUMBERS[type] ?? []) {
+    const value = out[key];
+    const number = typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value;
+    if (typeof number === "number" && !Number.isInteger(number)) missing(`a ConfigProviderNode script's fractional ${key}`);
+    if (typeof number !== "number") return null;
+    out[key] = number;
+  }
+  return out as NodeDocument;
 }
 /** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
 function unusableLibrary(script: ScriptDocument): string | undefined {
@@ -1126,23 +1153,27 @@ export class JourneyEmulator {
     log?: RequestLog,
     synthetic?: ScriptDocument,
     custom?: { def: CustomNodeType; properties: Record<string, JsonValue> },
+    /** A Configuration Provider node's script: receives what it left in `config`, null when AM refuses it. */
+    provider?: (config: NodeDocument | null) => void,
   ): Promise<NodeResult> {
     const currentTree = this.tree(frame.tree),
       inner = state.frames.length > 1;
-    for (const key of synthetic ? [] : ["inputs", "outputs"]) {
+    for (const key of synthetic ? [] : provider ? ["scriptInputs"] : ["inputs", "outputs"]) {
       const selectors = config[key];
       if (
         selectors !== undefined &&
         (!Array.isArray(selectors) || selectors.length !== 1 || selectors[0] !== "*")
       )
-        this.missing(`ScriptedDecisionNode ${key} filtering`);
+        this.missing(`${provider ? "ConfigProviderNode" : "ScriptedDecisionNode"} ${key} filtering`);
     }
     const script =
       synthetic ??
       (typeof config.script === "string" ? this.config.script(config.script) : undefined);
     if (!script) this.missing(`script configuration: ${String(config.script)}`);
     // AIC stores SCRIPTED_DECISION_NODE as the other, and refuses a context it does not know (docs/api/04-scripts.md).
-    if (!synthetic && script.context !== undefined && !["AUTHENTICATION_TREE_DECISION_NODE", "SCRIPTED_DECISION_NODE"].includes(script.context))
+    if (provider && script.context !== undefined && !script.context.startsWith("CONFIG_PROVIDER_NODE"))
+      this.missing(`a ConfigProviderNode running a script whose context is ${script.context}`);
+    if (!synthetic && !provider && script.context !== undefined && !["AUTHENTICATION_TREE_DECISION_NODE", "SCRIPTED_DECISION_NODE"].includes(script.context))
       this.missing(`a ScriptedDecisionNode running a script whose context is ${script.context}`);
     if (script.evaluatorVersion !== "2.0")
       this.missing(`script evaluatorVersion: ${script.evaluatorVersion}`);
@@ -1188,7 +1219,8 @@ export class JourneyEmulator {
               ...(custom.def.errorOutcome === true ? { customErrorRoute: SCRIPT_ERROR_OUTCOME } : {}),
             }
           : {}),
-        classAllowList: decisionNodeClassAllowList(),
+        ...(provider ? { configHarvest: "__rhinoLocalJourneyConfigProvider" } : {}),
+        classAllowList: provider ? configProviderClassAllowList() : decisionNodeClassAllowList(),
         ...journeyPreamble({
           shared: state.shared,
           transient: frame.transient,
@@ -1197,7 +1229,7 @@ export class JourneyEmulator {
           inner,
           mustRun: currentTree.mustRun === true,
           identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
-          realm: this.config.realm,
+          realm: `/${this.config.realm}`,
           scriptName: script.name ?? config.script ?? "script",
           scriptId: config.script ?? "script",
           ...(state.existingSession ? { existingSession: state.existingSession } : {}),
@@ -1220,6 +1252,7 @@ export class JourneyEmulator {
           esv: { ...this.esv },
           ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
           ...(synthetic ? { customNode: true } : {}),
+          ...(provider ? { configProvider: { resumed: submitted.length > 0 } } : {}),
           ...(request.headers ? { headers: { ...request.headers } } : {}),
           ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
           parameters: Object.fromEntries(
@@ -1242,6 +1275,13 @@ export class JourneyEmulator {
       if (!SCRIPT_LOG_LEVELS.includes(line.level))
         this.missing(`script logger level: ${line.level}`);
     log?.scriptLines(response.logs ?? [], String(config.script ?? "script"), scriptName);
+    if (provider) {
+      if (typeof response.value !== "string") this.missing("configuration provider harvest serialization");
+      const result = JSON.parse(response.value) as Harvest;
+      this.applyEffects(result, state, frame);
+      provider(result.config?.returned === "config" ? result.config.config : null);
+      return { outcome: null, callbacks: [] };
+    }
     // A custom node's route is decided in the runner before it harvests (CustomNodeScope.route): a
     // throw carries a harvest only when its type routes it (Script Error), keeping what the script
     // wrote before the throw (doc 25).
@@ -1400,6 +1440,8 @@ export class JourneyEmulator {
     if (type === "ScriptedDecisionNode")
       return this.scripted(config, state, frame, submitted, request, log);
     if (type === "PageNode") return this.page(config, state, frame, submitted, request, log);
+    if (type === "ConfigProviderNode" && (config.script !== undefined || !Object.hasOwn(this.declared, id)))
+      return this.configProvider(id, config, state, frame, submitted, request, log);
     if (type.startsWith("designer-")) {
       const def = this.config.customNodeTypes[type];
       if (!def) this.missing(`custom node type: ${type}`);
@@ -1458,6 +1500,45 @@ export class JourneyEmulator {
     this.declaredState(state, frame, id);
     wroteObjectAttributes(state, frame, before);
     return { outcome, callbacks: [] };
+  }
+  /**
+   * A Configuration Provider: its script builds, at runtime, the configuration of the node type it
+   * names, on every request that reaches it. A declared outcome stands in for the wrapped node only.
+   */
+  private async configProvider(
+    id: string,
+    config: NodeDocument,
+    state: State,
+    frame: Frame,
+    submitted: CallbackEffect[],
+    request: AuthenticateRequest,
+    log?: RequestLog,
+  ): Promise<NodeResult> {
+    const type = config.nodeType;
+    if (typeof type !== "string") this.missing("ConfigProviderNode nodeType configuration");
+    if (typeof config.script !== "string") this.missing("ConfigProviderNode script configuration");
+    let built: NodeDocument | null = null;
+    await this.scripted(config, state, frame, submitted, request, log, undefined, undefined, (made) => {
+      built = made;
+    });
+    this.evidence.measured(
+      `a ConfigProviderNode runs its script on every request that reaches it and then the node it wraps, with the script's config; a throw, a config that is not a map and a required value missing or unreadable take ${CONFIGURATION_FAILED}, and what the script wrote to state stays`,
+      CONFIG_PROVIDER_SOURCE,
+    );
+    const wrapped = built === null ? null : wrappedConfig(type, built, (name) => this.missing(name));
+    if (wrapped === null) return { outcome: CONFIGURATION_FAILED, callbacks: [] };
+    const declared = Object.hasOwn(this.declared, id);
+    if (!declared) {
+      if (type === "ChoiceCollectorNode") {
+        this.evidence.measured("a ConfigProviderNode wrapping a ChoiceCollectorNode, whose choices AM does not list as outcomes, fails the login", CONFIG_PROVIDER_SOURCE);
+        return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+      }
+      if (!EMULATED.includes(type) || WRAPPED_REFUSED.includes(type))
+        this.missing(`node type wrapped by a ConfigProviderNode: ${type}`, `; declare what ${id} does in JourneyOptions.declaredOutcomes`);
+      if (!WRAPPED_MEASURED.includes(type))
+        this.evidence.assumed(`a ConfigProviderNode wrapping ${type} runs it as that node with the script's config; which of its values are required was not measured`);
+    }
+    return this.execute(declared ? "declared by test" : type, id, wrapped, state, frame, submitted, request, log);
   }
   /** What is declared for a node this journey has already been to `visits` times. */
   private visit(id: string, visits = 0): DeclaredOutcome {
@@ -1917,6 +1998,8 @@ type Harvest = {
   auditEntryDetail?: { value?: JsonValue; invalid?: "array" | "other" };
   /** A custom node's route as the runner decided it (CustomNodeScope.route); null for none. */
   customRoute?: string | null;
+  /** What a Configuration Provider's script left in `config`; null after a throw. */
+  config?: { returned: "config"; config: NodeDocument } | { returned: "none" } | null;
 };
 /**
  * Rhino's own text for a throw, `<thrown value> (<script>#<line>)`: the tenant's ScriptException

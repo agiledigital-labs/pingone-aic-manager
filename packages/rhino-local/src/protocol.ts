@@ -120,6 +120,12 @@ export interface JobRequest {
    */
   customOutcomes?: string[];
   customErrorRoute?: string;
+  /**
+   * A journey's Configuration Provider script: the job's value is its state effects plus `config`,
+   * what this preamble function makes of the script's `config` global. A throw carries it too, since
+   * the node keeps what the script wrote. On a `hostCalls` job only.
+   */
+  configHarvest?: string;
 }
 
 export interface JobError {
