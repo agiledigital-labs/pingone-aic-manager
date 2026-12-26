@@ -580,7 +580,7 @@ export class ManagedStore {
 
   private async prepare(type: ManagedType, id: string, op: Operation, oldObject: Document | null, method: "create" | "update"): Promise<Document> {
     const object = op.request.method === "PATCH" && oldObject ?
-      this.patch(type, oldObject, op) : structuredClone(document(op.request.body));
+      this.patch(type, oldObject, op) : document(op.request.body);
     this.evidence.assumed("undeclared attribute checking applies to external and internal writes");
     const undeclared = Object.keys(object).filter((key) => key !== "_id" && key !== "_rev" && !Object.hasOwn(type.schema.properties, key));
     if (undeclared.length) {
