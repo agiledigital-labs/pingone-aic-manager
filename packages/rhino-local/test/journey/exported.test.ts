@@ -87,6 +87,21 @@ it("keeps the file name of a script that is IDM's own, and leaves out what was n
   expect(readExportedIdm(root).endpoints).toEqual({});
 });
 
+it("reads the sync mappings with every script put back, and says nothing of sync when none were pulled", () => {
+  checkout();
+  expect(readExportedIdm(root)).not.toHaveProperty("sync");
+  put("sync/mappings/thing_other/thing_other.json", { _id: "sync/thing_other", name: "thing_other", source: "managed/alpha_thing", target: "managed/alpha_other",
+    onCreate: { type: "text/javascript", file: "thing_other.onCreate.js" }, policies: [{ action: { type: "text/javascript", file: "roles/own.js" }, situation: "ABSENT" }],
+    properties: [{ source: "a", target: "b", transform: { type: "text/javascript", file: "thing_other.b.js" } }] });
+  put("sync/mappings/thing_other/thing_other.onCreate.js", "target.x = 1;");
+  put("sync/mappings/thing_other/thing_other.b.js", "source;");
+  const exported = readExportedIdm(root);
+  expect(exported.sync.mappings).toEqual([{ _id: "sync/thing_other", name: "thing_other", source: "managed/alpha_thing", target: "managed/alpha_other",
+    onCreate: { type: "text/javascript", source: "target.x = 1;" }, policies: [{ action: { type: "text/javascript", file: "roles/own.js" }, situation: "ABSENT" }],
+    properties: [{ source: "a", target: "b", transform: { type: "text/javascript", source: "source;" } }] }]);
+  expect(new IdmConfig(exported).syncMappings("alpha_thing").map((one) => one.name)).toEqual(["thing_other"]);
+});
+
 it("puts a source back only where a script is declared, never in data of the same shape", () => {
   checkout();
   const script = { type: "text/javascript", file: "alpha_thing.onCreate.js" };

@@ -1,9 +1,9 @@
 /**
- * Implicit sync (E15 round 1, P2-4). On AIC a committed managed write on a sync mapping's source
- * runs the mapping (docs/api/16-sync-mappings.md, measured 2026-06-19). The emulator does not
- * model sync, so such a write is the harness fault `idm-implicit-sync/<mapping>`, and nothing is
- * stored. Mapping names here are invented. `sync` is a required input (E15c): `{ mappings: [] }` is
- * the caller's explicit "none", and omitting it is a type error and a TypeError.
+ * Implicit sync. On AIC a committed managed write on a sync mapping's source runs the mapping
+ * (docs/api/16-sync-mappings.md). A mapping whose outcome no test declared is the harness fault
+ * `idm-implicit-sync/<mapping>`, and nothing is stored; `declared-sync.test.ts` covers declared ones.
+ * Mapping names here are invented. `sync` is a required input (E15c): `{ mappings: [] }` is the
+ * caller's explicit "none", and omitting it is a type error and a TypeError.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
@@ -105,37 +105,6 @@ describe("writes that sync nothing", () => {
   });
 });
 
-describe("the fault says what AIC is measured to do for each kind of mapping (review e15-02 P3-C)", () => {
-  const message = async (extra: Record<string, unknown>) => {
-    expectHarnessFault("idm-implicit-sync/m");
-    const result = await emulator({ mappings: [{ ...mapping("m", "managed/widget"), ...extra }] as never }).request(create);
-    expect(result.status).toBe(501);
-    expect(result.emulation?.faults?.map((fault) => fault.id)).toEqual(["idm-implicit-sync/m"]);
-    return result.emulation?.faults?.[0]?.message ?? "";
-  };
-
-  it("a plain mapping runs synchronously (measured 2026-06-19)", async () => {
-    const text = await message({});
-    expect(text).toContain("on AIC m runs synchronously within the committed create (measured 2026-06-19)");
-  });
-
-  it("a queuedSync mapping is measured asynchronous, and the message never calls it synchronous", async () => {
-    const text = await message({ queuedSync: { enabled: true, pageSize: 100 } });
-    expect(text).toContain("runs asynchronously from the sync queue (measured 2026-07-29)");
-    expect(text).not.toContain("synchronously within");
-  });
-
-  it("queuedSync present but not enabled is the default synchronous mapping", async () => {
-    expect(await message({ queuedSync: { enabled: false } })).toContain("runs synchronously within the committed create");
-  });
-
-  it("enableSync: false is named as unmeasured, still a fault", async () => {
-    const text = await message({ enableSync: false });
-    expect(text).toContain("m sets enableSync: false, and whether AIC then skips implicit sync for it is unmeasured");
-    expect(text).not.toContain("synchronously within");
-  });
-});
-
 describe("sync configuration", () => {
   it("omitting sync is a type error and a TypeError: there is no assumed default", () => {
     // @ts-expect-error -- sync is required (E15c)
@@ -148,6 +117,7 @@ describe("sync configuration", () => {
     const build = (sync: unknown) => () => new IdmConfig({ managed: { objects: [widget] }, sync: sync as NonNullable<ConfigInput["sync"]> });
     expect(build({})).toThrow(/sync.mappings must be an array/);
     expect(build({ mappings: [{ name: "x" }] })).toThrow(/sync.mappings\[0\] needs a nonempty string name and source/);
+    expect(build({ mappings: [mapping("x", "managed/widget"), mapping("x", "managed/gadget")] })).toThrow("two sync mappings are named x");
     expect(build({ mappings: [null] })).toThrow(/sync.mappings\[0\] must be a plain object/);
   });
 });

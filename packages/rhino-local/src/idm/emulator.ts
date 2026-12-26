@@ -13,6 +13,7 @@ import { ManagedStore, type Operation, type Reply } from "./managed.ts";
 import { Evidence } from "./provenance.ts";
 import { RuntimeScripts, type RuntimeScriptProvider } from "./runtime-scripts.ts";
 import { Scripts } from "./scripts.ts";
+import { DeclaredSyncs, type DeclaredSync, type SyncRun } from "./sync.ts";
 import type { ValueVerdict } from "./policy.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest, RestResult } from "./types.ts";
 
@@ -32,6 +33,7 @@ export class IdmEmulator {
   private readonly newId: () => string;
   private readonly scripts: Scripts;
   private readonly managed: ManagedStore;
+  private readonly sync: DeclaredSyncs;
 
   /** Built once (a directory provider is indexed at construction) and shared with forks. */
   private readonly runtimeScripts: RuntimeScripts;
@@ -47,8 +49,10 @@ export class IdmEmulator {
    * `newId` makes the `_id` of a created object that names none (default: a random UUID, which
    * is what AIC gives), and keys the encoded body of an alpha_user password, so a seeded source
    * also seeds those. A caller can override it for the calls it makes with `withIds`.
+   *
+   * `declaredSync` says what each sync mapping does when a write or a `recon` runs it (`DeclaredSync`).
    */
-  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string } = {}) {
+  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string; declaredSync?: Readonly<Record<string, DeclaredSync>> } = {}) {
     this.config = config;
     this.newId = options.newId ?? randomUUID;
     this.runner = runner;
@@ -61,8 +65,9 @@ export class IdmEmulator {
         const ids = this.ids.getStore();
         return ids === undefined ? fn : (...args) => this.ids.run(ids, () => fn(...args));
       });
+    this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      (type) => config.syncMappings(type), (type) => config.storage(type), () => (this.ids.getStore() ?? this.newId)());
+      this.sync, (type) => config.storage(type), () => (this.ids.getStore() ?? this.newId)());
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
@@ -73,9 +78,19 @@ export class IdmEmulator {
     fork.managed.inheritCookies(this.managed);
     fork.managed.inheritMaterialized(this.managed);
     fork.managed.inheritPasswordTokens(this.managed);
+    fork.sync.inherit(this.sync);
     fork.failures = this.failures;
     return fork;
   }
+
+  /** Declares, or replaces, what a sync mapping does from here on. */
+  declareSync(mapping: string, outcome: DeclaredSync): void { this.sync.declare(mapping, outcome); }
+
+  /** Every run of a sync mapping so far, oldest first, with the source record it ran for. */
+  get syncRuns(): readonly SyncRun[] { return this.sync.runs; }
+
+  /** Runs what writes left in the queue of a mapping with `queuedSync`, which AIC does a moment after the write. */
+  async drainSyncQueue(): Promise<void> { await this.evidence.run(() => this.sync.drain()); }
 
   /**
    * Whether `candidate` is the plain text behind an encoded password this emulator issued (a journey's
@@ -200,6 +215,7 @@ export class IdmEmulator {
   private namedResource(resource: string): string {
     const path = resource.replace(/^\/?(?:openidm\/)?/, "").replace(/\/$/, "");
     // Completeness covers named resources, never the unmeasured namespace roots.
+    if (path === "recon") return path;
     if (!path.split("/")[1] || path === "config/endpoint") missing(this.evidence, `resource route: ${path}`);
     return path;
   }
@@ -239,6 +255,10 @@ export class IdmEmulator {
         return this.knownAbsent("endpoint", path, parts.slice(0, 2).join("/"), op, forcedMethod);
       }
       return endpoint(config, parts.slice(2).join("/"), op, this.scripts, this.evidence, forcedMethod);
+    }
+    if (path === "recon" && op.request.method === "POST") {
+      if (!op.internal) this.evidence.assumed("recon answers a REST caller as it does a script");
+      return { status: 200, body: await this.sync.recon({ ...op.request.query }) };
     }
     missing(this.evidence, `resource route: ${path}`);
   }

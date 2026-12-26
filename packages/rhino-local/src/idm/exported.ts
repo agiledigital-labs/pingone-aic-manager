@@ -1,9 +1,10 @@
-/** Reads the managed objects and endpoints of a pulled configuration checkout into the shape `IdmConfig` takes. */
+/** Reads the managed objects, endpoints and sync mappings of a pulled configuration checkout into the shape `IdmConfig` takes. */
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { directories, once, readObject, sourceUnder, text } from "../files.ts";
 import { PROPERTY_HOOKS, TYPE_HOOKS } from "./declarations.ts";
 import { isDocument } from "./document.ts";
+import type { JsonValue } from "../protocol.ts";
 import type { ConfigInput, EndpointConfig, ManagedType } from "./types.ts";
 
 type Json = Record<string, unknown>;
@@ -34,11 +35,22 @@ function managed(type: Json, directory: string): Json {
   return out;
 }
 
+/** A mapping with every script a pull split out put back: they sit at any depth (`onCreate`, a property's `transform`, a policy's `action`). */
+function mapped(value: unknown, directory: string): unknown {
+  if (Array.isArray(value)) return value.map((item) => mapped(item, directory));
+  if (!isDocument(value)) return value;
+  if (typeof value.type === "string" && typeof value.file === "string") return inline(value, directory);
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, mapped(child, directory)]));
+}
+
 /**
- * Read `managed-objects/<name>/<name>.json` and `endpoints/<name>/<name>.json`, with the scripts
- * beside them, from `root`. Add `sync`, and `repo` if you have it, for an `IdmConfig`.
+ * Read `managed-objects/<name>/<name>.json`, `endpoints/<name>/<name>.json` and `sync/mappings/<name>/<name>.json`, with
+ * the scripts beside them, from `root`. Add `repo` if you have it, for an `IdmConfig`.
+ *
+ * Without a `sync/mappings` directory there is no `sync`, and `IdmConfig` asks for it. The mappings come in directory order: a checkout does not record the order the tenant runs them in. Reorder
+ * `sync.mappings` where a test turns on which of two mappings on one source fails first.
  */
-export function readExportedIdm(root: string): Required<Pick<ConfigInput, "managed" | "endpoints">> {
+export function readExportedIdm(root: string): Required<Pick<ConfigInput, "managed" | "endpoints" | "sync">> {
   const objects = directories(join(root, "managed-objects"), true).map((name) => {
     const directory = join(root, "managed-objects", name);
     return managed(readObject(join(directory, `${name}.json`)), directory) as unknown as ManagedType;
@@ -50,5 +62,12 @@ export function readExportedIdm(root: string): Required<Pick<ConfigInput, "manag
     const { _id, ...endpoint } = inlined(inline(readObject(path), directory) as Json, ["script"], directory);
     once(endpoints, text({ _id }, "_id", path).replace(/^endpoint\//, ""), endpoint as EndpointConfig, path);
   }
-  return { managed: { objects }, endpoints };
+  // A checkout without them says nothing about whether the tenant has any, so it is not `{ mappings: [] }`: `IdmConfig`
+  // then asks the caller for `sync`.
+  if (!existsSync(join(root, "sync", "mappings"))) return { managed: { objects }, endpoints } as unknown as ReturnType<typeof readExportedIdm>;
+  const mappings = directories(join(root, "sync", "mappings")).map((name) => {
+    const directory = join(root, "sync", "mappings", name);
+    return mapped(readObject(join(directory, `${name}.json`)), directory) as JsonValue;
+  });
+  return { managed: { objects }, endpoints, sync: { mappings } };
 }

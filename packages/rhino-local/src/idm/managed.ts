@@ -4,7 +4,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { HostCallError } from "../runner.ts";
 import type { JsonValue } from "../protocol.ts";
-import type { JsonStorage, StorageKind, SyncMapping } from "./config.ts";
+import type { JsonStorage, StorageKind } from "./config.ts";
 import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
@@ -13,6 +13,7 @@ import { IdmError, invalidInput, missing } from "./errors.ts";
 import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
+import type { DeclaredSyncs } from "./sync.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
 import { computed, isPrivate, isVirtual, keptByPut, type Lane, relationship, unsetRelationship, view } from "./visibility.ts";
 
@@ -65,8 +66,7 @@ export class ManagedStore {
   private readonly policy: PolicyEvaluator | undefined;
   /** Whether a type's top-level property is JSON in DS, and through which mapping (`IdmConfig.jsonStored`). */
   private readonly jsonStored: (type: string, field: string) => JsonStorage;
-  /** The sync mappings with this type as source (`IdmConfig.syncMappings`). */
-  private readonly syncMappings: (type: string) => readonly SyncMapping[];
+  private readonly sync: DeclaredSyncs;
   /** How the repository stores a type (`IdmConfig.storage`): only an explicitly mapped one reads unset properties as null. */
   private readonly storage: (type: string) => StorageKind;
   private readonly newId: () => string;
@@ -76,7 +76,7 @@ export class ManagedStore {
     evidence: Evidence,
     policy: PolicyEvaluator | undefined,
     jsonStored: (type: string, field: string) => JsonStorage,
-    syncMappings: (type: string) => readonly SyncMapping[],
+    sync: DeclaredSyncs,
     storage: (type: string) => StorageKind,
     /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
@@ -87,34 +87,8 @@ export class ManagedStore {
     this.evidence = evidence;
     this.policy = policy;
     this.jsonStored = jsonStored;
-    this.syncMappings = syncMappings;
+    this.sync = sync;
     this.storage = storage;
-  }
-
-  /**
-   * Implicit sync, checked immediately before a write commits. On AIC a committed managed write
-   * on a mapping's source runs that mapping (its onCreate/onUpdate/onDelete/onLink scripts and
-   * the target write): synchronously by default, measured 2026-06-19, and from the sync queue
-   * when `queuedSync` is enabled, measured asynchronous 2026-07-29 (docs/api/16-sync-mappings.md).
-   * What `enableSync: false` does to implicit sync is unmeasured. Nothing here runs a mapping in
-   * any of those modes, so a write that would is a fault, raised before the store changes; the
-   * message says per mapping what AIC is measured (or not) to do, so no one "fixes" a test to
-   * expect synchronous target state from a queued mapping (review e15-02 P3-C).
-   */
-  private implicitSync(type: ManagedType, method: string): void {
-    const mappings = this.syncMappings(type.name);
-    if (mappings.length === 0) {
-      this.evidence.assumed("the supplied config/sync has no mapping with this type as its source, so no implicit sync runs");
-      return;
-    }
-    const how = (mapping: SyncMapping) => mapping.disabled
-      ? `${mapping.name} sets enableSync: false, and whether AIC then skips implicit sync for it is unmeasured`
-      : mapping.queued
-        ? `${mapping.name} has queuedSync enabled, so on AIC the ${method} enqueues it and the mapping runs asynchronously from the sync queue (measured 2026-07-29)`
-        : `on AIC ${mapping.name} runs synchronously within the committed ${method} (measured 2026-06-19)`;
-    missing(this.evidence, `implicit sync: managed/${type.name} is the source of sync mapping${mappings.length > 1 ? "s" : ""} ${mappings.map((mapping) => mapping.name).join(", ")}; ` +
-      `${mappings.map(how).join("; ")} (docs/api/16-sync-mappings.md); the emulator models none of these, so the ${method} is refused before it commits`,
-    `idm-implicit-sync/${mappings[0]!.name}`);
   }
 
   /** Forks retain continuation credentials; offset cookies use each fork's current rows. */
@@ -510,7 +484,7 @@ export class ManagedStore {
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.evidence.assumed("recreated records restart revision at 0");
     this.checkClaims(type, id, object);
-    this.implicitSync(type, "create");
+    this.sync.check(type.name, "create");
     this.dropUnset(type, object);
     this.encodePassword(type, object);
     const injected = new Set<string>();
@@ -579,7 +553,7 @@ export class ManagedStore {
     if (this.records.get(this.key(type, id)) !== original || this.records.get(this.key(type, id))?._rev !== oldObject._rev) return undefined;
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.checkClaims(type, id, object, oldObject);
-    this.implicitSync(type, "update");
+    this.sync.check(type.name, "update");
     if (op.request.method !== "PATCH") for (const [name, value] of Object.entries(this.keptValues(type, object, oldObject, op))) setOwn(object, name, value as JsonValue);
     this.dropUnset(type, object, oldObject);
     this.encodePassword(type, object, oldObject);
@@ -598,11 +572,18 @@ export class ManagedStore {
     this.evidence.assumed("post-hook mutations affect responses only");
     try {
       await this.scripts.hook(type, method === "create" ? "postCreate" : "postUpdate", invocation);
-      await this.scripts.hook(type, "onSync", { ...invocation, object: null });
+      await this.synced(type, id, record, method, invocation);
     } catch (error) {
       this.evidence.assumed("post-hook failure after commit keeps the write");
       throw error;
     }
+  }
+
+  /** Runs the type's sync mappings for a committed write, then its `onSync`, which is the only script told of a failure. */
+  private async synced(type: ManagedType, id: string, record: Document, method: "create" | "update" | "delete", invocation: Invocation): Promise<void> {
+    this.evidence.assumed("implicit sync runs between the post hook and onSync");
+    const syncResults = await this.sync.notify(type.name, id, record, method);
+    await this.scripts.hook(type, "onSync", { ...invocation, object: null, syncResults });
   }
 
   private async delete(type: ManagedType, id: string, op: Operation): Promise<Reply> {
@@ -618,13 +599,13 @@ export class ManagedStore {
       throw new IdmError(412, "Revision mismatch");
     }
     this.projectVisible(type, object, fields(op.request.query?._fields), op); // Faults before the record goes.
-    this.implicitSync(type, "delete");
+    this.sync.check(type.name, "delete");
     this.records.delete(this.key(type, id));
     this.materialized.delete(this.key(type, id));
     this.evidence.assumed("post-hook mutations affect responses only");
     try {
       await this.scripts.hook(type, "postDelete", { ...invocation, object: null });
-      await this.scripts.hook(type, "onSync", { ...invocation, object: null });
+      await this.synced(type, id, object, "delete", invocation);
     } catch (error) {
       this.evidence.assumed("post-hook failure after commit keeps the write");
       throw error;
