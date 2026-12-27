@@ -63,7 +63,8 @@ export class IdmEmulator {
     this.scripts = new Scripts(runner, this.evidence, (call, context) => this.chain.run(context, () => this.host(call)), this.properties,
       this.runtimeScripts, (fn) => {
         const ids = this.ids.getStore();
-        return ids === undefined ? fn : (...args) => this.ids.run(ids, () => fn(...args));
+        const carried = this.sync.carry(fn);
+        return ids === undefined ? carried : (...args) => this.ids.run(ids, () => carried(...args));
       });
     this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), this, options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),

@@ -285,6 +285,23 @@ describe("a write", () => {
   });
 });
 
+it("a PUT of the same content with a stale revision is a 412", async () => {
+  const tenant = new Tenant([type("t", {})]);
+  await tenant.make("t/1");
+  await tenant.patch("t/1", { "/name": "2" });
+  expect(await tenant.call("PUT", "t/1", { name: "2" }, {}, { "If-Match": "0" })).toMatchObject({ status: 412 });
+});
+
+it.each([[2, false], [3, true]])("a cycle of %i records says that where it stops is assumed: %s", async (size, assumed) => {
+  const tenant = new Tenant([type("r", { p: { ...S, ...passes("next") }, next: one("r", "prev"), prev: one("r", "next") }, { onUpdate: js("object.p = (object.p || '') + 'x';") })]);
+  const ids = Array.from({ length: size }, (_, n) => `r/${n + 1}`);
+  await tenant.make(...ids);
+  for (const [n, id] of ids.entries()) expect((await tenant.patch(id, { "/next": ref(ids[(n + 1) % size]!) })).status).toBe(200);
+  const { status, provenance } = await tenant.emu.request({ method: "PATCH", path: "managed/r/1", body: [{ operation: "replace", field: "/name", value: "n" }] });
+  expect(status).toBe(200);
+  expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.startsWith("a cycle of three or more"))).toBe(assumed);
+});
+
 describe("refusals", () => {
   it("a property whose notifyRelationships names itself stops the test", async () => {
     const tenant = new Tenant([type("t", { up: one("t", undefined, passes("up")) }, {})]);
@@ -302,6 +319,7 @@ describe("refusals", () => {
     await tenant.make("alpha_role/r", `alpha_user/${id}`);
     await tenant.patch(`alpha_user/${id}`, { "/roles/-": ref("alpha_role/r") });
     expect(await tenant.call("DELETE", "alpha_role/r")).toMatchObject({ status: 409, body: { message: "Cannot delete a role that is currently granted" } });
+    expect((await tenant.emu.request({ method: "DELETE", path: "managed/alpha_role/r" })).provenance).toContainEqual({ kind: "assumed", behavior: "that 409 comes before the role's onDelete" });
     await tenant.patch(`alpha_user/${id}`, { "/roles": [] });
     expect((await tenant.call("DELETE", "alpha_role/r")).status).toBe(200);
   });

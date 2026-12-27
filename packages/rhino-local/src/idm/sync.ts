@@ -144,6 +144,11 @@ export class DeclaredSyncs {
     await this.draining;
   }
 
+  /** `fn` for a script's host call, which comes back without the async context it was made in. */
+  carry<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+    return this.inDrain.getStore() ? (...args) => this.inDrain.run(true, () => fn(...args)) : fn;
+  }
+
   private async runQueue(): Promise<void> {
     for (let entry = this.queue[0]; entry; entry = this.queue[0]) {
       await this.run(entry.mapping, entry.id, entry.source, entry.deleted, "queue");

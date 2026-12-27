@@ -50,8 +50,8 @@ const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isA
 /** Fifty PATCHes at once took up to forty attempts each (docs/api/10-managed-objects.md). */
 const MAX_ATTEMPTS = 100;
 
-/** The relationships of the type that a record's content, or a PATCH, names. */
 const empty = (value: JsonValue | undefined): boolean => value === null || value === undefined || Array.isArray(value) && value.length === 0;
+/** The relationships of the type that a record's content, or a PATCH, names. */
 const namedRelations = (type: ManagedType, names: readonly string[]): Relation[] => [...new Set(names)].flatMap((name) => relation(type, name) ?? []);
 
 /** A write's links, ready to be applied: nothing after `planned` can refuse them. */
@@ -419,6 +419,8 @@ export class ManagedStore {
   /** What an update left different in a record, by property. */
   private changed(before: Document | undefined, after: Document | undefined): string[] {
     const names = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
+    if (before && [...names].some((name) => !Object.hasOwn(before, name) && empty(after?.[name])))
+      this.evidence.assumed("null or [] put where a record had no value is a change that notifyRelationships passes on, and in a create it is not");
     return [...names].filter((name) => name !== "_id" && name !== "_rev" && !isDeepStrictEqual(before?.[name], after?.[name]));
   }
 
@@ -784,6 +786,7 @@ export class ManagedStore {
       const named = namedRelations(type, Object.keys(op.request.body));
       if (this.equalContent(type, key, op, stored, this.attach(key, {}, named))) {
         this.evidence.measured("a PUT whose content is what the record holds runs no hook but the onCreate of one without If-Match, and leaves _rev as it was", RELATIONSHIPS);
+        if (named.length > 0 || Object.hasOwn(op.request.body, "_rev") || type.onRetrieve !== undefined) this.evidence.assumed("so does one that names a relationship or its own _rev, and no onRetrieve runs");
         if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");
         return answered(this.selected(type, selectors));
       }

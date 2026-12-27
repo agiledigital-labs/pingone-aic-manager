@@ -1488,6 +1488,9 @@ nodeState.keys = function () {
 
 // How a Java map/list from nodeState.getObject prints (measured).
 function __rhinoLocalJavaMapString(value) {
+  if (__rhinoLocalIsConcatenation(value)) {
+    value = String(value);
+  }
   if (value === null) {
     return "null";
   }
@@ -1686,7 +1689,12 @@ nodeState.getObject = function (key) {
     __rhinoLocalAssignPlain(merged, transientVal);
     return __rhinoLocalAsJavaMap(merged);
   }
-  return __rhinoLocalLookupState(k);
+  var found = __rhinoLocalLookupState(k);
+  if (__rhinoLocalIsConcatenation(found)) {
+    throw __rhinoLocalFault("nodestate-get-object-concatenation", "rhino-local: nodeState.getObject(" + JSON.stringify(k) +
+      ") of a string built with `+` is unmeasured. Read it with nodeState.get");
+  }
+  return found;
 };
 
 nodeState.mergeShared = function (object) {
@@ -4653,7 +4661,8 @@ idRepository.getIdentity = function (userName) {
           throw new InternalError("java.lang.Boolean");
         }
         if (element !== null && element !== undefined && typeof element !== "string") {
-          if (Object.prototype.toString.call(element) === "[object Object]" && __rhinoLocalScriptSignature([element]) === "object") {
+          // An object read back from node state is a Java map there, whose class was not measured.
+          if (typeof element.__rhinoLocalMapEntries !== "function" && Object.prototype.toString.call(element) === "[object Object]" && __rhinoLocalScriptSignature([element]) === "object") {
             throw new InternalError("org.mozilla.javascript.NativeObject");
           }
           throw __rhinoLocalFault("identity-set-attribute-non-string", "rhino-local: idRepository.getIdentity().setAttribute: element " + at +
@@ -4701,6 +4710,10 @@ idRepository.getIdentity = function (userName) {
       // bad attribute in a single store()).
       for (i = 0; i < names.length; i += 1) {
         if (pending[names[i]].indexOf(null) !== -1) {
+          if (pending[names[i]].length > 1) {
+            throw __rhinoLocalFault("identity-set-attribute-non-string", "rhino-local: idRepository.getIdentity().store: a list holding null beside a value for " +
+              JSON.stringify(names[i]) + " is unmeasured; only [null] was. Pass strings");
+          }
           throw new InternalError("null");
         }
         var layout = __rhinoLocalIdentityLayout(names[i]);

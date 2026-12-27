@@ -41,7 +41,7 @@ export function validateDeclarations(config: IdmConfig, evidence: Evidence): voi
     }
     // Measured: AIC answers 404 for the whole type until the property is cleared (docs/api/10, 2026-11-05 onwards).
     if (depth === 1 && Array.isArray(declaration.notifyRelationships) && declaration.notifyRelationships.includes(path.slice(path.indexOf("/") + 1)))
-      missing(evidence, `property behavior notifyRelationships: ${path} names itself, which makes AIC answer 404 for the whole type`);
+      missing(evidence, `property behavior notifyRelationships: ${path} names itself${declaration.type === "relationship" || declaration.type === "array" ? ", which on a relationship makes AIC answer 404 for the whole type" : ", which was not measured on an ordinary property"}`);
     for (const hook of PROPERTY_HOOKS) if (Object.hasOwn(declaration, hook)) {
       const hookScript = script(declaration[hook], `${path}/${hook}`);
       if (depth !== 1) {

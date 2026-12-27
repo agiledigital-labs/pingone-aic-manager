@@ -177,6 +177,9 @@ callbacksBuilder.hiddenValueCallback('r',said);if(!callbacks.isEmpty())action.go
     [/may have a value for "cn"/, "id.getAttributeValues('cn')"],
     [/AM stores "cn" outside the IDM managed record/, "id.setAttribute('cn',['x'])"],
     [/element 1 is object of a kind/, "id.setAttribute('mail',['a',['b']])"],
+    [/element 0 is object of a kind/, "(nodeState.mergeShared({objectAttributes:{a:'b'}}),id.setAttribute('mail',[nodeState.getObject('objectAttributes')]))"],
+    [/a list holding null beside a value for "mail"/, "(id.setAttribute('mail',['a@example.com',null]),id.store())"],
+    [/getObject\("k"\) of a string built with/, "(nodeState.putShared('k',String(nodeState.get('realm'))+String(id)),nodeState.getObject('k'))"],
     [/a uid another user has/, "(id.setAttribute('uid',['taken']),id.store())"],
   ])("%s: %s fails the test even when the script catches it", async (fault, expression) => {
     const idm = await idmWithUser();

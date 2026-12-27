@@ -2284,7 +2284,10 @@ As measured (doc 16, "What a write on a mapping's source sees"), a type's mappin
 after the write commits, in config order, and stop at the first failure. A failure never
 fails the write; only the source's `onSync` hook sees it, in `syncResults`. A mapping with
 `enableSync: false` does not run. One with `queuedSync` reports `QUEUED` and runs when the
-test calls `await idm.drainSyncQueue()`.
+test calls `await idm.drainSyncQueue()`. Only one drain runs at a time: a call made while a mapping's
+function runs, from the function or a hook it sets off, returns at once, and an overlapping call waits
+its turn. If a function throws, every waiting call rejects and the entry stays queued. A `fork()` taken
+inside a function still holds the entry being run.
 
 `openidm.action("recon", "reconById", null, { mapping, id })` runs the same declaration,
 and returns `{ _id, state }` whatever its outcome, as AIC does. Any other recon action or
@@ -2332,8 +2335,8 @@ writes and when a link change notifies it, so it goes stale exactly where AIC's 
 to anything but a type `config/managed` declares (`internal/role`, for one) is the fault
 `idm-relationship/write`.
 
-Two things are still refused for the whole configuration, before routing: a malformed
-schema or script, and a `default` AIC would call invalid or that no probe covered, because AIC
+Three things are still refused for the whole configuration, before routing: a malformed
+schema or script, a property whose `notifyRelationships` names itself, and a `default` AIC would call invalid or that no probe covered, because AIC
 keeps serving an earlier configuration then. A hook nested below a top-level property is
 missing too; only immediate property hooks run.
 

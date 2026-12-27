@@ -142,6 +142,22 @@ describe("drainSyncQueue while it is already running", () => {
   });
 });
 
+it("drainSyncQueue called through a hook of a mapping's own function returns at once", async () => {
+  const on = (name: string, source: string) => ({ name, source: `managed/${source}`, target: "managed/note", properties: [] });
+  let inner = 0;
+  const emu = new IdmEmulator(new IdmConfig({
+    sync: { mappings: [{ ...on("one", "widget"), queuedSync: { enabled: true } }, on("two", "leaf")] } as never,
+    managed: { objects: [type("widget"), type("gadget", { postCreate: js("openidm.create('managed/leaf', 'l1', { text: 'x' });") }), type("leaf"), type("note")] },
+  }), runner, { declaredSync: {
+    one: async (_event, idm) => { await idm.request({ method: "PUT", path: "managed/gadget/g1", headers: { "If-None-Match": "*" }, body: { text: "x" } }); return "ok" as const; },
+    two: async (_event, idm) => { inner += 1; await idm.drainSyncQueue(); return "ok" as const; },
+  } });
+  await create(emu);
+  await emu.drainSyncQueue();
+  expect(inner).toBe(1);
+  expect(brief(emu.syncRuns)).toEqual(["two CREATE l1 implicit ok", "one CREATE w1 queue ok"]);
+}, 10_000);
+
 describe("recon reconById from a script", () => {
   const recon = async (emu: IdmEmulator, params: Record<string, unknown>) => (await send(emu, { method: "GET", path: "endpoint/recon", query: { p: JSON.stringify(params) } })).r;
 

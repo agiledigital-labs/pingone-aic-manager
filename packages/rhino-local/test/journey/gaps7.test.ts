@@ -108,6 +108,11 @@ describe("merging a string built with + (doc 12)", () => {
   });
 });
 
+it("a string built with + prints in a stored object as any other string", async () => {
+  expect(await report(["var r=String(nodeState.get('realm')),c=r+r;nodeState.mergeShared({objectAttributes:{t:c,i:r+r}});" +
+    REPORT("[String(nodeState.get('objectAttributes'))]")])).toEqual(['{ "t": "/alpha/alpha", "i": "/alpha/alpha" }']);
+});
+
 describe("a journey's enabled (doc 25)", () => {
   const LOGIN = "nodeState.putShared('username','u1');nodeState.putShared('r',1);callbacksBuilder.hiddenValueCallback('r','1');";
   const status = async (enabled: unknown, esv: Record<string, string> = {}) => {
