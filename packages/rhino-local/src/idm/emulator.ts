@@ -261,7 +261,7 @@ export class IdmEmulator {
     const holder = this.tokens.holder(request, this.evidence);
     if (!holder) {
       this.evidence.assumed("context contains originating HTTP fields; authentication is not modeled");
-      return this.chain.run(context, () => this.route({ request: this.actionPatch(request), context, internal: false }));
+      return this.chain.run(context, () => this.route({ request: this.actionPatch(request, "administrator"), context, internal: false }));
     }
     if (request.method === "PATCH") checkPatchBody(request.body, this.evidence);
     if (!this.records.has(`${holder.component}/${holder.user}`)) {
@@ -271,15 +271,15 @@ export class IdmEmulator {
     const caller: Document = { ...context, security: security(holder, this.evidence) };
     return this.chain.run(caller, async () => {
       await this.access.check(request, holder);
-      return this.route({ request: this.actionPatch(request), context: caller, internal: false });
+      return this.route({ request: this.actionPatch(request, "user"), context: caller, internal: false });
     });
   }
 
   /** `?_action=patch` on a managed record is a PATCH. Anywhere else it is an action like any other. */
-  private actionPatch(request: RestRequest): RestRequest {
+  private actionPatch(request: RestRequest, by: "user" | "administrator"): RestRequest {
     const [root, , id, ...rest] = request.path.replace(/^\/?(?:openidm\/)?/, "").replace(/\/$/, "").split("/");
     if (request.method !== "POST" || request.query?._action !== "patch" || root !== "managed" || !id || rest.length > 0) return request;
-    checkPatchBody(request.body, this.evidence, true);
+    checkPatchBody(request.body, this.evidence, by);
     this.evidence.measured("?_action=patch on a managed record does what a PATCH does", ACCESS);
     const { _action, ...query } = request.query;
     return { ...request, method: "PATCH", query };

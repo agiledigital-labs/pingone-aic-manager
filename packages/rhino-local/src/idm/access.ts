@@ -86,9 +86,10 @@ const NOT_A_PATCH = "The request could not be processed because the provided con
 const INVALID_PATCH = "The request could not be processed because the provided content is not a valid JSON patch.";
 
 /** What a PATCH body must be: before anything asks who sent it, unless `?_action=patch` made it one. */
-export function checkPatchBody(body: JsonValue | undefined, evidence: Evidence, action = false): void {
+export function checkPatchBody(body: JsonValue | undefined, evidence: Evidence, action?: "user" | "administrator"): void {
   const refuse = (message: string): never => {
-    if (action) evidence.assumed("?_action=patch checks its body as a PATCH does, but after the access check");
+    if (action === "administrator") evidence.measured("an administrator's ?_action=patch with a body that is not a list of patch operations is refused 400", ACCESS);
+    else if (action) evidence.assumed("?_action=patch checks its body as a PATCH does, but after the access check");
     else evidence.measured("a PATCH body that is not a list of patch operations is refused 400, before the access check", ACCESS);
     throw new IdmError(400, message);
   };

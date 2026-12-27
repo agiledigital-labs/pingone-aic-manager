@@ -136,7 +136,7 @@ describe("anything else", () => {
   it("checks the body of ?_action=patch after it asks who may send it, an administrator's too", async () => {
     const send = (as: string | null, id: string, body: JsonValue) => call("POST", `managed/alpha_user/${id}`, { as, body, query: { _action: "patch" } });
     expect(await send(token, OTHER, {})).toEqual(DENIED);
-    expect((await send(null, ID, {})).status).toBe(400);
+    for (const as of [token, null]) expect(await send(as, ID, {})).toMatchObject({ status: 400, body: { message: expect.stringContaining("is not a JSON array of patch operations") as string } });
     expect((await send(null, OTHER, [replace("/userName", "new")])).body).toMatchObject({ userName: "new" });
     expect((await call("POST", "endpoint/peek", { query: { _action: "patch" }, body: {} })).body).toMatchObject({ method: "action", action: "patch" });
   });
@@ -148,7 +148,7 @@ describe("anything else", () => {
     }
   });
   it("answers a token without fr:idm:* and an id token with an empty body", async () => {
-    expect(await call("GET", ME, { as: emu.endUserToken({ user: ID, scopes: ["openid"] }) })).toEqual({ status: 403, body: null, rawBody: "" });
+    for (const scope of ["openid", "fr:idm:other"]) expect(await call("GET", ME, { as: emu.endUserToken({ user: ID, scopes: [scope] }) })).toEqual({ status: 403, body: null, rawBody: "" });
     emu.refuseToken("id", "idToken");
     expect(await call("GET", ME, { as: "id" })).toEqual({ status: 401, body: null, rawBody: "" });
   });
@@ -224,10 +224,20 @@ describe("rules", () => {
   it("fault on a helper that was not measured, only where it decides", async () => {
     expect(await verdict(rule({ customAuthz: "ownDataOnly() && isMyTask()" }))).toBe(403);
     expect(await verdict(rule({ customAuthz: "isMyTask()" }), "DELETE")).toBe(403);
-    for (const customAuthz of ["isMyTask()", "ownDataOnly() || isMyTask()", "isMine(ownDataOnly() && true)", "onlyEditableManagedObjectProperties('alpha_user', ['mail'])"]) {
+    for (const customAuthz of ["isMyTask()", "ownDataOnly() || isMyTask()", "!(isMine() && false && isYours())", "onlyEditableManagedObjectProperties('alpha_user', ['mail'])"]) {
       expect(await verdict(rule({ customAuthz }))).toBe(501);
       expectEmulationFailure(/^idm-access\/custom-authz: .*$/s);
     }
+  });
+  it("fault on an action where a rule leaves its actions out", async () => {
+    const { actions: _, ...silent } = rule({ methods: "action" });
+    expect(await verdict(silent as AccessRule, "POST", { query: { _action: "other" } })).toBe(501);
+    expectEmulationFailure(/^idm-access\/.*$/s);
+  });
+  it("say in the evidence that a refused user's roles were not given", async () => {
+    const said = async (more: Partial<EndUser>) => JSON.stringify((await emu.request({ method: "GET", path: `managed/alpha_user/${OTHER}`, headers: { Authorization: `Bearer ${emu.endUserToken({ user: ID, ...more })}` } })).provenance).includes("authzRoles");
+    expect(await said({})).toBe(true);
+    expect(await said({ roles: [] })).toBe(false);
   });
   it("must be supplied", async () => {
     emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [user] } }), runner);
@@ -244,7 +254,7 @@ describe("rules", () => {
 });
 
 describe("a PUT without _id that changes the record", () => {
-  const types = ["alpha_user", "bravo_organization", "alpha_role"];
+  const types = ["alpha_user", "bravo_organization", "alpha_role", "alpha_assignment", "widget"];
   const make = async (): Promise<IdmEmulator> => {
     const made = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: types.map((name) => ({ name, schema: { properties: { name: { type: "string" } } } })) } }), runner);
     for (const type of types) expect((await made.request({ method: "PUT", path: `managed/${type}/${ID}`, headers: { "If-None-Match": "*" }, body: { name: "a" } })).status).toBe(201);
@@ -259,6 +269,22 @@ describe("a PUT without _id that changes the record", () => {
     const script = await runner.eval({ engine: "idm", source: `var said; try { openidm.update("${path}", null, { name: "b" }); } catch (e) { said = e.message; } ({ said: said, same: openidm.update("${path}", null, { name: "a" }).name })` }, { onCall: made.onCall });
     expect(script).toMatchObject({ outcome: "ok", value: { said: expect.stringContaining("Not Allowed on RDN") as string, same: "a" } });
     expect((await made.request({ method: "PUT", path, body: { _id: ID, name: "b" } })).status).toBe(200);
+  });
+  it("is a guess, and says so, for a type it was not tried on", async () => {
+    const made = await make(), guess = "has no _id in its body is taken";
+    for (const [type, said] of [["alpha_role", false], ["alpha_assignment", true], ["widget", true]] as const) {
+      const { status, provenance } = await made.request({ method: "PUT", path: `managed/${type}/${ID}`, body: { name: "b" } });
+      expect([status, JSON.stringify(provenance).includes(guess)]).toEqual([200, said]);
+    }
+  });
+  it("with another record's _id is refused for a user, and a guess for the rest", async () => {
+    const made = await make();
+    expect(await made.request({ method: "PUT", path: `managed/alpha_user/${ID}`, body: { _id: OTHER, name: "b" } })).toMatchObject({ status: 403, body: { message: "Policy validation failed" } });
+    expect((await made.request({ method: "GET", path: `managed/alpha_user/${ID}` })).body).toMatchObject({ name: "a" });
+    for (const [type, _id] of [["bravo_organization", OTHER], ["alpha_user", null]] as const) {
+      const { status, provenance } = await made.request({ method: "PUT", path: `managed/${type}/${ID}`, body: { _id, name: "b" } });
+      expect([status, JSON.stringify(provenance).includes("another _id in the body")]).toEqual([200, true]);
+    }
   });
 });
 

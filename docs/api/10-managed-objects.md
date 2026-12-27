@@ -2959,7 +2959,8 @@ RDN. Measured 2026-12-27 (2026-08-25 had only seen the refusal):
 | the record's `_id`, a value changed          | 200                                      | 200      |
 | another `_id`                                | 403 `Policy validation failed` (user)    | —        |
 
-`If-Match` makes no difference. So "create or update with one idempotent `PUT`"
+`If-Match` makes no difference. Assignments, applications and custom types were
+not tried. So "create or update with one idempotent `PUT`"
 needs the `_id` in the body, and it also removes every property the body leaves
 out. A converging provisioner is safer with a `GET` and a `PATCH`:
 

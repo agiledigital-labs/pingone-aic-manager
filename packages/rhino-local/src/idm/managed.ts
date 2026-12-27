@@ -754,7 +754,20 @@ export class ManagedStore {
   /** A user's and an organization's `_id` is the name of its directory entry, which a PUT that leaves `_id` out would remove. */
   private keepsName(type: ManagedType, id: string, body: Document): void {
     const [, realm, kind] = /^(alpha|bravo)_(user|organization)$/.exec(type.name) ?? [];
-    if (!realm || !kind || Object.hasOwn(body, "_id")) return;
+    if (Object.hasOwn(body, "_id")) {
+      if (body._id === id) return;
+      if (kind === "user" && typeof body._id === "string") {
+        this.evidence.measured("a PUT that changes a user and has another _id in its body is refused", "docs/api/10-managed-objects.md (A repeat PUT, 2026-12-27)");
+        this.evidence.assumed("that refusal has no detail");
+        throw new IdmError(403, "Policy validation failed");
+      }
+      this.evidence.assumed("another _id in the body of a PUT is ignored, which was measured of a user only, and refused there");
+      return;
+    }
+    if (!realm || !kind) {
+      if (!/^(alpha|bravo)_role$/.test(type.name)) this.evidence.assumed("a PUT that changes a record and has no _id in its body is taken, as a role's is; a user's and an organization's is refused");
+      return;
+    }
     this.evidence.measured("a PUT that changes a user or an organization and has no _id in its body is refused", "docs/api/10-managed-objects.md (A repeat PUT, 2026-12-27)");
     this.evidence.assumed("that refusal comes after the write's hooks and policy");
     const name = kind === "user" ? "fr-idm-uuid" : "uid";
