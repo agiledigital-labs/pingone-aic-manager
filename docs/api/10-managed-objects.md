@@ -2245,6 +2245,147 @@ record, was not its own row. A notification received through one
 relationship and propagated out along another was not isolated. Tables:
 `pocs/managed-aggregate-cas/RESULTS.md`, "E21" and "E21 `cas` repeated".
 
+### Relationships (verified 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+Two throwaway types with has-one, has-many, `returnByDefault`, `notify` and `notifySelf`
+properties, driven over REST and from next-gen AM and IDM scripts. REST HTML-escapes the
+quotes in the messages below.
+
+**Writing a relationship in a record.**
+
+| Write                                                         | Result                                                                                                                                                 |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a target that does not exist                                  | 400 `The referenced object 'managed/T/id', does not exist`                                                                                             |
+| a target of the wrong type                                    | 400 `Relationship ref, '<ref>', maps to an invalid collection of '<type>', for field '<f>' when it was expected to receive one of: '[managed/…]'`      |
+| an object with no `_ref`                                      | 400 `Invalid value format for relationship singleton: <f>`                                                                                             |
+| a `null` or string item in a list                             | 400 `Invalid value format for relationship collection: <f>`                                                                                            |
+| only `_refResourceCollection` and `_refResourceId`, no `_ref` | 500 with an empty body (the subresource `POST` accepts this form)                                                                                      |
+| an array for a has-one, or an object for a has-many           | 403 policy failure, `VALID_TYPE`                                                                                                                       |
+| a declared `_refProperties` member of the wrong type          | 403, `property: "<f>/_refProperties/<name>"`                                                                                                           |
+| an undeclared `_refProperties` member                         | accepted and stored                                                                                                                                    |
+| the same target twice in one list                             | 412                                                                                                                                                    |
+| a target already held by a has-one on the far side            | 400 `Field '<far>' of managed object '<id>' is not null, and thus not available for assignment since there is an existing relationship to 'managed/…'` |
+| `PATCH` `add` on `/<f>/-`                                     | appends; `412` if the link exists                                                                                                                      |
+| `PATCH` `add` on `/<f>` with a list                           | replaces the list                                                                                                                                      |
+| `PATCH` `remove` with a value                                 | removes the entry only when the value equals the whole stored entry                                                                                    |
+| `PATCH` `remove` on a has-one                                 | sets it to `null`; `replace` with `null` is a 400                                                                                                      |
+| `PUT` that omits the property                                 | leaves the links; `null` or `[]` clears them; the same targets keep their edge ids                                                                     |
+
+Both ends of a link report the same edge `_id`. What happens to `_rev` depends on how
+`config/repo.ds` stores the relationship. A generic one moves no `_rev`. A mapped one moves the
+`_rev` of the record that holds the `reference` (the user, for `roles`, `manager` and `members`),
+whichever end is written. A create that links to the record being created is 400 `The referenced
+object '…', does not exist`.
+
+**What the write returns.** Relationships are returned only when they are `returnByDefault`. A no-op `PATCH` includes the `returnByDefault` relationships. A
+changing `PATCH` that names no relationship includes the ones that are set, and `[]` for an
+empty has-many. A write that names relationships returns, of those it names, only the
+`returnByDefault` ones, and none it does not name.
+
+**Selectors.** `<f>/*` gives the far record's default fields plus `_rev`, `_id` and the
+reference keys. `<f>/<name>` on a has-one gives `<name>`, `_rev` and `_id`. On the throwaway
+has-many it gave only `_rev` and `_id`. On a mapped relationship, such as the stock ones, both
+selectors add `_refResourceRev`; `<f>/<name>` gives the field on a has-one and still leaves it
+out on a has-many. `*_ref` selects every relationship. Queries and script reads agree.
+
+**Subresource routes** (`managed/T/<id>/<f>`):
+
+| Request                             | has-one                                             | has-many                                                                        |
+| ----------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `GET`                               | the reference; unset is 404 `Not Found`             | 400 `The resource collection cannot be read`                                    |
+| `GET ?_queryFilter=`                | 501 `Not Implemented`                               | 200 with the entries                                                            |
+| `GET …/<edge id>`                   | —                                                   | 200, or 404 `No Such Entry: …`                                                  |
+| `POST ?_action=create`              | 201                                                 | 201                                                                             |
+| `PUT`                               | 400 `The resource instance does not support create` | `…/<edge id>`: 201, but the id in the URL is ignored and a new one is generated |
+| `PATCH`, `DELETE` on `…/<edge id>`  | —                                                   | 200; a `PATCH` that moves `_ref` to a record already in the list is a 412       |
+| `PATCH`, `DELETE` on the collection | —                                                   | 400 `The resource collection cannot be patched` / `deleted`                     |
+
+- A property that is not a relationship is 404 `Resource 'managed/T/<id>/<f>' not found`.
+- A duplicate `POST` is a 412 `Managed object '…' has already been assigned relationship '…'.`
+  only when the property has `notifySelf`.
+- A `POST` body without the reference keys is 400 `The referenced relationship '…', is invalid. …`.
+- A `POST` to a has-one that is already set returns 201 with a new edge, but reads still show
+  the old link. Don't rely on it.
+- A query with `_pageSize` and `_totalPagedResultsPolicy=EXACT` answers with the policy
+  `ESTIMATE` and a count; without a page size the policy is `NONE` and the count `-1`.
+- From a script, reading an unset has-one, a deleted edge or a scalar property gives `null`;
+  reading a has-many collection throws the 400.
+
+- A collection query on a generic relationship finds an entry by `/_refResourceId` only; a filter
+  on `/_ref` or a field of the far record matches nothing. A mapped one matches all three.
+
+**Who is notified.** Changing a link through property P of record X notifies X when P has
+`notifySelf`, and the far record when P's `resourceCollection[].notify` is `true`. A delete
+removes the record's links and notifies by the same rule.
+
+`notifyRelationships` is a list of relationship names on the **property** (for a has-many, on
+the array, not its `items`, which is where `notifySelf` and `notify` go). It acts when the record
+itself is updated, by a write or by a notification:
+
+- An ordinary property that changes value updates every record linked through each named
+  relationship, once per such property. The same value again updates nobody, and neither does a
+  property without `notifyRelationships`.
+- A relationship property that changes updates only the far records with a computed property that
+  the change affects: one whose path comes through this record and then the changed relationship,
+  or ends here and picks a field that changed. If an ordinary property with `notifyRelationships`
+  changed in the same write, every changed one counts as ordinary.
+- Records the same write unlinked are not updated through `notifyRelationships`.
+- An updated record passes it on by the same rules. A record reached by two paths is updated once
+  per path. In a two-record cycle each record was updated twice, and it stopped there.
+
+A notified record runs its read hooks, `onUpdate`, `postUpdate` and `onSync`. (One link change logged
+one more read before the first post hook than the writer's and the notified record's account for.) `object` holds the
+`returnByDefault` relationships and `oldObject` holds none. If its `onUpdate` throws, the original write still
+returns 200, the link change stays, and the notified record's computed values stay stale.
+
+**What hooks see on the record being written.**
+
+| Write                          | Hook views                                                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| create                         | `onCreate`'s `object` has only the relationships sent, as sent. `postCreate`'s has them in full reference form |
+| `PATCH` naming no relationship | `object` and `oldObject` hold the `returnByDefault` ones                                                       |
+| `PATCH` naming one             | `object` and `oldObject` hold only that one (`null` in `oldObject` when it was unset)                          |
+| `PUT` naming one               | `onUpdate`'s `object` is the content; `oldObject` holds that one with its old value                            |
+| `DELETE`                       | `onDelete`, `postDelete` and `onSync` get **every** relationship property, `null` or `[]` when empty           |
+
+### Computed properties (verified 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+A property with a `queryConfig` is computed from relationships and **stored** on the record.
+
+- It is recomputed on the record's own writes and when the record is notified. A change to a
+  far record that notifies nobody leaves it stale.
+- With no `referencedObjectFields`, each link gives `{_refResourceCollection, _refResourceId, _ref}`.
+- With fields, each link gives those fields plus `_rev`, `_id` and the reference keys. `["*"]`
+  gives the far record's default fields, `returnByDefault` relationships included.
+- `flattenProperties: true` with fields gives a flat list of the distinct values. With no
+  fields it gives bare references.
+- A target reached by two paths appears once. A path that resolves to nothing gives `[]`.
+- A path through a parent chain gives the ancestors, nearest first.
+- Create and patch responses include the computed value.
+
+A collection query on `alpha_user` with `/effectiveRoles/_refResourceId eq "<role id>"` finds the
+users holding that role. The same filter on `/roles/...` or `/manager/...` finds none.
+
+On the stock `alpha_user`, linking a user to a role updates `effectiveRoles` at once, and
+deleting a granted role is a 409 `Cannot delete a role that is currently granted`.
+
+### `regexpMatches` (verified 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+- It is a **search**, not a whole-value match, with JavaScript syntax. Anchor it yourself. `$`
+  does not match before a trailing newline.
+- The failure's `params` are the ones declared, `flags` included (`null` when absent). Two
+  entries on one property give two `policyRequirements`.
+- `null` and `""` pass. A number on a string property fails only `VALID_TYPE`.
+
 ## Examples
 
 ```bash

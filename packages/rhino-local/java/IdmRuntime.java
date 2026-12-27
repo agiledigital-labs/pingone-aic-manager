@@ -297,8 +297,8 @@ final class IdmRuntime {
    * runs in its own scope whose prototype is the caller's top scope, so it sees
    * the caller's bindings and keeps its top-level vars (unmeasured on AIC).
    * Exports are cached for this invocation only, keyed by
-   * the id string as given (unmeasured on AIC): so
-   * require('x') and require('x.js') are two instances and each body runs. While
+   * the id string as given (unmeasured on AIC, except that lodash's two spellings
+   * are one object): so require('x') and require('x.js') are two instances and each body runs. While
    * a module runs, a cyclic require sees the original exports object, not a
    * replacement assigned to module.exports; after it returns, the cache holds
    * toObject(module.exports). A module that throws is not cached. The host
@@ -307,11 +307,16 @@ final class IdmRuntime {
   private Object requireModule(BaseFunction require, Object[] args) {
     String id = args.length > 0 ? Context.toString(args[0]) : "undefined";
     String path = id.endsWith(".js") ? id : id + ".js";
-    Scriptable cached = modules.get(id);
+    // lib/lodash and lib/lodash.js are one object on AIC (measured 2026-12-27).
+    String key = "lib/lodash.js".equals(path) ? path : id;
+    Scriptable cached = modules.get(key);
     if (cached != null) return cached;
     List<Object> callArgs = new ArrayList<Object>();
     callArgs.add(id);
     Map<String, Object> loaded = Json.asObject(calls.call("require", callArgs), "require reply");
+    if (Boolean.TRUE.equals(loaded.get("notFound"))) {
+      throw org.mozilla.javascript.ScriptRuntime.throwError(Context.getCurrentContext(), scope, "Module \"" + id + "\" not found.");
+    }
     if (!path.equals(loaded.get("path"))) throw calls.fail(new EmulationFailure("protocol", "rhino-local: require reply names " + loaded.get("path") + ", expected " + path));
     String text = Json.asString(loaded.get("source"), "require source");
     Context cx = Context.getCurrentContext();
@@ -333,16 +338,16 @@ final class IdmRuntime {
     }
     // Cached before it runs, so a cycle sees the partial exports: the original
     // exports object, as IDM's loading map holds it until the body returns.
-    modules.put(id, exports);
+    modules.put(key, exports);
     boolean done = false;
     Scriptable result;
     try {
       script.exec(cx, moduleScope);
       result = org.mozilla.javascript.ScriptRuntime.toObject(cx, scope, ScriptableObject.getProperty(module, "exports"));
-      modules.put(id, result);
+      modules.put(key, result);
       done = true;
     } finally {
-      if (!done) modules.remove(id);
+      if (!done) modules.remove(key);
     }
     return result;
   }

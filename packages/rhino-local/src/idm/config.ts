@@ -12,13 +12,23 @@ export type StorageKind = "generic" | "explicit" | "unknown";
 /** How a property is JSON-stored (`IdmConfig.jsonStored`): via `managed/*` alone, via the type's own entry, or not. */
 export type JsonStorage = "wildcard" | "own" | false;
 /**
- * A `config/sync` mapping as the implicit-sync fault describes it. `queued`: `queuedSync.enabled`
- * is true, which makes AIC's implicit sync asynchronous (measured 2026-07-29, docs/api/16).
- * `disabled`: `enableSync` is false, whose effect on implicit sync is unmeasured. Both still fault.
+ * How `config/repo.ds` stores one end of a link (`IdmConfig.linkStorage`): `reference`, in an attribute of the record;
+ * `reverse`, read through the `reference` of the other end; `generic`, in an entry of its own; `unknown`, no `repo` says.
  */
-export type SyncMapping = { readonly name: string; readonly queued: boolean; readonly disabled: boolean };
+export type LinkStorage = "reference" | "reverse" | "generic" | "unknown";
+/**
+ * What the emulator uses of a `config/sync` mapping (docs/api/16-sync-mappings.md). `queued`: `queuedSync.enabled` is
+ * true, so a write only enqueues it. `disabled`: `enableSync` is false, so a write does not run it at all.
+ */
+export type SyncMapping = { readonly name: string; readonly source: string; readonly target: string; readonly queued: boolean; readonly disabled: boolean };
 
 const USER_TYPES = ["alpha_user", "bravo_user"];
+/** The relationships Ping's own `config/repo.ds` maps, for a configuration supplied without one. */
+const STOCK_LINKS: Readonly<Record<string, Readonly<Record<string, LinkStorage>>>> = {
+  user: { _meta: "reference", _notifications: "reference", adminOfOrg: "reference", authzRoles: "reference", manager: "reference",
+    memberOfOrg: "reference", ownerOfOrg: "reference", reports: "reverse", roles: "reference" },
+  role: { members: "reverse" },
+};
 
 function section(repo: Readonly<Record<string, JsonValue>> | undefined, name: string): Record<string, JsonValue> | undefined {
   const mapping = repo?.resourceMapping;
@@ -54,6 +64,7 @@ export class IdmConfig {
   private readonly repo: Readonly<Record<string, JsonValue>> | undefined;
   /** Mappings by source resource (`managed/<type>`), in config order. */
   private readonly syncSources: ReadonlyMap<string, readonly SyncMapping[]>;
+  private readonly syncNames: ReadonlyMap<string, SyncMapping>;
 
   constructor(input: ConfigInput) {
     plainObject(input, "input");
@@ -97,13 +108,18 @@ export class IdmConfig {
     this.endpoints = snapshot.endpoints ?? Object.freeze({});
     this.repo = snapshot.repo;
     const sources = new Map<string, SyncMapping[]>();
+    const names = new Map<string, SyncMapping>();
     for (const mapping of snapshot.sync.mappings as Array<Record<string, JsonValue>>) {
       const source = (mapping.source as string).replace(/^\/+|\/+$/g, "");
       const queuedSync = mapping.queuedSync;
       const queued = queuedSync !== null && typeof queuedSync === "object" && !Array.isArray(queuedSync) && queuedSync.enabled === true;
-      sources.set(source, [...(sources.get(source) ?? []), { name: mapping.name as string, queued, disabled: mapping.enableSync === false }]);
+      const read: SyncMapping = { name: mapping.name as string, source, target: typeof mapping.target === "string" ? mapping.target : "", queued, disabled: mapping.enableSync === false };
+      if (names.has(read.name)) throw new TypeError(`Invalid IDM configuration: two sync mappings are named ${read.name}`);
+      names.set(read.name, read);
+      sources.set(source, [...(sources.get(source) ?? []), read]);
     }
     this.syncSources = sources;
+    this.syncNames = names;
     this.complete = Object.freeze({ managed: snapshot.complete?.managed === true, endpoints: snapshot.complete?.endpoints === true });
     const types = new Map<string, ManagedType>();
     for (const type of this.managed.objects) {
@@ -123,6 +139,9 @@ export class IdmConfig {
     return this.syncSources.get(`managed/${type}`) ?? [];
   }
 
+  /** The sync mapping of that name. */
+  syncMapping(name: string): SyncMapping | undefined { return this.syncNames.get(name); }
+
   /** The type's storage kind, read from the supplied `config/repo.ds` (see `StorageKind`). */
   storage(type: string): StorageKind {
     if (USER_TYPES.includes(type)) return "explicit";
@@ -134,6 +153,20 @@ export class IdmConfig {
     if (explicit && own) return "unknown";
     if (explicit) return "explicit";
     return own || has(generic, "managed/*") ? "generic" : "unknown";
+  }
+
+  /** How a relationship property's links are stored (see `LinkStorage`). */
+  linkStorage(type: string, field: string): LinkStorage {
+    const entry = section(this.repo, "genericMapping")?.[`managed/${type}`] ?? section(this.repo, "explicitMapping")?.[`managed/${type}`];
+    if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+      const { properties } = entry;
+      const mapped = properties !== null && typeof properties === "object" && !Array.isArray(properties) && has(properties, field) ? properties[field] : undefined;
+      const kind = mapped !== null && typeof mapped === "object" && !Array.isArray(mapped) ? mapped.type : undefined;
+      return kind === "reference" ? "reference" : kind === "reverseReference" ? "reverse" : "generic";
+    }
+    const stock = /^(?:alpha|bravo)_(user|role)$/.exec(type)?.[1];
+    if (stock !== undefined) return STOCK_LINKS[stock]![field] ?? (this.repo === undefined ? "unknown" : "generic");
+    return this.repo === undefined ? "unknown" : "generic";
   }
 
   /**

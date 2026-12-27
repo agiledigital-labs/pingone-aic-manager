@@ -372,12 +372,6 @@ describe("IDM Java host surfaces", () => {
       "Query Expressions are not supported when using DS as the repo",
       405,
     ],
-    [
-      "openidm.query('managed/example',{_queryFilter:'true'},['_id'],function(){})",
-      "BadRequestException",
-      "The value '[_id]' for additional parameter '_fields' is not of expected type String",
-      400,
-    ],
   ])("delivers routed CREST errors for %s", async (source, klass, message, code) => {
     // Query/filter/store policy is supplied by the host; the JVM preserves CREST failure semantics.
     const response = await runner.eval(

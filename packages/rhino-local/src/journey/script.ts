@@ -43,6 +43,11 @@ export type ScriptState = {
    * one is missing behaviour naming it.
    */
   customNode?: boolean;
+  /**
+   * A Configuration Provider node's script, which has its own context: `resumed` when the request
+   * answers the wrapped node's callbacks.
+   */
+  configProvider?: { resumed: boolean };
 };
 
 /*
@@ -228,10 +233,14 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
       }
     });
   })(utils, '', 0);
-  [['idRepository', idRepository], ['secrets', secrets],
-    ['cacheManager', cacheManager]].forEach(function (pair) {
-    refuse(pair[1], pair[0], []);
-  });
+  // The user records are the IDM emulator's: each identity call reads or writes them there.
+  __rhinoLocal.identityHost = host('method', 'identity');
+  __rhinoLocal.identityHost.collection = 'managed/' + realm.split('/').pop() + '_user';
+  // What AM answers with although IDM's record holds nothing for it.
+  __rhinoLocal.identityHost.unread = ['dn', 'objectclass', 'userpassword', 'cn'];
+  refuse(idRepository, 'idRepository', ['getIdentity', 'createUser']);
+  refuse(secrets, 'secrets', []);
+  refuse(cacheManager, 'cacheManager', []);
 })(__rhinoLocalJourneyHost, ${JSON.stringify(roots)}, ${JSON.stringify(MEASURED_UTILS)},
   ${JSON.stringify(maps)});
 `;
@@ -246,7 +255,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     sharedState: state.shared,
     transientState: state.transient,
     callbacks: state.callbacks,
-    realm: state.realm,
+    realm: state.realm, // `/alpha`, measured 2026-12-27
     scriptName: state.scriptName,
     loggerScriptId: state.scriptId,
     requestHeaders: state.headers ?? {},
@@ -274,11 +283,21 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     },
   };
   const base = casePreamble(given);
+  const provider = state.configProvider;
   return {
     ...base,
+    ...(provider ? { prelude: casePreamble({}, { context: "CONFIG_PROVIDER_NODE" }).prelude } : {}),
     preamble:
       base.preamble +
       overlay(stubRoots(), state.javaMaps ?? { shared: false, transient: false }) +
-      (state.customNode ? customNodeViews : ""),
+      (state.customNode ? customNodeViews : "") +
+      // After the overlay, so the context's own views are the ones the script meets.
+      (provider
+        ? `\n__rhinoLocalSeedConfigProvider(${JSON.stringify({
+            requestHeaders: state.headers ?? {},
+            requestParameters: state.parameters ?? {},
+            resumed: provider.resumed,
+          })});\n`
+        : ""),
   };
 }

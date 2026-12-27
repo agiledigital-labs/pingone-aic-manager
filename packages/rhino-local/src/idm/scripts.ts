@@ -15,6 +15,8 @@ export type Invocation = {
   oldObject: Document | null;
   object: Document | null;
   newObject: Document | null;
+  /** What implicit sync did, which only `onSync` is told. */
+  syncResults?: Document;
 };
 
 export class Scripts {
@@ -85,6 +87,10 @@ export class Scripts {
     if (["lib/lodash.js", "lib/handlebars.js", "lib/validator.js"].includes(path)) {
       this.evidence.assumed("engine-preloaded lib/lodash, lib/handlebars and lib/validator run per invocation here and see the caller's bindings; on the tenant one exports object is assumed to be shared across invocations, without the caller's bindings");
     }
+    if (id === "lodash" && !await this.runtime.supplies(path, "require(\"lodash\")", this.evidence)) {
+      this.evidence.measured("require('lodash') throws; the id is lib/lodash", "docs/api/24-idm-script-runtime.md (require of lodash, 2026-12-27)");
+      return { notFound: true };
+    }
     return { path, source: await this.runtime.source(path, `require(${JSON.stringify(id)})`, this.evidence) };
   }
 
@@ -95,6 +101,10 @@ export class Scripts {
     const bindings: Document = { object, request, context, resourceName };
     if (hook === "onValidate" || hook === "onStore") bindings.value = object;
     else Object.assign(bindings, { oldObject, newObject });
+    if (hook === "onSync" && invocation.syncResults) {
+      this.evidence.measured("onSync gets syncResults, even when no mapping ran", "docs/api/16-sync-mappings.md (What a write on a mapping's source sees, 2026-12-27)");
+      bindings.syncResults = invocation.syncResults;
+    }
     if (hook === "onValidate" || hook === "onStore") this.evidence.assumed("object validation/store value binding uses the current object snapshot");
     const aliases: Record<string, string> = {};
     if ((hook === "onCreate" || hook === "onUpdate") && object !== null && newObject === object) {

@@ -54,8 +54,9 @@ export type ConfigInput = {
   /**
    * The tenant's `config/sync`, as read (`{ mappings: [...] }`). **Required** (E15c): it is how the
    * emulator learns which managed types are a mapping's source, and a committed write on such a
-   * type runs the mapping on AIC (implicit sync, docs/api/16-sync-mappings.md), which the emulator
-   * does not model — so that write is the harness fault `idm-implicit-sync/<mapping>`. Pass
+   * type runs the mapping on AIC (implicit sync, docs/api/16-sync-mappings.md). The test declares
+   * each one's outcome (`declaredSync` of `IdmEmulator`); a write on the source of a mapping with
+   * none is the harness fault `idm-implicit-sync/<mapping>`. Pass
    * `{ mappings: [] }` to state that the tenant has no mappings; that is the caller's claim, like
    * `complete.managed`. There is no default, because a missing `sync` would otherwise be an
    * unrecorded assumption on every managed write.
@@ -75,6 +76,8 @@ export type Provenance = {
   source?: string;
 };
 export type RestResult = {
+  /** The exception class a script sees, where it is not the status's own. */
+  javaClass?: string;
   emulation?: EmulationFailureInfo;
   status: number;
   body: JsonValue;

@@ -24,6 +24,7 @@ const SUPPORTED = [
   "ValidatedCreatePasswordCallback",
   "ValidatedCreateUsernameCallback",
   "RedirectCallback",
+  "DeviceProfileCallback",
 ];
 /** Callbacks whose echoed value is sent in the input only (doc 25). */
 const VALUE_IN_INPUT = ["NameCallback", "ValidatedCreateUsernameCallback"];

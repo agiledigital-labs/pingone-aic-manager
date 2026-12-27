@@ -16,6 +16,7 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.mozilla.javascript.BaseFunction;
+import org.mozilla.javascript.ConsString;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
 import org.mozilla.javascript.JavaScriptException;
@@ -156,6 +157,13 @@ public final class HostOps extends BaseFunction {
           return "function";
         }
         return null;
+      }
+      // Whether the value is a concatenation the script built, held bare or, from a top-level
+      // variable, wrapped. AIC treats the two alike (measured 2026-12-27, docs/api/14).
+      case "isConcatenation": {
+        Object value = args.length > 1 ? args[1] : null;
+        if (value instanceof Wrapper) value = ((Wrapper) value).unwrap();
+        return Boolean.valueOf(value instanceof ConsString);
       }
       case "base64Encode": {
         // AIC's encode(byte[]) overload refuses a JS array (measured), where

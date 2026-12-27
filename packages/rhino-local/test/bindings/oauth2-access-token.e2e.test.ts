@@ -513,6 +513,18 @@ describe("access-token modification matches the live capture", () => {
     expect(verdict.pass, verdict.summary).toBe(true);
   }, 60_000);
 
+  it.each(["[a + b]", "[top]", '["x", top]'])("setAttribute refuses a string built with +: %s", async (list) => {
+    const { verdict } = await runCase(runner, defineCase({
+      name: "concatenated value",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: "var a = String(accessToken.getField('grant_type')), b = a, top = a + b;\n" +
+        `try { identity.setAttribute("description", ${list}); } catch (e) { accessToken.setField("probe", String(e)); }`,
+      given: owner,
+      expect: { identityWrites: [], accessToken: { fields: { added: { probe: "InternalError: org.mozilla.javascript.ConsString" } } } },
+    }));
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
   it("token exchange with a client subject throws the subject client's agent exception", async () => {
     const subject = "zzemur4emu-subject";
     const { effects, verdict } = await runCase(runner, defineCase({

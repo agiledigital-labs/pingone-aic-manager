@@ -34,7 +34,8 @@ import { isDocument } from "./document.ts";
 import { validEmail } from "./email.ts";
 import { pointerParts } from "./filter.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
-import { relationship, unsetRelationship } from "./visibility.ts";
+import { mistyped, relation, relationship } from "./relationships.ts";
+import { unsetRelationship } from "./visibility.ts";
 
 export type PolicyFaultId = "idm-policy/not-null" | "idm-policy/valid-type" | "idm-policy/required" | "idm-policy/unmeasured";
 
@@ -90,6 +91,7 @@ export const POLICY_MEASURED = {
   policiesNumber: "cannot-contain-characters, valid-email-address-format and valid-username accept a number",
   policiesNotText: "on a value that is not a string, not-empty refuses only an empty list the request sent, and the length policies refuse nothing",
   schemaKeys: "minLength, pattern and enum on a top-level property are enforced",
+  regexpMatches: "regexpMatches searches a non-empty string for the regexp under its flags, and refuses MATCH_REGEXP",
   policies: "a property's policies are enforced in the order they are listed",
   username: "valid-username refuses a value another record of the type holds in that property, ignoring case, on any type",
   usernameSpelling: "for a user's userName, valid-username also ignores leading, trailing and repeated white space and Unicode compatibility forms",
@@ -160,10 +162,10 @@ const lengthOf = (path: string, key: string, value: unknown): number => {
 };
 
 /** The schema's `pattern`, a search with JavaScript's own syntax. */
-function matches(path: string, pattern: unknown, value: string): boolean {
+function matches(path: string, pattern: unknown, value: string, flags = ""): boolean {
   // Rhino compiles it on AIC, and has none of these.
   if (typeof pattern !== "string" || /\(\?<|\\[pPk]/.test(pattern)) return unmeasured("idm-policy/unmeasured", `${path} declares a pattern the tenant's script engine may not read: ${JSON.stringify(pattern)}`);
-  try { return new RegExp(pattern).test(value); }
+  try { return new RegExp(pattern, flags).test(value); }
   catch { return unmeasured("idm-policy/unmeasured", `${path} declares an invalid pattern: ${JSON.stringify(pattern)}`); }
 }
 
@@ -180,6 +182,7 @@ function enumFails(path: string, allowed: unknown, value: JsonValue): boolean {
 const POLICY_PARAMS: Readonly<Record<string, readonly string[]>> = {
   "not-empty": [], "minimum-length": ["minLength"], "maximum-length": ["maxLength"],
   "cannot-contain-characters": ["forbiddenChars"], "valid-email-address-format": [], "valid-username": [],
+  regexpMatches: ["regexp", "flags"],
 };
 
 /** What a `policies` entry declares that no probe covered. */
@@ -239,6 +242,15 @@ function explicitPolicy(context: Context, name: string, path: string, declaratio
       return text !== undefined && characters.some((character) => text.includes(character))
         ? [{ params: { forbiddenChars: characters.join(", ") }, policyRequirement: "CANNOT_CONTAIN_CHARACTERS" }] : [];
     }
+    case "regexpMatches": {
+      const flags = params.flags ?? null;
+      if (typeof params.regexp !== "string" || (flags !== null && (typeof flags !== "string" || !/^[gi]?$/.test(flags)))) {
+        return unmeasured("idm-policy/unmeasured", `${path} declares regexpMatches with params no probe covered: ${JSON.stringify(params)}`);
+      }
+      context.measured.add(POLICY_MEASURED.regexpMatches);
+      if (!text || matches(path, params.regexp, text, flags ?? "")) return [];
+      return [{ regexp: params.regexp, flags, params, policyRequirement: "MATCH_REGEXP" }];
+    }
     case "valid-email-address-format": {
       if (text === undefined || text === "") return [];
       const valid = validEmail(text);
@@ -288,7 +300,18 @@ function failures(context: Context, name: string, config: PropertyConfig, value:
       return [{ params: { invalidType: jsonType(value), validTypes: ["object"] }, policyRequirement: "VALID_TYPE" }];
     }
     // A has-many null passes policy here; the store refuses it (managed.ts).
-    if (value === null || kind === "one") return [];
+    if (value === null) return [];
+    const by = relation(type, name)!;
+    for (const link of Array.isArray(value) ? value : [value]) {
+      const properties = isDocument(link) && isDocument(link._refProperties) ? link._refProperties : undefined;
+      for (const wrong of mistyped(by, properties)) {
+        const at = `${name}/_refProperties/${wrong}`;
+        if (kind === "many") unmeasured("idm-policy/valid-type", `${type.name}.${at} has the wrong type, which was measured on a has-one relationship only`);
+        measured.add("a _refProperties value of the wrong type is refused by policy, naming the property inside the link");
+        failed.push({ property: at, params: { invalidType: jsonType(properties![wrong] as JsonValue), validTypes: [(by.declared[wrong] as Document).type as string] }, policyRequirement: "VALID_TYPE" });
+      }
+    }
+    if (kind === "one") return failed;
     if (typeof value === "boolean" || isDocument(value)) assumed.add("a boolean or an object on a has-many relationship is refused as a string is");
   }
   const types = typeof config.type === "string" ? [config.type] : Array.isArray(config.type) ? config.type as string[] : [];

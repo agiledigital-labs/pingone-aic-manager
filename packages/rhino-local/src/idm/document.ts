@@ -114,9 +114,10 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
     if (!["add", "replace", "remove", "increment"].includes(String(op.operation))) {
       missing(evidence, `patch operation ${String(op.operation)}`);
     }
-    if (typeof op.field !== "string" || !op.field.startsWith("/") || op.field === "/") {
+    if (typeof op.field !== "string" || op.field === "" || op.field === "/") {
       throw invalidInput("Patch field must be a non-empty JSON pointer");
     }
+    if (!op.field.startsWith("/")) evidence.measured("a PATCH field without its leading / is the same field", "docs/api/10-managed-objects.md (Relationships, 2026-12-27)");
     const parts = pointerParts(op.field);
     if (parts.some((part) => ["__proto__", "constructor", "prototype"].includes(part))) {
       evidence.assumed("prototype-named pointer segments are ordinary own data fields");

@@ -536,6 +536,10 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
           "with a value that is not a non-empty array of strings");
       }
       for (i = 0; i < values.length; i += 1) {
+        // Measured on this wrapper class in a journey (2026-12-27, docs/api/14).
+        if (__rhinoLocalIsConcatenation(values[i])) {
+          throw __rhinoLocalInternalError("org.mozilla.javascript.ConsString");
+        }
         if (typeof values[i] !== "string") {
           throw __rhinoLocalCtxUnmeasured("identity.setAttribute()", "with a non-string value");
         }

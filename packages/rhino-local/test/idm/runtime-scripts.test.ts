@@ -77,6 +77,30 @@ function tallyRow(id: string) {
   return tallyFaults([mine]).faults.find((fault) => fault.id === id);
 }
 
+// docs/api/24 (2026-12-27): AIC serves lodash 3.10.1 as lib/lodash, and refuses the bare name.
+describe("the bundled lodash", () => {
+  const lodash = `(function () {
+    var a = require('lib/lodash'), b = require('lib/lodash.js'), bare;
+    try { require('lodash'); bare = 'loaded'; } catch (e) { bare = String(e); }
+    return { version: a.VERSION, same: a === b, picked: a.pick({ x: 1, y: 2 }, 'y'), bare: bare };
+  })();`;
+  it("loads with no provider, under both spellings, as one object", async () => {
+    const result = await probe(emulator({ endpoint: lodash }));
+    expect(result.emulation?.faults ?? []).toEqual([]);
+    expect(result.body).toMatchObject({ version: "3.10.1", same: true, picked: { y: 2 }, bare: 'Error: Module "lodash" not found.' });
+  });
+  it("gives way to a provider that supplies the file", async () => {
+    const { provider } = loader({ "lib/lodash.js": "exports.VERSION = 'own';" });
+    const result = await probe(emulator({ runtimeScripts: provider, endpoint: "({ v: require('lib/lodash').VERSION });" }));
+    expect(result.body).toMatchObject({ v: "own" });
+  });
+  it("is still there when a provider lacks it", async () => {
+    const { provider } = loader({});
+    const result = await probe(emulator({ runtimeScripts: provider, endpoint: "({ v: require('lib/lodash').VERSION });" }));
+    expect(result.body).toMatchObject({ v: "3.10.1" });
+  });
+});
+
 describe("supplied runtime scripts", () => {
   it("a hook's file reference runs the directory provider's script with the hook's bindings", async () => {
     const emu = emulator({ runtimeScripts: directory, type: widget(fileHook("standin/stamp.js")) });

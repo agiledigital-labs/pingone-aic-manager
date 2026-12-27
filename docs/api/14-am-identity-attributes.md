@@ -88,48 +88,48 @@ trusted only where marked ✓live (CLAUDE.md §2).
 
 [ref]: https://docs.pingidentity.com/pingoneaic/identities/user-identity-properties-attributes-reference.html
 
-| IDM property              | AM attribute                          | Status                                       |
-| ------------------------- | ------------------------------------- | -------------------------------------------- |
-| `userName`                | `uid`                                 | ✓live                                        |
-| `cn`                      | `cn`                                  | ✓live                                        |
-| `givenName`               | `givenName`                           | ✓live                                        |
-| `sn`                      | `sn`                                  | ✓live                                        |
-| `mail`                    | `mail`                                | ✓live                                        |
-| `telephoneNumber`         | `telephoneNumber`                     | ✓live                                        |
-| `accountStatus`           | `inetUserStatus`                      | ✓live                                        |
-| `_id`                     | `fr-idm-uuid`                         | ✓live                                        |
-| (custom attrs bag)        | `fr-idm-custom-attrs`                 | ✓live (object; `{}` on this tenant)          |
-| `displayName`             | `displayName`                         | ✓live store (2026-10-01, one value → string) |
-| `description`             | `description`                         | doc                                          |
-| `password`                | `userPassword`                        | doc                                          |
-| `postalAddress`           | `street`                              | doc                                          |
-| `city`                    | `l`                                   | doc                                          |
-| `stateProvince`           | `st`                                  | doc                                          |
-| `postalCode`              | `postalCode`                          | doc                                          |
-| `country`                 | `co`                                  | doc                                          |
-| `aliasList`               | `iplanet-am-user-alias-list`          | doc                                          |
-| `applications`            | `fr-idm-managed-application-member`   | doc                                          |
-| `ownerOfApp`              | `fr-idm-managed-application-owner`    | doc                                          |
-| `assignedDashboard`       | `assignedDashboard`                   | doc                                          |
-| `assignments`             | `fr-idm-managed-assignment-member`    | doc                                          |
-| `consentedMappings`       | `fr-idm-consentedMapping`             | doc                                          |
-| `reports`                 | `manager`                             | **not exposed here** (see below)             |
-| `manager`                 | `fr-idm-managed-user-manager`         | **not exposed here** (see below)             |
-| `passwordLastChangedTime` | `pwdChangedTime`                      | doc                                          |
-| `passwordExpirationTime`  | `pwdExpirationTime`                   | doc                                          |
-| `groups`                  | `fr-idm-managed-user-groups`          | doc                                          |
-| `roles`                   | `fr-idm-managed-user-roles`           | doc                                          |
-| `kbaInfo`                 | `fr-idm-kbaInfo`                      | doc                                          |
-| `preferences`             | `fr-idm-preferences`                  | doc                                          |
-| `profileImage`            | `labeledURI`                          | doc                                          |
-| `adminOfOrg`              | `fr-idm-managed-organization-admin`   | doc                                          |
-| `ownerOfOrg`              | `fr-idm-managed-organization-owner`   | doc                                          |
-| `memberOfOrg`             | `fr-idm-managed-organization-member`  | doc                                          |
-| `memberOfOrgIDs`          | `fr-idm-managed-user-memberoforgid`   | doc                                          |
-| `taskPrincipals`          | `fr-idm-managed-user-task-principals` | doc                                          |
-| `_notifications`          | `fr-idm-managed-user-notifications`   | doc                                          |
-| `_rev`                    | `etag`                                | doc                                          |
-| `_meta`                   | `fr-idm-managed-user-meta`            | doc                                          |
+| IDM property              | AM attribute                          | Status                              |
+| ------------------------- | ------------------------------------- | ----------------------------------- |
+| `userName`                | `uid`                                 | ✓live                               |
+| `cn`                      | `cn`                                  | ✓live                               |
+| `givenName`               | `givenName`                           | ✓live                               |
+| `sn`                      | `sn`                                  | ✓live                               |
+| `mail`                    | `mail`                                | ✓live                               |
+| `telephoneNumber`         | `telephoneNumber`                     | ✓live                               |
+| `accountStatus`           | `inetUserStatus`                      | ✓live                               |
+| `_id`                     | `fr-idm-uuid`                         | ✓live                               |
+| (custom attrs bag)        | `fr-idm-custom-attrs`                 | ✓live (object; `{}` on this tenant) |
+| `displayName`             | `displayName`                         | ✓live                               |
+| `description`             | `description`                         | ✓live                               |
+| `password`                | `userPassword`                        | ✓live                               |
+| `postalAddress`           | `street`                              | ✓live                               |
+| `city`                    | `l`                                   | ✓live                               |
+| `stateProvince`           | `st`                                  | ✓live                               |
+| `postalCode`              | `postalCode`                          | ✓live                               |
+| `country`                 | `co`                                  | ✓live                               |
+| `aliasList`               | `iplanet-am-user-alias-list`          | ✓live                               |
+| `applications`            | `fr-idm-managed-application-member`   | doc                                 |
+| `ownerOfApp`              | `fr-idm-managed-application-owner`    | doc                                 |
+| `assignedDashboard`       | `assignedDashboard`                   | doc                                 |
+| `assignments`             | `fr-idm-managed-assignment-member`    | doc                                 |
+| `consentedMappings`       | `fr-idm-consentedMapping`             | doc                                 |
+| `reports`                 | `manager`                             | **not exposed here** (see below)    |
+| `manager`                 | `fr-idm-managed-user-manager`         | **not exposed here** (see below)    |
+| `passwordLastChangedTime` | `pwdChangedTime`                      | doc                                 |
+| `passwordExpirationTime`  | `pwdExpirationTime`                   | doc                                 |
+| `groups`                  | `fr-idm-managed-user-groups`          | doc                                 |
+| `roles`                   | `fr-idm-managed-user-roles`           | doc                                 |
+| `kbaInfo`                 | `fr-idm-kbaInfo`                      | doc                                 |
+| `preferences`             | `fr-idm-preferences`                  | ✓live                               |
+| `profileImage`            | `labeledURI`                          | ✓live                               |
+| `adminOfOrg`              | `fr-idm-managed-organization-admin`   | doc                                 |
+| `ownerOfOrg`              | `fr-idm-managed-organization-owner`   | doc                                 |
+| `memberOfOrg`             | `fr-idm-managed-organization-member`  | doc                                 |
+| `memberOfOrgIDs`          | `fr-idm-managed-user-memberoforgid`   | doc                                 |
+| `taskPrincipals`          | `fr-idm-managed-user-task-principals` | doc                                 |
+| `_notifications`          | `fr-idm-managed-user-notifications`   | doc                                 |
+| `_rev`                    | `etag`                                | doc                                 |
+| `_meta`                   | `fr-idm-managed-user-meta`            | doc                                 |
 
 General-purpose extension attributes from the Ping reference. "✓live store"
 means `identity.store()` was measured writing the representative named, with
@@ -428,6 +428,52 @@ fresh managed read of that one-element `description` was a string.
 
 The local lane stores by the layouts below and refuses a write to any other
 attribute name unless the suite declares one (`identityAttributes`).
+
+### `idRepository` in a journey (measured 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+Next-gen scripted decision, throwaway `alpha_user`s.
+
+**Reading.**
+
+- Attribute names are case-insensitive (`GIVENNAME`, `Mail`, `FR-ATTR-STR1`).
+- IDM property names (`userName`, `accountStatus`, `city`, `aliasList`, …), `etag` and
+  relationships read `[]`. `_id` reads the user's id, as `fr-idm-uuid` does.
+- `inetUserStatus` is `Active` when the IDM `accountStatus` is `active`, and `Inactive` for
+  anything else. `userPassword` returns the stored hash.
+- An identity object, whether held or new, sees an `openidm.patch` made since.
+- `getName()` is the user's id, and `getUniversalId()` is
+  `id=<id>,ou=user,o=alpha,ou=services,ou=am-config`.
+- For an unknown id, `getIdentity` still returns an object. `exists()` is `false`, and every
+  other method throws `InternalError: Cannot invoke "…ScriptedIdentity.<method>" because
+"this.amIdentity" is null`.
+- `idRepository` has `getIdentity`, `getGroup` and `createUser`. `getGroup` of an unknown name
+  returned `null`.
+
+**Writing.** `setAttribute` needs an array. A string is `InternalError: Can't find method
+…ScriptedIdentityScriptWrapper.setAttribute(string,string).`, `null` is an `InternalError` about
+`attributeValues`. An element that is not a plain string is an `InternalError` whose message is its
+Java class: `java.lang.Double` for `[5]`, `java.lang.Boolean`, `org.mozilla.javascript.NativeObject`,
+and `org.mozilla.javascript.ConsString` for a **string built with `+`** (`[a + b]`, or a variable
+holding one, anywhere in the list). Use `String(a + b)`. `[null]` and `[undefined]` fail at `store()`
+with `InternalError: null`. `addAttribute(name, a + b)` works. Values are not visible until
+`store()`, which changes `_rev`.
+
+| `setAttribute` then `store()`                                                             | Result                                                                                                                        |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| one value to `description`, `street`, `l`, `st`, `postalCode`, `co`, `labeledURI`, `mail` | a string; several values give an array, `[]` gives `null`                                                                     |
+| `iplanet-am-user-alias-list`                                                              | always an array, order not kept; `[]` gives `[]`                                                                              |
+| `inetUserStatus`                                                                          | stored as written in `accountStatus`; `[]` throws `InternalError: null`                                                       |
+| `uid`                                                                                     | changes `userName`; a value in use throws `…ldap exception 19: A unique attribute conflict was detected for attribute uid: …` |
+| `mail`                                                                                    | no policy check                                                                                                               |
+| `displayName` with two values, or `sn` with none                                          | throws, ldap error 65                                                                                                         |
+| `fr-idm-preferences` with invalid JSON                                                    | throws, ldap error 21                                                                                                         |
+| `cn`                                                                                      | accepted, but the IDM record changes only its `_rev`                                                                          |
+| an unknown or IDM-only name                                                               | throws `Exception persisting attribute: Illegal arguments: One or more required arguments is null or empty`                   |
+
+Not measured: whether `store()` runs the managed object's hooks or implicit sync.
 
 ### What `store()` writes (measured 2026-10-01)
 

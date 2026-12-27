@@ -74,14 +74,12 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   });
 
   it.each([
-    ["another Java member", "e.javaException.getMessage()"],
-    ["a bean property", "e.javaException.code"],
+    ["a Java member the emulator does not reproduce", "e.javaException.getStackTrace()"],
+    ["its bean property", "e.javaException.stackTrace"],
     ["an empty detail container", "String(e.javaException.getDetail())"],
     // sol-r3 P2-2: membership and enumeration used to answer from the local HostException (true, its
     // whole member list) or from the shim's empty inventory (false), with no fault.
-    ["`in` for a member no probe read", "'getMessage' in e.javaException"],
     ["`in` for an index", "0 in e.javaException"],
-    ["hasOwnProperty for a member no probe read", "Object.prototype.hasOwnProperty.call(e.javaException, 'getMessage')"],
     ["Object.keys", "Object.keys(e.javaException)"],
     ["for…in", "(function () { var k = []; for (var x in e.javaException) k.push(x); return k; })()"],
     ["JSON.stringify", "JSON.stringify(e.javaException)"],
@@ -109,6 +107,24 @@ describe("a caught emulated CREST error matches the captured observation", () =>
         .concat([Number(j.getCode())]); } out;` }, { onCall: emu.onCall });
     expect(response.error).toBeNull();
     expect(response.value).toEqual([true, true, true, true, true, 403]);
+  });
+
+  // docs/api/24 (2026-12-27): the members, their beans, and a name the object does not have.
+  it("getMessage, the beans and isServerError read as captured", async () => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `var out; try { openidm.create('managed/zzemu_pol', null, {text: 5}); } catch (e) {
+      var j = e.javaException;
+      out = { message: String(j.getMessage()), localized: String(j.getLocalizedMessage()), text: String(j.toString()),
+        code: Number(j.code), reason: String(j.reason), same: j.message === j.getMessage(), detail: String(j.detail) === String(j.getDetail()),
+        server: [j.isServerError(), j.serverError], has: ['getMessage', 'message', 'getStackTrace', 'nope'].map(function (n) { return n in j; }),
+        absent: typeof j.nope }; } out;` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    expect(response.value).toEqual({
+      message: "Policy validation failed", localized: "Policy validation failed",
+      text: "org.forgerock.json.resource.ForbiddenException: Policy validation failed",
+      code: 403, reason: "Forbidden", same: true, detail: true, server: [false, false],
+      has: [true, true, true, false], absent: "undefined",
+    });
   });
 
   // Object.getOwnPropertyNames and getOwnPropertyDescriptor never reach the view: Rhino refuses them

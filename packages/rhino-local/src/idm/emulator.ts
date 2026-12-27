@@ -13,8 +13,11 @@ import { ManagedStore, type Operation, type Reply } from "./managed.ts";
 import { Evidence } from "./provenance.ts";
 import { RuntimeScripts, type RuntimeScriptProvider } from "./runtime-scripts.ts";
 import { Scripts } from "./scripts.ts";
+import { DeclaredSyncs, type DeclaredSync, type SyncRun } from "./sync.ts";
 import type { ValueVerdict } from "./policy.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest, RestResult } from "./types.ts";
+
+const QUERY_FIELDS_SOURCE = "docs/api/24-idm-script-runtime.md (openidm.query fields argument, 2026-12-27)";
 
 export class IdmEmulator {
   readonly config: IdmConfig;
@@ -30,6 +33,7 @@ export class IdmEmulator {
   private readonly newId: () => string;
   private readonly scripts: Scripts;
   private readonly managed: ManagedStore;
+  private readonly sync: DeclaredSyncs;
 
   /** Built once (a directory provider is indexed at construction) and shared with forks. */
   private readonly runtimeScripts: RuntimeScripts;
@@ -45,8 +49,10 @@ export class IdmEmulator {
    * `newId` makes the `_id` of a created object that names none (default: a random UUID, which
    * is what AIC gives), and keys the encoded body of an alpha_user password, so a seeded source
    * also seeds those. A caller can override it for the calls it makes with `withIds`.
+   *
+   * `declaredSync` says what each sync mapping does when a write or a `recon` runs it (`DeclaredSync`).
    */
-  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string } = {}) {
+  constructor(config: IdmConfig, runner: RhinoRunner, options: { policy?: PolicyEvaluator; properties?: Record<string, JsonValue>; runtimeScripts?: RuntimeScriptProvider | RuntimeScripts; newId?: () => string; declaredSync?: Readonly<Record<string, DeclaredSync>> } = {}) {
     this.config = config;
     this.newId = options.newId ?? randomUUID;
     this.runner = runner;
@@ -57,10 +63,12 @@ export class IdmEmulator {
     this.scripts = new Scripts(runner, this.evidence, (call, context) => this.chain.run(context, () => this.host(call)), this.properties,
       this.runtimeScripts, (fn) => {
         const ids = this.ids.getStore();
-        return ids === undefined ? fn : (...args) => this.ids.run(ids, () => fn(...args));
+        const carried = this.sync.carry(fn);
+        return ids === undefined ? carried : (...args) => this.ids.run(ids, () => carried(...args));
       });
+    this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), this, options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      (type) => config.syncMappings(type), (type) => config.storage(type), () => (this.ids.getStore() ?? this.newId)());
+      this.sync, (type) => config.storage(type), (type, field) => config.linkStorage(type, field), (name) => config.managedType(name), () => (this.ids.getStore() ?? this.newId)());
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
@@ -70,10 +78,21 @@ export class IdmEmulator {
     for (const [key, value] of this.records) fork.records.set(key, structuredClone(value));
     fork.managed.inheritCookies(this.managed);
     fork.managed.inheritMaterialized(this.managed);
+    fork.managed.inheritLinks(this.managed);
     fork.managed.inheritPasswordTokens(this.managed);
+    fork.sync.inherit(this.sync);
     fork.failures = this.failures;
     return fork;
   }
+
+  /** Declares, or replaces, what a sync mapping does from here on. */
+  declareSync(mapping: string, outcome: DeclaredSync): void { this.sync.declare(mapping, outcome); }
+
+  /** Every run of a sync mapping so far, oldest first, with the source record it ran for. */
+  get syncRuns(): readonly SyncRun[] { return this.sync.runs; }
+
+  /** Runs what writes left in the queue of a mapping with `queuedSync`, which AIC does a moment after the write. */
+  async drainSyncQueue(): Promise<void> { await this.evidence.run(() => this.sync.drain()); }
 
   /**
    * Whether `candidate` is the plain text behind an encoded password this emulator issued (a journey's
@@ -93,6 +112,21 @@ export class IdmEmulator {
     return [...this.records].filter(([key, record]) => key.startsWith(`${resource}/`) && !key.slice(resource.length + 1).includes("/") &&
       [record.userName, record._id].some((one) => typeof one === "string" && one.toLowerCase() === folded))
       .map(([key]) => key.slice(resource.length + 1));
+  }
+
+  /**
+   * A user's record as AM's identity repository has it, or null for none. AM shares the directory with IDM,
+   * so no hook runs. The encoded password is left out.
+   */
+  readIdentity(resource: string, id: string): Document | null { return this.managed.readIdentity(`${resource}/${id}`); }
+
+  /** What an AM identity's `store()` leaves in the record: each property's new value, null for a removed one. */
+  async storeIdentity(resource: string, id: string, changes: Document): Promise<void> {
+    await this.evidence.run(async () => {
+      const type = this.config.managedType(resource.replace(/^managed\//, ""));
+      if (!type) missing(this.evidence, `managed type: ${resource}`);
+      this.managed.storeIdentity(type, id, changes);
+    });
   }
 
   /**
@@ -164,7 +198,7 @@ export class IdmEmulator {
     const absent = result.provenance.filter((entry) => entry.kind === "missing").map((entry) => entry.behavior);
     if (result.status >= 400 || absent.length > 0) {
       const body = document(result.body);
-      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail).host();
+      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass).host();
       throw new HostCallError({ class: error.class, code: error.code, message: error.message, detail: error.detail,
         ...(error.reason === undefined ? {} : { reason: error.reason }),
         ...(absent.length > 0 ? { missing: absent } : {}) });
@@ -183,10 +217,11 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body };
+        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
-          return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body };
+          return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
+            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }) };
         }
         return this.failure({ kind: "internal", message: String(error) });
       }
@@ -198,6 +233,7 @@ export class IdmEmulator {
   private namedResource(resource: string): string {
     const path = resource.replace(/^\/?(?:openidm\/)?/, "").replace(/\/$/, "");
     // Completeness covers named resources, never the unmeasured namespace roots.
+    if (path === "recon") return path;
     if (!path.split("/")[1] || path === "config/endpoint") missing(this.evidence, `resource route: ${path}`);
     return path;
   }
@@ -208,6 +244,7 @@ export class IdmEmulator {
     const parts = path.split("/");
     const recognized = new Set(["_action", "_fields", "_queryFilter", "_queryId", "_queryExpression",
       "_pageSize", "_pagedResultsOffset", "_pagedResultsCookie", "_sortKeys"]);
+    if (parts[0] === "managed" && parts.length > 3) recognized.add("_totalPagedResultsPolicy");
     for (const key of Object.keys(op.request.query ?? {})) {
       if (key.startsWith("_") && !recognized.has(key)) missing(this.evidence, `request parameter: ${key}`);
     }
@@ -228,7 +265,8 @@ export class IdmEmulator {
     if (parts[0] === "managed") {
       const type = this.config.managedType(parts[1] ?? "");
       if (!type) return this.knownAbsent("managed", path, parts.slice(0, 2).join("/"), op, forcedMethod);
-      if (parts.length > 3) missing(this.evidence, "managed subresource routing");
+      if (parts.length > 5) missing(this.evidence, "managed subresource routing");
+      if (parts.length > 3) return this.managed.relationshipRoute(type, parts[2]!, parts[3]!, parts[4], op);
       return this.managed.dispatch(type, parts[2], op);
     }
     if (parts[0] === "endpoint") {
@@ -237,6 +275,10 @@ export class IdmEmulator {
         return this.knownAbsent("endpoint", path, parts.slice(0, 2).join("/"), op, forcedMethod);
       }
       return endpoint(config, parts.slice(2).join("/"), op, this.scripts, this.evidence, forcedMethod);
+    }
+    if (path === "recon" && op.request.method === "POST") {
+      if (!op.internal) this.evidence.assumed("recon answers a REST caller as it does a script");
+      return { status: 200, body: await this.sync.recon({ ...op.request.query }) };
     }
     missing(this.evidence, `resource route: ${path}`);
   }
@@ -269,6 +311,7 @@ export class IdmEmulator {
       const queryAt = (index: number): Document => args[index] === null || args[index] === undefined ? {} : document(args[index]);
       const revisionHeaders = (): Record<string, string> => typeof args[1] === "string" ? { "If-Match": args[1] } : { "If-Match": "*" };
       switch (call.method) {
+        case "identity": return missing(this.evidence, "AM identity host call sent to IDM adapter");
         case "http": return missing(this.evidence, "HTTP host call sent to IDM adapter");
         case "read": {
           const query = queryAt(1);
@@ -278,10 +321,16 @@ export class IdmEmulator {
         }
         case "query": {
           const query = queryAt(1);
-          if (args[2] !== undefined) {
+          if (args[2] !== undefined && args[2] !== null) {
+            // A string or object never gets here: both engines find no such method for it.
             if (!Array.isArray(args[2])) missing(this.evidence, "query separate non-array fields argument");
-            this.evidence.measured("separate fields array on IDM query is rejected");
-            throw new IdmError(400, `The value '[${Array.isArray(args[2]) ? args[2].join(", ") : String(args[2])}]' for additional parameter '_fields' is not of expected type String`);
+            if (Object.hasOwn(query, "_fields")) {
+              this.evidence.measured("openidm.query with a _fields parameter and a fields array is refused", QUERY_FIELDS_SOURCE);
+              throw new IdmError(400, "Unrecognized request parameter '_fields'");
+            }
+            if (!args[2].every((field) => typeof field === "string")) missing(this.evidence, "a query fields array holding a value that is not a string");
+            this.evidence.measured("openidm.query takes its fields as a third argument; an empty array returns every default field", QUERY_FIELDS_SOURCE);
+            if (args[2].length > 0) query._fields = args[2];
           }
           request = { method: "GET", path: resource, query };
           break;

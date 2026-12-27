@@ -2256,21 +2256,46 @@ emulator cannot tell.
 it is **required**: omitting it is a type error and a `TypeError` at
 construction. Pass `{ mappings: [] }` to state that the tenant has no
 mappings; like `complete.managed`, that is your claim and the emulator records
-it rather than checking it. There is no loader that builds an `IdmConfig` from
-a pull yet (the profile pull reads only `config/managed`, for types), so take
-`sync` from the same `config/sync` read as the rest of the tenant's config.
+it rather than checking it. `readExportedIdm` reads it from an export's `sync/mappings/`.
 
-On AIC a committed managed write on a mapping's `source` runs that mapping
-(implicit sync, `docs/api/16-sync-mappings.md`): synchronously by default,
-measured 2026-06-19, and asynchronously from the sync queue when the mapping
-enables `queuedSync`, measured 2026-07-29. What `enableSync: false` does to
-implicit sync is unmeasured. The emulator models none of these, so a create,
-update, changed patch or delete on a type some mapping names as its source is
-the harness fault `idm-implicit-sync/<mapping>`, raised before the store
-changes, and its message says for each mapping which of the three it is. A
-patch that changes nothing writes nothing and does not fault. A write on a
-type no mapping names as its source records that the supplied `config/sync`
-has no mapping for it.
+On AIC a committed managed write on a mapping's `source` runs that mapping. The
+emulator does not run mappings: their transforms, policies and connectors belong to the
+target system. A test declares what each one does, with `declaredSync`:
+
+```ts
+const idm = new IdmEmulator(config, runner, {
+  declaredSync: {
+    managedWidget_crm: "ok",
+    managedWidget_hr: { targetId: "hr-1" }, // `targetId` in onSync's syncResults
+    managedWidget_erp: { fail: "ERP is down" },
+    // Or a function of the event, which can write a stand-in target.
+    managedWidget_audit: async ({ action, sourceId, source }, idm) => "ok",
+  },
+});
+idm.declareSync("managedWidget_crm", { fail: "timeout" }); // from here on
+idm.syncRuns; // [{ mapping, action, sourceId, source, trigger, result, message? }]
+```
+
+A function's second argument is the emulator that ran the mapping. Use it rather than one the
+function closed over: after `fork()` it is the fork. On an update or delete, AIC's
+`oldTargetValue` is the target's record; the emulator does not know it and leaves it out.
+
+As measured (doc 16, "What a write on a mapping's source sees"), a type's mappings run
+after the write commits, in config order, and stop at the first failure. A failure never
+fails the write; only the source's `onSync` hook sees it, in `syncResults`. A mapping with
+`enableSync: false` does not run. One with `queuedSync` reports `QUEUED` and runs when the
+test calls `await idm.drainSyncQueue()`. Only one drain runs at a time: a call made while a mapping's
+function runs, from the function or a hook it sets off, returns at once, and an overlapping call waits
+its turn. If a function throws, every waiting call rejects and the entry stays queued. A `fork()` taken
+inside a function still holds the entry being run.
+
+`openidm.action("recon", "reconById", null, { mapping, id })` runs the same declaration,
+and returns `{ _id, state }` whatever its outcome, as AIC does. Any other recon action or
+parameter is missing.
+
+A write or a recon that would run a mapping nobody declared is the harness fault
+`idm-implicit-sync/<mapping>`, raised before the store changes. A patch that changes
+nothing runs nothing. Declaring a name that is not in `sync` is a `TypeError`.
 
 With explicit completeness, an unlisted name reads as null internally and queries
 throw NotFoundException. Each such absence carries `assumed: caller declared
@@ -2294,14 +2319,24 @@ except on measured `alpha_user` and `bravo_user`, which require UUID syntax.
 **A managed schema is accepted as the tenant exports it**, so pass
 `config/managed` or an fr-config-manager export unedited. What a schema declares costs
 nothing until a request reaches it. What each key does was measured (doc 10, "What each
-schema key does"): private and virtual properties, unset relationships, `required`,
+schema key does"): private and virtual properties, `required`,
 `minLength`, `pattern`, `enum` and the policies `minimum-length`, `maximum-length`,
 `not-empty`, `cannot-contain-characters`, `valid-email-address-format` and
-`valid-username` behave as on AIC. So do the display keys, which change nothing, and
+`valid-username` and `regexpMatches` behave as on AIC. So do the display keys, which change nothing, and
 policies nested below a top-level property, which AIC ignores.
 
-Two things are still refused for the whole configuration, before routing: a malformed
-schema or script, and a `default` AIC would call invalid or that no probe covered, because AIC
+**Relationships** are stored as links with an edge id both ends share, and follow doc 10
+("Relationships", 2026-12-27): links in a create, `PUT` or `PATCH` with AIC's refusals, the
+subresource routes `managed/<type>/<id>/<property>` and `…/<edge id>`, the `<property>/*`,
+`<property>/<field>` and `*_ref` selectors, `returnByDefault`, and `notify`, `notifySelf` and
+`notifyRelationships`, which run the notified record's `onUpdate`, `postUpdate` and `onSync`.
+A **computed property** (`queryConfig`) is stored, and is recomputed on the record's own
+writes and when a link change notifies it, so it goes stale exactly where AIC's does. A link
+to anything but a type `config/managed` declares (`internal/role`, for one) is the fault
+`idm-relationship/write`.
+
+Three things are still refused for the whole configuration, before routing: a malformed
+schema or script, a property whose `notifyRelationships` names itself, and a `default` AIC would call invalid or that no probe covered, because AIC
 keeps serving an earlier configuration then. A hook nested below a top-level property is
 missing too; only immediate property hooks run.
 
@@ -2309,15 +2344,9 @@ Updates retain pre-read/retrieval hooks before revision validation, including
 stale revisions. The stale-case ordering is explicitly assumed until measured;
 a stale revision cannot hide an unsupported retrieval hook.
 
-These are missing only when a write puts a value there: a link in a relationship (none are
-stored; `null` and `[]` are accepted), `encryption` (but for a `null`, which is stored) or
+These are missing only when a write puts a value there: `encryption` (but for a `null`, which is stored) or
 `secureHash`, a policy or an unknown key on a relationship (an empty value included), an empty value for a relationship that `schema.required` names, a null for one in a schema with no `required` list, a `queryConfig` in a shape that was not measured, `isConditional` and `isTemporalConstraint`, a policy no probe covered or one with
-a parameter it does not read, and a key the emulator does not know. The `queryConfig` that was measured is on a virtual array. It names one
-relationship of the type in `referencedRelationshipFields` and holds nothing else, as on `alpha_user.effectiveRoles`,
-`flattenProperties: true`, or `referencedObjectFields` with `flattenProperties`; or it names two, at least one of them the
-type's, with `referencedObjectFields` alone, as on `effectiveAssignments`. Such a property reads `[]`, and a create or a PUT
-drops what it sends for it (assumed for the shapes doc 10 says were sent less). Any PATCH operation on it, `remove` included, is missing, and so are a
-filter or a sort on it and returning a property with another `queryConfig`. Reading `_meta`
+a parameter it does not read, and a key the emulator does not know. Reading `_meta`
 or a notifications property by name is missing as well. HTTP reads/queries omit `alpha_user.password`;
 internal calls expose a 90-character `{PBKDF2-HMAC-SHA256}`-prefixed string
 (orchestrator p22/p23, 2026-11-02). Its opaque body is assumed: 70 hex characters
@@ -2609,7 +2638,8 @@ IDM runs scripts of its own: about 60 files under the tenant's
 `lib/handlebars` and `lib/validator`. A tenant reaches them from configuration,
 either as a hook's `{type: "text/javascript", file: "roles/onDelete-roles.js"}`
 or from an inline one-liner such as `alpha_user.onCreate`'s
-`require('onCreateUser')`. This package does not ship them. The project
+`require('onCreateUser')`. This package ships one of them: `lib/lodash`, which
+is lodash 3.10.1, the version AIC reports. The rest are Ping's own, and the project
 supplies them, through a provider:
 
 ```ts
@@ -2646,6 +2676,13 @@ time too: a file or directory replaced by a link after construction is
 `idm-runtime-script-path`, because the read opens the file without following a
 final link and then checks that the open file is the one at the canonical path
 under the root. Forks share the index.
+
+`require("lib/lodash")` works with no provider. The copy is the unmodified npm release with
+its MIT licence, in `vendor/lodash-3.10.1/`. It is bundled and not a dependency because
+`npm audit` reports 3.10.1 as critical, and every project that installs this package would
+inherit that finding. It runs only inside the emulated scripts. AIC runs the same version, so
+the advisories apply to your scripts there: don't pass user
+input to `_.merge`, as a path to `_.set`, or as the template of `_.template`. A provider that supplies `lib/lodash.js` is used instead.
 
 A `file` reference runs the supplied source with the bindings an inline script
 in the same place gets. `require(id)` loads `<id>.js` (or `id` if it already
@@ -2985,28 +3022,29 @@ assembling it. `root` is the directory that holds `realms/`:
 
 ```ts
 const config = new JourneyConfig(readExportedJourneys(root, "alpha"));
-const idm = new IdmEmulator(
-  new IdmConfig({ ...readExportedIdm(root), sync: { mappings: [] } }),
-  jvm.runner,
-);
+const idm = new IdmEmulator(new IdmConfig(readExportedIdm(root)), jvm.runner, {
+  declaredSync: { managedAlpha_user_crm: "ok" },
+});
 ```
 
 `readExportedJourneys` reads the realm's journeys with every node under their
 `nodes/`, all its scripts, and the Node Designer types in `custom-nodes/`.
-`readExportedIdm` (from `./experimental/idm`) reads `managed-objects/` and
-`endpoints/` with the scripts beside them; a hook whose `file` is not there names
+`readExportedIdm` (from `./experimental/idm`) reads `managed-objects/`,
+`endpoints/` and `sync/mappings/` with the scripts beside them; a hook whose `file` is not there names
 one of IDM's own scripts, and keeps it. One named as a pull names them
 (`alpha_user.onCreate.js` in `alpha_user/`) is an error when it is not there. Links to files and
 directories are followed. Both return plain objects, so a test can
-change a node or a hook before building the config. `sync` stays yours to state,
-because writes on a mapping's source type depend on it.
+change a node or a hook before building the config. Mappings come
+in directory order, because an export does not record the tenant's: reorder `sync.mappings`
+where a test turns on which of two mappings on one source fails first. An export with no
+`sync/mappings/` gives no `sync`, and `IdmConfig` asks for it.
 
 A scripted decision routes by `action.goTo` or, when it never calls it, by its
 global `outcome`, which must be a string: `outcome = false` fails the journey, as
 on the tenant. `withHeader`, `withStage` and `withDescription` go out beside the
 callbacks queued on the same pass, a shared `failureUrl` (from
 `SetFailureUrlNode` or a script) goes out as the 401's `detail.failureUrl`, and a
-`RedirectCallback` carries no `input`. A tree's `mustRun` decides only whether a
+`RedirectCallback` carries no `input`. A tree's `enabled` may be `{"$bool": "&{esv.x}"}`, read from `JourneyOptions.esv`. A tree's `mustRun` decides only whether a
 request whose `sessions` fixture names that tree in `Service` (alone, or among the
 journeys of `/alpha:second|first`) runs the journey or gets the empty-`tokenId` 200 (doc 25, the 2026-12-24 sections). Each
 request's own cookie decides the session, so send it with every answer, as a
@@ -3022,12 +3060,15 @@ session, and the emulator treats the cookie as unknown to AM from there on.
 ignored.
 
 A node type the emulator does not run (`SocialProviderHandlerNodeV2`, the PingOne
-Protect nodes, `ConfigProviderNode`, any other) is a fault until
+Protect nodes, any other) is a fault until
 `declaredOutcomes` says what it did: its outcome, or `{ outcome, shared,
 transient }` with the state it left. Each key given replaces the whole value that
 was there, `objectAttributes` included. The node sends no callbacks, and the
 result's `provenance` labels the declaration `assumed`. What your tenant's node
 writes is for you to find out: log `nodeState` in a script after it once.
+
+For a Protect evaluation, that is the outcome plus whatever your later scripts read, such as
+the risk result.
 
 A list of these gives one for each time a journey reaches the node, in order, which is what a
 journey that retries needs: a social login interrupted, then completed. Each journey starts the list
@@ -3042,6 +3083,34 @@ every ESV not named.
 The `http` mock may also return `{ failure: { kind: "refused" | "unknown-host" } }` or
 `{ failure: { kind: "connect-timeout", address, port } }`: the script's `httpClient.send(...).get()` then throws the
 JavaException the tenant throws (doc 25, "httpClient connection failures").
+
+**`idRepository`** in a decision script reads and writes the IDM emulator's `alpha_user`
+records under their AM attribute names (doc 14, "`idRepository` in a journey"): an identity sees
+an `openidm.patch` made since, and `store()` is visible to `openidm`. Reading a relationship by its
+AM name (`fr-idm-managed-user-roles`) is missing, links or none; read it with `openidm`. That `store()` runs no
+IDM policy, hook or mapping is assumed.
+
+**The custom-attribute bag.** A journey keeps `fr-idm-custom-attrs` as the IDM record's `custom_*`
+properties and nothing else. `store()` of one JSON object of such keys replaces them all, and `{}`
+clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empty-list values, JSON
+that is not an object) fails the test, because the record cannot show it.
+
+**`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
+`nodeType` node with the `config` the script set (doc 25, "Configuration Provider"). A script that throws or sets
+no usable map gives `CONFIGURATION_FAILED`. The script runs even when the node's outcome is
+declared. Wrapping a type the emulator does not run needs
+`declaredOutcomes` for the node.
+
+**Device nodes.** Device Profile Collector, Device Match and Device Profile Save run as measured
+(doc 25, "Device nodes"). `JourneyOptions.deviceProfiles` says what AM already holds, by user
+`_id`, and `journey.deviceProfiles(userId)` reads it back. A match against a profile older than the
+node's `expiration`, and `useScript: true`, are missing.
+
+**Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
+emulator, a top-level variable and a member of a stored object included. One difference remains:
+stored inside an object and read by a **later node in the same request**, AIC still refuses it,
+while the emulator has an ordinary string. `setAttribute` refuses one in its list too. Wrap such
+values in `String(...)`.
 
 The caller supplies one IDM emulator per test, shared with the journey, so
 script `openidm` calls execute managed hooks in that instance. `fork()` shares
@@ -3081,8 +3150,9 @@ exceptions (`docs/api/12`, 2026-11-04): `undefined` anywhere in an
 `httpClient.send` body, including `body: undefined` itself, goes out as `null`;
 and a top-level `undefined` field of `openidm.create` content is sent as `null`,
 so a schema `default` does not land and a `NOT_NULL` policy refuses it.
-Nested `undefined` in `openidm` content, and `undefined` in any
-other `openidm` call, stay missing. The HTTP mock receives the body as parsed
+Nested `undefined` in
+`openidm` content goes out as `null` too (2026-12-27); an array element inside a patch's `value` and
+a query parameter that is `undefined` stay missing. The HTTP mock receives the body as parsed
 JSON and, as its third argument, `{ bodyText }`: the text AIC would send, where
 every JS number is a Java double (`1` is `1.0`), a boxed `java.lang.Integer` or
 `Long` is written as is, and no `body` key is `""`. Strings and keys are

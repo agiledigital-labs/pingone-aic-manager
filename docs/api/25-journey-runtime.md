@@ -1398,6 +1398,76 @@ together, with no session, both logged in.
 `journey.mustRun()` answers the flag of the tree currently executing, so inside
 an inner tree it is the inner tree's.
 
+## A journey's `enabled` (2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+| `enabled` in the tree                                                  | Result                                                                      |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `true`, or `{"$bool": "&{esv.x}"}` with the ESV `true`                 | the journey runs                                                            |
+| `false`, `{"$bool": "false"}`, or an ESV holding `false` or other text | 400 `No Configuration found`                                                |
+| `{"$bool": "&{esv.x\|false}"}` with the ESV unset                      | 400 `No Configuration found`                                                |
+| a placeholder for an unset ESV with no default                         | the `PUT` is refused: 400 `Unable to evaluate the placeholder substitution` |
+| `"&{esv.x}"` or `"false"`, a plain string                              | the `PUT` is refused with a 400                                             |
+
+## Configuration Provider (2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+`ConfigProviderNode` is `{nodeType, script, scriptInputs}`. The script assigns `config`, and the
+node then behaves as a `nodeType` node with that configuration.
+
+- `listOutcomes` gives the wrapped node's outcomes plus `CONFIGURATION_FAILED`.
+- The script runs on **every** request that reaches the node, so it runs again when the user
+  answers the wrapped node's callbacks. `callbacks.isEmpty()` is `false` on that run.
+- A throw, no `config`, a `config` that is not a map, or a required value that is missing or
+  can't be parsed gives `CONFIGURATION_FAILED`. If that outcome is not wired, the response is a
+  500 with an empty body. State the script set before failing is kept.
+- For Modify Auth Level's number, `"5"`, `"+5"` and `"-5"` are accepted, and `5.5` and `-5.5` are
+  cut to `5` and `-5`. `" 5"`, `"5.0"`, `"+"` and `"abc"` give `CONFIGURATION_FAILED`. Unknown keys
+  are ignored, and Set State with no `attributes` sets nothing.
+- Set State, Modify Auth Level, Message and Username Collector work wrapped. Choice Collector
+  lists only `CONFIGURATION_FAILED`, and a journey that reaches it fails to log in.
+
+## Device nodes (2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+**Device Profile Collector** sends a `DeviceProfileCallback` with the outputs `metadata`,
+`location` and `message`, and one empty input.
+
+- An empty answer asks again. In a Page, the whole page is asked again.
+- An answer that is not JSON, is an array, has no `identifier`, or is longer than
+  `maximumSize` × 1024 bytes fails the login with a 401.
+- The whole answer, extra keys included, goes to shared state as `forgeRock.device.profile`.
+
+**Device Match and Device Profile Save** find the user from shared `username`, which may hold
+the user name or the id. `_id` in state alone, an unknown user or no collected profile is a 401.
+So is a match on a profile with no metadata.
+
+**Match** looks for a saved profile with the same `identifier`. With none, or one saved without
+metadata, the outcome is `unknownDevice`. Otherwise it counts the differences in `metadata`:
+
+- It goes into a key only when both sides hold an object there.
+- Any other key that was added, removed or changed counts once, however much it holds. So does
+  an array. `1` and `"1"` differ.
+- Up to `acceptableVariance` differences is `true`; more is `false`. Location is ignored.
+- `true` updates the saved profile's `lastSelectedDate`.
+
+**Save** adds the profile, or replaces the one with the same `identifier`, and keeps the
+`maxSavedProfiles` with the latest `lastSelectedDate`. The stored form, read at
+`/am/json/realms/root/realms/alpha/users/<id>/devices/profile`, is `{identifier, metadata,
+location, lastSelectedDate, recoveryCodes: []}`. Extra keys are dropped, and so are `metadata`
+and `location` when `saveDeviceMetadata` or `saveDeviceLocation` is `false`. The IDM record does
+not show it. `variableName` had no visible effect. `expiration: 0` is refused when the node is
+saved.
+
+Not measured: a profile older than `expiration` days, `useScript: true`, and whether a `false`
+match updates the date.
+
 ## Not yet measured
 
 None of these was exercised; do not build on them as measured:

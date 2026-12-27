@@ -429,6 +429,58 @@ reconverge — recon recomputes situations from the _current_ source/target stat
 and re-applies the policies, which is the correct way to catch up after dropping
 the queue.
 
+## What a write on a mapping's source sees (verified 2026-12-27)
+
+Measured on the sandbox tenant, 2026-12-27, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+Throwaway `zz` types and mappings, added to a backed-up `config/sync` and removed afterwards.
+
+**A failing mapping does not fail the write.** REST still answers 201 or 200, and
+`openidm.create` returns the record. Mappings run in config order and stop at the first
+failure. Targets already written stay written.
+
+The outcome reaches the source's `onSync` hook as `syncResults`: `{success, syncDetails,
+action}`, where `action` is `notifyCreate`, `notifyUpdate` or `notifyDelete`. The `action` and
+`source` bindings are undefined there. Each detail holds, in order:
+
+| Key                                          | Value                                                |
+| -------------------------------------------- | ---------------------------------------------------- |
+| `reconId`                                    | `"<uuid>/0"`, the same for every detail of the write |
+| `mapping`, `situation`, `action`, `sourceId` |                                                      |
+| `linkQualifier`                              | `"default"`                                          |
+| `targetId`                                   | absent when a create failed                          |
+| `ambiguousTargetIds`                         | `null`                                               |
+| `oldTargetValue`                             | `null` on a create, otherwise the target's record    |
+| `cause`                                      | only on a failure: `{code, reason, message}`         |
+| `result`                                     | `SUCCESSFUL` or `FAILED`                             |
+| `targetObjectSet`                            |                                                      |
+
+| Case                                             | Situation / action                  |
+| ------------------------------------------------ | ----------------------------------- |
+| source created, or updated after a failed create | `ABSENT` / `CREATE`                 |
+| source updated                                   | `CONFIRMED` / `UPDATE`              |
+| source deleted                                   | `SOURCE_MISSING` / `DELETE`         |
+| target removed by hand, then source updated      | `MISSING` / `CREATE`                |
+| target removed by hand, then source deleted      | `LINK_ONLY` / `EXCEPTION`, `FAILED` |
+
+- A transform that throws an object gives the cause `Transformation script error :  [object
+Object] for attribute '/<name>'`.
+- `enableSync: false` gives `success: true` and no details.
+- A queued mapping gives `{sourceId, result: "QUEUED", mapping, targetObjectSet}`, and the
+  mappings after it still run. Its target was written within about 5 s.
+
+**`recon` from a script.** `openidm.action("recon", "reconById", null, {mapping, id})`:
+
+| Call                                         | Result                                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| as above                                     | `{_id: "<uuid>-<n>", state: "ACTIVE"}`                                               |
+| with `waitForCompletion: true` (or `"true"`) | `state: "SUCCESS"`, **even when the record failed**                                  |
+| an unknown source id                         | accepted                                                                             |
+| no `id`                                      | 400 `Action reconById requires a parameter 'id' with the identifier(s) to reconcile` |
+| an unknown mapping                           | 404 `ObjectMapping specified by <name> not found.`                                   |
+| no mapping                                   | 400 `/mapping: Expecting a value`                                                    |
+
 ## Mapping script wire-ids (proposed local layout)
 
 One workspace file per inline script, addressed by a wire-id:

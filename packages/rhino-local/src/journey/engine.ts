@@ -13,7 +13,8 @@ import { Evidence } from "../idm/provenance.ts";
 import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
-import { decisionNodeClassAllowList } from "../bindings/allowlist.ts";
+import type { DeviceProfile, DeviceProfiles } from "./device-nodes.ts";
+import { configProviderClassAllowList, decisionNodeClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
@@ -23,6 +24,7 @@ import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
 import {
   EXTRA_OUTCOMES,
+  STANDABLE,
   STUB_TYPES,
   ESV_PLACEHOLDER,
   SCRIPT_ERROR_OUTCOME,
@@ -47,6 +49,7 @@ import type {
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
 const RESPONSE_SOURCE =
   "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
+const IDENTITY_SOURCE = "docs/api/14-am-identity-attributes.md (idRepository in a journey, 2026-12-27)";
 const HTTP_BODY_SOURCE =
   "docs/api/12-script-bindings-matrix.md (httpClient.send body serialization; §4 string escaping, 2026-11-04)";
 type Frame = {
@@ -106,6 +109,8 @@ export type JourneyOptions = {
   passwordPolicy?: PasswordPolicy;
   /** IDM policy per attribute name, which Attribute Collector evaluates when `validateInputs` is true. */
   attributePolicies?: Readonly<Record<string, AttributePolicy>>;
+  /** The device profiles AM already holds, by user `_id`; `JourneyEmulator.deviceProfiles` reads them back. */
+  deviceProfiles?: Readonly<Record<string, readonly DeviceProfile[]>>;
   maxTransitions?: number;
   timeoutMs?: number;
   /**
@@ -171,6 +176,7 @@ const PAGE_CHILDREN: readonly string[] = [
   "GetAuthenticatorAppNode",
   "OneTimePasswordCollectorDecisionNode",
   "ChoiceCollectorNode",
+  "DeviceProfileCollectorNode",
 ];
 /**
  * A node's stored outcome vocabulary, as doc 25's listOutcomes table reports it;
@@ -205,9 +211,38 @@ export function listOutcomes(
     if (!def) missing(`custom node type: ${type}`);
     return customOutcomes(def);
   }
+  if (type === "ConfigProviderNode") {
+    if (typeof node.nodeType !== "string") return undefined;
+    // AM lists the wrapped type's outcomes for a configuration that does not exist yet.
+    const own = listOutcomes(config, node.nodeType, {}, missing);
+    return own && [...own, CONFIGURATION_FAILED];
+  }
   const dynamic = extraOutcomes(type, node);
   if (dynamic) return dynamic;
   return Object.hasOwn(OUTCOMES, type) ? OUTCOMES[type] : undefined;
+}
+/** The outcome a ConfigProviderNode adds to those of the node it wraps. */
+const CONFIGURATION_FAILED = "CONFIGURATION_FAILED";
+const CONFIG_PROVIDER_SOURCE = "docs/api/25-journey-runtime.md (Configuration Provider, 2026-12-27)";
+const WRAPPED_MEASURED = ["MessageNode", "SetStateNode", "ModifyAuthLevelNode", "UsernameCollectorNode"];
+/** Nodes that hold a script or other nodes: what a script-built configuration of one does is unmeasured. */
+const WRAPPED_REFUSED = ["ScriptedDecisionNode", "InnerTreeEvaluatorNode", "PageNode"];
+/** Whole numbers a wrapped type requires; AM reads one from text too. */
+const WRAPPED_NUMBERS: Readonly<Record<string, readonly string[]>> = { ModifyAuthLevelNode: ["authLevelIncrement"] };
+/** The configuration AM makes of a provider script's `config` for a node type; null when it cannot. */
+function wrappedConfig(type: string, config: NodeDocument, missing: (name: string) => never): NodeDocument | null {
+  if (ESV_PLACEHOLDER.test(JSON.stringify(config))) missing("an ESV placeholder in a ConfigProviderNode script's config");
+  const out: Record<string, unknown> = { ...config };
+  for (const key of WRAPPED_NUMBERS[type] ?? []) {
+    const value = out[key];
+    const number = typeof value === "string" && /^[+-]?\d+$/.test(value) ? Number(value) : value;
+    if (typeof number !== "number") return null;
+    const whole = Math.trunc(number) + 0;
+    if (Math.abs(whole) > 0x7fffffff) missing(`a ConfigProviderNode script's ${key} out of range`);
+    out[key] = whole;
+  }
+  if (type === "SetStateNode" && !Object.hasOwn(out, "attributes")) out.attributes = {};
+  return out as NodeDocument;
 }
 /** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
 function unusableLibrary(script: ScriptDocument): string | undefined {
@@ -242,10 +277,13 @@ function resolveEsv(
   config: NodeDocument,
   esv: Readonly<Record<string, string | null>>,
   missing: (name: string) => never,
+  /** Whether `&{esv.x|default}` falls back to its default: measured for a tree's `enabled` only. */
+  defaults = false,
 ): NodeDocument {
   const text = (value: string): string =>
-    value.replace(PLACEHOLDER, (_all, name: string) => {
+    value.replace(PLACEHOLDER, (all, name: string) => {
       const found = Object.hasOwn(esv, `esv.${name}`) ? esv[`esv.${name}`] : undefined;
+      if (defaults && typeof found !== "string" && all.includes("|")) return all.slice(all.indexOf("|") + 1, -1);
       if (typeof found !== "string") missing(`ESV placeholder not configured: esv.${name}`);
       return found;
     });
@@ -351,6 +389,10 @@ const PAGE_RETRY_EVIDENCE: Record<string, { readonly behavior: string; readonly 
     behavior: "a validated username that fails a policy, or only asks to be validated, re-sends the whole page, the password never echoed",
     source: "docs/api/25-journey-runtime.md (Validated Username, 2026-12-24)",
   },
+  DeviceProfileCollectorNode: {
+    behavior: "an empty device profile answer sends the same page again",
+    source: "docs/api/25-journey-runtime.md (Device nodes, 2026-12-27)",
+  },
   UsernameCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
   PasswordCollectorNode: { behavior: BLANK_COLLECTOR_RETRY, source: RESPONSE_SOURCE },
 };
@@ -382,6 +424,11 @@ export class JourneyEmulator {
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
   private logs: JourneyLogs | undefined;
+  private readonly devices: DeviceProfiles = new Map();
+  /** The device profiles AM holds for a user `_id`, oldest first: a copy. */
+  deviceProfiles(userId: string): DeviceProfile[] {
+    return structuredClone(this.devices.get(userId) ?? []);
+  }
   constructor(
     config: JourneyConfig,
     runner: RhinoRunner,
@@ -395,9 +442,12 @@ export class JourneyEmulator {
     this.declared = declaredOutcomes(options.declaredOutcomes);
     this.esv = esvByFullName(options.esv);
     const nowNs = options.now;
+    for (const [user, profiles] of Object.entries(options.deviceProfiles ?? {}))
+      this.devices.set(user, structuredClone(profiles) as DeviceProfile[]);
     this.nodes = new JourneyNodes(idm, this.evidence, (name) => this.missing(name), {
       now: nowNs ? () => Number(nowNs() / 1_000_000n) : Date.now,
       declared: (nodeId, visits) => (Object.hasOwn(this.declared, nodeId) ? this.visit(nodeId, visits).outcome : undefined),
+      devices: this.devices,
       ...(options.termsAndConditions ? { terms: options.termsAndConditions } : {}),
     }, options.passwordPolicy, options.attributePolicies);
     for (const tree of Object.values(config.trees))
@@ -445,6 +495,8 @@ export class JourneyEmulator {
     fork.ended = new Set(this.ended);
     fork.failures = this.failures;
     fork.logs = this.logs;
+    fork.devices.clear();
+    for (const [user, profiles] of this.devices) fork.devices.set(user, structuredClone(profiles));
     return fork;
   }
   get emulationFailures() {
@@ -737,8 +789,19 @@ export class JourneyEmulator {
       if (tree[flag]) this.missing(`tree ${flag}`);
     for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
-    if (tree.enabled === false) this.missing("disabled tree behavior");
+    if (!this.enabled(tree)) this.missing("disabled inner tree behavior");
     return tree;
+  }
+  /**
+   * Whether a journey runs. `enabled` is a boolean or `{"$bool": "<text>"}`, whose ESV placeholders
+   * are resolved here; the tenant refuses any other shape, and an ESV it does not have, at write time.
+   */
+  private enabled(tree: TreeDocument): boolean {
+    const { enabled } = tree;
+    if (enabled === undefined) return true;
+    const value = resolveEsv({ enabled: enabled as NodeDocument[string] }, this.esv, (name) => this.missing(name), true).enabled;
+    if (typeof value !== "boolean" || typeof enabled === "string") this.missing("tree enabled that is not a boolean");
+    return value;
   }
   private async authenticate(
     request: AuthenticateRequest,
@@ -768,6 +831,10 @@ export class JourneyEmulator {
     const tree = this.config.tree(name);
     this.measured("unknown and innerTreeOnly direct journeys return No Configuration found");
     if (!tree || tree.innerTreeOnly) return this.error(400, "No Configuration found");
+    if (!this.enabled(tree)) {
+      this.evidence.measured("a disabled journey returns No Configuration found", "docs/api/25-journey-runtime.md (a journey's enabled, 2026-12-27)");
+      return this.error(400, "No Configuration found");
+    }
     let state: State;
     if (Object.hasOwn(body, "authId")) {
       if (typeof body.authId !== "string")
@@ -1107,23 +1174,27 @@ export class JourneyEmulator {
     log?: RequestLog,
     synthetic?: ScriptDocument,
     custom?: { def: CustomNodeType; properties: Record<string, JsonValue> },
+    /** A Configuration Provider node's script: receives what it left in `config`, null when AM refuses it. */
+    provider?: (config: NodeDocument | null) => void,
   ): Promise<NodeResult> {
     const currentTree = this.tree(frame.tree),
       inner = state.frames.length > 1;
-    for (const key of synthetic ? [] : ["inputs", "outputs"]) {
+    for (const key of synthetic ? [] : provider ? ["scriptInputs"] : ["inputs", "outputs"]) {
       const selectors = config[key];
       if (
         selectors !== undefined &&
         (!Array.isArray(selectors) || selectors.length !== 1 || selectors[0] !== "*")
       )
-        this.missing(`ScriptedDecisionNode ${key} filtering`);
+        this.missing(`${provider ? "ConfigProviderNode" : "ScriptedDecisionNode"} ${key} filtering`);
     }
     const script =
       synthetic ??
       (typeof config.script === "string" ? this.config.script(config.script) : undefined);
     if (!script) this.missing(`script configuration: ${String(config.script)}`);
     // AIC stores SCRIPTED_DECISION_NODE as the other, and refuses a context it does not know (docs/api/04-scripts.md).
-    if (!synthetic && script.context !== undefined && !["AUTHENTICATION_TREE_DECISION_NODE", "SCRIPTED_DECISION_NODE"].includes(script.context))
+    if (provider && script.context !== undefined && !script.context.startsWith("CONFIG_PROVIDER_NODE"))
+      this.missing(`a ConfigProviderNode running a script whose context is ${script.context}`);
+    if (!synthetic && !provider && script.context !== undefined && !["AUTHENTICATION_TREE_DECISION_NODE", "SCRIPTED_DECISION_NODE"].includes(script.context))
       this.missing(`a ScriptedDecisionNode running a script whose context is ${script.context}`);
     if (script.evaluatorVersion !== "2.0")
       this.missing(`script evaluatorVersion: ${script.evaluatorVersion}`);
@@ -1169,7 +1240,8 @@ export class JourneyEmulator {
               ...(custom.def.errorOutcome === true ? { customErrorRoute: SCRIPT_ERROR_OUTCOME } : {}),
             }
           : {}),
-        classAllowList: decisionNodeClassAllowList(),
+        ...(provider ? { configHarvest: "__rhinoLocalJourneyConfigProvider" } : {}),
+        classAllowList: provider ? configProviderClassAllowList() : decisionNodeClassAllowList(),
         ...journeyPreamble({
           shared: state.shared,
           transient: frame.transient,
@@ -1178,7 +1250,7 @@ export class JourneyEmulator {
           inner,
           mustRun: currentTree.mustRun === true,
           identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
-          realm: this.config.realm,
+          realm: `/${this.config.realm}`,
           scriptName: script.name ?? config.script ?? "script",
           scriptId: config.script ?? "script",
           ...(state.existingSession ? { existingSession: state.existingSession } : {}),
@@ -1201,6 +1273,7 @@ export class JourneyEmulator {
           esv: { ...this.esv },
           ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
           ...(synthetic ? { customNode: true } : {}),
+          ...(provider ? { configProvider: { resumed: submitted.length > 0 } } : {}),
           ...(request.headers ? { headers: { ...request.headers } } : {}),
           ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
           parameters: Object.fromEntries(
@@ -1223,6 +1296,13 @@ export class JourneyEmulator {
       if (!SCRIPT_LOG_LEVELS.includes(line.level))
         this.missing(`script logger level: ${line.level}`);
     log?.scriptLines(response.logs ?? [], String(config.script ?? "script"), scriptName);
+    if (provider) {
+      if (typeof response.value !== "string") this.missing("configuration provider harvest serialization");
+      const result = JSON.parse(response.value) as Harvest;
+      this.applyEffects(result, state, frame);
+      provider(result.config?.returned === "config" ? result.config.config : null);
+      return { outcome: null, callbacks: [] };
+    }
     // A custom node's route is decided in the runner before it harvests (CustomNodeScope.route): a
     // throw carries a harvest only when its type routes it (Script Error), keeping what the script
     // wrote before the throw (doc 25).
@@ -1381,6 +1461,8 @@ export class JourneyEmulator {
     if (type === "ScriptedDecisionNode")
       return this.scripted(config, state, frame, submitted, request, log);
     if (type === "PageNode") return this.page(config, state, frame, submitted, request, log);
+    if (type === "ConfigProviderNode" && (config.script !== undefined || !Object.hasOwn(this.declared, id)))
+      return this.configProvider(id, config, state, frame, submitted, request, log);
     if (type.startsWith("designer-")) {
       const def = this.config.customNodeTypes[type];
       if (!def) this.missing(`custom node type: ${type}`);
@@ -1412,7 +1494,7 @@ export class JourneyEmulator {
     }
     if (EMULATED.includes(type)) {
       // A declared outcome stands in for the whole node, its configuration included.
-      const stand = type === "ValidatedUsernameNode" && Object.hasOwn(this.declared, id);
+      const stand = STANDABLE.includes(type) && Object.hasOwn(this.declared, id);
       const resolved = stand ? config : resolveEsv(config, this.esv, (name) => this.missing(name));
       const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
       const result = await this.nodes.run(
@@ -1439,6 +1521,45 @@ export class JourneyEmulator {
     this.declaredState(state, frame, id);
     wroteObjectAttributes(state, frame, before);
     return { outcome, callbacks: [] };
+  }
+  /**
+   * A Configuration Provider: its script builds, at runtime, the configuration of the node type it
+   * names, on every request that reaches it. A declared outcome stands in for the wrapped node only.
+   */
+  private async configProvider(
+    id: string,
+    config: NodeDocument,
+    state: State,
+    frame: Frame,
+    submitted: CallbackEffect[],
+    request: AuthenticateRequest,
+    log?: RequestLog,
+  ): Promise<NodeResult> {
+    const type = config.nodeType;
+    if (typeof type !== "string") this.missing("ConfigProviderNode nodeType configuration");
+    if (typeof config.script !== "string") this.missing("ConfigProviderNode script configuration");
+    let built: NodeDocument | null = null;
+    await this.scripted(config, state, frame, submitted, request, log, undefined, undefined, (made) => {
+      built = made;
+    });
+    this.evidence.measured(
+      `a ConfigProviderNode runs its script on every request that reaches it and then the node it wraps, with the script's config; a throw, a config that is not a map and a required value missing or unreadable take ${CONFIGURATION_FAILED}, and what the script wrote to state stays`,
+      CONFIG_PROVIDER_SOURCE,
+    );
+    const wrapped = built === null ? null : wrappedConfig(type, built, (name) => this.missing(name));
+    if (wrapped === null) return { outcome: CONFIGURATION_FAILED, callbacks: [] };
+    const declared = Object.hasOwn(this.declared, id);
+    if (!declared) {
+      if (type === "ChoiceCollectorNode") {
+        this.evidence.measured("a ConfigProviderNode wrapping a ChoiceCollectorNode, whose choices AM does not list as outcomes, fails the login", CONFIG_PROVIDER_SOURCE);
+        return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+      }
+      if (!EMULATED.includes(type) || WRAPPED_REFUSED.includes(type))
+        this.missing(`node type wrapped by a ConfigProviderNode: ${type}`, `; declare what ${id} does in JourneyOptions.declaredOutcomes`);
+      if (!WRAPPED_MEASURED.includes(type))
+        this.evidence.assumed(`a ConfigProviderNode wrapping ${type} runs it as that node with the script's config; which of its values are required was not measured`);
+    }
+    return this.execute(declared ? "declared by test" : type, id, wrapped, state, frame, submitted, request, log);
   }
   /** What is declared for a node this journey has already been to `visits` times. */
   private visit(id: string, visits = 0): DeclaredOutcome {
@@ -1534,8 +1655,8 @@ export class JourneyEmulator {
       const childConfig = this.config.node(child.nodeType, child._id);
       if (!childConfig) this.missing(`PageNode child configuration: ${child._id}`);
       // A declared outcome sends no callback, and AM's page would send this child's beside its siblings'.
-      if (child.nodeType === "ValidatedUsernameNode" && Object.hasOwn(this.declared, child._id))
-        this.missing("ValidatedUsernameNode with a declared outcome as a PageNode child", "; leave it out of JourneyOptions.declaredOutcomes");
+      if (STANDABLE.includes(child.nodeType) && Object.hasOwn(this.declared, child._id))
+        this.missing(`${child.nodeType} with a declared outcome as a PageNode child`, "; leave it out of JourneyOptions.declaredOutcomes");
       const count = previous?.counts[index] ?? 0;
       const own = previous ? submitted.slice(offset, offset + count) : [];
       offset += count;
@@ -1603,6 +1724,8 @@ export class JourneyEmulator {
       }
       state.page = { counts, effects: structuredClone(collected) };
       const display = lonePageChild(config.nodes);
+      if (config.nodes.length === 1 && isDocument(config.nodes[0]) && config.nodes[0].nodeType === "DeviceProfileCollectorNode")
+        this.evidence.assumed("a Page whose only child is a DeviceProfileCollectorNode records it in pageNodeCallbacks");
       const children = counts.flatMap((count, index) => Array<number>(count).fill(index));
       if (
         config.nodes.some((child) => isDocument(child) && child.nodeType === "ScriptedDecisionNode")
@@ -1775,7 +1898,23 @@ export class JourneyEmulator {
     }
   }
 
+  /** `idRepository.getIdentity` reads and stores the user's record, without IDM. */
+  private async identityCall([verb, id, changes]: JsonValue[]): Promise<JsonValue> {
+    const users = `managed/${this.config.realm}_user`;
+    if (typeof id !== "string") this.missing("idRepository identity id");
+    if (verb === "read") {
+      this.evidence.measured("idRepository.getIdentity finds a user by _id only, and reads the record as it now stands", IDENTITY_SOURCE);
+      return this.idm.readIdentity(users, id);
+    }
+    if (!isDocument(changes)) this.missing("idRepository store changes");
+    this.evidence.measured("an identity's store() writes the IDM record's properties at once and moves its _rev", IDENTITY_SOURCE);
+    this.evidence.assumed("an identity's store() runs no IDM policy, hook or sync mapping: AM writes the directory entry itself");
+    await this.idm.storeIdentity(users, id, changes);
+    return null;
+  }
+
   private async host(call: HostCall): Promise<JsonValue> {
+    if (call.method === "identity") return this.identityCall(call.args);
     if (call.method !== "http") {
       try {
         // Script host calls arrive from the runner, outside the request's context.
@@ -1882,6 +2021,8 @@ type Harvest = {
   auditEntryDetail?: { value?: JsonValue; invalid?: "array" | "other" };
   /** A custom node's route as the runner decided it (CustomNodeScope.route); null for none. */
   customRoute?: string | null;
+  /** What a Configuration Provider's script left in `config`; null after a throw. */
+  config?: { returned: "config"; config: NodeDocument } | { returned: "none" } | null;
 };
 /**
  * Rhino's own text for a throw, `<thrown value> (<script>#<line>)`: the tenant's ScriptException

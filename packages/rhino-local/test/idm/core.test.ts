@@ -117,7 +117,7 @@ describe("nested hooks and host entry point", () => {
     ["openidm.delete('managed/widget/missing',null)", "NotFoundException", 404],
     ["openidm.query('managed/widget',{})", "BadRequestException", 400],
     ["openidm.query('managed/widget',{_queryExpression:'x'})", "NotSupportedException", 405],
-    ["openidm.query('managed/widget',{_queryFilter:'true'},['_id'])", "BadRequestException", 400],
+    ["openidm.query('managed/widget',{_queryFilter:'true',_fields:'text'},['_id'])", "BadRequestException", 400],
   ] as const)("maps %s errors into real JavaException objects", async (source, type, code) => {
     const emu = emulator(runner);
     const response = await runner.eval({ engine: "idm", source: `try {${source};} catch(e) {({code:e.javaException.getCode(),message:e.message,detail:e.javaException.getDetail()});}` }, { onCall: emu.onCall });
@@ -187,16 +187,34 @@ describe("provenance and explicit boundaries", () => {
     expect(b.provenance.some((entry) => entry.kind === "missing")).toBe(false);
   });
 
-  it.each(["require('lib/lodash')", "openidm.hash('x','SHA-256')"])("caught unsupported %s still reports missing", async (call) => {
-    if (call.startsWith("require")) expectHarnessFault("idm-runtime-script/lib/lodash.js");
+  // docs/api/24 (2026-12-27): the fields may be the third argument, with or without a callback.
+  it.each([
+    ["an array", "['text']", { _id: "one", _rev: "0", text: "a" }],
+    ["an empty array", "[]", { _id: "one", _rev: "0", text: "a", count: 2 }],
+    ["null", "null", { _id: "one", _rev: "0", text: "a", count: 2 }],
+  ])("openidm.query takes %s as its fields argument", async (_name, fields, row) => {
+    const emu = emulator(runner);
+    await send(emu, { method: "PUT", path: "managed/widget/one", headers: { "If-None-Match": "*" }, body: { text: "a", count: 2 } }, 201);
+    const response = await runner.eval({ engine: "idm", source: `(function () {
+      var seen = [], params = {_queryFilter:'true'};
+      var plain = openidm.query('managed/widget', params, ${fields}).result;
+      openidm.query('managed/widget', params, ${fields}, function (r) { seen.push(r); });
+      return { plain: plain, seen: seen };
+    })();` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    expect(response.value).toEqual({ plain: [row], seen: [row] });
+  });
+
+  it.each(["require('lib/other')", "openidm.hash('x','SHA-256')"])("caught unsupported %s still reports missing", async (call) => {
+    if (call.startsWith("require")) expectHarnessFault("idm-runtime-script/lib/other.js");
     else expectEmulationFailure(/openidm\.hash/);
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] }, endpoints: {
       example: js(`try { ${call}; } catch(e) {} ({});`),
     } }), runner);
     const result = await emu.request({ method: "GET", path: "endpoint/example" });
     expect(result.status).toBe(501);
-    // E15: the emulator's require asks the provider; with none, lib/lodash.js is the harness fault.
-    if (call.startsWith("require")) expect(result.provenance.some((entry) => entry.kind === "missing" && entry.behavior.startsWith("idm-runtime-script/lib/lodash.js: "))).toBe(true);
+    // E15: the emulator's require asks the provider; with none, lib/other.js is the harness fault.
+    if (call.startsWith("require")) expect(result.provenance.some((entry) => entry.kind === "missing" && entry.behavior.startsWith("idm-runtime-script/lib/other.js: "))).toBe(true);
     else expect(result.provenance).toContainEqual({ kind: "missing", behavior: `runtime helper: ${call.split("(")[0]}` });
   });
 

@@ -210,9 +210,9 @@ final class AmHostBridge extends BaseFunction {
       "docs/api/12-script-bindings-matrix.md (§6 the httpClient.send form option, 2026-11-25)";
   private static final String CONS_SOURCE =
       "docs/api/12-script-bindings-matrix.md (§7 which values httpClient.send accepts, 2026-11-25)";
-  private static final String CREATE_SOURCE =
-      "docs/api/12-script-bindings-matrix.md (openidm.create content with an undefined value,"
-          + " 2026-11-04)";
+  private static final String CONTENT_SOURCE =
+      "docs/api/12-script-bindings-matrix.md (openidm write content with an undefined value,"
+          + " 2026-12-27)";
 
   /** True when the parsed headers carry exactly the Content-Type every measurement sent. */
   private static boolean jsonContentType(Object headers) {
@@ -277,13 +277,16 @@ final class AmHostBridge extends BaseFunction {
     private final Context cx;
     private final String where;
     private final String nullUnder;
-    private final String nullFieldsOf;
+    /** openidm content: undefined strictly below this path is written as null. */
+    private final String contentAt;
+    /** The content is a patch, whose array elements stay missing when undefined. */
+    private final boolean patch;
     private final boolean wire;
     private final StringBuilder out = new StringBuilder();
     private final IdentityHashMap<Object, Boolean> active = new IdentityHashMap<Object, Boolean>();
-    /** Set when undefined was written as null under nullUnder, or as a null field of nullFieldsOf. */
+    /** Set when undefined was written as null under nullUnder, or inside openidm content. */
     boolean nulled;
-    boolean fieldNulled;
+    boolean contentNulled;
     /** Why wire text may differ from AIC's: each names a shape docs/api/12 did not measure. */
     final java.util.TreeSet<String> assumed = new java.util.TreeSet<String>();
     /** docs/api/12 §5 conversions this body used, each a measured provenance note. */
@@ -293,20 +296,21 @@ final class AmHostBridge extends BaseFunction {
     private int bodyDepth = -1;
 
     Encoder(Context cx, String where, String nullUnder) {
-      this(cx, where, nullUnder, null, false);
+      this(cx, where, nullUnder, null, false, false);
     }
 
     /**
      * nullUnder: undefined at or below this path is written as null (measured for HTTP bodies).
-     * nullFieldsOf: an undefined field of the object at exactly this path is written as null
-     * (measured for openidm.create content). wire: numbers are rendered as AIC's httpClient writes
-     * them.
+     * contentAt: undefined strictly below this path is written as null (measured for
+     * openidm.create, update and patch content). wire: numbers are rendered as AIC's httpClient
+     * writes them.
      */
-    Encoder(Context cx, String where, String nullUnder, String nullFieldsOf, boolean wire) {
+    Encoder(Context cx, String where, String nullUnder, String contentAt, boolean patch, boolean wire) {
       this.cx = cx;
       this.where = where;
       this.nullUnder = nullUnder;
-      this.nullFieldsOf = nullFieldsOf;
+      this.contentAt = contentAt;
+      this.patch = patch;
       this.wire = wire;
     }
 
@@ -490,8 +494,16 @@ final class AmHostBridge extends BaseFunction {
       if (value == null) {
         out.append("null");
       } else if (value == Undefined.instance || value == Scriptable.NOT_FOUND) {
-        if (nullUnder == null || !under(path)) throw shape("undefined", path);
-        nulled = true;
+        if (contentAt != null && path.startsWith(contentAt) && path.length() > contentAt.length()) {
+          if (patch && path.endsWith("]")) {
+            // One such patch (of an LDAP-mapped list) failed on AIC with an encoding error.
+            throw missing(where + "undefined array element in a patch value at " + path);
+          }
+          contentNulled = true;
+        } else {
+          if (nullUnder == null || !under(path)) throw shape("undefined", path);
+          nulled = true;
+        }
         out.append("null");
       } else if (value instanceof Boolean) {
         out.append(value.toString());
@@ -592,9 +604,6 @@ final class AmHostBridge extends BaseFunction {
         if (array) {
           if (!(id instanceof Integer)) throw shape("array property", at);
           elements.put((Integer) id, item);
-        } else if (item == Undefined.instance && path.equals(nullFieldsOf)) {
-          fieldNulled = true;
-          fields.put(String.valueOf(id), null);
         } else {
           fields.put(String.valueOf(id), item);
         }
@@ -633,9 +642,9 @@ final class AmHostBridge extends BaseFunction {
 
   /** The arguments array as JSON, refusing values JSON would silently rewrite. */
   private Object encode(
-      Context cx, String label, Object[] values, String nullUnder, String nullFieldsOf) {
+      Context cx, String label, Object[] values, String nullUnder, String contentAt) {
     Encoder encoder =
-        new Encoder(cx, "AM host " + label + " argument: ", nullUnder, nullFieldsOf, false);
+        new Encoder(cx, "AM host " + label + " argument: ", nullUnder, contentAt, "openidm.patch".equals(label), false);
     encoder.out.append('[');
     for (int i = 0; i < values.length; i++) {
       if (i > 0) encoder.out.append(',');
@@ -645,9 +654,8 @@ final class AmHostBridge extends BaseFunction {
     if (encoder.nulled) {
       calls.note("measured", "httpClient.send body undefined is sent as null", BODY_SOURCE);
     }
-    if (encoder.fieldNulled) {
-      calls.note(
-          "measured", "openidm.create content field holding undefined is sent as null", CREATE_SOURCE);
+    if (encoder.contentNulled) {
+      calls.note("measured", label + " content holding undefined is sent as null", CONTENT_SOURCE);
     }
     return Json.parse(encoder.text());
   }
@@ -686,10 +694,20 @@ final class AmHostBridge extends BaseFunction {
 
     @Override
     public Object call(Context cx, Scriptable scope, Scriptable thisObj, Object[] args) {
-      // docs/api/12 (2026-11-04): an undefined field of openidm.create content is sent as null,
-      // so a schema default does not land. Deeper, and in other verbs, it stays missing.
-      String fields = "create".equals(method) ? "[2]" : null;
-      return invoke(cx, method, encode(cx, "openidm." + method, args, null, fields));
+      if ("query".equals(method) && args.length == 3 && args[2] instanceof CharSequence) {
+        calls.note(
+            "measured",
+            "openidm.query with a string as its fields argument finds no such method",
+            "docs/api/12-script-bindings-matrix.md (openidm.query fields argument, 2026-12-27)");
+        throw ScriptRuntime.constructError(
+            "InternalError",
+            "Can't find method org.forgerock.openam.integration.idm.scripting"
+                + ".IdmIntegrationServiceScriptWrapper.query(string,object,string).");
+      }
+      // docs/api/12: undefined anywhere inside write content is sent as null, so a schema default
+      // does not land.
+      boolean writes = "create".equals(method) || "update".equals(method) || "patch".equals(method);
+      return invoke(cx, method, encode(cx, "openidm." + method, args, null, writes ? "[2]" : null));
     }
   }
 
@@ -766,7 +784,7 @@ final class AmHostBridge extends BaseFunction {
     for (Object id : map.getIds()) {
       if (!(id instanceof CharSequence)) continue;
       String key = id.toString();
-      Object value = ScriptableObject.getProperty(map, key);
+      Object value = concatenation(ScriptableObject.getProperty(map, key));
       if (value instanceof Wrapper) continue; // a Java object: the encoder decides what it is
       if (value == null || value == Undefined.instance) {
         calls.note("measured", "httpClient.send header whose value is null or undefined is omitted", CONS_SOURCE);
@@ -803,7 +821,7 @@ final class AmHostBridge extends BaseFunction {
       } else if (value instanceof NativeArray) {
         NativeArray array = (NativeArray) value;
         for (int i = 0; i < array.getLength(); i++) {
-          Object element = array.get(i, array);
+          Object element = concatenation(array.get(i, array));
           if (!(element instanceof CharSequence) || element instanceof ConsString) {
             throw missing(
                 "httpClient.send header array holding a value that is not a plain string: "
@@ -854,10 +872,20 @@ final class AmHostBridge extends BaseFunction {
     return copy;
   }
 
+  /**
+   * A concatenation held in a top-level variable reads back wrapped as a Java object; AIC refuses
+   * it just as it refuses the bare one (measured 2026-12-27, docs/api/12 §7).
+   */
+  private static Object concatenation(Object value) {
+    if (value instanceof Wrapper && ((Wrapper) value).unwrap() instanceof ConsString)
+      return ((Wrapper) value).unwrap();
+    return value;
+  }
+
   /** A ConsString where AIC needs a java.lang.String throws a ClassCastException that names loaders. */
   private void refuseConcatenation(Object options) {
     if (!(options instanceof Scriptable)) return;
-    Object method = ScriptableObject.getProperty((Scriptable) options, "method");
+    Object method = concatenation(ScriptableObject.getProperty((Scriptable) options, "method"));
     if (method instanceof ConsString)
       throw missing(
           "httpClient.send method built by concatenation (AIC throws a catchable InternalError:"
@@ -868,7 +896,7 @@ final class AmHostBridge extends BaseFunction {
       ScriptableObject map = (ScriptableObject) form;
       for (Object id : map.getIds()) {
         if (id instanceof CharSequence
-            && ScriptableObject.getProperty(map, id.toString()) instanceof ConsString)
+            && concatenation(ScriptableObject.getProperty(map, id.toString())) instanceof ConsString)
           throw missing(
               "httpClient.send form value built by concatenation: "
                   + id
@@ -946,7 +974,7 @@ final class AmHostBridge extends BaseFunction {
           // not one, so AIC serializes it as a JSON string and sets the Content-Type, replacing
           // the script's header whatever it was: the urlencoded body a script built with + arrives
           // quoted, as application/json.
-          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, true);
+          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, false, true);
           text.write(body, "");
           assumed.addAll(text.assumed);
           for (String behavior : text.measured) calls.note("measured", behavior, NONJSON_SOURCE);
@@ -963,7 +991,7 @@ final class AmHostBridge extends BaseFunction {
           wire.put("body", body.toString());
           assumed.add("httpClient body text for a string body, sent as the string itself");
         } else {
-          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, true);
+          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, false, true);
           text.write(body, "");
           if (!(body == null
               || body == Undefined.instance
@@ -1144,6 +1172,24 @@ final class AmHostBridge extends BaseFunction {
     return harvest(cx, true, route);
   }
 
+  /**
+   * A Configuration Provider's harvest: the state effects, plus {@code config}, the text the
+   * preamble function {@code reader} makes of the script's {@code config} global, or null after a
+   * throw. The context decides no outcome, so none is read.
+   */
+  String harvestConfig(Context cx, Scriptable scope, String reader) {
+    String effects = harvest(cx, true, null);
+    Object config = null;
+    if (reader != null) {
+      Object read = ScriptableObject.getProperty(scope, reader);
+      if (!(read instanceof Function)) throw protocol("configHarvest " + reader + " is not a function");
+      config = ((Function) read).call(cx, scope, scope, new Object[0]);
+      if (!(config instanceof CharSequence)) throw protocol("configHarvest did not answer text");
+    }
+    return effects.substring(0, effects.length() - 1)
+        + ",\"config\":" + (config == null ? "null" : config.toString()) + "}";
+  }
+
   private String harvest(Context cx, boolean custom, String customRoute) {
     if (top == null) throw protocol("journey bridge used before install");
     Object queued = ScriptableObject.getProperty(runtime, "callbacks");
@@ -1217,7 +1263,7 @@ final class AmHostBridge extends BaseFunction {
     // 2026-11-25, docs/api/25-journey-runtime.md). Absent, undefined and null mean no entry; a
     // string or a map is kept; anything else (an array, a number, a boolean) fails the tree.
     if (custom) {
-      out.append(",\"customRoute\":").append(Json.quote(customRoute));
+      out.append(",\"customRoute\":").append(customRoute == null ? "null" : Json.quote(customRoute));
       return out.append('}').toString();
     }
     Object audit = ScriptableObject.getProperty(top, "auditEntryDetail");

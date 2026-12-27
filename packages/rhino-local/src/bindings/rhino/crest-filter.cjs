@@ -16,13 +16,17 @@
 // Measured (docs/api/10, docs/api/12): `name eq` (missing value, script text);
 // the word form `not (...)`; `eq null`; `in [...]`; `eq [...]`; `ne` is a
 // word operator CREST parses and DS refuses; `true`, `false`, `3.5` parse;
-// `\"` parses; an unknown field is 200 with no rows; `!(...)` parses.
+// `\"` parses; an unknown field is 200 with no rows; `!(...)` parses;
+// a single-quoted string reads as the same double-quoted one, `\'` and `"`
+// inside it included; a single-quoted pointer, an unterminated `'` and a bare
+// word where a value belongs (`_id eq abc`) are the parse error (2026-12-27).
 // Structurally certain: input ending where a token is required, an
 // unterminated string, a `)` with no `(`, a `)` or `(` where a pointer
 // operator or value must be. Not measured, so `unsupported`: an empty filter,
-// a non-string one, keyword letter case (`AND`, `TRUE`, `PR`), single-quoted
-// strings, numbers outside JSON's grammar (`+5`, `05`, `1.2.3`), `!` not
-// followed by `(`, trailing text, a quoted pointer, `null`/arrays after any
+// a non-string one, keyword letter case (`AND`, `TRUE`, `PR`), whether a `"`
+// held in a single-quoted string matches one in a record, numbers outside
+// JSON's grammar (`+5`, `05`, `1.2.3`), `!` not followed by `(`, trailing
+// text, a double-quoted pointer, `null`/arrays after any
 // operator but the measured ones, and pointers holding `[]{}` or a bad `~`.
 //
 // Also `unsupported`, from E19 fix round 3, because AIC is unmeasured for
@@ -48,6 +52,13 @@ var __rhinoLocalCrestFilter = (function () {
 
   function isDelimiter(ch) {
     return ch === "(" || ch === ")" || ch === "!" || ch === '"' || ch === " " || OTHER_SPACE.test(ch);
+  }
+
+  // A single-quoted token as the JSON string with the same content.
+  function asDoubleQuoted(text) {
+    return '"' + text.substring(1, text.length - 1).replace(/\\[\s\S]|"/g, function (part) {
+      return part === "\\'" ? "'" : part === '"' ? '\\"' : part;
+    }) + '"';
   }
 
   function numberValue(text) {
@@ -84,7 +95,7 @@ var __rhinoLocalCrestFilter = (function () {
         gap = false;
         continue;
       }
-      if (ch === '"') {
+      if (ch === '"' || ch === "'") {
         var start = i;
         i += 1;
         var closed = false;
@@ -92,7 +103,7 @@ var __rhinoLocalCrestFilter = (function () {
           var c = src.charAt(i);
           if (c === "\\") {
             i += 2;
-          } else if (c === '"') {
+          } else if (c === ch) {
             i += 1;
             closed = true;
             break;
@@ -106,7 +117,7 @@ var __rhinoLocalCrestFilter = (function () {
         var text = src.substring(start, i);
         var value;
         try {
-          value = JSON.parse(text);
+          value = JSON.parse(ch === "'" ? asDoubleQuoted(text) : text);
         } catch (_error) {
           reject("unsupported", "a string escape outside JSON's: " + text);
         }
@@ -203,6 +214,11 @@ var __rhinoLocalCrestFilter = (function () {
       if (NUMBER.test(text)) {
         return numberValue(text);
       }
+      // Measured: `_id eq abc`, `_id eq fidc.service`. A keyword in another
+      // letter case and a word holding a quote or bracket were not.
+      if (/^[A-Za-z][A-Za-z0-9._-]*$/.test(text) && !/^(?:true|false|null)$/i.test(text)) {
+        reject("parse", "a bare word where a value belongs: " + text);
+      }
       return reject("unsupported", "a value this grammar does not read: " + text);
     }
 
@@ -229,7 +245,8 @@ var __rhinoLocalCrestFilter = (function () {
         return reject("unsupported", "a ! inside an expression");
       }
       if (token.type === "string") {
-        reject("unsupported", "a quoted pointer: " + token.text);
+        // Measured for single quotes only; double ones are unmeasured.
+        reject(token.text.charAt(0) === "'" ? "parse" : "unsupported", "a quoted pointer: " + token.text);
       }
       if (isLiteralWord(token.text)) {
         return { kind: token.text };
@@ -262,6 +279,9 @@ var __rhinoLocalCrestFilter = (function () {
       var literal = tokens[pos - 1];
       if (typeof node.value === "number" && literal.type === "word") {
         node.spelling = literal.text;
+      }
+      if (literal.type === "string" && literal.text.charAt(0) === "'") {
+        node.singleQuoted = true;
       }
       return node;
     }
@@ -600,8 +620,10 @@ var __rhinoLocalCrestFilter = (function () {
           reason = "operator " + node.op + " is not evaluated by the harness";
         }
         if (typeof node.value === "string" && node.value.indexOf('"') !== -1 && reason === null &&
-            !(node.op === "eq" && positive)) {
-          reason = "an escaped quote outside a bare eq reached through and alone; AIC's answer there is unmeasured";
+            (node.singleQuoted === true || !(node.op === "eq" && positive))) {
+          reason = node.singleQuoted === true
+            ? "a double quote inside a single-quoted string; whether AIC matches it is unmeasured"
+            : "an escaped quote outside a bare eq reached through and alone; AIC's answer there is unmeasured";
         }
       }
     })(parsed.ast, true);

@@ -1080,14 +1080,11 @@ it.each([
     "AM host openidm.create argument: cyclic object at [2].self",
   ],
   [
-    "undefined nested in create content",
-    "openidm.create('managed/widget',null,{x:'a',n:{u:undefined}});" + SUCCEED,
-    "AM host openidm.create argument: undefined at [2].n.u",
-  ],
-  [
-    "undefined in update content",
-    "openidm.update('managed/widget/x',null,{x:'a',u:undefined});" + SUCCEED,
-    "AM host openidm.update argument: undefined at [2].u",
+    // Undefined in the content of a write is sent as null (docs/api/12, 2026-12-27); in its
+    // params it was not measured.
+    "undefined in create params",
+    "openidm.create('managed/widget',null,{x:'a'},{p:undefined});" + SUCCEED,
+    "AM host openidm.create argument: undefined at [3].p",
   ],
   [
     // An undefined header value was measured (docs/api/12 §7): the header is omitted, so it is
@@ -1478,9 +1475,9 @@ it("an undefined openidm.create content field is sent as null, so a schema defau
   expect((await read("undefined")).status).toBe(404);
   expect(result.provenance).toContainEqual({
     kind: "measured",
-    behavior: "openidm.create content field holding undefined is sent as null",
+    behavior: "openidm.create content holding undefined is sent as null",
     source:
-      "docs/api/12-script-bindings-matrix.md (openidm.create content with an undefined value, 2026-11-04)",
+      "docs/api/12-script-bindings-matrix.md (openidm write content with an undefined value, 2026-12-27)",
   });
 });
 it.each(["httpClient.send();", "httpClient.send(undefined,{method:'GET'});"])(

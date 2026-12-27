@@ -10,10 +10,10 @@ type IdentityFamily = [
 ];
 type IdentityLayout = {
   field: string;
-  none: "remove" | "violation";
-  one: "scalar";
-  many: "array";
-  syntax: null;
+  none: "remove" | "violation" | "empty" | "unmeasured";
+  one: "scalar" | "array";
+  many: "array" | "violation" | "unmeasured";
+  syntax: "json" | "unique" | "status" | null;
 };
 
 type IdentityPolicy = {

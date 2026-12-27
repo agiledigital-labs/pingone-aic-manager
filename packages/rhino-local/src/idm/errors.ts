@@ -38,9 +38,12 @@ export class IdmError extends Error {
   readonly rawBody?: string;
   readonly escapeHttp: boolean;
   readonly assumption: string | undefined;
+  /** The class a script sees, where it is not the status's own. */
+  readonly javaClass: string | undefined;
 
-  constructor(status: number, message: string, detail?: JsonValue, rawBody?: string, escapeHttp = false, assumption?: string) {
+  constructor(status: number, message: string, detail?: JsonValue, rawBody?: string, escapeHttp = false, assumption?: string, javaClass?: string) {
     super(message);
+    this.javaClass = javaClass;
     this.status = status;
     this.escapeHttp = escapeHttp;
     this.assumption = assumption;
@@ -52,7 +55,7 @@ export class IdmError extends Error {
   /** A 404 with no detail carries a Java null, measured 2026-11-08 (`String(getDetail())` is "null"); other statuses keep `{}`. */
   host(): HostCallError {
     return new HostCallError({
-      class: `org.forgerock.json.resource.${classes[this.status] ?? "ResourceException"}`,
+      class: this.javaClass ?? `org.forgerock.json.resource.${classes[this.status] ?? "ResourceException"}`,
       message: this.message, code: this.status, reason: String(this.body.reason),
       detail: this.body.detail ?? (this.status === 404 ? null : {}),
     });
