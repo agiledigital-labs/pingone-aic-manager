@@ -44,7 +44,7 @@ export function revision(request: RestRequest): string | undefined {
 }
 
 /** The top-level property each operation of a PATCH names. */
-const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
+export const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
   raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
 
 /** Fifty PATCHes at once took up to forty attempts each (docs/api/10-managed-objects.md). */

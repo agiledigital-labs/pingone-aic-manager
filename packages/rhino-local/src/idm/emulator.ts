@@ -4,12 +4,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { EmulationFailureInfo, HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
+import { Access, checkPatchBody, security, Tokens, ACCESS, type EndUser } from "./access.ts";
 import { IdmConfig } from "./config.ts";
 import { validateDeclarations } from "./declarations.ts";
 import { document, isDocument, own } from "./document.ts";
 import { endpoint } from "./endpoints.ts";
 import { escapeError, IdmError, invalidInput, missing } from "./errors.ts";
-import { ManagedStore, type Operation, type Reply } from "./managed.ts";
+import { header, ManagedStore, type Operation, type Reply } from "./managed.ts";
 import { Evidence } from "./provenance.ts";
 import { RuntimeScripts, type RuntimeScriptProvider } from "./runtime-scripts.ts";
 import { Scripts } from "./scripts.ts";
@@ -34,6 +35,8 @@ export class IdmEmulator {
   private readonly scripts: Scripts;
   private readonly managed: ManagedStore;
   private readonly sync: DeclaredSyncs;
+  private readonly tokens = new Tokens();
+  private readonly access: Access;
 
   /** Built once (a directory provider is indexed at construction) and shared with forks. */
   private readonly runtimeScripts: RuntimeScripts;
@@ -69,6 +72,10 @@ export class IdmEmulator {
     this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), this, options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
       this.sync, (type) => config.storage(type), (type, field) => config.linkStorage(type, field), (name) => config.managedType(name), () => (this.ids.getStore() ?? this.newId)());
+    this.access = new Access(config, this.evidence, async (path, names) => {
+      const context = this.chain.getStore() ?? {};
+      return document((await this.route({ request: { method: "GET", path, query: { _fields: [...names] } }, context, internal: true }, "read")).body);
+    });
   }
 
   /** Shares frozen config and runner; copies all records, including nested JSON values. */
@@ -81,9 +88,22 @@ export class IdmEmulator {
     fork.managed.inheritLinks(this.managed);
     fork.managed.inheritPasswordTokens(this.managed);
     fork.sync.inherit(this.sync);
+    fork.tokens.inherit(this.tokens);
     fork.failures = this.failures;
     return fork;
   }
+
+  /**
+   * An access token of an end user, for the `Authorization: Bearer` header of `request`. What it may do is up to
+   * `config/access`. `token` registers one that something else issued, as the journey emulator does for its own.
+   */
+  endUserToken(holder: EndUser, token: string = randomUUID()): string {
+    this.tokens.add(token, holder);
+    return token;
+  }
+
+  /** Registers a token that is no access token (an id token), or an access token that is no longer one. */
+  refuseToken(token: string, why: "idToken" | "revoked"): void { this.tokens.add(token, why); }
 
   /** Declares, or replaces, what a sync mapping does from here on. */
   declareSync(mapping: string, outcome: DeclaredSync): void { this.sync.declare(mapping, outcome); }
@@ -161,9 +181,8 @@ export class IdmEmulator {
         }
         const context: Document = { http: { method: request.method, path: request.path,
           headers, parameters: { ...request.query } } };
-        this.evidence.assumed("context contains originating HTTP fields; authentication is not modeled");
         this.evidence.measured("HTTP header lookup is case insensitive with original key spelling", "docs/api/11-idm-endpoints.md");
-        return await this.chain.run(context, () => this.route({ request, context, internal: false }));
+        return await this.serve(this.patching({ ...request, headers }), context);
       } catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
@@ -228,6 +247,36 @@ export class IdmEmulator {
     });
     if ("emulation" in value && value.emulation) this.failures.record(value.emulation, `host ${call.method} ${String(call.args[0])}`);
     return { ...value, provenance };
+  }
+
+  /** The request as CREST reads it: a POST can be a PATCH in two ways. */
+  private patching(request: RestRequest): RestRequest {
+    const override = request.method === "POST" ? header(request, "X-HTTP-Method-Override") : undefined;
+    if (override !== undefined && override.toUpperCase() !== "PATCH") missing(this.evidence, `X-HTTP-Method-Override: ${override}`);
+    if (override !== undefined) this.evidence.measured("a POST with X-HTTP-Method-Override: PATCH is a PATCH", ACCESS);
+    return override === undefined ? request : { ...request, method: "PATCH" };
+  }
+
+  private async serve(request: RestRequest, context: Document): Promise<Reply> {
+    const holder = this.tokens.holder(request, this.evidence);
+    if (!holder) {
+      this.evidence.assumed("context contains originating HTTP fields; authentication is not modeled");
+      return this.chain.run(context, () => this.route({ request, context, internal: false }));
+    }
+    const patch = request.method === "PATCH" || request.method === "POST" && request.query?._action === "patch";
+    if (patch) checkPatchBody(request.body, this.evidence);
+    if (!this.records.has(`${holder.component}/${holder.user}`)) {
+      this.evidence.measured("the token of a user who is gone is a 500 Access Denied", ACCESS);
+      throw new IdmError(500, "Access Denied");
+    }
+    const caller: Document = { ...context, security: security(holder, this.evidence) };
+    return this.chain.run(caller, async () => {
+      await this.access.check(request, holder);
+      if (!patch || request.method === "PATCH") return this.route({ request, context: caller, internal: false });
+      this.evidence.measured("?_action=patch does what a PATCH does", ACCESS);
+      const { _action, ...query } = request.query ?? {};
+      return this.route({ request: { ...request, method: "PATCH", query }, context: caller, internal: false });
+    });
   }
 
   private namedResource(resource: string): string {

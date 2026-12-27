@@ -37,6 +37,15 @@ export type EndpointConfig = Script | {
   readonly script: Script;
   readonly [key: string]: unknown;
 };
+/** One rule of `config/access`. Lists are comma-separated strings, and `*` is a wildcard. */
+export type AccessRule = {
+  readonly pattern: string;
+  readonly roles: string;
+  readonly methods: string;
+  readonly actions?: string;
+  readonly customAuthz?: string;
+  readonly excludePatterns?: string;
+};
 export type ConfigInput = {
   readonly managed: ManagedConfig;
   /** Keys are bare endpoint names, as in config/endpoint/<name>. */
@@ -62,6 +71,12 @@ export type ConfigInput = {
    * unrecorded assumption on every managed write.
    */
   readonly sync: Readonly<Record<string, JsonValue>>;
+  /**
+   * The tenant's `config/access`, as read (`{ configs: [...] }`): what an end user's access token may do
+   * (`IdmEmulator.endUserToken`). It is needed only for a request that carries one. A request without one is
+   * an administrator's, as before.
+   */
+  readonly access?: { readonly configs: readonly AccessRule[]; readonly [key: string]: unknown };
 };
 export type RestRequest = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

@@ -45,12 +45,12 @@ function mapped(value: unknown, directory: string): unknown {
 
 /**
  * Read `managed-objects/<name>/<name>.json`, `endpoints/<name>/<name>.json` and `sync/mappings/<name>/<name>.json`, with
- * the scripts beside them, from `root`. Add `repo` if you have it, for an `IdmConfig`.
+ * the scripts beside them, and `access-config/access.json`, from `root`. Add `repo` if you have it, for an `IdmConfig`.
  *
  * Without a `sync/mappings` directory there is no `sync`, and `IdmConfig` asks for it. The mappings come in directory order: a checkout does not record the order the tenant runs them in. Reorder
  * `sync.mappings` where a test turns on which of two mappings on one source fails first.
  */
-export function readExportedIdm(root: string): Required<Pick<ConfigInput, "managed" | "endpoints" | "sync">> {
+export function readExportedIdm(root: string): Required<Pick<ConfigInput, "managed" | "endpoints" | "sync">> & Pick<ConfigInput, "access"> {
   const objects = directories(join(root, "managed-objects"), true).map((name) => {
     const directory = join(root, "managed-objects", name);
     return managed(readObject(join(directory, `${name}.json`)), directory) as unknown as ManagedType;
@@ -62,12 +62,14 @@ export function readExportedIdm(root: string): Required<Pick<ConfigInput, "manag
     const { _id, ...endpoint } = inlined(inline(readObject(path), directory) as Json, ["script"], directory);
     once(endpoints, text({ _id }, "_id", path).replace(/^endpoint\//, ""), endpoint as EndpointConfig, path);
   }
+  const rules = join(root, "access-config", "access.json");
+  const access = existsSync(rules) ? { access: readObject(rules) as unknown as NonNullable<ConfigInput["access"]> } : {};
   // A checkout without them says nothing about whether the tenant has any, so it is not `{ mappings: [] }`: `IdmConfig`
   // then asks the caller for `sync`.
-  if (!existsSync(join(root, "sync", "mappings"))) return { managed: { objects }, endpoints } as unknown as ReturnType<typeof readExportedIdm>;
+  if (!existsSync(join(root, "sync", "mappings"))) return { managed: { objects }, endpoints, ...access } as unknown as ReturnType<typeof readExportedIdm>;
   const mappings = directories(join(root, "sync", "mappings")).map((name) => {
     const directory = join(root, "sync", "mappings", name);
     return mapped(readObject(join(directory, `${name}.json`)), directory) as JsonValue;
   });
-  return { managed: { objects }, endpoints, sync: { mappings } };
+  return { managed: { objects }, endpoints, sync: { mappings }, ...access };
 }
