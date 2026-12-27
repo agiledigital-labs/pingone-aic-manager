@@ -26,7 +26,8 @@ const rules: AccessRule[] = [
   ...own("alpha_user"),
   { pattern: "endpoint/open", roles: authorized, methods: "read", actions: "*" },
 ];
-const user: ManagedType = { name: "alpha_user", schema: { properties: {
+// `required`, as the tenant's own schema has, so that the null a read answers for `preferences` may be written back.
+const user: ManagedType = { name: "alpha_user", schema: { required: ["userName"], properties: {
   userName: { type: "string", userEditable: false }, givenName: { type: "string", userEditable: true }, sn: { type: "string", userEditable: true },
   mail: { type: "string" }, accountStatus: { type: "string", userEditable: false }, preferences: { type: "object", userEditable: true },
   seenBy: { type: "string" },
