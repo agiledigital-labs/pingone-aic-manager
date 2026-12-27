@@ -32,10 +32,14 @@ var __rhinoLocalOidcUnbound = [
   "session", "claimObjects", "requestedTypedClaims",
 ];
 
-// Claims AM writes into the id token itself. Returning one as a value is
-// unmeasured: which of the two wins was not observed.
+// Claims AM writes into the id token itself, whose own value wins over one the
+// script returns (measured 2026-12-27); userinfo still carries the script's.
+var __rhinoLocalOidcAmWins = ["aud", "azp", "realm", "iss", "exp", "auth_time", "acr"];
+
+// The others AM writes. Returning one as a value is unmeasured: which of the
+// two wins was not observed.
 var __rhinoLocalOidcReserved = [
-  "aud", "azp", "realm", "tokenName", "tokenType", "iss", "exp", "iat", "nbf", "jti", "auth_time", "nonce", "acr",
+  "tokenName", "tokenType", "iat", "nbf", "jti", "nonce",
   "amr", "at_hash", "c_hash", "s_hash", "sid", "auditTrackingId", "org.forgerock.openidconnect.ops",
 ];
 
@@ -378,11 +382,27 @@ function __rhinoLocalOidcIdToken(values) {
     put("subname", seed.subname);
   }
   for (i = 0; i < keys.length; i += 1) {
-    if (keys[i] !== "sub" && keys[i] !== "subname" && values[keys[i]] !== null) {
+    if (keys[i] !== "sub" && keys[i] !== "subname" && values[keys[i]] !== null &&
+        __rhinoLocalOidcAmWins.indexOf(keys[i]) === -1) {
       put(keys[i], values[keys[i]]);
     }
   }
   return out;
+}
+
+// What an exchange in the journey emulator does with the result
+// (java/AmHostBridge.java, harvestConfig). Userinfo makes no id token, so a
+// claim only the id token has a rule for is not judged there.
+function __rhinoLocalJourneyOidcUserinfo(completion) {
+  __rhinoLocalCtxAudit();
+  __rhinoLocalOidcAuditClaims();
+  var result = __rhinoLocalOidcResult(completion);
+  return JSON.stringify({ returned: result.returned, userinfo: result.values });
+}
+
+function __rhinoLocalJourneyOidcToken(completion) {
+  var result = JSON.parse(__rhinoLocalJourneyOidcUserinfo(completion));
+  return JSON.stringify({ returned: result.returned, idToken: __rhinoLocalOidcIdToken(result.userinfo) });
 }
 
 function __rhinoLocalHarvestOidcClaims(completion) {

@@ -193,6 +193,58 @@ Two consequences for a guarded-write feature over this config:
   property for the feature, but it is an observation about this tenant today,
   not a guarantee — keep taking a backup first.
 
+## An end user's token (verified 2026-12-27)
+
+What a user's own access token (`authorization_code`, scope `fr:idm:*`) may do
+over REST, under the rules the sandbox ships. No rule was changed.
+
+- A user has `internal/role/openidm-authorized` plus their `authzRoles`. The
+  token's `sub` is the `_id` of a `managed/alpha_user` record.
+- **A request no rule grants is 403**
+  `{"code":403,"reason":"Forbidden","message":"Access denied"}`, before IDM looks
+  whether the resource exists.
+- A token without `fr:idm:*` is 403 with an **empty** body. An id token, a
+  garbage bearer or HTTP Basic is 401 with an empty body. No `Authorization` at all is
+  the 403 above, except where a rule's role is `*` (`info/*` answers 200).
+- `ownDataOnly()` compares the path with the user's own record by its exact
+  `_id`. The username, the `_id` in capitals, `managed/user/<id>`, another user
+  and any query are 403.
+- `schema/managed/alpha_user`, `policy/*` reads and `validateObject` are allowed
+  by rules of their own.
+
+### Changing their own record
+
+`onlyEditableManagedObjectProperties('alpha_user', [])` reads the managed
+schema: **a property may be changed only if it has `userEditable: true`.** It is
+the schema, not a `properties` list in the rule, that refuses a user their own
+`userName`.
+
+- **`PATCH`**: the first segment of every operation's `field` must be editable.
+  What follows it is not looked at, nor is a `copy`'s `from`. One property that
+  is not editable, or not in the schema, refuses the whole list, even where the
+  value would not change. Relationships, `_id`, `/` and `""` are refused. An
+  empty list is 200.
+- A body that is not a list of patch operations is 400 **before** the access
+  check, on another user's record too.
+- `POST ?_action=patch` and `X-HTTP-Method-Override: PATCH` are the same as
+  `PATCH`. Other actions are 403; `bind` and `unbind` pass the check and are
+  400 `Action bind is not supported.`.
+- **`PUT` with `If-Match`**: what changed is compared, so sending the whole record back is 200. A changed property that is not editable is the 403. A `PUT` without
+  `If-Match` counts as a create and is always 403.
+- `DELETE` of their own record is 200.
+- `_meta` reads and `_notifications` queries are 200; `roles`, `manager` and one
+  notification by id are 403.
+
+### When the token stops working
+
+It still works after its OAuth client is deleted, after the session is logged
+out, and for a user made inactive. After the user is deleted it is
+500 `Access Denied`.
+
+Not measured: a second argument to `onlyEditableManagedObjectProperties` that is
+not empty, the other `customAuthz` helpers, delegated-administration privileges,
+an end user's `context.security` inside a script, and a revoked token.
+
 ## Open questions
 
 - **Does `config/access` share managed config's lost-update failure?**
@@ -209,6 +261,12 @@ Two consequences for a guarded-write feature over this config:
   of what is in scope.
 
 ## Verified against
+
+### End-user tokens — 2026-12-27
+
+About 90 requests to `/openidm` with the tokens of two throwaway users, one of
+them the subject of every write. `config/access` was read, not written. Users and
+client were deleted afterwards and confirmed 404.
 
 - Tenant: `<your-tenant>.forgeblocks.com` (sandbox), no realm segment.
 

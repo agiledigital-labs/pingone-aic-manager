@@ -1,6 +1,7 @@
 /** HTTP-shaped adapter for aic/run.ts invokeJourney/driveJourney. No server or test framework. */
 import type { HttpRequest, HttpResponse } from "../aic/http.ts";
 import type { JourneyEmulator } from "./engine.ts";
+import { OAUTH_PATH } from "./oauth.ts";
 export function journeyHttp(
   engine: JourneyEmulator,
 ): (request: HttpRequest) => Promise<HttpResponse> {
@@ -21,30 +22,36 @@ export function journeyHttp(
           return [item.slice(0, at).trim(), item.slice(at + 1).trim()];
         }),
     );
-    const result = await engine.request({
-      method: request.method as "POST",
+    const query = Object.fromEntries(
+      [...new Set(url.searchParams.keys())].map((key) => {
+        const values = url.searchParams.getAll(key);
+        return [key, values.length === 1 ? (values[0] ?? "") : values];
+      }),
+    );
+    const sent = {
       path: url.pathname,
-      // The host the caller reached, which the persistent cookie's Domain names; without a query,
-      // because a log record carries the query parameters separately.
+      // The host the caller reached, which the persistent cookie's Domain and a token's `iss` name;
+      // without a query, because a log record carries the query parameters separately.
       url: `${url.origin}${url.pathname}`,
-      query: {
-        ...Object.fromEntries(
-          [...new Set(url.searchParams.keys())].map((key) => {
-            const values = url.searchParams.getAll(key);
-            return [key, values.length === 1 ? (values[0] ?? "") : values];
-          }),
-        ),
-        authIndexType: url.searchParams.get("authIndexType") ?? "",
-        authIndexValue: url.searchParams.get("authIndexValue") ?? "",
-      },
       ...(request.body ? { rawBody: request.body } : {}),
       headers,
       cookies,
-    });
+    };
+    const result = OAUTH_PATH.test(url.pathname)
+      ? await engine.requestOAuth({ ...sent, method: request.method as "GET" | "POST", query })
+      : await engine.request({
+          ...sent,
+          method: request.method as "POST",
+          query: {
+            ...query,
+            authIndexType: url.searchParams.get("authIndexType") ?? "",
+            authIndexValue: url.searchParams.get("authIndexValue") ?? "",
+          },
+        });
     return {
       status: result.status,
       headers: [
-        ["content-type", "application/json"],
+        ...(result.headers ? Object.entries(result.headers) : [["content-type", "application/json"] as [string, string]]),
         ...(result.cookies ?? []).map((cookie): [string, string] => [
           "set-cookie",
           [

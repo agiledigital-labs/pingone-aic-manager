@@ -121,9 +121,10 @@ export interface JobRequest {
   customOutcomes?: string[];
   customErrorRoute?: string;
   /**
-   * A journey's Configuration Provider script: the job's value is its state effects plus `config`,
-   * what this preamble function makes of the script's `config` global. A throw carries it too, since
-   * the node keeps what the script wrote. On a `hostCalls` job only.
+   * A journey emulator's script whose context has its own result (a Configuration Provider's, or one
+   * an OAuth2 exchange runs): the job's value is its state effects plus `config`, what this preamble
+   * function makes of the script's completion value and its globals. A throw carries the effects too,
+   * since the node keeps what the script wrote. On a `hostCalls` job only.
    */
   configHarvest?: string;
 }
@@ -137,8 +138,8 @@ export interface JobError {
   lineSource: string | null;
 }
 
-/** `identity` is an AM identity's own read or write of its record, sent only by a journey's `idRepository`. `require` is the IDM engine's module load, sent only by jobs with `idmRequire` (E15). */
-export type HostMethod = "read" | "create" | "update" | "patch" | "delete" | "query" | "action" | "http" | "identity" | "require";
+/** `identity` is an AM identity's own read or write of its record, sent only by a journey's `idRepository`. `session` is the `session` binding of a script an OAuth2 exchange runs. `require` is the IDM engine's module load, sent only by jobs with `idmRequire` (E15). */
+export type HostMethod = "read" | "create" | "update" | "patch" | "delete" | "query" | "action" | "http" | "identity" | "session" | "require";
 
 export interface HostCall {
   type: "call";
@@ -334,6 +335,7 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   "action",
   "http",
   "identity",
+  "session",
   "require",
 ]);
 

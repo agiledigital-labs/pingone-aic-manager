@@ -537,6 +537,13 @@ function __rhinoLocalSeedAccessToken(given) {
   __rhinoLocalCtxSeal();
 }
 
+// What an exchange in the journey emulator does with the token
+// (java/AmHostBridge.java, harvestConfig).
+function __rhinoLocalJourneyAccessToken() {
+  __rhinoLocalCtxAudit();
+  return JSON.stringify({ final: __rhinoLocalAt.state, refusal: __rhinoLocalAt.refusal });
+}
+
 function __rhinoLocalHarvestAccessToken() {
   __rhinoLocalCtxAudit();
   var effects = JSON.parse(__rhinoLocalHarvest());

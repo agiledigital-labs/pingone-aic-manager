@@ -1173,17 +1173,18 @@ final class AmHostBridge extends BaseFunction {
   }
 
   /**
-   * A Configuration Provider's harvest: the state effects, plus {@code config}, the text the
-   * preamble function {@code reader} makes of the script's {@code config} global, or null after a
-   * throw. The context decides no outcome, so none is read.
+   * The harvest of a script whose context has its own result (a Configuration Provider's, or one an
+   * OAuth2 exchange runs): the state effects, plus {@code config}, the text the preamble function
+   * {@code reader} makes of the script's completion value and its globals, or null after a throw.
+   * Such a context decides no outcome, so none is read.
    */
-  String harvestConfig(Context cx, Scriptable scope, String reader) {
+  String harvestConfig(Context cx, Scriptable scope, String reader, Object completion) {
     String effects = harvest(cx, true, null);
     Object config = null;
     if (reader != null) {
       Object read = ScriptableObject.getProperty(scope, reader);
       if (!(read instanceof Function)) throw protocol("configHarvest " + reader + " is not a function");
-      config = ((Function) read).call(cx, scope, scope, new Object[0]);
+      config = ((Function) read).call(cx, scope, scope, new Object[] {completion});
       if (!(config instanceof CharSequence)) throw protocol("configHarvest did not answer text");
     }
     return effects.substring(0, effects.length() - 1)

@@ -87,6 +87,18 @@ it("keeps the file name of a script that is IDM's own, and leaves out what was n
   expect(readExportedIdm(root).endpoints).toEqual({});
 });
 
+it("reads the OAuth2 clients and the provider, and says nothing of a provider that was not pulled", () => {
+  checkout();
+  expect(readExportedJourneys(root)).toMatchObject({ oauthClients: {} });
+  expect(readExportedJourneys(root)).not.toHaveProperty("oauthProvider");
+  const client = { _id: "my app", coreOAuth2ClientConfig: { userpassword: null } }, provider = { _id: "", pluginsConfig: {} };
+  put(`${REALM}/realm-config/agents/OAuth2Client/my app.json`, client);
+  put(`${REALM}/services/oauth-oidc.json`, provider);
+  const config = new JourneyConfig(readExportedJourneys(root));
+  expect(config.oauthClients).toEqual({ "my app": client });
+  expect(config.oauthProvider).toEqual(provider);
+});
+
 it("reads the sync mappings with every script put back, and says nothing of sync when none were pulled", () => {
   checkout();
   expect(readExportedIdm(root)).not.toHaveProperty("sync");

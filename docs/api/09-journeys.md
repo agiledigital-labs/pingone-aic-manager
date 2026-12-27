@@ -908,7 +908,9 @@ A 302 `Location` to the `redirect_uri` with `?code=` is success. Then
 `POST …/access_token` with `grant_type=authorization_code`. PKCE
 (`code_challenge` / `code_verifier`) is optional for a confidential client; the
 browser path should send it, a headless caller that never exposes the redirect
-does not need it.
+does not need it. What each step answers, the tokens' claims and every refusal
+measured are in
+[05-oauth2-oidc.md](05-oauth2-oidc.md#authorization-code-from-a-journey-session-verified-2026-12-27).
 
 This recipe works **only while the client has no `treeName`**. Pinning the
 journey on the client turns `/authorize` into a transactional-authorization

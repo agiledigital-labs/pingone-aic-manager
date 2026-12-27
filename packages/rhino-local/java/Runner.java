@@ -573,10 +573,10 @@ public final class Runner {
             thrown.put("value", customHarvest(cx, bridge, route));
           }
         }
-        // A Configuration Provider that throws keeps what it wrote too, and has no config.
+        // Such a script (a Configuration Provider) keeps what it wrote before a throw, and has no result.
         if (configHarvest != null) {
           thrown.put("valueKind", "string");
-          thrown.put("value", bridge.harvestConfig(cx, scope, null));
+          thrown.put("value", bridge.harvestConfig(cx, scope, null, null));
         }
         return thrown;
       } catch (Error e) {
@@ -607,7 +607,7 @@ public final class Runner {
                           bridge,
                           CustomNodeScope.route(CustomNodeScope.outcome(custom), customOutcomes, customErrorRoute))
                       : configHarvest != null
-                          ? bridge.harvestConfig(cx, scope, configHarvest)
+                          ? bridge.harvestConfig(cx, scope, configHarvest, completion)
                           : bridge.harvest(cx)),
               null);
         }
