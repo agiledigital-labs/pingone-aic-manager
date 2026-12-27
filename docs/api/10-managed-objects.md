@@ -2959,7 +2959,8 @@ RDN. Measured 2026-12-27 (2026-08-25 had only seen the refusal):
 | the record's `_id`, a value changed          | 200                                      | 200      |
 | another `_id`, a value changed or not        | 403 `Policy validation failed` (user)    | —        |
 
-(A null `_id` was tried on a user.) The 403 names `VALID_USERNAME` on
+(A null and another `_id` were tried with a REST `PUT` of a user, `userName`
+unchanged.) The 403 names `VALID_USERNAME` on
 `userName`: the policy takes the body for another user, whose name is then in
 use. `If-Match` makes no difference. Assignments, applications and custom types were
 not tried. So "create or update with one idempotent `PUT`"

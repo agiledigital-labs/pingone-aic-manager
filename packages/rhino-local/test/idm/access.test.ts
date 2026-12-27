@@ -286,6 +286,17 @@ describe("a PUT without _id that changes the record", () => {
     const { status, provenance } = await made.request({ method: "PUT", path: `managed/bravo_organization/${ID}`, body: { _id: OTHER, name: "b" } });
     expect([status, JSON.stringify(provenance).includes("another _id in the body")]).toEqual([200, true]);
   });
+  it("faults with another record's _id and another userName", async () => {
+    expect((await emu.request({ method: "PUT", path: ME, body: { _id: OTHER, userName: "free" } })).status).toBe(501);
+    expectEmulationFailure(/^.*another _id in its body and another userName.*$/s);
+  });
+  it("says that a null _id was tried on a user only", async () => {
+    const made = await make();
+    for (const [type, said] of [["alpha_user", false], ["bravo_organization", true]] as const) {
+      const { status, provenance } = await made.request({ method: "PUT", path: `managed/${type}/${ID}`, body: { _id: null, name: "b" } });
+      expect([status, JSON.stringify(provenance).includes("a null _id, or one")]).toEqual([400, said]);
+    }
+  });
   it("with a null _id is one without", async () => {
     const made = await make();
     for (const [name, status] of [["a", 200], ["b", 400]] as const)
