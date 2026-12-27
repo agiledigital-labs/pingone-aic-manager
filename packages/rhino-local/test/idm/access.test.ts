@@ -279,12 +279,17 @@ describe("a PUT without _id that changes the record", () => {
   });
   it("with another record's _id is refused for a user, and a guess for the rest", async () => {
     const made = await make();
-    expect(await made.request({ method: "PUT", path: `managed/alpha_user/${ID}`, body: { _id: OTHER, name: "b" } })).toMatchObject({ status: 403, body: { message: "Policy validation failed" } });
+    for (const name of ["a", "b"])
+      expect(await made.request({ method: "PUT", path: `managed/alpha_user/${ID}`, body: { _id: OTHER, name } })).toMatchObject({ status: 403, body: { message: "Policy validation failed",
+        detail: { result: false, failedPolicyRequirements: [{ policyRequirements: [{ policyRequirement: "VALID_USERNAME" }], property: "userName" }] } } });
     expect((await made.request({ method: "GET", path: `managed/alpha_user/${ID}` })).body).toMatchObject({ name: "a" });
-    for (const [type, _id] of [["bravo_organization", OTHER], ["alpha_user", null]] as const) {
-      const { status, provenance } = await made.request({ method: "PUT", path: `managed/${type}/${ID}`, body: { _id, name: "b" } });
-      expect([status, JSON.stringify(provenance).includes("another _id in the body")]).toEqual([200, true]);
-    }
+    const { status, provenance } = await made.request({ method: "PUT", path: `managed/bravo_organization/${ID}`, body: { _id: OTHER, name: "b" } });
+    expect([status, JSON.stringify(provenance).includes("another _id in the body")]).toEqual([200, true]);
+  });
+  it("with a null _id is one without", async () => {
+    const made = await make();
+    for (const [name, status] of [["a", 200], ["b", 400]] as const)
+      expect((await made.request({ method: "PUT", path: `managed/alpha_user/${ID}`, body: { _id: null, name } })).status).toBe(status);
   });
 });
 

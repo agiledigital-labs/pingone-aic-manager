@@ -3167,7 +3167,7 @@ The tokens are signed with a key of the emulator's own. An access token it issue
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
 grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
 opaque tokens, a client or realm setting whose effect is not modelled (a client's own `treeName`, a may-act
-or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client without implied consent), and `profile`, `email` and the like without a claims script.
+or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:

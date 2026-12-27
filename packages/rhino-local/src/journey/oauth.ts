@@ -226,7 +226,7 @@ export class OAuth {
     const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type);
     const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
     const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
-    this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied));
+    this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied && given.csrf !== undefined));
     if (badType) return refuse("unsupported_response_type", "Client does not support this response type.");
     if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
     if (!session) {
@@ -275,7 +275,7 @@ export class OAuth {
   private async exchange(request: OAuthRequest): Promise<Reply> {
     const host: OAuthHost = this.host;
     const given = this.parameters(request, TOKEN_PARAMETERS, "access_token");
-    this.measured("each refusal of a code exchange: status, error and error_description");
+    this.measured("each refusal of a code exchange with one thing wrong: status, error and error_description");
     if (given.grant_type === undefined) return this.refusal("invalid_request", "Grant type is not set");
     if (!GRANTS.includes(given.grant_type)) return this.refusal("unsupported_grant_type", "Unknown Grant Type");
     const client = this.authenticated(request, given);

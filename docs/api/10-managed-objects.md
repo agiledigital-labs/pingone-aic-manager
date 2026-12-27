@@ -2954,12 +2954,14 @@ RDN. Measured 2026-12-27 (2026-08-25 had only seen the refusal):
 
 | Second `PUT`, or a script's `openidm.update` | `*_user`, `*_organization`               | `*_role` |
 | -------------------------------------------- | ---------------------------------------- | -------- |
-| no `_id`, a value changed                    | 400 as above (`uid` for an organization) | 200      |
-| no `_id`, nothing changed                    | 200 (user; organization not tried)       | —        |
+| no `_id` or null, a value changed            | 400 as above (`uid` for an organization) | 200      |
+| no `_id` or null, nothing changed            | 200 (user; organization not tried)       | —        |
 | the record's `_id`, a value changed          | 200                                      | 200      |
-| another `_id`                                | 403 `Policy validation failed` (user)    | —        |
+| another `_id`, a value changed or not        | 403 `Policy validation failed` (user)    | —        |
 
-`If-Match` makes no difference. Assignments, applications and custom types were
+(A null `_id` was tried on a user.) The 403 names `VALID_USERNAME` on
+`userName`: the policy takes the body for another user, whose name is then in
+use. `If-Match` makes no difference. Assignments, applications and custom types were
 not tried. So "create or update with one idempotent `PUT`"
 needs the `_id` in the body, and it also removes every property the body leaves
 out. A converging provisioner is safer with a `GET` and a `PATCH`:

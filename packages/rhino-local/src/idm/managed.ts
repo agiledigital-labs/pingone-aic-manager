@@ -751,19 +751,23 @@ export class ManagedStore {
     return { status: 201, body: this.projectVisible(type, this.attach(key, posted, this.selected(type, selectors)), selectors, op) };
   }
 
-  /** A user's and an organization's `_id` is the name of its directory entry, which a PUT that leaves `_id` out would remove. */
-  private keepsName(type: ManagedType, id: string, body: Document): void {
-    const [, realm, kind] = /^(alpha|bravo)_(user|organization)$/.exec(type.name) ?? [];
-    if (Object.hasOwn(body, "_id")) {
-      if (body._id === id) return;
-      if (kind === "user" && typeof body._id === "string") {
-        this.evidence.measured("a PUT that changes a user and has another _id in its body is refused", "docs/api/10-managed-objects.md (A repeat PUT, 2026-12-27)");
-        this.evidence.assumed("that refusal has no detail");
-        throw new IdmError(403, "Policy validation failed");
-      }
+  /** The policy takes a user whose body has another `_id` for another user, and its `userName` for a name in use. */
+  private keepsId(type: ManagedType, id: string, body: Document): void {
+    if (typeof body._id !== "string" || body._id === id) return;
+    if (!/^(alpha|bravo)_user$/.test(type.name)) {
       this.evidence.assumed("another _id in the body of a PUT is ignored, which was measured of a user only, and refused there");
       return;
     }
+    const { policies } = type.schema.properties.userName as Document | undefined ?? {};
+    if (!Array.isArray(policies) || !policies.some((one) => isDocument(one) && one.policyId === "valid-username"))
+      this.evidence.assumed("so is one of a type whose userName has no valid-username policy");
+    this.evidence.measured("a PUT of a user with another _id in its body is refused as a userName in use, whether or not it changes anything", "docs/api/10-managed-objects.md (A managed record creates with PUT, 2026-12-27)");
+    throw new IdmError(403, "Policy validation failed", policyRefusalDetail([{ property: "userName", policyRequirements: [{ policyRequirement: "VALID_USERNAME" }] }]), undefined, true);
+  }
+  /** A user's and an organization's `_id` is the name of its directory entry, which a PUT that leaves `_id` out would remove. */
+  private keepsName(type: ManagedType, id: string, body: Document): void {
+    const [, realm, kind] = /^(alpha|bravo)_(user|organization)$/.exec(type.name) ?? [];
+    if (typeof body._id === "string") return this.keepsId(type, id, body);
     if (!realm || !kind) {
       if (!/^(alpha|bravo)_role$/.test(type.name)) this.evidence.assumed("a PUT that changes a record and has no _id in its body is taken, as a role's is; a user's and an organization's is refused");
       return;
@@ -808,6 +812,7 @@ export class ManagedStore {
     if (!patching && !op.notified && isDocument(op.request.body) && [undefined, "*", stored._rev].includes(revision(op.request))) {
       const named = namedRelations(type, Object.keys(op.request.body));
       if (this.equalContent(type, key, op, stored, this.attach(key, {}, named))) {
+        this.keepsId(type, id, op.request.body);
         this.evidence.measured("a PUT whose content is what the record holds runs no hook but the onCreate of one without If-Match, and leaves _rev as it was", RELATIONSHIPS);
         if (named.length > 0 || Object.hasOwn(op.request.body, "_rev") || type.onRetrieve !== undefined) this.evidence.assumed("so does one that names a relationship or its own _rev, and no onRetrieve runs");
         if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");

@@ -397,7 +397,8 @@ afterwards.
   (`overrideOAuth2ClientConfig`, `false` in a new client) where
   `providerOverridesEnabled` is on. A GET then gives the same 302, and ignores
   `decision` and `csrf`: `decision=deny` gives a code too. Otherwise every GET
-  is the 200 consent page, those two parameters or not.
+  is the 200 consent page, those two parameters or not. All four combinations of
+  the two settings were tried.
 - `POST …/access_token` gives `access_token`, `scope` (space-joined, in the
   request's order), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
   `nonce` when one was sent. Without the `openid` scope there is no `id_token`
