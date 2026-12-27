@@ -751,6 +751,16 @@ export class ManagedStore {
     return { status: 201, body: this.projectVisible(type, this.attach(key, posted, this.selected(type, selectors)), selectors, op) };
   }
 
+  /** A user's and an organization's `_id` is the name of its directory entry, which a PUT that leaves `_id` out would remove. */
+  private keepsName(type: ManagedType, id: string, body: Document): void {
+    const [, realm, kind] = /^(alpha|bravo)_(user|organization)$/.exec(type.name) ?? [];
+    if (!realm || !kind || Object.hasOwn(body, "_id")) return;
+    this.evidence.measured("a PUT that changes a user or an organization and has no _id in its body is refused", "docs/api/10-managed-objects.md (A repeat PUT, 2026-12-27)");
+    this.evidence.assumed("that refusal comes after the write's hooks and policy");
+    const name = kind === "user" ? "fr-idm-uuid" : "uid";
+    throw new IdmError(400, `Not Allowed on RDN: Entry ${name}=${id},ou=${kind},o=${realm},o=root,ou=identities cannot be modified because the change to attribute ${name} would have removed a value used in the RDN`, undefined, undefined, true);
+  }
+
   /** An update that names no revision (`*` is any) is tried again on the record another write left; one that names one is refused. */
   private async update(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply> {
     for (let attempts = 1; ; attempts++) {
@@ -835,6 +845,7 @@ export class ManagedStore {
     }
     const object = await this.prepare(type, id, op, oldObject, "update");
     if (this.records.get(key) !== original) return undefined;
+    if (!patching && !op.notified) this.keepsName(type, id, document(op.request.body));
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.checkClaims(type, id, object, oldObject);
     this.sync.check(type.name, "update", op.notified);
@@ -1137,6 +1148,10 @@ export class ManagedStore {
     }
     const name = op.request.query?._action;
     const script = typeof name === "string" ? own(type.actions, name) : undefined;
+    if (!script && !op.internal && (name === "bind" || name === "unbind")) {
+      this.evidence.measured("bind and unbind are not actions of a managed record", "docs/api/19-config-access.md (An end user's token, 2026-12-27)");
+      throw new IdmError(400, `Action ${name} is not supported.`);
+    }
     if (!script) missing(this.evidence, `managed object action: ${String(name)}`);
     const object = await this.read(type, id, op);
     this.evidence.measured("object action reads twice and discards script completion");

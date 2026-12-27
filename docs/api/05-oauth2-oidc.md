@@ -392,7 +392,8 @@ afterwards.
   and a form gives a 302 to the `redirect_uri` with `code`, `iss`, `state` (only
   if sent) and `client_id`, in that order. The POST needs `decision=allow` and
   `csrf=<tokenId>` even with implied consent. A GET without either gives the
-  same answer when consent is implied.
+  same answer when consent is implied; a GET with either is a 200 page and no
+  code.
 - `POST …/access_token` gives `access_token`, `scope` (space-joined, in the
   request's order), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
   `nonce` when one was sent. Without the `openid` scope there is no `id_token`
@@ -410,8 +411,9 @@ afterwards.
   [12](12-script-bindings-matrix.md#session-on-an-authorization_code-exchange-verified-2026-12-27).
 - `openidm.patch` of the user from the claims script persists, at both
   `access_token` and userinfo.
-- `requestProperties.requestParams` holds `code`, `grant_type`, `redirect_uri`
-  and `client_id`; `client_secret` is filtered out. It is empty at userinfo.
+- `requestProperties.requestParams` lists `code`, `grant_type`, `redirect_uri`
+  (if sent) and `client_id`, in that order; `client_secret` is filtered out. It
+  is empty at userinfo.
 - A claims script that throws is `500 server_error`, `Error running OIDC claims
 plugin`; a token script, `Error running access token modification plugin`.
 
@@ -428,6 +430,12 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 - **AM's own values win in the id token** when the claims script returns `acr`,
   `aud`, `iss`, `exp`, `realm`, `auth_time` or `azp`. A returned `sub` replaces
   AM's and drops `subname`. Any other name is added, nulls dropped.
+- **A token script can change most of the access token's own claims.**
+  `setField` of `sub`, `scope` or `exp` replaces it: the body's `scope` and
+  `expires_in` follow, a scope without `openid` gives no id token, and a past
+  `exp` is a 200 with a negative `expires_in` and a token userinfo refuses. A
+  null inside an object is kept; a null field and `removeTokenName()` leave the
+  claim out. The emulator refuses to set those names.
 - Userinfo sends the script's values as they are, those names and nulls
   included.
 - With no script set on the client or the provider, the realm's default claims script answers
@@ -447,10 +455,14 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 | an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
 | no `csrf`                                | 400 HTML, `bad_request`, no description                                                                  |
 
+No session is noticed before a bad scope, and so is a missing `csrf` (both sent
+together, 2026-12-27).
+
 A redirect carries `error_description`, `iss`, `state`, `error`. The HTML is
 titled `OAuth2 Error Page` and holds the error in a `pageData` script variable.
-With no `redirect_uri` at all a client with one registered URI gets its code,
-but an exchange that then names one is `invalid_grant`.
+With no `redirect_uri` a client with one registered URI gets its code. An
+exchange that leaves it out too is 200; one that then names it is
+`invalid_grant`.
 
 ### Refusals at `access_token`
 
@@ -459,6 +471,7 @@ All 400 with `{error_description, error}` unless noted.
 | Case                                                                       | Answer                                                                                                             |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | an unknown or used code, a missing `redirect_uri`, a wrong `code_verifier` | `invalid_grant`, `The provided access grant is invalid, expired, or revoked.`                                      |
+| a code past its lifetime                                                   | `invalid_grant`, `Authorization code expired.`                                                                     |
 | another `redirect_uri`                                                     | `redirect_uri_mismatch`                                                                                            |
 | a wrong or missing secret, an unknown client                               | `invalid_client`, `Client authentication failed`                                                                   |
 | HTTP Basic from a `client_secret_post` client                              | **401** `invalid_client`, `Invalid authentication method for accessing this endpoint.`                             |
@@ -470,7 +483,8 @@ All 400 with `{error_description, error}` unless noted.
 | the session was logged out after `authorize`                               | **500** `server_error`, `Invalid session ID.Session not found. This likely means it has expired and been removed.` |
 
 Using a code twice also revokes the access token the first use gave: userinfo
-answers it 401. `code_challenge` with no method is `plain`. A bearer AM does not
+answers it 401. An access token past its lifetime is 401 there too, and 401 with
+an empty body at `/openidm`. `code_challenge` with no method is `plain`. A bearer AM does not
 know, or none, is 401 `invalid_token` at userinfo.
 
 ## Quirks
@@ -500,8 +514,9 @@ know, or none, is 401 `invalid_token` at userinfo.
 ## Verified against
 
 - 2026-12-27, realm `alpha`: the flow, tokens and refusals of "Authorization
-  code from a journey session", 34 `authorize`/`access_token`/`userinfo`
-  sequences with one throwaway client. The client was then deleted (`GET` 404).
+  code from a journey session", sequences of
+  `authorize`, `access_token` and `userinfo` with throwaway clients. The
+  clients were then deleted (`GET` 404).
 - Tenant: `<your-tenant>.forgeblocks.com`, realms `alpha` and `bravo`
 - Date: 2026-09-08
 - Calls: `GET …/realm-config/services/oauth-oidc` with

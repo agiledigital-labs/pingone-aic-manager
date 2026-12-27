@@ -2261,8 +2261,9 @@ it rather than checking it. `readExportedIdm` reads it from an export's `sync/ma
 **An end user's requests.** `idm.endUserToken({ user: id })` gives an access token for that
 `alpha_user`; an access token the journey emulator issued works too. A request that sends it as
 `Authorization: Bearer …` is checked against `config/access`, which `access` of `IdmConfig` takes and
-`readExportedIdm` reads from `access-config/access.json`. A request with no such token is an
-administrator's, as before.
+`readExportedIdm` reads from `access-config/access.json`. A request with no `Authorization` header is an
+administrator's, as before. Any other bearer or HTTP Basic is a 401 once the emulator has issued a token;
+until then it is taken for an administrator's.
 
 ```ts
 const token = idm.endUserToken({ user: id });
@@ -2277,7 +2278,9 @@ expect(reply.status).toBe(403);
 
 That 403 comes from two places together: the rule's `onlyEditableManagedObjectProperties` and
 `userEditable: false` on `userName` in the managed schema (doc 19, "An end user's token"). `scopes` and
-`roles` (the user's `authzRoles`) can be given. Of the `customAuthz` helpers, `ownDataOnly`,
+`roles` (the user's `authzRoles`) can be given. The journey emulator does not know a user's roles: for a
+token of its own, call `idm.endUserToken({ user, roles }, accessToken)` to say them. A PUT that changes a
+user or an organization needs `_id` in its body, as on AIC (doc 10). Of the `customAuthz` helpers, `ownDataOnly`,
 `ownRelationshipCollection` and `onlyEditableManagedObjectProperties(type, [])` are judged. Any other is
 a fault, but only where it would decide the answer.
 
@@ -3156,13 +3159,15 @@ user is checked by reading `idm` afterwards. `readExportedJourneys` reads the cl
 
 For a test of the endpoints themselves, `journey.requestOAuth({ method, path, form, cookies })` takes
 `authorize`, `access_token` and `userinfo` and gives the status, `headers` (`location`) and body.
-`authorize` needs `cookieName`. `journeyHttp` serves the same paths. Refusals, PKCE, code reuse and expiry
-answer as measured. These requests leave no log record.
+`authorize` needs `cookieName`. `journeyHttp` serves the same paths. Refusals, PKCE, code reuse and the expiry
+of codes and tokens answer as measured. A session ends after its `maxSessionTime` or `maxIdleTime`, 120 and
+45 minutes unless the journey set them, by the `now` of the options. These requests leave no log record.
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
-`idm.request`, as its user (below). These are faults: a legacy script (migrate it to next-gen), any other
+`idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
 grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
-opaque tokens, the consent page (a `GET` for a client without implied consent), and `profile`, `email` and the like without a claims script.
+opaque tokens, a client or realm setting whose effect is not modelled (a client's own `treeName`, a may-act
+or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client without implied consent), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:

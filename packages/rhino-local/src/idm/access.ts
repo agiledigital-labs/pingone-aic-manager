@@ -30,8 +30,10 @@ export type EndUser = {
   readonly scopes?: readonly string[];
   /** The user's `authzRoles` (`internal/role/<id>`), which add to `internal/role/openidm-authorized`. */
   readonly roles?: readonly string[];
+  /** Whether the token is past its lifetime. Default: it never is. */
+  readonly expired?: () => boolean;
 };
-type Principal = Required<EndUser> & { readonly component: string };
+type Principal = Required<EndUser> & { readonly component: string; readonly rolesGiven: boolean };
 
 /** The tokens the emulator knows. An `idToken` is one IDM refuses; `revoked` is an access token AM no longer honours. */
 export class Tokens {
@@ -40,7 +42,8 @@ export class Tokens {
   add(token: string, holder: EndUser | "idToken" | "revoked"): void {
     if (typeof holder === "string") { this.known.set(token, holder); return; }
     const realm = holder.realm ?? "alpha";
-    this.known.set(token, { user: holder.user, realm, scopes: [...holder.scopes ?? [SCOPE]], roles: [AUTHORIZED, ...holder.roles ?? []], component: `managed/${realm}_user` });
+    this.known.set(token, { user: holder.user, realm, scopes: [...holder.scopes ?? [SCOPE]], roles: [...new Set([AUTHORIZED, ...holder.roles ?? []])],
+      rolesGiven: holder.roles !== undefined, expired: holder.expired ?? (() => false), component: `managed/${realm}_user` });
   }
 
   /** The end user whose token the request carries, or undefined for a caller the emulator does not check. */
@@ -48,6 +51,10 @@ export class Tokens {
     const authorization = header(request, "Authorization");
     if (authorization === undefined) return undefined;
     const found = this.known.get(/^bearer\s+(\S+)$/i.exec(authorization.trim())?.[1] ?? "");
+    if (found === undefined && this.known.size > 0) {
+      evidence.measured("a bearer that is no token, and HTTP Basic, are 401 with an empty body", ACCESS);
+      throw new IdmError(401, "", undefined, "");
+    }
     if (found === undefined) {
       evidence.assumed("an Authorization header that is not a token this emulator issued is an administrator's, whom config/access does not restrict");
       return undefined;
@@ -55,6 +62,10 @@ export class Tokens {
     if (found === "revoked") missing(evidence, "a request with a revoked access token", "idm-access/revoked-token");
     if (found === "idToken") {
       evidence.measured("an id token is no access token: 401 with an empty body", ACCESS);
+      throw new IdmError(401, "", undefined, "");
+    }
+    if (found.expired()) {
+      evidence.measured("an expired access token is 401 with an empty body", ACCESS);
       throw new IdmError(401, "", undefined, "");
     }
     if (!found.scopes.includes(SCOPE)) {
@@ -74,10 +85,11 @@ export function security(holder: Principal, evidence: Evidence): Document {
 const NOT_A_PATCH = "The request could not be processed because the provided content is not a JSON array of patch operations";
 const INVALID_PATCH = "The request could not be processed because the provided content is not a valid JSON patch.";
 
-/** What a PATCH body must be before anything asks who sent it. */
-export function checkPatchBody(body: JsonValue | undefined, evidence: Evidence): void {
+/** What a PATCH body must be: before anything asks who sent it, unless `?_action=patch` made it one. */
+export function checkPatchBody(body: JsonValue | undefined, evidence: Evidence, action = false): void {
   const refuse = (message: string): never => {
-    evidence.measured("a PATCH body that is not a list of patch operations is refused 400, before the access check", ACCESS);
+    if (action) evidence.assumed("?_action=patch checks its body as a PATCH does, but after the access check");
+    else evidence.measured("a PATCH body that is not a list of patch operations is refused 400, before the access check", ACCESS);
     throw new IdmError(400, message);
   };
   if (!Array.isArray(body)) return refuse(NOT_A_PATCH);
@@ -145,6 +157,7 @@ export class Access {
     if (unknown !== undefined) missing(this.evidence, `config/access: no rule the emulator can judge allows ${asked.method} ${path}, and one it cannot might: ${unknown}`, "idm-access/custom-authz");
     if (holder.roles.length > 1 && /^(?:managed|internal)\//.test(path))
       missing(this.evidence, `config/access: no rule allows ${asked.method} ${path}, but a role of the user might, by the privileges it holds (delegated administration)`, "idm-access/privileges");
+    if (!holder.rolesGiven) this.evidence.assumed("an end user whose token was made without `roles` has no authzRoles");
     this.evidence.measured("an end user's request that no config/access rule grants is 403 Access denied, whether or not the resource exists", ACCESS);
     throw new IdmError(403, "Access denied");
   }
@@ -166,9 +179,11 @@ export class Access {
 
   /** The terms of an expression that only has `&&`. */
   private async authorize(expression: string, asked: Asked): Promise<Verdict> {
-    if (/\|\||\?|;/.test(expression)) return { unknown: expression };
+    const terms = expression.split("&&");
+    const balanced = (term: string): boolean => term.split("(").length === term.split(")").length;
+    if (/\|\||\?|;/.test(expression) || !terms.every(balanced)) return { unknown: expression };
     let unknown = false;
-    for (const term of expression.split("&&")) {
+    for (const term of terms) {
       const verdict = await this.term(term.trim(), asked);
       if (verdict === false) return "deny";
       if (verdict === undefined) unknown = true;

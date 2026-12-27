@@ -203,9 +203,10 @@ over REST, under the rules the sandbox ships. No rule was changed.
 - **A request no rule grants is 403**
   `{"code":403,"reason":"Forbidden","message":"Access denied"}`, before IDM looks
   whether the resource exists.
-- A token without `fr:idm:*` is 403 with an **empty** body. An id token, a
-  garbage bearer or HTTP Basic is 401 with an empty body. No `Authorization` at all is
-  the 403 above, except where a rule's role is `*` (`info/*` answers 200).
+- A token without `fr:idm:*` is 403 with an **empty** body. An id token, an
+  expired access token, a garbage bearer or HTTP Basic is 401 with an empty
+  body. No `Authorization` at all is the 403 above, except where a rule's role
+  is `*` (`info/*` answers 200).
 - `ownDataOnly()` compares the path with the user's own record by its exact
   `_id`. The username, the `_id` in capitals, `managed/user/<id>`, another user
   and any query are 403.
@@ -226,11 +227,16 @@ the schema, not a `properties` list in the rule, that refuses a user their own
   empty list is 200.
 - A body that is not a list of patch operations is 400 **before** the access
   check, on another user's record too.
-- `POST ?_action=patch` and `X-HTTP-Method-Override: PATCH` are the same as
-  `PATCH`. Other actions are 403; `bind` and `unbind` pass the check and are
-  400 `Action bind is not supported.`.
-- **`PUT` with `If-Match`**: what changed is compared, so sending the whole record back is 200. A changed property that is not editable is the 403. A `PUT` without
-  `If-Match` counts as a create and is always 403.
+- `POST ?_action=patch` on the record and `X-HTTP-Method-Override: PATCH` are
+  the same as `PATCH`. For an administrator `?_action=patch` is a `PATCH` too,
+  and a body that is no patch is the same 400 (an end user's was not tried, nor
+  an administrator's method override). Other actions are 403; `bind` and `unbind` pass the check and are
+  400 `Action bind is not supported.`, for an administrator too.
+- **`PUT` with `If-Match`**: what changed is compared, so sending the whole
+  record back is 200. A changed property that is not editable is the 403. A
+  `PUT` without `If-Match` counts as a create and is always 403. The body needs
+  its `_id` if anything changed
+  ([10](10-managed-objects.md#a-managed-record-creates-with-put-and-then-needs-its-_id-verified-2026-12-27)).
 - `DELETE` of their own record is 200.
 - `_meta` reads and `_notifications` queries are 200; `roles`, `manager` and one
   notification by id are 403.
@@ -264,8 +270,9 @@ an end user's `context.security` inside a script, and a revoked token.
 
 ### End-user tokens — 2026-12-27
 
-About 90 requests to `/openidm` with the tokens of two throwaway users, one of
-them the subject of every write. `config/access` was read, not written. Users and
+Requests to `/openidm` with the tokens of two throwaway users, one of
+them the subject of every write, and as an administrator for the `PUT` and action
+rows. `config/access` was read, not written. Users and
 client were deleted afterwards and confirmed 404.
 
 - Tenant: `<your-tenant>.forgeblocks.com` (sandbox), no realm segment.

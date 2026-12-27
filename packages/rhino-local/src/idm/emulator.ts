@@ -261,10 +261,9 @@ export class IdmEmulator {
     const holder = this.tokens.holder(request, this.evidence);
     if (!holder) {
       this.evidence.assumed("context contains originating HTTP fields; authentication is not modeled");
-      return this.chain.run(context, () => this.route({ request, context, internal: false }));
+      return this.chain.run(context, () => this.route({ request: this.actionPatch(request), context, internal: false }));
     }
-    const patch = request.method === "PATCH" || request.method === "POST" && request.query?._action === "patch";
-    if (patch) checkPatchBody(request.body, this.evidence);
+    if (request.method === "PATCH") checkPatchBody(request.body, this.evidence);
     if (!this.records.has(`${holder.component}/${holder.user}`)) {
       this.evidence.measured("the token of a user who is gone is a 500 Access Denied", ACCESS);
       throw new IdmError(500, "Access Denied");
@@ -272,11 +271,18 @@ export class IdmEmulator {
     const caller: Document = { ...context, security: security(holder, this.evidence) };
     return this.chain.run(caller, async () => {
       await this.access.check(request, holder);
-      if (!patch || request.method === "PATCH") return this.route({ request, context: caller, internal: false });
-      this.evidence.measured("?_action=patch does what a PATCH does", ACCESS);
-      const { _action, ...query } = request.query ?? {};
-      return this.route({ request: { ...request, method: "PATCH", query }, context: caller, internal: false });
+      return this.route({ request: this.actionPatch(request), context: caller, internal: false });
     });
+  }
+
+  /** `?_action=patch` on a managed record is a PATCH. Anywhere else it is an action like any other. */
+  private actionPatch(request: RestRequest): RestRequest {
+    const [root, , id, ...rest] = request.path.replace(/^\/?(?:openidm\/)?/, "").replace(/\/$/, "").split("/");
+    if (request.method !== "POST" || request.query?._action !== "patch" || root !== "managed" || !id || rest.length > 0) return request;
+    checkPatchBody(request.body, this.evidence, true);
+    this.evidence.measured("?_action=patch on a managed record does what a PATCH does", ACCESS);
+    const { _action, ...query } = request.query;
+    return { ...request, method: "PATCH", query };
   }
 
   private namedResource(resource: string): string {

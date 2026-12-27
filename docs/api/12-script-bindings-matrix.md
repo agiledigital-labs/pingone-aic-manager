@@ -2182,7 +2182,8 @@ accessToken.getClientId()` of the same text is `true` and `===` is `false`;
   `Error running access token modification plugin`, with nothing of the
   script's message.
 - **The JWT's `expires_in` claim is `3600` while the custom field and the
-  response body say `3599`.**
+  response body say `3599`.** `getField("expires_in")` reads the claim: `600`
+  beside a `getCustomFields()` that shows `599` (2026-12-27).
 
 ### `session` on an `authorization_code` exchange (verified 2026-12-27)
 
@@ -2195,7 +2196,13 @@ Both next-gen scripts, `OAUTH2_ACCESS_TOKEN_MODIFICATION_NEXT_GEN` and
 getProperty, hashCode, setProperty, equals, notifyAll, property, toString,
 class, notify`. `get`, `getProperties`, `getPropertyNames`, `getUserId`,
   `getClientID`, `getTimeLeft`, `getMaxSessionTime` and `addProperty` are
-  `undefined`.
+  `undefined`, and so is `property`, although it is listed.
+- `String(session)` is
+  `org.forgerock.openam.scripting.api.ScriptedSession@<8 hex>`, and
+  `JSON.stringify(session)` is that text in quotes. Assigning is an
+  `InternalError` (`Java class "…ScriptedSession" has no public instance field
+or method named "foo".`, `Java method "getProperty" cannot be assigned to.`).
+  `delete session.getProperty` is `false` and changes nothing.
 - `getProperty(name)` is a JS string, or `null` for a property the session
   lacks. `""` stays `""`. `session.name` is `undefined`.
 - `getProperty()` is `InternalError: Can't find method

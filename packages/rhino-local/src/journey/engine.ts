@@ -19,7 +19,7 @@ import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
 import { JourneyConfig } from "./config.ts";
-import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, type LiveSession, type OAuthScript } from "./oauth.ts";
+import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, sessionEnded, type LiveSession, type OAuthScript } from "./oauth.ts";
 import { customBlocked, journeyPreamble } from "./script.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
@@ -494,7 +494,7 @@ export class JourneyEmulator {
       sessions: structuredClone(options.sessions ?? {}),
     };
     for (const [token, properties] of Object.entries(this.options.sessions!))
-      this.live.set(token, liveSession(properties as Record<string, string>, Math.floor(this.nowMs() / 1000), true));
+      this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
     this.tokens = new OAuth({
       config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
       missing: (name) => this.missing(name),
@@ -502,7 +502,7 @@ export class JourneyEmulator {
       origin: (request) => new URL(request.url ?? options.origin ?? DEFAULT_ORIGIN),
       resolve: (value) => resolveEsv({ value } as unknown as NodeDocument, this.esv, (name) => this.missing(name)).value,
       session: (request, token) => this.oauthSession(request, token),
-      live: (token) => (this.ended.has(token) ? undefined : this.live.get(token)),
+      live: (token) => this.liveSession(token),
       run: (id, script) => this.oauthScript(id, script),
     });
     if (!Number.isSafeInteger(options.timeoutMs ?? 10000) || (options.timeoutMs ?? 10000) < 0)
@@ -556,9 +556,8 @@ export class JourneyEmulator {
     }, (status) => log?.outcome(status, tree));
   }
   /** A call of one of the realm's OAuth2 endpoints: `authorize`, `access_token` or `userinfo`. It leaves no log record. */
-  requestOAuth(request: OAuthRequest): Promise<AuthenticateResult> { return this.exchange(request); }
-  private exchange(request: OAuthRequest, session?: string): Promise<AuthenticateResult> {
-    return this.answered(`${request.method} ${request.path}`, () => this.tokens.request(request, session));
+  requestOAuth(request: OAuthRequest): Promise<AuthenticateResult> {
+    return this.answered(`${request.method} ${request.path}`, () => this.tokens.request(request));
   }
   /**
    * Exchanges the session a journey ended with (its `tokenId`) for tokens, as an application does by the
@@ -570,18 +569,22 @@ export class JourneyEmulator {
     options: { clientId: string; scopes: readonly string[]; redirectUri?: string; nonce?: string; state?: string },
   ): Promise<SessionExchange> {
     const at = (endpoint: string): string => `/am/oauth2/realms/root/realms/${this.config.realm}/${endpoint}`;
-    const redirect = options.redirectUri === undefined ? {} : { redirect_uri: options.redirectUri };
-    const authorized = await this.exchange({ method: "POST", path: at("authorize"), form: {
-      client_id: options.clientId, response_type: "code", scope: options.scopes.join(" "), decision: "allow", csrf: session, ...redirect,
-      ...(options.nonce === undefined ? {} : { nonce: options.nonce }), ...(options.state === undefined ? {} : { state: options.state }),
-    } }, session);
+    let redirect: { redirect_uri?: string } = {};
+    const authorized = await this.answered(`exchangeSession for ${options.clientId}`, () => {
+      const uri = options.redirectUri ?? this.tokens.redirectUri(options.clientId);
+      if (uri !== undefined) redirect = { redirect_uri: uri };
+      return this.tokens.request({ method: "POST", path: at("authorize"), form: {
+        client_id: options.clientId, response_type: "code", scope: options.scopes.join(" "), decision: "allow", csrf: session, ...redirect,
+        ...(options.nonce === undefined ? {} : { nonce: options.nonce }), ...(options.state === undefined ? {} : { state: options.state }),
+      } }, session);
+    });
     const location = authorized.headers?.location;
     const answered = location === undefined ? undefined : Object.fromEntries(new URL(location).searchParams);
     if (!answered || answered.code === undefined)
       return { status: authorized.status, body: answered ?? authorized.body, provenance: authorized.provenance };
     const secret = this.options.oauthSecrets?.[options.clientId];
     const basic = this.tokens.sendsBasic(options.clientId);
-    const result = await this.exchange({ method: "POST", path: at("access_token"),
+    const result = await this.requestOAuth({ method: "POST", path: at("access_token"),
       ...(basic ? { headers: { Authorization: [`Basic ${Buffer.from([options.clientId, secret ?? ""].map(encodeURIComponent).join(":")).toString("base64")}`] } } : {}),
       form: { grant_type: "authorization_code", code: answered.code, ...redirect, ...(basic ? {} : { client_id: options.clientId, ...(secret === undefined ? {} : { client_secret: secret }) }) } });
     const token = (name: string): Document | undefined => {
@@ -597,8 +600,13 @@ export class JourneyEmulator {
     if (token === undefined && !this.options.cookieName && Object.values(request.cookies ?? {}).some((value) => this.live.has(value)))
       this.missing("session cookie name not supplied");
     const named = token ?? request.cookies?.[this.options.cookieName ?? ""];
-    const live = named === undefined || this.ended.has(named) ? undefined : this.live.get(named);
+    const live = named === undefined ? undefined : this.liveSession(named);
     return live && { token: named!, live };
+  }
+  /** A session that has neither been replaced nor run out. */
+  private liveSession(token: string): LiveSession | undefined {
+    const session = this.ended.has(token) ? undefined : this.live.get(token);
+    return session && !sessionEnded(session, this.nowMs(), this.evidence) ? session : undefined;
   }
   /** Runs `work` in one evidence scope, and turns an emulation failure into the reply that reports it. */
   private answered(what: string, work: () => Promise<Omit<AuthenticateResult, "provenance">>, done?: (status: number) => void): Promise<AuthenticateResult> {
@@ -1127,7 +1135,7 @@ export class JourneyEmulator {
           ...incoming, ...session?.properties, UserToken: incoming?.UserToken ?? String(username), AuthLevel: String(state.shared.authLevel ?? 0),
           Service: service.length && !(service.length === 1 && service[0] === rootTree)
             ? `/${this.config.realm}:${[rootTree, ...service.filter((name) => name !== rootTree)].join("|")}` : rootTree,
-        }, Math.floor(this.nowMs() / 1000), false));
+        }, this.nowMs(), false, session));
         return {
           status: 200,
           body: {
@@ -1320,7 +1328,7 @@ export class JourneyEmulator {
         this.evidence.measured("session.getProperty reads the journey's session properties as strings", OAUTH_SOURCE);
         return properties[name]!;
       }
-      if (SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
+      if (name === "successURL" || SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
       this.evidence.measured("session.getProperty of a property the session lacks is null", OAUTH_SOURCE);
       return null;
     }

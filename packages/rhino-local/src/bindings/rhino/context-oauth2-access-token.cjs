@@ -315,7 +315,9 @@ function __rhinoLocalAtBuildToken(seed) {
       throw __rhinoLocalCtxUnmeasured("accessToken.getField(" + __rhinoLocalArgShape(arguments) + ")");
     }
     var value = Object.prototype.hasOwnProperty.call(state().fields, name) ? __rhinoLocalClone(state().fields[name]) : null;
-    return value;
+    // Measured 2026-12-27: getField reads the token's own claim (600), where
+    // getCustomFields shows the seconds left (599).
+    return name === "expires_in" && typeof value === "number" ? value + 1 : value;
   });
   m("getCustomFields", 0, function () {
     var fields = __rhinoLocalAtCustomFields(state().fields);

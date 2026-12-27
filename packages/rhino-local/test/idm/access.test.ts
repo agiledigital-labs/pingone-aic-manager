@@ -25,6 +25,7 @@ const rules: AccessRule[] = [
   { pattern: "*", roles: authorized, methods: "update,patch,action", actions: "patch", customAuthz: "ownDataOnly() && onlyEditableManagedObjectProperties('user', [])" },
   ...own("alpha_user"),
   { pattern: "endpoint/open", roles: authorized, methods: "read", actions: "*" },
+  { pattern: "endpoint/peek", roles: authorized, methods: "read,action", actions: "*" },
 ];
 // `required`, as the tenant's own schema has, so that the null a read answers for `preferences` may be written back.
 const user: ManagedType = { name: "alpha_user", schema: { required: ["userName"], properties: {
@@ -34,13 +35,15 @@ const user: ManagedType = { name: "alpha_user", schema: { required: ["userName"]
 } }, onUpdate: js("object.seenBy = context.security ? context.security.authorization.component + '/' + context.security.authorization.id : 'nobody';") };
 const open = js("({ who: context.security.authenticationId, roles: context.security.authorization.roles.length })");
 
+const peek = js(`({ name: openidm.read("managed/alpha_user/${OTHER}").userName, method: request.method, action: request.action })`);
+
 let runner: RhinoRunner;
 let emu: IdmEmulator;
 let token: string;
 beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);
 afterAll(async () => { await runner?.close(); });
 const start = async (configs: readonly AccessRule[] = rules): Promise<IdmEmulator> => {
-  const made = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [user] }, endpoints: { open }, access: { configs } }), runner);
+  const made = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [user] }, endpoints: { open, peek }, access: { configs } }), runner);
   for (const [id, userName] of [[ID, "me"], [OTHER, "other"]] as const) {
     const { status, body } = await made.request({ method: "PUT", path: `managed/alpha_user/${id}`, headers: { "If-None-Match": "*" },
       body: { userName, givenName: "G", sn: "S", mail: `${userName}@example.com`, accountStatus: "active" } });
@@ -77,6 +80,7 @@ describe("the user's own record", () => {
     ["an editable one with one that is not", [replace("/givenName"), replace("/mail")], false],
     ["an unknown one", [replace("/nope")], false],
     ["the id", [replace("/_id")], false],
+    ["nothing but a slash", [replace("/")], false],
     ["the whole record", [replace("")], false],
   ])("PATCH of %s", async (_what, body, allowed) => {
     expect((await call("PATCH", ME, { body })).status).toBe(allowed ? 200 : 403);
@@ -102,6 +106,17 @@ describe("the user's own record", () => {
     expect(await put({ ...record, unknown: "x" })).toBe(403);
     expect((await call("GET", ME)).body).toMatchObject({ userName: "me", givenName: "New" });
   });
+  it("wants _id in a PUT that changes something", async () => {
+    await call("PATCH", ME, { body: [replace("/givenName")] });
+    const { _rev, _id = ID, ...record } = (await call("GET", ME)).body;
+    const put = (body: Document) => call("PUT", ME, { body, headers: { "If-Match": "*" } });
+    expect((await put(record)).status).toBe(200);
+    expect(await put({ ...record, givenName: "New" })).toMatchObject({ status: 400, body: { message: expect.stringMatching(/^Not Allowed on RDN: Entry fr-idm-uuid/) as string } });
+    expect((await put({ ...record, _id, givenName: "New" })).status).toBe(200);
+  });
+  it("refuses an allowed PATCH whose If-Match is not the record's revision", async () => {
+    expect((await call("PATCH", ME, { headers: { "If-Match": "stale" }, body: [replace("/givenName")] })).status).toBe(412);
+  });
   it("tells a hook and an endpoint who is calling", async () => {
     await call("PATCH", ME, { body: [replace("/givenName")] });
     expect((await call("GET", ME)).body.seenBy).toBe(ME);
@@ -118,6 +133,13 @@ describe("anything else", () => {
     ["POST", "endpoint/open", { query: { _action: "x" } }],
   ])("%s %s is refused before it is looked for", async (method, path, extra) => { expect(await call(method, path, extra)).toEqual(DENIED); });
 
+  it("checks the body of ?_action=patch after it asks who may send it, an administrator's too", async () => {
+    const send = (as: string | null, id: string, body: JsonValue) => call("POST", `managed/alpha_user/${id}`, { as, body, query: { _action: "patch" } });
+    expect(await send(token, OTHER, {})).toEqual(DENIED);
+    expect((await send(null, ID, {})).status).toBe(400);
+    expect((await send(null, OTHER, [replace("/userName", "new")])).body).toMatchObject({ userName: "new" });
+    expect((await call("POST", "endpoint/peek", { query: { _action: "patch" }, body: {} })).body).toMatchObject({ method: "action", action: "patch" });
+  });
   it("refuses a body that is no patch before it asks who may send it", async () => {
     for (const path of [ME, `managed/alpha_user/${OTHER}`]) {
       expect(await call("PATCH", path, { body: {} })).toMatchObject({ status: 400, body: { message: expect.stringContaining("is not a JSON array of patch operations") as string } });
@@ -130,10 +152,43 @@ describe("anything else", () => {
     emu.refuseToken("id", "idToken");
     expect(await call("GET", ME, { as: "id" })).toEqual({ status: 401, body: null, rawBody: "" });
   });
-  it("leaves a caller without one of its tokens alone, and a fork knows them", async () => {
-    expect((await call("GET", `managed/alpha_user/${OTHER}`, { as: "service" })).status).toBe(200);
-    emu = emu.fork();
-    expect(await call("GET", `managed/alpha_user/${OTHER}`)).toEqual(DENIED);
+  it("takes a caller for an administrator without a token, or with any while it has issued none", async () => {
+    const other = `managed/alpha_user/${OTHER}`, refused = { status: 401, body: null, rawBody: "" };
+    expect((await call("GET", other, { as: null })).status).toBe(200);
+    expect(await call("GET", other, { as: "service" })).toEqual(refused);
+    expect(await call("GET", other, { as: null, headers: { Authorization: "Basic bWU6cHc=" } })).toEqual(refused);
+    emu = await start();
+    expect((await call("GET", other, { as: "service" })).status).toBe(200);
+  });
+  it("gives a fork the tokens it had, and keeps the two apart after that", async () => {
+    const fork = emu.fork();
+    fork.refuseToken(token, "revoked");
+    const later = fork.endUserToken({ user: ID });
+    expect((await call("GET", ME)).status).toBe(200);
+    expect((await call("GET", ME, { as: later })).status).toBe(401);
+    emu = fork;
+    expect((await call("GET", ME, { as: later })).status).toBe(200);
+    expect((await call("GET", ME)).status).toBe(501);
+    expectEmulationFailure(/^.*revoked.*$/s);
+  });
+  it("answers an expired token with an empty 401", async () => {
+    let over = false;
+    const as = emu.endUserToken({ user: ID, expired: () => over });
+    expect((await call("GET", ME, { as })).status).toBe(200);
+    over = true;
+    expect(await call("GET", ME, { as })).toEqual({ status: 401, body: null, rawBody: "" });
+  });
+  it("does not check what a script asks for on the user's behalf", async () => {
+    expect((await call("GET", "endpoint/peek")).body).toMatchObject({ name: "other" });
+  });
+  it("answers _meta and _notifications of the user's own record only", async () => {
+    expect((await call("GET", `${ME}/_meta`)).status).not.toBe(403);
+    expect(await call("GET", `managed/alpha_user/${OTHER}/_meta`)).toEqual(DENIED);
+    expect(await call("GET", `managed/alpha_user/${OTHER}/_notifications`, { query: { _queryFilter: "true" } })).toEqual(DENIED);
+  });
+  it("knows no bind or unbind of a record", async () => {
+    for (const as of [token, null]) for (const _action of ["bind", "unbind"])
+      expect(await call("POST", ME, { as, query: { _action }, body: {} })).toMatchObject({ status: 400, body: { message: `Action ${_action} is not supported.` } });
   });
 });
 
@@ -158,10 +213,18 @@ describe("rules", () => {
     expect(await verdict(rule({ roles: "internal/role/else" }), "GET", {}, { roles: [staff] })).toBe(501);
     expectEmulationFailure(/^idm-access\/privileges: .*$/s);
   });
+  it("hold for every role with *, for a role given twice, and for the realm the token names", async () => {
+    expect(await verdict(rule({ roles: "*" }))).toBe(200);
+    expect((await call("GET", "endpoint/open", { as: emu.endUserToken({ user: ID, roles: [authorized] }) })).body.roles).toBe(1);
+    const bravo = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...user, name: "bravo_user" }] }, access: { configs: own("bravo_user") } }), runner);
+    await bravo.request({ method: "PUT", path: `managed/bravo_user/${ID}`, headers: { "If-None-Match": "*" }, body: { userName: "me" } });
+    emu = bravo;
+    expect((await call("GET", `managed/bravo_user/${ID}`, { as: emu.endUserToken({ user: ID, realm: "bravo" }) })).status).toBe(200);
+  });
   it("fault on a helper that was not measured, only where it decides", async () => {
     expect(await verdict(rule({ customAuthz: "ownDataOnly() && isMyTask()" }))).toBe(403);
     expect(await verdict(rule({ customAuthz: "isMyTask()" }), "DELETE")).toBe(403);
-    for (const customAuthz of ["isMyTask()", "ownDataOnly() || isMyTask()", "onlyEditableManagedObjectProperties('alpha_user', ['mail'])"]) {
+    for (const customAuthz of ["isMyTask()", "ownDataOnly() || isMyTask()", "isMine(ownDataOnly() && true)", "onlyEditableManagedObjectProperties('alpha_user', ['mail'])"]) {
       expect(await verdict(rule({ customAuthz }))).toBe(501);
       expectEmulationFailure(/^idm-access\/custom-authz: .*$/s);
     }
@@ -177,6 +240,25 @@ describe("rules", () => {
     expect(make({})).toThrow("access.configs must be an array");
     expect(make([{ pattern: "*", roles: "*" }])).toThrow("access.configs[0] needs a string methods");
     expect(make([{ ...rule(), actions: ["patch"] }])).toThrow("access.configs[0].actions must be a string");
+  });
+});
+
+describe("a PUT without _id that changes the record", () => {
+  const types = ["alpha_user", "bravo_organization", "alpha_role"];
+  const make = async (): Promise<IdmEmulator> => {
+    const made = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: types.map((name) => ({ name, schema: { properties: { name: { type: "string" } } } })) } }), runner);
+    for (const type of types) expect((await made.request({ method: "PUT", path: `managed/${type}/${ID}`, headers: { "If-None-Match": "*" }, body: { name: "a" } })).status).toBe(201);
+    return made;
+  };
+  it.each([["alpha_user", "fr-idm-uuid", "ou=user,o=alpha"], ["bravo_organization", "uid", "ou=organization,o=bravo"], ["alpha_role", undefined, ""]])("%s", async (type, name, at) => {
+    const made = await make(), path = `managed/${type}/${ID}`;
+    const { status, body } = await made.request({ method: "PUT", path, body: { name: "b" } });
+    if (name === undefined) { expect(status).toBe(200); return; }
+    const message = `Not Allowed on RDN: Entry ${name}=${ID},${at},o=root,ou=identities cannot be modified because the change to attribute ${name} would have removed a value used in the RDN`;
+    expect({ status, body }).toMatchObject({ status: 400, body: { message: message.replace(/=/g, "&#61;") } });
+    const script = await runner.eval({ engine: "idm", source: `var said; try { openidm.update("${path}", null, { name: "b" }); } catch (e) { said = e.message; } ({ said: said, same: openidm.update("${path}", null, { name: "a" }).name })` }, { onCall: made.onCall });
+    expect(script).toMatchObject({ outcome: "ok", value: { said: expect.stringContaining("Not Allowed on RDN") as string, same: "a" } });
+    expect((await made.request({ method: "PUT", path, body: { _id: ID, name: "b" } })).status).toBe(200);
   });
 });
 

@@ -266,6 +266,10 @@ const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptStat
     if (method === 'getProperty' && Array.isArray(name) && name.length === 1 && typeof name[0] === 'string') return name[0];
     throw unmeasured(method + '() with a name that is not a string');
   };
+  // What for...in lists, in its order (measured 2026-12-27). Each is defined below.
+  var listed = ['getClass', 'wait', 'getProperty', 'hashCode', 'setProperty', 'equals', 'notifyAll', 'property', 'toString', 'class', 'notify'];
+  listed.forEach(function (name) { held[name] = undefined; });
+  var text = function () { return label + '@5e5510a1'; };
   __rhinoLocalCtxMethod(held, 'session', label, 'getProperty', 1, function (name) {
     return call('get', named('getProperty', name));
   }, true);
@@ -276,8 +280,13 @@ const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptStat
     return undefined;
   }, true);
   __rhinoLocalCtxTag(held, 'JavaObject', 'session');
-  __rhinoLocalCtxFaulting(held, 'session', ['getClass', 'wait', 'hashCode', 'equals', 'notifyAll', 'notify', 'property', 'class']);
-  session = held;
+  __rhinoLocalCtxFaulting(held, 'session', ['getClass', 'wait', 'hashCode', 'equals', 'notifyAll', 'notify']);
+  __rhinoLocalHide(held, 'toString', text);
+  Object.defineProperty(held, 'class', { get: function () { throw unmeasured('class'); } });
+  listed.forEach(function (name) { Object.defineProperty(held, name, { enumerable: true }); });
+  __rhinoLocalHide(held, 'toJSON', text);
+  // Assigning to one or deleting one is a fault, found when the script ends.
+  session = __rhinoLocalCtxWatch(held, 'session');
 })(__rhinoLocalJourneyHost);
 `;
 
