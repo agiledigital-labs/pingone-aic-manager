@@ -391,9 +391,13 @@ afterwards.
 - `POST /am/oauth2/realms/root/realms/alpha/authorize` with the session cookie
   and a form gives a 302 to the `redirect_uri` with `code`, `iss`, `state` (only
   if sent) and `client_id`, in that order. The POST needs `decision=allow` and
-  `csrf=<tokenId>` even with implied consent. A GET without either gives the
-  same answer when consent is implied; a GET with either is a 200 page and no
-  code.
+  `csrf=<tokenId>` whether consent is implied or not.
+- **A GET skips the consent page** only when the client's `isConsentImplied` and
+  `clientsCanSkipConsent` are both true. The second is the client's own
+  (`overrideOAuth2ClientConfig`, `false` in a new client) where
+  `providerOverridesEnabled` is on. A GET then gives the same 302, and ignores
+  `decision` and `csrf`: `decision=deny` gives a code too. Otherwise every GET
+  is the 200 consent page, those two parameters or not.
 - `POST …/access_token` gives `access_token`, `scope` (space-joined, in the
   request's order), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
   `nonce` when one was sent. Without the `openid` scope there is no `id_token`
@@ -453,7 +457,7 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 | no session, or one that ended            | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
 | a `redirect_uri` that is not registered  | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
 | an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
-| no `csrf`                                | 400 HTML, `bad_request`, no description                                                                  |
+| no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
 
 No session is noticed before a bad scope, and so is a missing `csrf` (both sent
 together, 2026-12-27).

@@ -606,6 +606,7 @@ export class JourneyEmulator {
   /** A session that has neither been replaced nor run out. */
   private liveSession(token: string): LiveSession | undefined {
     const session = this.ended.has(token) ? undefined : this.live.get(token);
+    for (const key of ["maxSessionTime", "maxIdleTime"] as const) if (session?.[key] === 0) this.missing(`the end of a session whose ${key} is 0`);
     return session && !sessionEnded(session, this.nowMs(), this.evidence) ? session : undefined;
   }
   /** Runs `work` in one evidence scope, and turns an emulation failure into the reply that reports it. */

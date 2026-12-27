@@ -144,6 +144,7 @@ describe("authorize", () => {
     ["an unknown client", { client_id: "nobody" }, { description: "Client authentication failed", message: "invalid_client" }],
     ["an unregistered redirect URI", { redirect_uri: "https://other.example.com/" }, { description: "The redirection URI provided does not match a pre-registered value.", message: "redirect_uri_mismatch" }],
     ["no csrf", { csrf: undefined }, { message: "bad_request" }],
+    ["another csrf", { csrf: "zz" }, { message: "bad_request" }],
   ])("shows an error page for %s", async (_, over, error) => {
     const { engine, session } = await setup();
     const result = await authorize(engine, session, over);
@@ -157,10 +158,31 @@ describe("authorize", () => {
     expect(await authorize(engine, undefined, { scope: "nope" })).toMatchObject({ at: "https://tenant.example.com:443/am/UI/Login" });
   });
 
-  it.each([{ decision: "allow" }, { csrf: "x" }])("faults on a GET with %o", async (extra) => {
+  const get = (engine: JourneyEmulator, session: string, extra: Record<string, string> = {}) =>
+    engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, cookies: { sso: session }, query: { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", ...extra } });
+  it.each([{ decision: "deny" }, { csrf: "x" }])("ignores %o on a GET", async (extra) => {
     const { engine, session } = await setup();
-    expect(await engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, cookies: { sso: session }, query: { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", ...extra } })).toMatchObject({ status: 501 });
-    expectEmulationFailure(/^a GET of authorize with decision or csrf.*$/s);
+    expect((await get(engine, session, extra)).headers?.location).toContain("?code=");
+  });
+
+  it.each([[true, false, true], [false, true, false], [undefined, true, true], [undefined, false, false]] as const)("with the client's clientsCanSkipConsent %s and the realm's %s, skips the consent page: %s", async (own, realm, skips) => {
+    const { engine, session } = await setup({ overrides: { providerOverridesEnabled: own !== undefined, clientsCanSkipConsent: own ?? !realm },
+      config: { oauthProvider: { pluginsConfig: {}, consent: { clientsCanSkipConsent: realm } } } });
+    expect(await get(engine, session)).toMatchObject({ status: skips ? 302 : 501 });
+    if (!skips) expectEmulationFailure(/^the consent page.*$/s);
+  });
+
+  it("says when it guesses which of two faults AM names", async () => {
+    const { engine, session } = await setup();
+    const guessed = (result: { provenance: unknown }) => JSON.stringify(result.provenance).includes("which of two things wrong");
+    for (const [over, guess] of [[{ scope: "nope" }, false], [{ scope: "nope", csrf: undefined }, false], [{ scope: "nope", csrf: "zz" }, true], [{ scope: "nope", decision: "deny" }, true]] as const)
+      expect(guessed(await authorize(engine, session, over))).toBe(guess);
+    for (const [over, guess] of [[{ redirect_uri: "https://other.example.com/" }, false], [{ redirect_uri: "https://other.example.com/", code_verifier: "wrong" }, true]] as const) {
+      const { params } = await authorize(engine, session, { code_challenge: "right" });
+      const first = await token(engine, params.code, { code_verifier: "right", ...over });
+      expect(first).toMatchObject({ status: 400, body: { error: "redirect_uri_mismatch" } });
+      expect(guessed(first)).toBe(guess);
+    }
   });
 
   it("goes to the login page without a live session", async () => {
@@ -263,8 +285,12 @@ describe("access_token", () => {
     const { engine, session } = await setup();
     const { params } = await authorize(engine, session);
     const fork = engine.fork();
-    for (const each of [engine, fork]) expect(await token(each, params.code)).toMatchObject({ status: 200 });
-    expect(await token(fork, params.code)).toMatchObject({ status: 400 });
+    const bearer = async (each: JourneyEmulator) => ((await token(each, params.code)).body as Record<string, string>).access_token;
+    const mine = await bearer(engine), later = engine.fork();
+    expect(await bearer(fork)).toEqual(expect.any(String));
+    for (const each of [fork, later]) expect(await token(each, params.code)).toMatchObject({ status: 400 });
+    expect(await userinfo(later, mine)).toMatchObject({ status: 401 });
+    expect(await userinfo(engine, mine)).toMatchObject({ status: 200 });
   });
 
   it("gives both scripts the request, without the secret", async () => {
@@ -328,6 +354,12 @@ describe("access_token", () => {
     }
   });
 
+  it("names a journey once in the Service of a session it made before", async () => {
+    const { engine } = await setup({ options: { sessions: { fixed: { UserToken: "zed", UserId: ID, AuthLevel: "0", Service: "/alpha:other|t" } } }, claims: `({ values: { service: session.getProperty("Service") } });` });
+    const { body } = await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t", ForceAuth: "true" }, cookies: { sso: "fixed" }, body: {} });
+    expect(await engine.exchangeSession((body as { tokenId: string }).tokenId, { clientId: "app", scopes })).toMatchObject({ idToken: { service: "/alpha:t|other" } });
+  });
+
   it("is a 500 when another journey replaced the session, and expires codes and tokens by the clock", async () => {
     let now = 1_800_000_000n;
     const { engine, session } = await setup({ options: { now: () => now * 1_000_000_000n, sessions: { fixed: { UserToken: "zed", UserId: ID, AuthLevel: "0", Service: "other", tier: "silver" } } },
@@ -367,6 +399,35 @@ describe("the end of a session", () => {
     expect(await idle.at(45)).toMatchObject({ at: LOGIN });
   });
 
+  it("is put off by an exchange too", async () => {
+    let now = start;
+    const { engine, session } = await setup({ options: { now: () => now * 1_000_000_000n }, client: { authorizationCodeLifetime: inherited(7200) } });
+    const { params } = await authorize(engine, session);
+    now += 44n * 60n;
+    expect(await token(engine, params.code)).toMatchObject({ status: 200 });
+    now += 44n * 60n;
+    expect(await authorize(engine, session)).toMatchObject({ at: CB });
+  });
+
+  it("never comes for a session the test supplies", async () => {
+    let now = start;
+    const { engine } = await setup({ options: { now: () => now * 1_000_000_000n, sessions: { fixed: { UserToken: "zed" } } } });
+    now += 1_000_000n;
+    expect(await engine.exchangeSession("fixed", { clientId: "app", scopes })).toMatchObject({ status: 200 });
+  });
+
+  it("does not give a session the test supplies a UserId it left out", async () => {
+    const { engine } = await setup({ options: { sessions: { fixed: { UserToken: "zed" } } }, claims: `({ values: { id: session.getProperty("UserId") } });` });
+    expect(await engine.exchangeSession("fixed", { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*session\.getProperty\("UserId"\).*$/s);
+  });
+
+  it("faults on a limit of 0", async () => {
+    const { at } = await clock(limited({ maxIdleTime: 0 }));
+    expect(await at(1)).toMatchObject({ status: 501 });
+    expectEmulationFailure("the end of a session whose maxIdleTime is 0");
+  });
+
   it("comes when the journey says", async () => {
     const short = await clock(limited({ maxSessionTime: 10 }));
     expect(await short.at(9)).toMatchObject({ at: CB });
@@ -380,9 +441,9 @@ describe("the end of a session", () => {
 describe("the scripts' session binding", () => {
   it("lists, prints and serializes as the Java object does", async () => {
     const { engine, session } = await setup({ claims: `var all = []; for (var k in session) all.push(k);
-      ({ values: { all: all.join(), text: String(session), json: JSON.stringify(session), property: typeof session.property } });` });
+      ({ values: { all: all.join(), text: String(session), json: JSON.stringify(session), property: typeof session.property, own: typeof session.hasOwnProperty } });` });
     const { idToken } = await engine.exchangeSession(session, { clientId: "app", scopes });
-    expect(idToken).toMatchObject({ all: "getClass,wait,getProperty,hashCode,setProperty,equals,notifyAll,property,toString,class,notify", property: "undefined",
+    expect(idToken).toMatchObject({ all: "getClass,wait,getProperty,hashCode,setProperty,equals,notifyAll,property,toString,class,notify", property: "undefined", own: "undefined",
       text: expect.stringMatching(/^org\.forgerock\.openam\.scripting\.api\.ScriptedSession@[0-9a-f]{8}$/) as string });
     expect(idToken!.json).toBe(JSON.stringify(idToken!.text));
   });
@@ -439,6 +500,9 @@ describe("configuration", () => {
     ["a journey of the client's own", { advanced: { treeName: inherited("Step up") } }, /^.*treeName "Step up".*$/s],
     ["pairwise subjects", { advanced: { subjectType: inherited("Pairwise") } }, /^.*subjectType "Pairwise".*$/s],
     ["a may-act script", { overrides: { providerOverridesEnabled: true, accessTokenMayActScript: "x" } }, /^.*accessTokenMayActScript "x".*$/s],
+    ["the realm's may-act script", { config: { oauthProvider: { coreOAuth2Config: { accessTokenMayActScript: "x" } } } }, /^.*accessTokenMayActScript "x".*$/s],
+    ["the realm's id token may-act script", { config: { oauthProvider: { coreOAuth2Config: { oidcMayActScript: "y" } } } }, /^.*oidcMayActScript "y".*$/s],
+    ["loopback redirection", { client: { loopbackInterfaceRedirection: inherited(true) } }, /^.*loopbackInterfaceRedirection true.*$/s],
     ["the realm's scope validation script", { overrides: { providerOverridesEnabled: true, validateScopePluginType: "PROVIDER" }, config: { oauthProvider: { pluginsConfig: { validateScopePluginType: "SCRIPTED" } } } }, /^.*validateScopePluginType "SCRIPTED".*$/s],
     ["scopes by policy", { config: { oauthProvider: { coreOAuth2Config: { usePolicyEngineForScope: true } } } }, /^.*usePolicyEngineForScope true.*$/s],
     ["a realm without the grant", { config: { oauthProvider: { advancedOAuth2Config: { grantTypes: ["client_credentials"] } } } }, /^.*grantTypes lack authorization_code.*$/s],
@@ -454,7 +518,7 @@ describe("configuration", () => {
       advanced: { treeName: inherited("[Empty]"), subjectType: inherited("Public"), mixUpMitigation: inherited(false), require_pushed_authorization_requests: inherited(false) },
       overrides: { providerOverridesEnabled: false, accessTokenMayActScript: "unused", validateScopePluginType: "SCRIPTED" },
       config: { oauthProvider: { advancedOAuth2Config: { grantTypes: ["authorization_code"], persistentClaims: [], includeSubnameInTokenClaims: true }, advancedOIDCConfig: { amrMappings: {}, defaultACR: [] },
-        pluginsConfig: { accessTokenModificationPluginType: "SCRIPTED", oidcClaimsPluginType: "SCRIPTED", validateScopePluginType: "JAVA", accessTokenMayActScript: "[Empty]" } } } });
+        pluginsConfig: { accessTokenModificationPluginType: "SCRIPTED", oidcClaimsPluginType: "SCRIPTED", validateScopePluginType: "JAVA" }, coreOAuth2Config: { accessTokenMayActScript: "[Empty]", oidcMayActScript: "[Empty]" } } } });
     expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 200 });
   });
 

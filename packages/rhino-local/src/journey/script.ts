@@ -285,6 +285,8 @@ const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptStat
   Object.defineProperty(held, 'class', { get: function () { throw unmeasured('class'); } });
   listed.forEach(function (name) { Object.defineProperty(held, name, { enumerable: true }); });
   __rhinoLocalHide(held, 'toJSON', text);
+  // The Java object has no Object prototype (measured 2026-12-27).
+  __rhinoLocalHide(held, 'hasOwnProperty', undefined);
   // Assigning to one or deleting one is a fault, found when the script ends.
   session = __rhinoLocalCtxWatch(held, 'session');
 })(__rhinoLocalJourneyHost);

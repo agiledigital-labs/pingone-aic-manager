@@ -140,6 +140,7 @@ const PROVIDER_DEFAULTS: Readonly<Record<string, JsonValue>> = {
  */
 const NONE = ["", "[Empty]"], NOT = [false], JAVA = ["PROVIDER", "JAVA"], NO_ITEMS = [[], {}];
 const CLIENT_SETTINGS: readonly (readonly [string, readonly JsonValue[]])[] = [
+  ["coreOAuth2ClientConfig.loopbackInterfaceRedirection", NOT],
   ["advancedOAuth2ClientConfig.treeName", NONE],
   ["advancedOAuth2ClientConfig.subjectType", ["Public", "public"]],
   ["advancedOAuth2ClientConfig.mixUpMitigation", NOT],
@@ -150,8 +151,8 @@ const CLIENT_SETTINGS: readonly (readonly [string, readonly JsonValue[]])[] = [
 ];
 /** The realm's, with the name a client overrides it by. */
 const PROVIDER_SETTINGS: readonly (readonly [string, string | undefined, readonly JsonValue[]])[] = [
-  ["pluginsConfig.accessTokenMayActScript", "accessTokenMayActScript", NONE],
-  ["pluginsConfig.oidcMayActScript", "oidcMayActScript", NONE],
+  ["coreOAuth2Config.accessTokenMayActScript", "accessTokenMayActScript", NONE],
+  ["coreOAuth2Config.oidcMayActScript", "oidcMayActScript", NONE],
   ["pluginsConfig.validateScopePluginType", "validateScopePluginType", JAVA],
   ["pluginsConfig.authorizeEndpointDataProviderPluginType", "authorizeEndpointDataProviderPluginType", JAVA],
   ["coreOAuth2Config.usePolicyEngineForScope", "usePolicyEngineForScope", NOT],
@@ -207,6 +208,7 @@ export class OAuth {
     const client = this.client(clientId);
     this.measured("an unknown client, or a redirect_uri the client does not register, is a 400 error page; other refusals go to the redirect_uri as error, error_description, iss and state");
     if (!client) return this.page(request, ...BAD_CLIENT);
+    this.checkSettings(client);
     const registered = this.texts(client, "coreOAuth2ClientConfig", "redirectionUris");
     const target = given.redirect_uri ?? (registered.length === 1 ? registered[0]! : host.missing("authorize without a redirect_uri for a client that does not register exactly one"));
     if (!registered.includes(target)) return this.page(request, ...BAD_REDIRECT);
@@ -215,18 +217,18 @@ export class OAuth {
       for (const [key, value] of Object.entries(values)) if (value !== undefined) url.searchParams.append(key, value);
       return this.redirect(url.href);
     };
-    this.checkSettings(client);
-    const refuse = (error: string, description: string): Reply => {
-      host.evidence.assumed("which of two things wrong with one authorize or access_token request is reported, apart from no session and no csrf, which come before the scope");
-      return back({ error_description: description, iss: this.issuer(request), state: given.state, error });
-    };
-    if (request.method === "GET" && (given.decision ?? given.csrf) !== undefined)
-      host.missing("a GET of authorize with decision or csrf, which AM answers 200 with a page rather than a code");
+    const refuse = (error: string, description: string): Reply => back({ error_description: description, iss: this.issuer(request), state: given.state, error });
     if (given.response_type === undefined) host.missing("authorize without a response_type");
-    if (!this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type))
-      return refuse("unsupported_response_type", "Client does not support this response type.");
-    if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
     const session = host.session(request, sessionToken);
+    const allowed = this.texts(client, "coreOAuth2ClientConfig", "scopes").map((scope) => scope.split("|")[0]!);
+    const asked = words(given.scope);
+    const scopes = asked.length ? asked : this.texts(client, "coreOAuth2ClientConfig", "defaultScopes").map((scope) => scope.split("|")[0]!);
+    const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type);
+    const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
+    const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
+    this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied));
+    if (badType) return refuse("unsupported_response_type", "Client does not support this response type.");
+    if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
     if (!session) {
       const at = this.absolute(request, this.rooted(request));
       if (request.method === "GET") host.evidence.assumed("the goto of a GET authorize without a session keeps its query");
@@ -237,26 +239,16 @@ export class OAuth {
       return this.redirect(this.withPort(login));
     }
     session.live.used = host.now();
-    if (request.method === "POST" && given.csrf === undefined) {
-      this.measured("a POST to authorize without a csrf is a 400 error page, whatever its scope");
-      return this.page(request, "bad_request");
-    }
-    const allowed = this.texts(client, "coreOAuth2ClientConfig", "scopes").map((scope) => scope.split("|")[0]!);
-    let scopes = words(given.scope);
-    if (!scopes.length) {
-      scopes = this.texts(client, "coreOAuth2ClientConfig", "defaultScopes").map((scope) => scope.split("|")[0]!);
-      if (!scopes.length) return refuse("invalid_scope", "No scope requested and no default scope configured");
-      host.evidence.assumed("authorize without a scope grants the client's defaultScopes");
-    }
-    if (scopes.some((scope) => !allowed.includes(scope))) return refuse("invalid_scope", "Unknown/invalid scope(s)");
-    const implied = this.value(client, "advancedOAuth2ClientConfig", "isConsentImplied") === true && this.provider("consent.clientsCanSkipConsent") === true;
+    if (request.method === "POST") this.measured("a POST to authorize needs decision=allow and the session's token as csrf, consent implied or not; a missing or wrong csrf is a 400 error page");
+    if (badCsrf) return this.page(request, "bad_request");
+    if (!scopes.length) return refuse("invalid_scope", "No scope requested and no default scope configured");
+    if (!asked.length) host.evidence.assumed("authorize without a scope grants the client's defaultScopes");
+    if (badScope) return refuse("invalid_scope", "Unknown/invalid scope(s)");
+    if (denied) return refuse("access_denied", "Resource Owner did not authorize the request");
     if (request.method === "GET") {
-      if (!implied) host.missing("the consent page: this client's isConsentImplied is false; POST authorize with decision=allow and csrf=<the session> instead");
-    } else {
-      this.measured("a POST to authorize needs decision=allow and a csrf of the session's token, consent implied or not");
-      if (given.csrf !== session.token) host.missing("authorize with a csrf that is not the session's token");
-      if (given.decision !== "allow") return refuse("access_denied", "Resource Owner did not authorize the request");
-      if (!implied) host.evidence.assumed("decision=allow is consent for a client without implied consent too");
+      if (this.value(client, "advancedOAuth2ClientConfig", "isConsentImplied") !== true || this.provider("consent.clientsCanSkipConsent", client, "clientsCanSkipConsent") !== true)
+        host.missing("the consent page: a GET needs the client's isConsentImplied and clientsCanSkipConsent (its own where its overrides are on, else the realm's); POST authorize with decision=allow and csrf=<the session> instead");
+      if ((given.decision ?? given.csrf) !== undefined) this.measured("a GET of authorize ignores decision and csrf, a denial too");
     }
     if (given.code_challenge === undefined && given.code_challenge_method !== undefined) host.missing("authorize with a code_challenge_method and no code_challenge");
     const method = given.code_challenge_method ?? "plain";
@@ -271,6 +263,11 @@ export class OAuth {
     });
     this.measured("authorize answers 302 to the redirect_uri with code, iss, state and client_id, by GET or POST, as often as a session asks");
     return back({ code, iss: this.issuer(request), state: given.state, client_id: client.id });
+  }
+
+  /** Labels the refusal of a request with more than one thing wrong, unless AM was asked with those two. */
+  private oneOf(wrong: readonly boolean[], tried = false): void {
+    if (!tried && wrong.filter(Boolean).length > 1) this.host.evidence.assumed("which of two things wrong with one authorize or access_token request is reported");
   }
 
   // --- access_token ---
@@ -292,6 +289,7 @@ export class OAuth {
     if (code.spent === "failed") host.missing("a second exchange of a code whose first exchange was refused");
     if (code.spent) {
       this.measured("exchanging a code again is refused and revokes the access token it gave");
+      this.oneOf([true, host.now() >= code.expires]);
       const { token } = code.spent;
       const grant = this.grants.get(token);
       if (grant) grant.revoked = true;
@@ -303,12 +301,13 @@ export class OAuth {
       host.evidence.assumed("a code of another client is refused as an unknown one is");
       return this.refusal(...BAD_GRANT);
     }
+    const sent = code.challenge?.method === "S256" && given.code_verifier !== undefined ? createHash("sha256").update(given.code_verifier).digest("base64url") : given.code_verifier;
+    this.oneOf([host.now() >= code.expires, given.redirect_uri !== code.redirectUri, code.challenge !== undefined && sent !== code.challenge.value, !host.live(code.session)]);
     if (host.now() >= code.expires) return this.refusal("invalid_grant", "Authorization code expired.");
     if (given.redirect_uri !== code.redirectUri)
       return given.redirect_uri === undefined || code.redirectUri === undefined ? this.refusal(...BAD_GRANT) : this.refusal(...BAD_REDIRECT);
     if (code.challenge) {
       if (given.code_verifier === undefined) return this.refusal("invalid_grant", "code_verifier parameter required");
-      const sent = code.challenge.method === "S256" ? createHash("sha256").update(given.code_verifier).digest("base64url") : given.code_verifier;
       if (sent !== code.challenge.value) return this.refusal(...BAD_GRANT);
     } else if (given.code_verifier !== undefined) host.missing("a code_verifier for a code that had no code_challenge");
     const session = host.live(code.session);
@@ -333,6 +332,7 @@ export class OAuth {
       client: this.clientSeed(client),
       request: { params: Object.fromEntries(hashOrder(Object.keys(given)).filter((key) => key !== "client_secret").map((key) => [key, [given[key]!]])), headers: this.headers(request), uri: this.rooted(request) },
     };
+    if (given.code_verifier !== undefined) host.evidence.assumed("where code_verifier is in the order of a script's requestParams");
     const authLevel = Number(session.properties.AuthLevel ?? 0);
     if (!Number.isInteger(authLevel)) host.missing(`the auth_level of a session whose AuthLevel is ${session.properties.AuthLevel}`);
     const ids = { auditTrackingId: trackingId(), authGrantId: opaque(), jti: opaque() };

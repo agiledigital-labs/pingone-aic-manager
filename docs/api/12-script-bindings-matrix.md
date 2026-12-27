@@ -2199,7 +2199,8 @@ class, notify`. `get`, `getProperties`, `getPropertyNames`, `getUserId`,
   `undefined`, and so is `property`, although it is listed.
 - `String(session)` is
   `org.forgerock.openam.scripting.api.ScriptedSession@<8 hex>`, and
-  `JSON.stringify(session)` is that text in quotes. Assigning is an
+  `JSON.stringify(session)` is that text in quotes. `session.hasOwnProperty` is
+  `undefined`, so calling it throws. Assigning is an
   `InternalError` (`Java class "…ScriptedSession" has no public instance field
 or method named "foo".`, `Java method "getProperty" cannot be assigned to.`).
   `delete session.getProperty` is `false` and changes nothing.
