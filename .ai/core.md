@@ -381,10 +381,10 @@ before they get a doc row.
   (`src/access/ops.rs`). And remember the rules are a **disjunction**: appending
   can only grant, so any narrowing has to edit or remove the rule that grants
   (`docs/api/19-config-access.md`).
-- **Don't `PUT` a managed _record_ twice.** A repeat `PUT` to
-  `managed/{obj}/{id}` is `400 Not Allowed on RDN` — a full replace would
-  rewrite `fr-idm-uuid`, which is the entry's RDN. Probe with `GET` and `PATCH`
-  instead. And a converging `PATCH` must **omit** `password`: re-sending the one
+- **Don't `PUT` over a managed user or organization without its `_id` in the
+  body.** If anything changed it is `400 Not Allowed on RDN`: the replace would
+  remove `fr-idm-uuid` (`uid` for an organization), the entry's RDN. A `PUT`
+  also drops every property it leaves out, so prefer `GET` and `PATCH`. And a converging `PATCH` must **omit** `password`: re-sending the one
   the user already has trips the realm's password history
   (`docs/api/10-managed-objects.md`). This only bites a provisioner that has
   never been re-run against a live tenant.

@@ -40,6 +40,27 @@ export type JourneyConfigInput = {
    * the tenant stores it.
    */
   readonly customNodeTypes?: Readonly<Record<string, CustomNodeType>>;
+  /** The realm's OAuth2 clients by client id, each as the tenant stores it (`realm-config/agents/OAuth2Client/<id>`). */
+  readonly oauthClients?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The realm's OAuth2 provider (`realm-config/services/oauth-oidc`), whose `pluginsConfig` names the scripts an exchange runs. */
+  readonly oauthProvider?: Readonly<Record<string, unknown>>;
+};
+/**
+ * A request to the realm's `/oauth2/…/authorize`, `/access_token` or `/userinfo`, by either path AM takes
+ * (`/am/oauth2/alpha/…` or `/am/oauth2/realms/root/realms/alpha/…`). A POST carries its parameters in `form`,
+ * or form-encoded in `rawBody`; a GET in `query`.
+ */
+export type OAuthRequest = {
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly query?: Readonly<Record<string, string | readonly string[]>>;
+  readonly form?: Readonly<Record<string, string>>;
+  readonly rawBody?: string;
+  readonly headers?: Readonly<Record<string, string[]>>;
+  /** `authorize` takes the journey's `tokenId` from the cookie `JourneyOptions.cookieName` names. */
+  readonly cookies?: Readonly<Record<string, string>>;
+  /** The URL as the caller sent it, whose host the tokens' `iss` names, ahead of `JourneyOptions.origin`. */
+  readonly url?: string;
 };
 export type AuthenticateRequest = {
   readonly method: "POST";
@@ -97,6 +118,8 @@ export type TermsAndConditions = {
   readonly createDate: string;
 };
 export type AuthenticateResult = RestResult & {
+  /** Response headers of an OAuth2 endpoint, by lower-case name: `location`, or a page's `content-type`. */
+  readonly headers?: Readonly<Record<string, string>>;
   /** Set only on a successful journey that asked for session effects. */
   readonly session?: {
     readonly properties: Readonly<Record<string, string>>;

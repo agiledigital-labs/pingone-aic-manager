@@ -2936,10 +2936,11 @@ exercising anything whose authorization depends on a relationship-derived
 claim** — or have the script treat an empty expansion as a failure rather than
 as "this user has none".
 
-### A managed **record** creates with `PUT` and then refuses one (verified 2026-08-25)
+### A managed **record** creates with `PUT` and then needs its `_id` (verified 2026-12-27)
 
 `PUT /openidm/managed/{obj}/{id}` with a caller-chosen 36-char UUID creates the
-record. A **second** `PUT` to the same id — the same body, even — is:
+record. A second `PUT` that **changes something and has no `_id` in its body**
+is:
 
 ```
 400 Bad Request
@@ -2948,11 +2949,23 @@ because the change to attribute fr-idm-uuid would have removed a value used in
 the RDN
 ```
 
-A full replace rewrites every attribute, `fr-idm-uuid` included, and that
-attribute is the directory entry's RDN. So "create or update with one idempotent
-`PUT`" does not hold for managed records, however well it works for schema, for
-resource types and for AM's OAuth2 clients. Probe with a `GET` and `PATCH` the
-existing record instead:
+A replace without the `_id` would remove `fr-idm-uuid`, the directory entry's
+RDN. Measured 2026-12-27 (2026-08-25 had only seen the refusal):
+
+| Second `PUT`, or a script's `openidm.update` | `*_user`, `*_organization`               | `*_role` |
+| -------------------------------------------- | ---------------------------------------- | -------- |
+| no `_id` or null, a value changed            | 400 as above (`uid` for an organization) | 200      |
+| no `_id` or null, nothing changed            | 200 (user; organization not tried)       | —        |
+| the record's `_id`, a value changed          | 200                                      | 200      |
+| another `_id`, a value changed or not        | 403 `Policy validation failed` (user)    | —        |
+
+(A null and another `_id` were tried with a REST `PUT` of a user, `userName`
+unchanged.) The 403 names `VALID_USERNAME` on
+`userName`: the policy takes the body for another user, whose name is then in
+use. `If-Match` makes no difference. Assignments, applications and custom types were
+not tried. So "create or update with one idempotent `PUT`"
+needs the `_id` in the body, and it also removes every property the body leaves
+out. A converging provisioner is safer with a `GET` and a `PATCH`:
 
 ```jsonc
 PATCH /openidm/managed/bravo_user/{id}
@@ -2964,8 +2977,8 @@ A `replace` on `/roles` sets the whole relationship set, which is what a
 converging provisioner wants.
 
 This one bites late: a script that only ever runs after a teardown looks
-idempotent for months, and fails the first time it is re-run against a tenant
-that still has its users.
+idempotent for months, and fails the first time a value differs on a tenant that
+still has its users.
 
 ### Re-setting the password a user already has is a 400 (verified 2026-08-25)
 
@@ -3019,6 +3032,9 @@ on create, or when actually rotating it.
 
 ## Verified against
 
+- Date: 2026-12-27 — a repeat `PUT` with and without `_id`, sandbox: throwaway
+  user, organization and role records of both realms, over REST, and an
+  `alpha_user` from a script's `openidm.update`. Records deleted and confirmed 404.
 - Date: 2026-12-24 — schema keys, sandbox, nine throwaway `zzr6_*` types and
   throwaway `alpha_user` records, with
   `scripts/experiment-managed-exported-schema.sh` (parts `reads`, `policies`,

@@ -35,7 +35,7 @@ for (const [password, cause] of [
     expectEmulationFailure(cause);
     const emu = make();
     const value = JSON.stringify(password);
-    const write = method === "create" ? `openidm.create('managed/alpha_user','${otherId}',{password:${value}})` : method === "update" ? `openidm.update('${path}',null,{password:${value},sn:'changed'})` : `openidm.patch('${path}',null,[{operation:'replace',field:'password',value:${value}}])`;
+    const write = method === "create" ? `openidm.create('managed/alpha_user','${otherId}',{password:${value}})` : method === "update" ? `openidm.update('${path}',null,{_id:'${path}'.split('/').pop(),password:${value},sn:'changed'})` : `openidm.patch('${path}',null,[{operation:'replace',field:'password',value:${value}}])`;
     const result = await runner.eval({ engine: "idm", source: `${setup}try {${write}} catch(e) {} 42;` }, { onCall: emu.onCall });
     expect(result.outcome).not.toBe("ok");
     expect(result.emulation?.missing).toContain(cause);

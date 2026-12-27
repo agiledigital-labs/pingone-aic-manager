@@ -378,6 +378,120 @@ It defaults to `"[Empty]"`, which means **an apply clears a `treeName` somebody
 set in the console**. If the field is not in the configuration, Terraform owns
 it as unset.
 
+## Authorization code from a journey session (verified 2026-12-27)
+
+What `authorize`, `access_token` and `userinfo` do for a session a journey made,
+with next-gen claims and access-token scripts. One throwaway confidential client
+(`authorization_code` only, `client_secret_post`, implied consent, stateless
+tokens, no `treeName`), a throwaway user and a one-node journey. All deleted
+afterwards.
+
+### The flow
+
+- `POST /am/oauth2/realms/root/realms/alpha/authorize` with the session cookie
+  and a form gives a 302 to the `redirect_uri` with `code`, `iss`, `state` (only
+  if sent) and `client_id`, in that order. The POST needs `decision=allow` and
+  `csrf=<tokenId>` whether consent is implied or not.
+- **A GET skips the consent page** only when the client's `isConsentImplied` and
+  `clientsCanSkipConsent` are both true. The second is the client's own
+  (`overrideOAuth2ClientConfig`, `false` in a new client) where
+  `providerOverridesEnabled` is on. A GET then gives the same 302, and ignores
+  `decision` and `csrf`: `decision=deny` gives a code too. Otherwise every GET
+  is the 200 consent page, those two parameters or not. All four combinations of
+  the two settings were tried.
+- `POST …/access_token` gives `access_token`, `scope` (space-joined, in the
+  request's order), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
+  `nonce` when one was sent. Without the `openid` scope there is no `id_token`
+  and the claims script does not run.
+- `/am/oauth2/alpha/access_token` works as well as the long path.
+- One session can be exchanged any number of times.
+
+### The scripts
+
+- The access token modification script runs first, then the claims script. The
+  second sees what the first put on the session and on the user.
+- **`session` is bound in both next-gen scripts at `access_token`**, which it is
+  not on the password and client credentials grants, and it is not bound at
+  userinfo (`ReferenceError`). Its members are in
+  [12](12-script-bindings-matrix.md#session-on-an-authorization_code-exchange-verified-2026-12-27).
+- `openidm.patch` of the user from the claims script persists, at both
+  `access_token` and userinfo.
+- `requestProperties.requestParams` lists `code`, `grant_type`, `redirect_uri`
+  (if sent) and `client_id`, in that order; `client_secret` is filtered out. It
+  is empty at userinfo.
+- A claims script that throws is `500 server_error`, `Error running OIDC claims
+plugin`; a token script, `Error running access token modification plugin`.
+
+### The tokens
+
+Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
+
+| Token  | Claims                                                                                                                                                                                                                                                                                                                     |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| id     | `at_hash`, `sub`, `auditTrackingId`, `subname`, `iss` (`https://<host>:443/am/oauth2/realms/root/realms/alpha`), `tokenName` `id_token`, `nonce`?, `sid`, `aud`, `c_hash`, `acr` `"0"`, `org.forgerock.openidconnect.ops`, `s_hash` (only with `state`), `azp`, `auth_time`, `realm`, `exp`, `tokenType` `JWTToken`, `iat` |
+| access | `sub`, `cts` `OAUTH2_STATELESS_GRANT`, `auth_level`, `auditTrackingId`, `subname`, `iss`, `tokenName` `access_token`, `token_type`, `authGrantId`, `nonce`?, `client_id`, `aud`, `nbf`, `grant_type`, `scope` (a list), `auth_time`, `realm`, `exp`, `iat`, `expires_in` `3600`, `jti`                                     |
+
+- `org.forgerock.openidconnect.ops` is the same in every id token of one session.
+- **AM's own values win in the id token** when the claims script returns `acr`,
+  `aud`, `iss`, `exp`, `realm`, `auth_time` or `azp`. A returned `sub` replaces
+  AM's and drops `subname`. Any other name is added, nulls dropped.
+- **A token script can change most of the access token's own claims.**
+  `setField` of `sub`, `scope` or `exp` replaces it: the body's `scope` and
+  `expires_in` follow, a scope without `openid` gives no id token, and a past
+  `exp` is a 200 with a negative `expires_in` and a token userinfo refuses. A
+  null inside an object is kept; a null field and `removeTokenName()` leave the
+  claim out. The emulator refuses to set those names.
+- Userinfo sends the script's values as they are, those names and nulls
+  included.
+- With no script set on the client or the provider, the realm's default claims script answers
+  `profile` and `email` (`given_name`, `family_name`, `full_name`, `name`,
+  `username`, `phone_number`, `email`).
+
+### Refusals at `authorize`
+
+| Case                                     | Answer                                                                                                   |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| no scope, and no default scope           | redirect, `invalid_scope`, `No scope requested and no default scope configured`                          |
+| a scope the client lacks                 | redirect, `invalid_scope`, `Unknown/invalid scope(s)`                                                    |
+| no `decision`, or `deny`                 | redirect, `access_denied`, `Resource Owner did not authorize the request`                                |
+| `response_type=token`, client has `code` | redirect, `unsupported_response_type`, `Client does not support this response type.`                     |
+| no session, or one that ended            | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
+| a `redirect_uri` that is not registered  | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
+| an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
+| no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
+
+No session is noticed before a bad scope, and so is a missing `csrf` (both sent
+together, 2026-12-27).
+
+A redirect carries `error_description`, `iss`, `state`, `error`. The HTML is
+titled `OAuth2 Error Page` and holds the error in a `pageData` script variable.
+With no `redirect_uri` a client with one registered URI gets its code. An
+exchange that leaves it out too is 200; one that then names it is
+`invalid_grant`.
+
+### Refusals at `access_token`
+
+All 400 with `{error_description, error}` unless noted.
+
+| Case                                                                       | Answer                                                                                                             |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| an unknown or used code, a missing `redirect_uri`, a wrong `code_verifier` | `invalid_grant`, `The provided access grant is invalid, expired, or revoked.`                                      |
+| a code past its lifetime                                                   | `invalid_grant`, `Authorization code expired.`                                                                     |
+| another `redirect_uri`                                                     | `redirect_uri_mismatch`                                                                                            |
+| a wrong or missing secret, an unknown client                               | `invalid_client`, `Client authentication failed`                                                                   |
+| HTTP Basic from a `client_secret_post` client                              | **401** `invalid_client`, `Invalid authentication method for accessing this endpoint.`                             |
+| no `code`                                                                  | `invalid_request`, `Missing parameter, 'code'`                                                                     |
+| no `grant_type`                                                            | `invalid_request`, `Grant type is not set`                                                                         |
+| an unknown `grant_type`                                                    | `unsupported_grant_type`, `Unknown Grant Type`                                                                     |
+| a grant the client lacks                                                   | `unauthorized_client`, `The authenticated client is not authorized to use this authorization grant type.`          |
+| a challenge was sent and the verifier was not                              | `invalid_grant`, `code_verifier parameter required`                                                                |
+| the session was logged out after `authorize`                               | **500** `server_error`, `Invalid session ID.Session not found. This likely means it has expired and been removed.` |
+
+Using a code twice also revokes the access token the first use gave: userinfo
+answers it 401. An access token past its lifetime is 401 there too, and 401 with
+an empty body at `/openidm`. `code_challenge` with no method is `plain`. A bearer AM does not
+know, or none, is 401 `invalid_token` at userinfo.
+
 ## Quirks
 
 - **Inherited values.** A field shown as `{"inherited": true, "value": [...]}`
@@ -404,6 +518,10 @@ it as unset.
 
 ## Verified against
 
+- 2026-12-27, realm `alpha`: the flow, tokens and refusals of "Authorization
+  code from a journey session", sequences of
+  `authorize`, `access_token` and `userinfo` with throwaway clients. The
+  clients were then deleted (`GET` 404).
 - Tenant: `<your-tenant>.forgeblocks.com`, realms `alpha` and `bravo`
 - Date: 2026-09-08
 - Calls: `GET …/realm-config/services/oauth-oidc` with

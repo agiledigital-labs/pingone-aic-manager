@@ -1,0 +1,563 @@
+/** Exchanging a journey's session for tokens (measured 2026-12-27, docs/api/05-oauth2-oidc.md). */
+import { createHash } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SUCCESS_NODE_ID as SUCCESS } from "../../src/aic/constants.ts";
+import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
+import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
+import { JourneyConfig, JourneyEmulator, journeyHttp, type JourneyConfigInput, type JourneyOptions } from "../../src/journey/index.ts";
+import type { JsonValue } from "../../src/protocol.ts";
+import { RhinoRunner } from "../../src/runner.ts";
+
+let runner: RhinoRunner;
+beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);
+afterAll(async () => { await runner?.close(); });
+
+const ID = "00000000-0000-4000-8000-000000000001";
+const text = { type: "string" };
+const user = { name: "alpha_user", schema: { required: ["userName"], properties: { userName: { ...text, userEditable: false }, givenName: { ...text, userEditable: true }, description: text, city: text } } };
+const access = { configs: [
+  { pattern: "managed/alpha_user/*", roles: "internal/role/openidm-authorized", methods: "read", actions: "*", customAuthz: "ownDataOnly()" },
+  { pattern: "managed/alpha_user/*", roles: "internal/role/openidm-authorized", methods: "update,patch,action", actions: "patch", customAuthz: "ownDataOnly() && onlyEditableManagedObjectProperties('alpha_user', [])" },
+] };
+const CB = "https://app.example.com/cb";
+const inherited = (value: unknown) => ({ inherited: false, value });
+type Settings = { client?: Record<string, unknown>; advanced?: Record<string, unknown>; overrides?: Record<string, unknown> };
+const client = ({ client = {}, advanced = {}, overrides }: Settings = {}) => ({
+  coreOAuth2ClientConfig: { clientType: inherited("Confidential"), status: inherited("Active"), redirectionUris: inherited([CB]), scopes: inherited(["openid", "profile|Your profile", "fr:idm:*", "extra"]),
+    defaultScopes: inherited([]), accessTokenLifetime: inherited(3600), authorizationCodeLifetime: inherited(120), userpassword: null, ...client },
+  advancedOAuth2ClientConfig: { grantTypes: inherited(["authorization_code"]), responseTypes: inherited(["code"]), tokenEndpointAuthMethod: inherited("client_secret_post"), isConsentImplied: inherited(true), ...advanced },
+  coreOpenIDClientConfig: { jwtTokenLifetime: inherited(3600) },
+  ...(overrides ? { overrideOAuth2ClientConfig: overrides } : {}),
+});
+const script = (source: string, rest: object = {}) => ({ evaluatorVersion: "2.0", script: Buffer.from(source).toString("base64"), ...rest });
+
+type Setup = Settings & { claims?: string; atm?: string; journey?: string; options?: JourneyOptions; config?: Partial<JourneyConfigInput>; scripts?: JourneyConfigInput["scripts"] };
+async function setup({ claims, atm, journey = "", options = {}, config = {}, scripts = {}, ...settings }: Setup = {}) {
+  const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [user] }, access }), runner);
+  expect(await idm.request({ method: "PUT", path: `managed/alpha_user/${ID}`, headers: { "If-None-Match": "*" }, body: { userName: "zed", givenName: "Zed", city: "Cit" } })).toMatchObject({ status: 201 });
+  const engine = new JourneyEmulator(new JourneyConfig({
+    realm: "alpha",
+    trees: { t: { entryNodeId: "n", nodes: { n: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } } } } },
+    nodes: { ScriptedDecisionNode: { n: { script: "s", outcomes: ["true"] } } },
+    scripts: { s: script(`nodeState.putShared("username", "zed"); action.goTo("true").putSessionProperty("tier", "gold"); ${journey}`),
+      ...(claims === undefined ? {} : { claims: script(claims, { name: "claims", context: "OIDC_CLAIMS" }) }),
+      ...(atm === undefined ? {} : { atm: script(atm, { name: "atm", context: "OAUTH2_ACCESS_TOKEN_MODIFICATION" }) }), ...scripts },
+    oauthClients: { app: client(settings) },
+    oauthProvider: { pluginsConfig: {
+      oidcClaimsPluginType: "SCRIPTED", oidcClaimsScript: claims === undefined ? "[Empty]" : "claims",
+      accessTokenModificationPluginType: "SCRIPTED", accessTokenModificationScript: atm === undefined ? "[Empty]" : "atm" } },
+    ...config,
+  }), runner, idm, { cookieName: "sso", oauthSecrets: { app: "s3cret" }, ...options });
+  return { idm, engine, session: await login(engine) };
+}
+async function login(engine: JourneyEmulator): Promise<string> {
+  const result = await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body: {} });
+  expect(result).toMatchObject({ status: 200 });
+  return (result.body as { tokenId: string }).tokenId;
+}
+const AT = "/am/oauth2/realms/root/realms/alpha";
+const without = (form: Record<string, string | undefined>) => Object.fromEntries(Object.entries(form).filter((entry): entry is [string, string] => entry[1] !== undefined));
+async function authorize(engine: JourneyEmulator, session: string | undefined, over: Record<string, string | undefined> = {}) {
+  const result = await engine.requestOAuth({ method: "POST", path: `${AT}/authorize`, ...(session === undefined ? {} : { cookies: { sso: session } }),
+    form: without({ client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", state: "s1", decision: "allow", csrf: session, ...over }) });
+  const at = result.headers?.location;
+  return { ...result, at: at?.split("?")[0], params: at === undefined ? {} : Object.fromEntries(new URL(at).searchParams) as Record<string, string> };
+}
+const token = (engine: JourneyEmulator, code: string | undefined, over: Record<string, string | undefined> = {}, headers?: Record<string, string[]>) =>
+  engine.requestOAuth({ method: "POST", path: `${AT}/access_token`, ...(headers ? { headers } : {}),
+    form: without({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: "app", client_secret: "s3cret", ...over }) });
+const userinfo = (engine: JourneyEmulator, bearer?: string) =>
+  engine.requestOAuth({ method: "GET", path: `${AT}/userinfo`, ...(bearer === undefined ? {} : { headers: { authorization: [`Bearer ${bearer}`] } }) });
+const claimsOf = (jwt: unknown) => JSON.parse(Buffer.from(String(jwt).split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+const half = (value: string) => createHash("sha256").update(value).digest().subarray(0, 16).toString("base64url");
+const scopes = ["openid"];
+
+describe("the client's cases", () => {
+  it("puts a claims script's claim in the id token", async () => {
+    const { engine, session } = await setup({ claims: `
+      ({ values: { sub: String(identity.getName()), tier: session.getProperty("tier"), given: String(identity.getAttributeValues("givenName").get(0)) } });` });
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes });
+    expect(result).toMatchObject({ status: 200, idToken: { sub: ID, tier: "gold", given: "Zed", aud: "app", realm: "/alpha" }, accessToken: { sub: ID, client_id: "app", scope: ["openid"] } });
+    expect(result.idToken).not.toHaveProperty("subname");
+  });
+
+  it("writes the user from the claims script, with session properties", async () => {
+    const { engine, idm, session } = await setup({ claims: `
+      openidm.patch("managed/alpha_user/" + claims.sub, null, [{ operation: "replace", field: "/description", value: "tier " + session.getProperty("tier") }]);
+      ({ values: claims });` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 200 });
+    expect((await idm.request({ method: "GET", path: `managed/alpha_user/${ID}` })).body).toMatchObject({ description: "tier gold" });
+  });
+
+  it("gives an access token IDM refuses once it has expired, and faults on once its code was used again", async () => {
+    let now = 1_800_000_000n;
+    const { engine, idm, session } = await setup({ options: { now: () => now * 1_000_000_000n } });
+    const read = (bearer: string) => idm.request({ method: "GET", path: `managed/alpha_user/${ID}`, headers: { Authorization: `Bearer ${bearer}` } });
+    const { params } = await authorize(engine, session, { scope: "fr:idm:*" });
+    const { access_token } = (await token(engine, params.code)).body as Record<string, string>;
+    const later = (await engine.exchangeSession(session, { clientId: "app", scopes: ["fr:idm:*"] })).body as Record<string, string>;
+    expect(await read(access_token!)).toMatchObject({ status: 200 });
+    await token(engine, params.code);
+    expect(await read(access_token!)).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*revoked.*$/s);
+    now += 3600n;
+    expect(await read(later.access_token!)).toMatchObject({ status: 401, body: null });
+  });
+
+  it("gives an access token IDM takes as the user's own", async () => {
+    const { engine, idm, session } = await setup();
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes: ["openid", "fr:idm:*"] });
+    const { access_token, id_token } = result.body as Record<string, string>;
+    const patch = (bearer: string, field: string) => idm.request({ method: "PATCH", path: `managed/alpha_user/${ID}`, headers: { Authorization: `Bearer ${bearer}` }, body: [{ operation: "replace", field, value: "new" }] });
+    expect(await patch(access_token!, "/userName")).toMatchObject({ status: 403, body: { message: "Access denied" } });
+    expect(await patch(access_token!, "/givenName")).toMatchObject({ status: 200 });
+    expect(await patch(id_token!, "/givenName")).toMatchObject({ status: 401 });
+  });
+});
+
+describe("authorize", () => {
+  it.each(["GET", "POST"] as const)("answers a %s with a code for the session", async (method) => {
+    const { engine, session } = await setup();
+    const query = { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", state: "s1" };
+    const result = await engine.requestOAuth({ method, path: "/am/oauth2/alpha/authorize", cookies: { sso: session },
+      ...(method === "GET" ? { query } : { form: { ...query, decision: "allow", csrf: session } }) });
+    const params = [...new URL(result.headers!.location!).searchParams];
+    expect(result.status).toBe(302);
+    expect(params.map(([key]) => key)).toEqual(["code", "iss", "state", "client_id"]);
+    expect(Object.fromEntries(params)).toMatchObject({ iss: "https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha", state: "s1", client_id: "app" });
+  });
+
+  it.each<[string, Record<string, string | undefined>, string, string]>([
+    ["no scope", { scope: undefined }, "invalid_scope", "No scope requested and no default scope configured"],
+    ["an unknown scope", { scope: "openid nope" }, "invalid_scope", "Unknown/invalid scope(s)"],
+    ["no decision", { decision: undefined }, "access_denied", "Resource Owner did not authorize the request"],
+    ["a denial", { decision: "deny" }, "access_denied", "Resource Owner did not authorize the request"],
+    ["another response type", { response_type: "token" }, "unsupported_response_type", "Client does not support this response type."],
+  ])("sends %s back to the redirect URI", async (_, over, error, error_description) => {
+    const { engine, session } = await setup();
+    const result = await authorize(engine, session, over);
+    expect(result).toMatchObject({ status: 302, at: CB, params: { error, error_description, state: "s1" } });
+    expect(Object.keys(result.params)).toEqual(["error_description", "iss", "state", "error"]);
+  });
+
+  it.each<[string, Record<string, string | undefined>, object]>([
+    ["an unknown client", { client_id: "nobody" }, { description: "Client authentication failed", message: "invalid_client" }],
+    ["an unregistered redirect URI", { redirect_uri: "https://other.example.com/" }, { description: "The redirection URI provided does not match a pre-registered value.", message: "redirect_uri_mismatch" }],
+    ["no csrf", { csrf: undefined }, { message: "bad_request" }],
+    ["another csrf", { csrf: "zz" }, { message: "bad_request" }],
+  ])("shows an error page for %s", async (_, over, error) => {
+    const { engine, session } = await setup();
+    const result = await authorize(engine, session, over);
+    expect(result).toMatchObject({ status: 400, headers: { "content-type": expect.stringContaining("text/html") as string } });
+    expect(result.rawBody).toContain(`"error":${JSON.stringify(error)}`);
+  });
+
+  it("wants the csrf before it looks at the scope", async () => {
+    const { engine, session } = await setup();
+    expect(await authorize(engine, session, { csrf: undefined, scope: "nope" })).toMatchObject({ status: 400 });
+    expect(await authorize(engine, undefined, { scope: "nope" })).toMatchObject({ at: "https://tenant.example.com:443/am/UI/Login" });
+  });
+
+  const get = (engine: JourneyEmulator, session: string, extra: Record<string, string> = {}) =>
+    engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, cookies: { sso: session }, query: { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", ...extra } });
+  it.each([{ decision: "deny" }, { csrf: "x" }])("ignores %o on a GET", async (extra) => {
+    const { engine, session } = await setup();
+    expect((await get(engine, session, extra)).headers?.location).toContain("?code=");
+  });
+
+  it.each([[true, false, true], [false, true, false], [undefined, true, true], [undefined, false, false]] as const)("with the client's clientsCanSkipConsent %s and the realm's %s, skips the consent page: %s", async (own, realm, skips) => {
+    const { engine, session } = await setup({ overrides: { providerOverridesEnabled: own !== undefined, clientsCanSkipConsent: own ?? !realm },
+      config: { oauthProvider: { pluginsConfig: {}, consent: { clientsCanSkipConsent: realm } } } });
+    expect(await get(engine, session)).toMatchObject({ status: skips ? 302 : 501 });
+    if (!skips) expectEmulationFailure(/^the consent page.*$/s);
+  });
+
+  it("says when it guesses which of two faults AM names", async () => {
+    const { engine, session } = await setup();
+    const guessed = (result: { provenance: unknown }) => JSON.stringify(result.provenance).includes("which of two things wrong");
+    for (const [over, guess] of [[{ scope: "nope" }, false], [{ scope: "nope", csrf: undefined }, false], [{ scope: "nope", csrf: "zz" }, true], [{ scope: "nope", decision: "deny" }, true]] as const)
+      expect(guessed(await authorize(engine, session, over))).toBe(guess);
+    for (const [over, guess] of [[{ redirect_uri: "https://other.example.com/" }, false], [{ redirect_uri: "https://other.example.com/", code_verifier: "wrong" }, true]] as const) {
+      const { params } = await authorize(engine, session, { code_challenge: "right" });
+      const first = await token(engine, params.code, { code_verifier: "right", ...over });
+      expect(first).toMatchObject({ status: 400, body: { error: "redirect_uri_mismatch" } });
+      expect(guessed(first)).toBe(guess);
+    }
+  });
+
+  it("goes to the login page without a live session", async () => {
+    const { engine } = await setup();
+    for (const cookie of [undefined, "nonsense"])
+      expect(await authorize(engine, cookie)).toMatchObject({ status: 302, at: "https://tenant.example.com:443/am/UI/Login",
+        params: { realm: "/alpha", goto: "https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha/authorize" } });
+  });
+
+  it.each<[string, Record<string, string>]>([["prompt", { prompt: "none" }], ["acr_values", { acr_values: "x" }], ["claims", { claims: "{}" }]])("faults on the parameter %s", async (name, over) => {
+    const { engine, session } = await setup();
+    expect(await authorize(engine, session, over)).toMatchObject({ status: 501 });
+    expectEmulationFailure(`OAuth2 authorize parameter: ${name}`);
+  });
+});
+
+describe("access_token", () => {
+  it("has the claims of each token", async () => {
+    const { engine, session } = await setup({ options: { now: () => 1_800_000_000_123_000_000n } });
+    const { params } = await authorize(engine, session, { nonce: "n1", scope: "extra openid" });
+    const { status, body } = await token(engine, params.code) as { status: number; body: Record<string, JsonValue> };
+    expect(status).toBe(200);
+    expect(body).toEqual({ access_token: expect.any(String) as string, scope: "extra openid", id_token: expect.any(String) as string, token_type: "Bearer", expires_in: 3599, nonce: "n1" });
+    const iss = "https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha", iat = 1_800_000_000;
+    const any = (length: number) => expect.stringMatching(new RegExp(`^.{${length}}$`)) as string;
+    expect(claimsOf(body.id_token)).toEqual({
+      at_hash: half(String(body.access_token)), sub: ID, auditTrackingId: any(44), subname: ID, iss, tokenName: "id_token", nonce: "n1", sid: any(44), aud: "app", c_hash: half(params.code!), acr: "0",
+      "org.forgerock.openidconnect.ops": any(44), s_hash: half("s1"), azp: "app", auth_time: iat, realm: "/alpha", exp: iat + 3600, tokenType: "JWTToken", iat });
+    expect(claimsOf(body.access_token)).toEqual({
+      sub: ID, cts: "OAUTH2_STATELESS_GRANT", auth_level: 0, auditTrackingId: any(44), subname: ID, iss, tokenName: "access_token", token_type: "Bearer", authGrantId: any(27), nonce: "n1", client_id: "app",
+      aud: "app", nbf: iat, grant_type: "authorization_code", scope: ["extra", "openid"], auth_time: iat, realm: "/alpha", exp: iat + 3600, iat, expires_in: 3600, jti: any(27) });
+  });
+
+  it("runs the claims script for the openid scope only", async () => {
+    const { engine, session } = await setup({ claims: `throw "not run";` });
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes: ["extra"] });
+    expect(result).toMatchObject({ status: 200, body: { scope: "extra" } });
+    expect(result.idToken).toBeUndefined();
+  });
+
+  it("runs the access token script first, on the same session and user", async () => {
+    const { engine, idm, session } = await setup({
+      atm: `session.setProperty("seen", 7); identity.setAttribute("l", ["Rome"]); identity.store(); accessToken.setField("extra", session.getProperty("tier")); accessToken.setExpiryTime(accessToken.getExpiryTime() - 3000000);`,
+      claims: `({ values: { seen: session.getProperty("seen"), none: session.getProperty("nope"), city: String(identity.getAttributeValues("l").get(0)) } });` });
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes });
+    expect(result).toMatchObject({ status: 200, body: { expires_in: 599 }, accessToken: { extra: "gold" }, idToken: { sub: ID, subname: ID, seen: "7", city: "Rome" } });
+    expect(result.idToken).not.toHaveProperty("none");
+    expect((await idm.request({ method: "GET", path: `managed/alpha_user/${ID}` })).body).toMatchObject({ city: "Rome" });
+  });
+
+  it("keeps what a script sets on the session for the next exchange", async () => {
+    const { engine, session } = await setup({ claims: `var n = Number(session.getProperty("n") || 0) + 1; session.setProperty("n", String(n)); if (n === 1) session.setProperty("AuthLevel", 9); ({ values: { n: n } });` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ idToken: { n: 1 }, accessToken: { auth_level: 0 } });
+    const fork = engine.fork();
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ idToken: { n: 2, acr: "0" }, accessToken: { auth_level: 9 } });
+    expect(await fork.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ idToken: { n: 2 } });
+  });
+
+  it("keeps AM's own claims over a script's in the id token, and the script's at userinfo", async () => {
+    const { engine, session } = await setup({ claims: `({ values: { acr: "mine", aud: "mine", iss: "mine", exp: 1, realm: "mine", auth_time: 1, azp: "mine", other: null } });` });
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes });
+    const iat = result.idToken!.iat as number;
+    expect(result.idToken).toMatchObject({ acr: "0", aud: "app", realm: "/alpha", azp: "app", iss: `https://tenant.example.com:443${AT}`, exp: iat + 3600 });
+    expect(result.idToken!.auth_time).toBeGreaterThan(iat - 60);
+    expect(await userinfo(engine, (result.body as Record<string, string>).access_token)).toMatchObject({ status: 200,
+      body: { acr: "mine", aud: "mine", iss: "mine", exp: 1, realm: "mine", auth_time: 1, azp: "mine", other: null } });
+  });
+
+  it("keeps a session's ops and sid from one exchange to the next, and no other session's", async () => {
+    const { engine, session } = await setup();
+    const of = async (token: string) => { const { idToken } = await engine.exchangeSession(token, { clientId: "app", scopes }); return [idToken!["org.forgerock.openidconnect.ops"], idToken!.sid]; };
+    const first = await of(session), other = await of(await login(engine));
+    expect(await of(session)).toEqual(first);
+    expect(other[0]).not.toBe(first[0]);
+    expect(other[1]).not.toBe(first[1]);
+  });
+
+  it("answers without a redirect_uri in either request, for a client that registers one", async () => {
+    const { engine, session } = await setup({ claims: `({ values: { seen: Object.keys(requestProperties.requestParams).join() } });` });
+    const { at, params } = await authorize(engine, session, { redirect_uri: undefined });
+    expect(at).toBe(CB);
+    const { status, body } = await token(engine, params.code, { redirect_uri: undefined });
+    expect(status).toBe(200);
+    expect(claimsOf((body as Record<string, string>).id_token).seen).toBe("code,grant_type,client_id");
+  });
+
+  it("shows the access token script the seconds left, and the lifetime as the claim", async () => {
+    const { engine, session } = await setup({ client: { accessTokenLifetime: inherited(600) }, atm: `accessToken.setField("seen", accessToken.getField("expires_in") + " " + String(accessToken.getCustomFields()));` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ body: { expires_in: 599 },
+      accessToken: { expires_in: 600, seen: `600 { "subname": "${ID}", "expires_in": 599 }` } });
+  });
+
+  it("refuses another client's code", async () => {
+    const { engine, session } = await setup({ config: { oauthClients: { app: client(), two: client() } }, options: { oauthSecrets: { app: "s3cret", two: "s3cret" } } });
+    const { params } = await authorize(engine, session);
+    expect(await token(engine, params.code, { client_id: "two" })).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: REFUSED } });
+  });
+
+  it("takes a code its parent gave on a fork, once on each", async () => {
+    const { engine, session } = await setup();
+    const { params } = await authorize(engine, session);
+    const fork = engine.fork();
+    const bearer = async (each: JourneyEmulator) => ((await token(each, params.code)).body as Record<string, string>).access_token;
+    const mine = await bearer(engine), later = engine.fork();
+    expect(await bearer(fork)).toEqual(expect.any(String));
+    for (const each of [fork, later]) expect(await token(each, params.code)).toMatchObject({ status: 400 });
+    expect(await userinfo(later, mine)).toMatchObject({ status: 401 });
+    expect(await userinfo(engine, mine)).toMatchObject({ status: 200 });
+  });
+
+  it("gives both scripts the request, without the secret", async () => {
+    const seen = `[requestProperties.requestUri, requestProperties.requestParams.get("grant_type").get(0), Object.keys(requestProperties.requestParams).join(), scopes.toString(), clientProperties.clientId].join(" ")`;
+    const { engine, session } = await setup({ atm: `accessToken.setField("seen", ${seen}.toString());`, claims: `({ values: { seen: ${seen}.toString() } });` });
+    const result = await engine.exchangeSession(session, { clientId: "app", scopes });
+    const expected = `${AT}/access_token authorization_code code,grant_type,redirect_uri,client_id [openid] app`;
+    expect(result).toMatchObject({ accessToken: { seen: expected }, idToken: { seen: expected } });
+  });
+
+  const REFUSED = "The provided access grant is invalid, expired, or revoked.";
+  it.each<[string, Record<string, string | undefined>, number, string, string]>([
+    ["an unknown code", { code: "nope" }, 400, "invalid_grant", REFUSED],
+    ["no code", { code: undefined }, 400, "invalid_request", "Missing parameter, 'code'"],
+    ["no redirect URI", { redirect_uri: undefined }, 400, "invalid_grant", REFUSED],
+    ["another redirect URI", { redirect_uri: "https://other.example.com/" }, 400, "redirect_uri_mismatch", "The redirection URI provided does not match a pre-registered value."],
+    ["a wrong secret", { client_secret: "nope" }, 400, "invalid_client", "Client authentication failed"],
+    ["no secret", { client_secret: undefined }, 400, "invalid_client", "Client authentication failed"],
+    ["an unknown client", { client_id: "nobody" }, 400, "invalid_client", "Client authentication failed"],
+    ["no grant type", { grant_type: undefined }, 400, "invalid_request", "Grant type is not set"],
+    ["an unknown grant type", { grant_type: "nope" }, 400, "unsupported_grant_type", "Unknown Grant Type"],
+    ["a grant the client lacks", { grant_type: "client_credentials" }, 400, "unauthorized_client", "The authenticated client is not authorized to use this authorization grant type."],
+  ])("refuses %s", async (_, over, status, error, error_description) => {
+    const { engine, session } = await setup();
+    const { params } = await authorize(engine, session);
+    expect(await token(engine, params.code, over)).toMatchObject({ status, body: { error, error_description } });
+  });
+
+  it("refuses HTTP Basic from a client that posts its secret, and takes it from one that does not", async () => {
+    const basic = { authorization: [`Basic ${Buffer.from("app:s3cret").toString("base64")}`] };
+    const { engine, session } = await setup();
+    const { params } = await authorize(engine, session);
+    expect(await token(engine, params.code, { client_id: undefined, client_secret: undefined }, basic)).toMatchObject({ status: 401, body: { error: "invalid_client", error_description: "Invalid authentication method for accessing this endpoint." } });
+    const other = await setup({ advanced: { tokenEndpointAuthMethod: "client_secret_basic" } });
+    expect(await other.engine.exchangeSession(other.session, { clientId: "app", scopes })).toMatchObject({ status: 200, idToken: { sub: ID } });
+  });
+
+  it("revokes the access token when its code is used again", async () => {
+    const { engine, session } = await setup();
+    const { params } = await authorize(engine, session);
+    const { access_token } = (await token(engine, params.code)).body as Record<string, string>;
+    expect(await userinfo(engine, access_token)).toMatchObject({ status: 200, body: { sub: ID, subname: ID } });
+    expect(await token(engine, params.code)).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+    expect(await userinfo(engine, access_token)).toMatchObject({ status: 401, body: { error: "invalid_token" } });
+  });
+
+  it("checks PKCE", async () => {
+    const { engine, session } = await setup();
+    const verifier = "v".repeat(43), S256 = createHash("sha256").update(verifier).digest("base64url");
+    const exchange = async (challenge: Record<string, string>, code_verifier?: string) => token(engine, (await authorize(engine, session, challenge)).params.code, { code_verifier });
+    expect(await exchange({ code_challenge: S256, code_challenge_method: "S256" }, verifier)).toMatchObject({ status: 200 });
+    expect(await exchange({ code_challenge: verifier }, verifier)).toMatchObject({ status: 200 });
+    expect(await exchange({ code_challenge: S256, code_challenge_method: "S256" }, "w".repeat(43))).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: REFUSED } });
+    expect(await exchange({ code_challenge: verifier })).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: "code_verifier parameter required" } });
+  });
+
+  it("is a 500 when either script throws", async () => {
+    for (const [scripts, error_description] of [[{ claims: `throw "x";` }, "Error running OIDC claims plugin"], [{ atm: `throw "x";` }, "Error running access token modification plugin"]] as const) {
+      const { engine, session } = await setup(scripts);
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 500, body: { error: "server_error", error_description } });
+    }
+  });
+
+  it("names a journey once in the Service of a session it made before", async () => {
+    const { engine } = await setup({ options: { sessions: { fixed: { UserToken: "zed", UserId: ID, AuthLevel: "0", Service: "/alpha:other|t" } } }, claims: `({ values: { service: session.getProperty("Service") } });` });
+    const { body } = await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t", ForceAuth: "true" }, cookies: { sso: "fixed" }, body: {} });
+    expect(await engine.exchangeSession((body as { tokenId: string }).tokenId, { clientId: "app", scopes })).toMatchObject({ idToken: { service: "/alpha:t|other" } });
+  });
+
+  it("is a 500 when another journey replaced the session, and expires codes and tokens by the clock", async () => {
+    let now = 1_800_000_000n;
+    const { engine, session } = await setup({ options: { now: () => now * 1_000_000_000n, sessions: { fixed: { UserToken: "zed", UserId: ID, AuthLevel: "0", Service: "other", tier: "silver" } } },
+      claims: `({ values: { tier: session.getProperty("tier"), service: session.getProperty("Service") } });` });
+    expect(await engine.exchangeSession("fixed", { clientId: "app", scopes })).toMatchObject({ idToken: { tier: "silver", service: "other" } });
+    const { params } = await authorize(engine, "fixed");
+    const again = await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, cookies: { sso: "fixed" }, body: {} });
+    expect(await token(engine, params.code)).toMatchObject({ status: 500, body: { error: "server_error", error_description: "Invalid session ID.Session not found. This likely means it has expired and been removed." } });
+    expect(await engine.exchangeSession((again.body as { tokenId: string }).tokenId, { clientId: "app", scopes })).toMatchObject({ idToken: { tier: "gold", service: "/alpha:t|other" } });
+    const late = await authorize(engine, session);
+    const { access_token } = (await engine.exchangeSession(session, { clientId: "app", scopes })).body as Record<string, string>;
+    now += 121n;
+    expect(await token(engine, late.params.code)).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: "Authorization code expired." } });
+    now += 3600n;
+    expect(await userinfo(engine, access_token)).toMatchObject({ status: 401 });
+  });
+});
+
+describe("the end of a session", () => {
+  const start = 1_800_000_000n;
+  const LOGIN = "https://tenant.example.com:443/am/UI/Login";
+  const clock = async (config: Partial<JourneyConfigInput> = {}) => {
+    let now = start;
+    const { engine, session } = await setup({ options: { now: () => now * 1_000_000_000n }, config });
+    return { engine, session, at: async (minutes: number) => { now = start + BigInt(minutes * 60); return authorize(engine, session); } };
+  };
+  const limited = (settings: object): Partial<JourneyConfigInput> => ({
+    trees: { t: { entryNodeId: "n", nodes: { n: { nodeType: "ScriptedDecisionNode", connections: { true: "p" } }, p: { nodeType: "SetSessionPropertiesNode", connections: { outcome: SUCCESS } } } } },
+    nodes: { ScriptedDecisionNode: { n: { script: "s", outcomes: ["true"] } }, SetSessionPropertiesNode: { p: { properties: {}, ...settings } } },
+  });
+
+  it("comes 45 minutes after its last use, and 120 after the login", async () => {
+    const { at } = await clock();
+    for (const minutes of [44, 88, 119]) expect(await at(minutes)).toMatchObject({ at: CB });
+    expect(await at(120)).toMatchObject({ at: LOGIN });
+    const idle = await clock();
+    expect(await idle.at(45)).toMatchObject({ at: LOGIN });
+  });
+
+  it("is put off by an exchange too", async () => {
+    let now = start;
+    const { engine, session } = await setup({ options: { now: () => now * 1_000_000_000n }, client: { authorizationCodeLifetime: inherited(7200) } });
+    const { params } = await authorize(engine, session);
+    now += 44n * 60n;
+    expect(await token(engine, params.code)).toMatchObject({ status: 200 });
+    now += 44n * 60n;
+    expect(await authorize(engine, session)).toMatchObject({ at: CB });
+  });
+
+  it("never comes for a session the test supplies", async () => {
+    let now = start;
+    const { engine } = await setup({ options: { now: () => now * 1_000_000_000n, sessions: { fixed: { UserToken: "zed" } } } });
+    now += 1_000_000n;
+    expect(await engine.exchangeSession("fixed", { clientId: "app", scopes })).toMatchObject({ status: 200 });
+  });
+
+  it("does not give a session the test supplies a UserId it left out", async () => {
+    const { engine } = await setup({ options: { sessions: { fixed: { UserToken: "zed" } } }, claims: `({ values: { id: session.getProperty("UserId") } });` });
+    expect(await engine.exchangeSession("fixed", { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*session\.getProperty\("UserId"\).*$/s);
+  });
+
+  it("faults on a limit of 0", async () => {
+    const { at } = await clock(limited({ maxIdleTime: 0 }));
+    expect(await at(1)).toMatchObject({ status: 501 });
+    expectEmulationFailure("the end of a session whose maxIdleTime is 0");
+  });
+
+  it("comes when the journey says", async () => {
+    const short = await clock(limited({ maxSessionTime: 10 }));
+    expect(await short.at(9)).toMatchObject({ at: CB });
+    expect(await short.at(10)).toMatchObject({ at: LOGIN });
+    const idle = await clock(limited({ maxIdleTime: 5 }));
+    expect(await idle.at(4)).toMatchObject({ at: CB });
+    expect(await idle.at(9)).toMatchObject({ at: LOGIN });
+  });
+});
+
+describe("the scripts' session binding", () => {
+  it("lists, prints and serializes as the Java object does", async () => {
+    const { engine, session } = await setup({ claims: `var all = []; for (var k in session) all.push(k);
+      ({ values: { all: all.join(), text: String(session), json: JSON.stringify(session), property: typeof session.property, own: typeof session.hasOwnProperty } });` });
+    const { idToken } = await engine.exchangeSession(session, { clientId: "app", scopes });
+    expect(idToken).toMatchObject({ all: "getClass,wait,getProperty,hashCode,setProperty,equals,notifyAll,property,toString,class,notify", property: "undefined", own: "undefined",
+      text: expect.stringMatching(/^org\.forgerock\.openam\.scripting\.api\.ScriptedSession@[0-9a-f]{8}$/) as string });
+    expect(idToken!.json).toBe(JSON.stringify(idToken!.text));
+  });
+
+  it.each([`session.foo = "x"`, `session.getProperty = 1`, `delete session.getProperty`])("faults on %s, which AM refuses", async (source) => {
+    const { engine, session } = await setup({ claims: `${source}; ({ values: {} });` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*session\.(foo|getProperty).*$/s);
+  });
+
+  it("is the measured ScriptedSession", async () => {
+    const { engine, session } = await setup({ claims: `
+      var caught = function (f) { try { return String(f()); } catch (e) { return String(e); } };
+      ({ values: { type: typeof session, text: Object.prototype.toString.call(session), list: session.getProperty(["tier"]), other: typeof session.getUserId, id: session.getProperty("UserId"),
+        name: session.getProperty("UserToken"), level: session.getProperty("AuthLevel"), service: session.getProperty("Service"), none: caught(function () { return session.getProperty(); }) } });` });
+    expect((await engine.exchangeSession(session, { clientId: "app", scopes })).idToken).toMatchObject({ type: "object", text: "[object JavaObject]", list: "gold", other: "undefined", id: ID,
+      name: "zed", level: "0", service: "t", none: "InternalError: Can't find method org.forgerock.openam.scripting.api.ScriptedSession.getProperty()." });
+  });
+
+  it("is not there at userinfo", async () => {
+    const { engine, session } = await setup({ claims: `({ values: { bound: typeof session, uri: requestProperties.requestUri, params: Object.keys(requestProperties.requestParams).length } });` });
+    const { access_token } = (await engine.exchangeSession(session, { clientId: "app", scopes })).body as Record<string, string>;
+    expect(await userinfo(engine, access_token)).toMatchObject({ body: { bound: "undefined", uri: `${AT}/userinfo`, params: 0 } });
+  });
+
+  it.each([`session.getProperty("Host")`, `session.getProperty("successURL")`, `session.setProperty("UserId", "x")`])("faults on %s", async (source) => {
+    const { engine, session } = await setup({ claims: `try { ${source}; } catch (e) {}` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*session\.(get|set)Property\(.*$/s);
+  });
+});
+
+describe("configuration", () => {
+  it("runs a client's own scripts only when its overrides are on", async () => {
+    const overrides = { providerOverridesEnabled: true, oidcClaimsPluginType: "SCRIPTED", oidcClaimsScript: "own", accessTokenModificationPluginType: "PROVIDER", accessTokenModificationScript: "own" };
+    const scripts = { own: script(`({ values: { from: "client" } });`) };
+    const claims = `({ values: { from: "provider" } });`, atm = `accessToken.setField("from", "provider");`;
+    const from = async (providerOverridesEnabled: boolean) => {
+      const { engine, session } = await setup({ claims, atm, scripts, overrides: { ...overrides, providerOverridesEnabled } });
+      const { idToken, accessToken } = await engine.exchangeSession(session, { clientId: "app", scopes });
+      return [idToken?.from, accessToken?.from];
+    };
+    expect(await from(true)).toEqual(["client", "provider"]);
+    expect(await from(false)).toEqual(["provider", "provider"]);
+  });
+
+  it.each<[string, Setup, RegExp]>([
+    ["no secret", { options: { oauthSecrets: {} } }, /^.*the secret of OAuth2 client app.*$/s],
+    ["a legacy script", { claims: "", scripts: { claims: { ...script(""), name: "old", evaluatorVersion: "1.0" } } }, /^.*legacy OIDC_CLAIMS script old.*$/s],
+    ["a script of another context", { claims: "", scripts: { claims: script("", { context: "LIBRARY" }) } }, /^.*whose context is LIBRARY.*$/s],
+    ["an encrypted id token", { client: {}, config: { oauthClients: { app: { ...client(), signEncOAuth2ClientConfig: { idTokenEncryptionEnabled: inherited(true) } } } } }, /^.*an encrypted id token.*$/s],
+    ["an inactive client", { client: { status: inherited("Inactive") } }, /^.*status Inactive.*$/s],
+    ["opaque tokens", { overrides: { providerOverridesEnabled: true, statelessTokensEnabled: false } }, /^.*statelessTokensEnabled false.*$/s],
+    ["a journey of the client's own", { advanced: { treeName: inherited("Step up") } }, /^.*treeName "Step up".*$/s],
+    ["pairwise subjects", { advanced: { subjectType: inherited("Pairwise") } }, /^.*subjectType "Pairwise".*$/s],
+    ["a may-act script", { overrides: { providerOverridesEnabled: true, accessTokenMayActScript: "x" } }, /^.*accessTokenMayActScript "x".*$/s],
+    ["the realm's may-act script", { config: { oauthProvider: { coreOAuth2Config: { accessTokenMayActScript: "x" } } } }, /^.*accessTokenMayActScript "x".*$/s],
+    ["the realm's id token may-act script", { config: { oauthProvider: { coreOAuth2Config: { oidcMayActScript: "y" } } } }, /^.*oidcMayActScript "y".*$/s],
+    ["loopback redirection", { client: { loopbackInterfaceRedirection: inherited(true) } }, /^.*loopbackInterfaceRedirection true.*$/s],
+    ["the realm's scope validation script", { overrides: { providerOverridesEnabled: true, validateScopePluginType: "PROVIDER" }, config: { oauthProvider: { pluginsConfig: { validateScopePluginType: "SCRIPTED" } } } }, /^.*validateScopePluginType "SCRIPTED".*$/s],
+    ["scopes by policy", { config: { oauthProvider: { coreOAuth2Config: { usePolicyEngineForScope: true } } } }, /^.*usePolicyEngineForScope true.*$/s],
+    ["a realm without the grant", { config: { oauthProvider: { advancedOAuth2Config: { grantTypes: ["client_credentials"] } } } }, /^.*grantTypes lack authorization_code.*$/s],
+    ["no provider", { config: { oauthProvider: undefined } as unknown as Partial<JourneyConfigInput> }, /^.*pass it as `oauthProvider`.*$/s],
+  ])("faults on %s", async (_, given, cause) => {
+    const { engine, session } = await setup(given);
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(cause);
+  });
+
+  it("takes the settings a client and a realm usually have", async () => {
+    const { engine, session } = await setup({
+      advanced: { treeName: inherited("[Empty]"), subjectType: inherited("Public"), mixUpMitigation: inherited(false), require_pushed_authorization_requests: inherited(false) },
+      overrides: { providerOverridesEnabled: false, accessTokenMayActScript: "unused", validateScopePluginType: "SCRIPTED" },
+      config: { oauthProvider: { advancedOAuth2Config: { grantTypes: ["authorization_code"], persistentClaims: [], includeSubnameInTokenClaims: true }, advancedOIDCConfig: { amrMappings: {}, defaultACR: [] },
+        pluginsConfig: { accessTokenModificationPluginType: "SCRIPTED", oidcClaimsPluginType: "SCRIPTED", validateScopePluginType: "JAVA" }, coreOAuth2Config: { accessTokenMayActScript: "[Empty]", oidcMayActScript: "[Empty]" } } } });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 200 });
+  });
+
+  it("faults on a signed userinfo, and only there", async () => {
+    const { engine, session } = await setup({ config: { oauthClients: { app: { ...client(), signEncOAuth2ClientConfig: { userinfoResponseFormat: inherited("SIGNED_JWT") } } } } });
+    const { status, body } = await engine.exchangeSession(session, { clientId: "app", scopes });
+    expect(status).toBe(200);
+    expect(await userinfo(engine, (body as Record<string, string>).access_token)).toMatchObject({ status: 501 });
+    expectEmulationFailure("userinfoResponseFormat: SIGNED_JWT");
+  });
+
+  it("faults on the consent page", async () => {
+    const { engine, session } = await setup({ advanced: { isConsentImplied: inherited(false) } });
+    expect(await authorize(engine, session)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
+    expect(await engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, cookies: { sso: session }, query: { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid" } })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^the consent page.*$/s);
+  });
+
+  it("faults on the profile scope without a claims script, whose claims are the realm's own script's", async () => {
+    const { engine, session } = await setup();
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes: ["openid", "profile"] })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*the claims of scope profile without a claims script.*$/s);
+  });
+
+  it("reports an authorize refusal", async () => {
+    const { engine, session } = await setup();
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes: ["nope"] })).toMatchObject({ status: 302, body: { error: "invalid_scope" } });
+  });
+});
+
+it("serves the endpoints over HTTP", async () => {
+  const { engine, session } = await setup();
+  const http = journeyHttp(engine), base = `https://aic.example.com${AT}`;
+  const query = new URLSearchParams({ client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid" });
+  const at = await http({ method: "GET", url: `${base}/authorize?${query}`, headerLines: [["cookie", `sso=${session}`]] } as never);
+  const location = new URL(new Map(at.headers).get("location")!);
+  expect(at.status).toBe(302);
+  const form = new URLSearchParams({ grant_type: "authorization_code", code: location.searchParams.get("code")!, redirect_uri: CB, client_id: "app", client_secret: "s3cret" });
+  const got = await http({ method: "POST", url: `${base}/access_token`, headerLines: [["content-type", "application/x-www-form-urlencoded"]], body: form.toString() } as never);
+  expect(got.headers).toContainEqual(["content-type", "application/json"]);
+  expect(claimsOf((JSON.parse(got.body) as Record<string, string>).id_token)).toMatchObject({ iss: `https://aic.example.com:443${AT}`, sub: ID });
+});

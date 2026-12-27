@@ -2258,6 +2258,32 @@ construction. Pass `{ mappings: [] }` to state that the tenant has no
 mappings; like `complete.managed`, that is your claim and the emulator records
 it rather than checking it. `readExportedIdm` reads it from an export's `sync/mappings/`.
 
+**An end user's requests.** `idm.endUserToken({ user: id })` gives an access token for that
+`alpha_user`; an access token the journey emulator issued works too. A request that sends it as
+`Authorization: Bearer …` is checked against `config/access`, which `access` of `IdmConfig` takes and
+`readExportedIdm` reads from `access-config/access.json`. A request with no `Authorization` header is an
+administrator's, as before. Any other bearer or HTTP Basic is a 401 once the emulator has issued a token;
+until then it is taken for an administrator's.
+
+```ts
+const token = idm.endUserToken({ user: id });
+const reply = await idm.request({
+  method: "PATCH",
+  path: `managed/alpha_user/${id}`,
+  headers: { Authorization: `Bearer ${token}` },
+  body: [{ operation: "replace", field: "/userName", value: "new" }],
+});
+expect(reply.status).toBe(403);
+```
+
+That 403 comes from two places together: the rule's `onlyEditableManagedObjectProperties` and
+`userEditable: false` on `userName` in the managed schema (doc 19, "An end user's token"). `scopes` and
+`roles` (the user's `authzRoles`) can be given. The journey emulator does not know a user's roles: for a
+token of its own, call `idm.endUserToken({ user, roles }, accessToken)` to say them. A PUT that changes a
+user or an organization needs `_id` in its body, as on AIC (doc 10). Of the `customAuthz` helpers, `ownDataOnly`,
+`ownRelationshipCollection` and `onlyEditableManagedObjectProperties(type, [])` are judged. Any other is
+a fault, but only where it would decide the answer.
+
 On AIC a committed managed write on a mapping's `source` runs that mapping. The
 emulator does not run mappings: their transforms, policies and connectors belong to the
 target system. A test declares what each one does, with `declaredSync`:
@@ -3105,6 +3131,43 @@ declared. Wrapping a type the emulator does not run needs
 (doc 25, "Device nodes"). `JourneyOptions.deviceProfiles` says what AM already holds, by user
 `_id`, and `journey.deviceProfiles(userId)` reads it back. A match against a profile older than the
 node's `expiration`, and `useScript: true`, are missing.
+
+**Exchanging the session for tokens.** `journey.exchangeSession(tokenId, { clientId, scopes })` does what an
+application does after a login: `authorize`, then `access_token`, by the authorization code flow
+(doc 05, "Authorization code from a journey session"). The realm's or the client's next-gen access token
+modification and claims scripts run, with `session`, `identity`, `openidm` and the rest bound to this
+emulator's own session and records.
+
+```ts
+const journey = new JourneyEmulator(config, jvm.runner, idm, {
+  oauthSecrets: { "my-app": "made-up" }, // an export holds no secrets
+});
+const { status, body, idToken, accessToken } = await journey.exchangeSession(
+  tokenId,
+  {
+    clientId: "my-app",
+    scopes: ["openid", "profile"],
+  },
+);
+expect(idToken).toMatchObject({ my_claim: "gold" });
+```
+
+`idToken` and `accessToken` are the decoded claims; `body` has the tokens as sent. A script that writes the
+user is checked by reading `idm` afterwards. `readExportedJourneys` reads the clients
+(`realm-config/agents/OAuth2Client/`) and the provider (`services/oauth-oidc.json`); otherwise pass
+`oauthClients` and `oauthProvider` to `JourneyConfig`, each document as the tenant stores it.
+
+For a test of the endpoints themselves, `journey.requestOAuth({ method, path, form, cookies })` takes
+`authorize`, `access_token` and `userinfo` and gives the status, `headers` (`location`) and body.
+`authorize` needs `cookieName`. `journeyHttp` serves the same paths. Refusals, PKCE, code reuse and the expiry
+of codes and tokens answer as measured. A session ends after its `maxSessionTime` or `maxIdleTime`, 120 and
+45 minutes unless the journey set them, by the `now` of the options. These requests leave no log record.
+
+The tokens are signed with a key of the emulator's own. An access token it issued also works on
+`idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
+grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
+opaque tokens, a client or realm setting whose effect is not modelled (a client's own `treeName`, a may-act
+or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:

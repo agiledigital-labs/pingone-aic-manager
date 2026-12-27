@@ -2182,7 +2182,42 @@ accessToken.getClientId()` of the same text is `true` and `===` is `false`;
   `Error running access token modification plugin`, with nothing of the
   script's message.
 - **The JWT's `expires_in` claim is `3600` while the custom field and the
-  response body say `3599`.**
+  response body say `3599`.** `getField("expires_in")` reads the claim: `600`
+  beside a `getCustomFields()` that shows `599` (2026-12-27).
+
+### `session` on an `authorization_code` exchange (verified 2026-12-27)
+
+Both next-gen scripts, `OAUTH2_ACCESS_TOKEN_MODIFICATION_NEXT_GEN` and
+`OIDC_CLAIMS_NEXT_GEN`, have `session` when a journey's session is exchanged at
+`access_token`. The tables here that say it is unbound were measured on
+`password` and `client_credentials`. It is unbound at userinfo.
+
+- A `ScriptedSession`, `[object JavaObject]`. `for...in` lists `getClass, wait,
+getProperty, hashCode, setProperty, equals, notifyAll, property, toString,
+class, notify`. `get`, `getProperties`, `getPropertyNames`, `getUserId`,
+  `getClientID`, `getTimeLeft`, `getMaxSessionTime` and `addProperty` are
+  `undefined`, and so is `property`, although it is listed.
+- `String(session)` is
+  `org.forgerock.openam.scripting.api.ScriptedSession@<8 hex>`, and
+  `JSON.stringify(session)` is that text in quotes. `session.hasOwnProperty` is
+  `undefined`, so calling it throws. Assigning is an
+  `InternalError` (`Java class "…ScriptedSession" has no public instance field
+or method named "foo".`, `Java method "getProperty" cannot be assigned to.`).
+  `delete session.getProperty` is `false` and changes nothing.
+- `getProperty(name)` is a JS string, or `null` for a property the session
+  lacks. `""` stays `""`. `session.name` is `undefined`.
+- `getProperty()` is `InternalError: Can't find method
+org.forgerock.openam.scripting.api.ScriptedSession.getProperty().`
+- `setProperty(k, v)` returns `undefined` and changes the session itself: the
+  script that runs next and every later exchange read it. A number is stored as
+  its text (`7` as `"7"`). Even `AuthLevel` can be set; the next access token
+  then has that `auth_level`, while the id token's `acr` stays `"0"`.
+- System properties read: `UserId`, `UserToken`, `AuthLevel` `"0"`, `AuthType`
+  `null`, `Service` (the journey), `Organization`, `successURL`, `FullLoginURL`,
+  `Principals`.
+
+The flow and tokens are in
+[05](05-oauth2-oidc.md#authorization-code-from-a-journey-session-verified-2026-12-27).
 
 ### OIDC claims on both engines: the emulator's probes (verified 2026-11-10)
 
@@ -2226,6 +2261,9 @@ The result is the script's **completion value** (its last expression), not a
 - **Userinfo body**: the returned values verbatim. A null value is kept as
   `null`, and there is no `sub` unless the script returns one.
 - **Id token**: AM's own claims plus the values, with nulls dropped.
+- **AM's own claims win** over a returned `acr`, `aud`, `iss`, `exp`, `realm`,
+  `auth_time` or `azp` in the id token; userinfo still sends the script's
+  (verified 2026-12-27).
 - **Subject rule**: when the values hold `sub`, the id token takes `sub` from
   them, and `subname` too (absent if the values lack it). Otherwise AM's `sub`
   and `subname` win, and a returned `subname` is ignored in the token.

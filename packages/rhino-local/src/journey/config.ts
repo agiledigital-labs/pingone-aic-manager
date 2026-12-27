@@ -23,6 +23,9 @@ export class JourneyConfig {
   readonly nodes: JourneyConfigInput["nodes"];
   readonly scripts: JourneyConfigInput["scripts"];
   readonly customNodeTypes: NonNullable<JourneyConfigInput["customNodeTypes"]>;
+  /** Undefined when the configuration did not say what clients the realm has. */
+  readonly oauthClients: JourneyConfigInput["oauthClients"];
+  readonly oauthProvider: JourneyConfigInput["oauthProvider"];
   constructor(input: JourneyConfigInput) {
     record(input, "input");
     if (typeof input.realm !== "string" || !REALM_NAME.test(input.realm))
@@ -37,6 +40,11 @@ export class JourneyConfig {
         if (typeof def.script !== "string")
           throw new TypeError(`Invalid journey configuration: customNodeTypes/${name}/script must be a string`);
       }
+    }
+    if (input.oauthProvider !== undefined) record(input.oauthProvider, "oauthProvider");
+    if (input.oauthClients !== undefined) {
+      record(input.oauthClients, "oauthClients");
+      for (const [id, client] of Object.entries(input.oauthClients)) record(client, `oauthClients/${id}`);
     }
     for (const [name, tree] of Object.entries(input.trees)) {
       record(tree, `trees/${name}`);
@@ -104,6 +112,8 @@ export class JourneyConfig {
     this.nodes = snapshot.nodes;
     this.scripts = snapshot.scripts;
     this.customNodeTypes = snapshot.customNodeTypes ?? {};
+    this.oauthClients = snapshot.oauthClients;
+    this.oauthProvider = snapshot.oauthProvider;
     Object.freeze(this);
   }
   tree(name: string): TreeDocument | undefined {

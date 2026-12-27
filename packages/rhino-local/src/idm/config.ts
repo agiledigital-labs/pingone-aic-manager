@@ -60,6 +60,8 @@ export class IdmConfig {
   /** Presence of a snapshot alone does not establish namespace completeness. */
   readonly endpointsSupplied: boolean;
   readonly complete: Readonly<{ managed: boolean; endpoints: boolean }>;
+  /** The tenant's `config/access`, if supplied. */
+  readonly access: ConfigInput["access"] | undefined;
   private readonly types: ReadonlyMap<string, ManagedType>;
   private readonly repo: Readonly<Record<string, JsonValue>> | undefined;
   /** Mappings by source resource (`managed/<type>`), in config order. */
@@ -90,6 +92,20 @@ export class IdmConfig {
         }
       }
     }
+    if (input.access !== undefined) {
+      plainObject(input.access, "access");
+      if (!Array.isArray(input.access.configs)) throw new TypeError("Invalid IDM configuration: access.configs must be an array");
+      for (const [index, rule] of input.access.configs.entries()) {
+        plainObject(rule, `access.configs[${index}]`);
+        for (const [key, value] of Object.entries(rule)) {
+          if (["pattern", "roles", "methods", "actions", "customAuthz", "excludePatterns"].includes(key) && typeof value !== "string")
+            throw new TypeError(`Invalid IDM configuration: access.configs[${index}].${key} must be a string`);
+        }
+        for (const key of ["pattern", "roles", "methods"] as const) {
+          if (typeof rule[key] !== "string") throw new TypeError(`Invalid IDM configuration: access.configs[${index}] needs a string ${key}`);
+        }
+      }
+    }
     if (input.complete !== undefined) {
       plainObject(input.complete, "complete");
       for (const [namespace, value] of Object.entries(input.complete)) {
@@ -107,6 +123,7 @@ export class IdmConfig {
     this.endpointsSupplied = snapshot.endpoints !== undefined;
     this.endpoints = snapshot.endpoints ?? Object.freeze({});
     this.repo = snapshot.repo;
+    this.access = snapshot.access;
     const sources = new Map<string, SyncMapping[]>();
     const names = new Map<string, SyncMapping>();
     for (const mapping of snapshot.sync.mappings as Array<Record<string, JsonValue>>) {

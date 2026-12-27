@@ -1,4 +1,5 @@
 /** Reads the journeys of a pulled configuration checkout into the shape `JourneyConfig` takes. */
+import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { directories, jsonFiles, once, readObject, scriptFile, sourceUnder, text } from "../files.ts";
 import { REALM_NAME } from "./config.ts";
@@ -12,7 +13,9 @@ import type { JourneyConfigInput, NodeDocument, ScriptDocument, TreeDocument } f
  * - `realms/<realm>/journeys/<tree>/<tree>.json`, with one file per node anywhere under its `nodes/`
  *   (a Page node's children sit in a directory named after the page);
  * - `realms/<realm>/scripts/scripts-config/<id>.json`, each naming its source under `scripts/`;
- * - `custom-nodes/nodes/<name>/<name>.json`, for journeys that use Node Designer types.
+ * - `custom-nodes/nodes/<name>/<name>.json`, for journeys that use Node Designer types;
+ * - `realms/<realm>/realm-config/agents/OAuth2Client/<id>.json` and `realms/<realm>/services/oauth-oidc.json`,
+ *   for exchanging a journey's session for tokens. An export holds no client secret: pass those in `oauthSecrets`.
  */
 export function readExportedJourneys(root: string, realm = "alpha"): JourneyConfigInput {
   if (!REALM_NAME.test(realm)) throw new Error(`rhino-local: ${JSON.stringify(realm)} is not a realm name`);
@@ -56,5 +59,11 @@ export function readExportedJourneys(root: string, realm = "alpha"): JourneyConf
     const script = sourceUnder(directory, scriptFile(type, path), path);
     once(customNodeTypes, `designer-${text(type, "serviceName", path)}`, { ...type, script } as unknown as CustomNodeType, path);
   }
-  return { realm, trees, nodes, scripts, customNodeTypes };
+  const oauthClients: Record<string, Record<string, unknown>> = {};
+  for (const file of jsonFiles(join(base, "realm-config", "agents", "OAuth2Client"))) {
+    const client = readObject(file);
+    once(oauthClients, text(client, "_id", file), client, file);
+  }
+  const provider = join(base, "services", "oauth-oidc.json");
+  return { realm, trees, nodes, scripts, customNodeTypes, oauthClients, ...(existsSync(provider) ? { oauthProvider: readObject(provider) } : {}) };
 }

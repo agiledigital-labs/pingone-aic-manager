@@ -48,6 +48,8 @@ export type ScriptState = {
    * answers the wrapped node's callbacks.
    */
   configProvider?: { resumed: boolean };
+  /** A script an OAuth2 exchange runs: its context, the seed of its bindings, its user's `_id`, and whether AM binds `session`. */
+  oauth?: { context: "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION"; given: Document; user: string; session: boolean };
 };
 
 /*
@@ -245,6 +247,51 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
   ${JSON.stringify(maps)});
 `;
 
+/**
+ * The bindings of a script an OAuth2 exchange runs. `identity` is the user's own record, live, as
+ * `idRepository.getIdentity` gives it, and `session` reads and writes the journey's session: both are
+ * set after the context's seed, which binds a fixture identity and no session (docs/api/12, "OIDC claims").
+ */
+const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptState["oauth"]>): string => `
+(function (host) {
+  var user = idRepository.getIdentity(${JSON.stringify(user)});
+  ${context === "OIDC_CLAIMS" ? "__rhinoLocalSeedOidcClaims" : "__rhinoLocalSeedAccessToken"}(${JSON.stringify(given)});
+  identity = user;
+  if (!${session}) return;
+  var held = {}, label = 'org.forgerock.openam.scripting.api.ScriptedSession', call = host('method', 'session');
+  var unmeasured = function (what) { return __rhinoLocalCtxUnmeasured('session.' + what); };
+  var named = function (method, name) {
+    if (typeof name === 'string') return name;
+    // A one-element list reads as its element's text.
+    if (method === 'getProperty' && Array.isArray(name) && name.length === 1 && typeof name[0] === 'string') return name[0];
+    throw unmeasured(method + '() with a name that is not a string');
+  };
+  // What for...in lists, in its order (measured 2026-12-27). Each is defined below.
+  var listed = ['getClass', 'wait', 'getProperty', 'hashCode', 'setProperty', 'equals', 'notifyAll', 'property', 'toString', 'class', 'notify'];
+  listed.forEach(function (name) { held[name] = undefined; });
+  var text = function () { return label + '@5e5510a1'; };
+  __rhinoLocalCtxMethod(held, 'session', label, 'getProperty', 1, function (name) {
+    return call('get', named('getProperty', name));
+  }, true);
+  __rhinoLocalCtxMethod(held, 'session', label, 'setProperty', 2, function (name, value) {
+    if (typeof value !== 'string' && !(typeof value === 'number' && isFinite(value) && value % 1 === 0))
+      throw unmeasured('setProperty() with a value that is neither a string nor a whole number');
+    call('set', named('setProperty', name), String(value));
+    return undefined;
+  }, true);
+  __rhinoLocalCtxTag(held, 'JavaObject', 'session');
+  __rhinoLocalCtxFaulting(held, 'session', ['getClass', 'wait', 'hashCode', 'equals', 'notifyAll', 'notify']);
+  __rhinoLocalHide(held, 'toString', text);
+  Object.defineProperty(held, 'class', { get: function () { throw unmeasured('class'); } });
+  listed.forEach(function (name) { Object.defineProperty(held, name, { enumerable: true }); });
+  __rhinoLocalHide(held, 'toJSON', text);
+  // The Java object has no Object prototype (measured 2026-12-27).
+  __rhinoLocalHide(held, 'hasOwnProperty', undefined);
+  // Assigning to one or deleting one is a fault, found when the script ends.
+  session = __rhinoLocalCtxWatch(held, 'session');
+})(__rhinoLocalJourneyHost);
+`;
+
 /** The case preamble plus the journey overlay; only the overlay is new per step. */
 export function journeyPreamble(state: ScriptState): CasePreamble {
   const cookies = { ...state.cookies };
@@ -284,9 +331,10 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
   };
   const base = casePreamble(given);
   const provider = state.configProvider;
+  const context = provider ? "CONFIG_PROVIDER_NODE" : state.oauth?.context;
   return {
     ...base,
-    ...(provider ? { prelude: casePreamble({}, { context: "CONFIG_PROVIDER_NODE" }).prelude } : {}),
+    ...(context ? { prelude: casePreamble({}, { context }).prelude } : {}),
     preamble:
       base.preamble +
       overlay(stubRoots(), state.javaMaps ?? { shared: false, transient: false }) +
@@ -298,6 +346,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
             requestParameters: state.parameters ?? {},
             resumed: provider.resumed,
           })});\n`
-        : ""),
+        : "") +
+      (state.oauth ? oauthBindings(state.oauth) : ""),
   };
 }

@@ -14,11 +14,12 @@ import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
 import type { DeviceProfile, DeviceProfiles } from "./device-nodes.ts";
-import { configProviderClassAllowList, decisionNodeClassAllowList } from "../bindings/allowlist.ts";
+import { accessTokenClassAllowList, configProviderClassAllowList, decisionNodeClassAllowList, oidcClaimsClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
 import { JourneyConfig } from "./config.ts";
+import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, sessionEnded, type LiveSession, type OAuthScript } from "./oauth.ts";
 import { customBlocked, journeyPreamble } from "./script.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
@@ -39,6 +40,7 @@ import type {
   AuthenticateResult,
   HttpMock,
   NodeDocument,
+  OAuthRequest,
   ScriptDocument,
   PasswordPolicy,
   AttributePolicy,
@@ -151,6 +153,16 @@ export type JourneyOptions = {
    * fails the test, `"absent"` reads it as AIC reads one the environment lacks.
    */
   esvUndeclared?: "error" | "absent";
+  /** The secret of each confidential OAuth2 client a test exchanges a code with, by client id: made up, since an export has none. */
+  oauthSecrets?: Readonly<Record<string, string>>;
+};
+/** What `exchangeSession` got: the reply of the endpoint that answered last, and the claims of the tokens in it. */
+export type SessionExchange = {
+  status: number;
+  body: JsonValue;
+  idToken?: Document;
+  accessToken?: Document;
+  provenance: readonly Provenance[];
 };
 const OUTCOMES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   UsernameCollectorNode: ["outcome"],
@@ -423,6 +435,9 @@ export class JourneyEmulator {
   private readonly libraries: ReturnType<typeof libraryBodies>;
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
+  /** Sessions AM holds, by token: the `sessions` fixtures and those of the journeys that succeeded. */
+  private live = new Map<string, LiveSession>();
+  private readonly tokens: OAuth;
   private logs: JourneyLogs | undefined;
   private readonly devices: DeviceProfiles = new Map();
   /** The device profiles AM holds for a user `_id`, oldest first: a copy. */
@@ -478,6 +493,18 @@ export class JourneyEmulator {
       esv: this.esv,
       sessions: structuredClone(options.sessions ?? {}),
     };
+    for (const [token, properties] of Object.entries(this.options.sessions!))
+      this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
+    this.tokens = new OAuth({
+      config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
+      missing: (name) => this.missing(name),
+      now: () => this.nowMs(),
+      origin: (request) => new URL(request.url ?? options.origin ?? DEFAULT_ORIGIN),
+      resolve: (value) => resolveEsv({ value } as unknown as NodeDocument, this.esv, (name) => this.missing(name)).value,
+      session: (request, token) => this.oauthSession(request, token),
+      live: (token) => this.liveSession(token),
+      run: (id, script) => this.oauthScript(id, script),
+    });
     if (!Number.isSafeInteger(options.timeoutMs ?? 10000) || (options.timeoutMs ?? 10000) < 0)
       throw new TypeError("timeoutMs must be a nonnegative integer");
     if (
@@ -493,6 +520,10 @@ export class JourneyEmulator {
     fork.key = Buffer.from(this.key);
     fork.snapshots = structuredClone(this.snapshots);
     fork.ended = new Set(this.ended);
+    // A fixture's properties stay the ones a journey reads back.
+    for (const [token, session] of this.live)
+      fork.live.set(token, { ...session, properties: session.fixture ? fork.options.sessions![token] as Record<string, string> : { ...session.properties } });
+    fork.tokens.inherit(this.tokens);
     fork.failures = this.failures;
     fork.logs = this.logs;
     fork.devices.clear();
@@ -513,20 +544,84 @@ export class JourneyEmulator {
   private measured(name: string): void {
     this.evidence.measured(name, SOURCE);
   }
+  private nowMs(): number {
+    return this.options.now ? Number(this.options.now() / 1_000_000n) : Date.now();
+  }
   request(request: AuthenticateRequest): Promise<AuthenticateResult> {
-    return this.failures.run(`authenticate ${request.query.authIndexValue}`, async () => {
-      const log = this.logs?.begin(request, this.config.realm);
+    const tree = request.query.authIndexValue;
+    const log = this.logs?.begin(request, this.config.realm);
+    return this.answered(`authenticate ${tree}`, () => {
       log?.attempt();
+      return this.authenticate(request, log);
+    }, (status) => log?.outcome(status, tree));
+  }
+  /** A call of one of the realm's OAuth2 endpoints: `authorize`, `access_token` or `userinfo`. It leaves no log record. */
+  requestOAuth(request: OAuthRequest): Promise<AuthenticateResult> {
+    return this.answered(`${request.method} ${request.path}`, () => this.tokens.request(request));
+  }
+  /**
+   * Exchanges the session a journey ended with (its `tokenId`) for tokens, as an application does by the
+   * authorization code flow: `authorize`, then `access_token`. The realm's or client's access token and claims
+   * scripts run. A refusal at `authorize` is reported with the parameters it sends to the redirect URI as the body.
+   */
+  async exchangeSession(
+    session: string,
+    options: { clientId: string; scopes: readonly string[]; redirectUri?: string; nonce?: string; state?: string },
+  ): Promise<SessionExchange> {
+    const at = (endpoint: string): string => `/am/oauth2/realms/root/realms/${this.config.realm}/${endpoint}`;
+    let redirect: { redirect_uri?: string } = {};
+    const authorized = await this.answered(`exchangeSession for ${options.clientId}`, () => {
+      const uri = options.redirectUri ?? this.tokens.redirectUri(options.clientId);
+      if (uri !== undefined) redirect = { redirect_uri: uri };
+      return this.tokens.request({ method: "POST", path: at("authorize"), form: {
+        client_id: options.clientId, response_type: "code", scope: options.scopes.join(" "), decision: "allow", csrf: session, ...redirect,
+        ...(options.nonce === undefined ? {} : { nonce: options.nonce }), ...(options.state === undefined ? {} : { state: options.state }),
+      } }, session);
+    });
+    const location = authorized.headers?.location;
+    const answered = location === undefined ? undefined : Object.fromEntries(new URL(location).searchParams);
+    if (!answered || answered.code === undefined)
+      return { status: authorized.status, body: answered ?? authorized.body, provenance: authorized.provenance };
+    const secret = this.options.oauthSecrets?.[options.clientId];
+    const basic = this.tokens.sendsBasic(options.clientId);
+    const result = await this.requestOAuth({ method: "POST", path: at("access_token"),
+      ...(basic ? { headers: { Authorization: [`Basic ${Buffer.from([options.clientId, secret ?? ""].map(encodeURIComponent).join(":")).toString("base64")}`] } } : {}),
+      form: { grant_type: "authorization_code", code: answered.code, ...redirect, ...(basic ? {} : { client_id: options.clientId, ...(secret === undefined ? {} : { client_secret: secret }) }) } });
+    const token = (name: string): Document | undefined => {
+      const text = isDocument(result.body) ? result.body[name] : undefined;
+      return typeof text === "string" ? decodeJwt(text) : undefined;
+    };
+    const idToken = token("id_token"), accessToken = token("access_token");
+    return { status: result.status, body: result.body, ...(idToken ? { idToken } : {}), ...(accessToken ? { accessToken } : {}),
+      provenance: [...authorized.provenance, ...result.provenance] };
+  }
+  /** The session an OAuth2 request's cookie names, or `token` where the caller names it. */
+  private oauthSession(request: OAuthRequest, token?: string): { token: string; live: LiveSession } | undefined {
+    if (token === undefined && !this.options.cookieName && Object.values(request.cookies ?? {}).some((value) => this.live.has(value)))
+      this.missing("session cookie name not supplied");
+    const named = token ?? request.cookies?.[this.options.cookieName ?? ""];
+    const live = named === undefined ? undefined : this.liveSession(named);
+    return live && { token: named!, live };
+  }
+  /** A session that has neither been replaced nor run out. */
+  private liveSession(token: string): LiveSession | undefined {
+    const session = this.ended.has(token) ? undefined : this.live.get(token);
+    for (const key of ["maxSessionTime", "maxIdleTime"] as const) if (session?.[key] === 0) this.missing(`the end of a session whose ${key} is 0`);
+    return session && !sessionEnded(session, this.nowMs(), this.evidence) ? session : undefined;
+  }
+  /** Runs `work` in one evidence scope, and turns an emulation failure into the reply that reports it. */
+  private answered(what: string, work: () => Promise<Omit<AuthenticateResult, "provenance">>, done?: (status: number) => void): Promise<AuthenticateResult> {
+    return this.failures.run(what, async () => {
       const { value, provenance } = await this.evidence.run(async () => {
         try {
-          return await this.idm.withIds(this.options.idmIds, () => this.authenticate(request, log));
+          return await this.idm.withIds(this.options.idmIds, work);
         } catch (error) {
           const fatal = emulationFailure(error) ?? {
             kind: "internal" as const,
             message: String(error),
           };
           for (const name of fatal.missing ?? []) this.evidence.add("missing", name);
-          this.failures.record(fatal, `authenticate ${request.query.authIndexValue}`);
+          this.failures.record(fatal, what);
           return {
             status: fatal.kind === "missing" ? 501 : 500,
             body: {
@@ -538,7 +633,7 @@ export class JourneyEmulator {
           };
         }
       });
-      log?.outcome(value.status, request.query.authIndexValue);
+      done?.(value.status);
       return { ...value, provenance };
     });
   }
@@ -1035,6 +1130,13 @@ export class JourneyEmulator {
         );
         const tokenId = randomUUID();
         const session = state.session;
+        // The user is looked up when something asks: a journey may succeed for a name IDM does not hold.
+        const service = incoming?.Service?.replace(`/${this.config.realm}:`, "").split("|") ?? [];
+        this.live.set(tokenId, liveSession({
+          ...incoming, ...session?.properties, UserToken: incoming?.UserToken ?? String(username), AuthLevel: String(state.shared.authLevel ?? 0),
+          Service: service.length && !(service.length === 1 && service[0] === rootTree)
+            ? `/${this.config.realm}:${[rootTree, ...service.filter((name) => name !== rootTree)].join("|")}` : rootTree,
+        }, this.nowMs(), false, session));
         return {
           status: 200,
           body: {
@@ -1164,6 +1266,78 @@ export class JourneyEmulator {
       kind: "protocol",
       message: "journey transition limit exceeded",
     });
+  }
+  /** Runs a script an OAuth2 exchange has: what its context's reader makes of it, or undefined when it threw. */
+  private async oauthScript(id: string, { context, given, user, session, idToken }: OAuthScript): Promise<Document | undefined> {
+    const script = this.config.script(id);
+    if (!script) this.missing(`script configuration: ${id}`);
+    const name = script.name ?? id;
+    if (script.context !== undefined && script.context !== context && script.context !== `${context}_NEXT_GEN`)
+      this.missing(`the ${context} plugin running a script whose context is ${script.context}`);
+    if (script.evaluatorVersion !== "2.0")
+      this.missing(`legacy ${context} script ${name}: only next-gen scripts (evaluatorVersion 2.0) run here, so migrate it`);
+    if (script.language && script.language !== "JAVASCRIPT") this.missing(`script language: ${script.language}`);
+    if (typeof script.script !== "string" || Buffer.from(script.script, "base64").toString("base64") !== script.script)
+      this.missing("script base64 encoding");
+    const claims = context === "OIDC_CLAIMS";
+    const response = await this.runner.eval(
+      {
+        engine: "am",
+        hostCalls: true,
+        timeoutMs: this.options.timeoutMs ?? 10000,
+        source: Buffer.from(script.script, "base64").toString("utf8"),
+        sourceName: name,
+        configHarvest: !claims ? "__rhinoLocalJourneyAccessToken" : idToken ? "__rhinoLocalJourneyOidcToken" : "__rhinoLocalJourneyOidcUserinfo",
+        classAllowList: claims ? oidcClaimsClassAllowList() : accessTokenClassAllowList(),
+        ...journeyPreamble({
+          shared: {}, transient: {}, callbacks: [], tree: "", inner: false, mustRun: false,
+          identityResource: `managed/${this.config.realm}_user`,
+          realm: `/${this.config.realm}`,
+          scriptName: name,
+          scriptId: id,
+          ...(this.options.cookieName ? { cookieName: this.options.cookieName } : {}),
+          libraries: this.libraries.libraries,
+          unusableLibraries: this.libraries.unusable,
+          esv: { ...this.esv },
+          ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
+          oauth: { context, given, user, session: session !== undefined },
+        }),
+      },
+      { onCall: this.evidence.bind((call) => (call.method === "session" ? Promise.resolve(this.sessionCall(session, call.args)) : this.host(call))) },
+    );
+    for (const entry of response.provenance ?? []) this.evidence.add(entry.kind, entry.behavior, entry.source);
+    const fatal = responseFailure(response);
+    if (fatal) throw new EmulationFailure(fatal);
+    if (response.outcome === "compile_error") this.missing(`${context} script compilation failure`);
+    for (const line of response.logs ?? [])
+      if (!SCRIPT_LOG_LEVELS.includes(line.level)) this.missing(`script logger level: ${line.level}`);
+    if (response.outcome !== "ok") {
+      this.evidence.measured("a claims or access token script that throws is a 500 server_error, whatever it threw", OAUTH_SOURCE);
+      return undefined;
+    }
+    if (typeof response.value !== "string") this.missing("OAuth2 script harvest serialization");
+    const result = (JSON.parse(response.value) as { config?: Document | null }).config;
+    if (!result) this.missing("OAuth2 script harvest serialization");
+    return result;
+  }
+  /** The `session` binding of a script an OAuth2 exchange runs. */
+  private sessionCall(session: LiveSession | undefined, [verb, name, value]: JsonValue[]): JsonValue {
+    if (!session || typeof name !== "string") this.missing("session binding call");
+    const { properties } = session;
+    if (verb === "get") {
+      if (Object.hasOwn(properties, name)) {
+        this.evidence.measured("session.getProperty reads the journey's session properties as strings", OAUTH_SOURCE);
+        return properties[name]!;
+      }
+      if (name === "successURL" || SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
+      this.evidence.measured("session.getProperty of a property the session lacks is null", OAUTH_SOURCE);
+      return null;
+    }
+    if (typeof value !== "string") this.missing("session binding call");
+    if (name !== "AuthLevel" && SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.setProperty("${name}", …) of a property AM owns`);
+    this.evidence.measured("session.setProperty changes the session itself: later scripts and exchanges read it, AuthLevel included", OAUTH_SOURCE);
+    setOwn(properties, name, value);
+    return null;
   }
   private async scripted(
     config: NodeDocument,

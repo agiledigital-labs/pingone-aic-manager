@@ -44,7 +44,7 @@ export function revision(request: RestRequest): string | undefined {
 }
 
 /** The top-level property each operation of a PATCH names. */
-const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
+export const patchedNames = (operations: JsonValue | undefined): string[] => (Array.isArray(operations) ? operations : []).map((raw) =>
   raw && typeof raw === "object" && !Array.isArray(raw) ? pointerParts(String(raw.field ?? ""))[0] ?? "" : "");
 
 /** Fifty PATCHes at once took up to forty attempts each (docs/api/10-managed-objects.md). */
@@ -751,6 +751,36 @@ export class ManagedStore {
     return { status: 201, body: this.projectVisible(type, this.attach(key, posted, this.selected(type, selectors)), selectors, op) };
   }
 
+  /** The policy takes a user whose body has another `_id` for another user, and its `userName` for a name in use. */
+  private keepsId(type: ManagedType, id: string, op: Operation, body: Document): void {
+    if (typeof body._id !== "string" || body._id === id) return;
+    if (!/^(alpha|bravo)_user$/.test(type.name)) {
+      this.evidence.assumed("another _id in the body of a PUT is ignored, which was measured of a user only, and refused there");
+      return;
+    }
+    if (body.userName !== this.stored(type, id).userName) missing(this.evidence, `a PUT of ${this.key(type, id)} with another _id in its body and another userName`);
+    if (op.internal) this.evidence.assumed("so is a script's openidm.update with another _id");
+    const { policies } = type.schema.properties.userName as Document | undefined ?? {};
+    if (!Array.isArray(policies) || !policies.some((one) => isDocument(one) && one.policyId === "valid-username"))
+      this.evidence.assumed("so is one of a type whose userName has no valid-username policy");
+    this.evidence.measured("a PUT of a user with another _id in its body is refused as a userName in use, whether or not it changes another property", "docs/api/10-managed-objects.md (A managed record creates with PUT, 2026-12-27)");
+    throw new IdmError(403, "Policy validation failed", policyRefusalDetail([{ property: "userName", policyRequirements: [{ policyRequirement: "VALID_USERNAME" }] }]), undefined, true);
+  }
+  /** A user's and an organization's `_id` is the name of its directory entry, which a PUT that leaves `_id` out would remove. */
+  private keepsName(type: ManagedType, id: string, op: Operation, body: Document): void {
+    const [, realm, kind] = /^(alpha|bravo)_(user|organization)$/.exec(type.name) ?? [];
+    if (typeof body._id === "string") return this.keepsId(type, id, op, body);
+    if (body._id !== undefined && (body._id !== null || kind !== "user" || op.internal)) this.evidence.assumed("a null _id, or one that is not a string, is one left out, as a null one is in a PUT of a user");
+    if (!realm || !kind) {
+      if (!/^(alpha|bravo)_role$/.test(type.name)) this.evidence.assumed("a PUT that changes a record and has no _id in its body is taken, as a role's is; a user's and an organization's is refused");
+      return;
+    }
+    this.evidence.measured("a PUT that changes a user or an organization and has no _id in its body is refused", "docs/api/10-managed-objects.md (A repeat PUT, 2026-12-27)");
+    this.evidence.assumed("that refusal comes after the write's hooks and policy");
+    const name = kind === "user" ? "fr-idm-uuid" : "uid";
+    throw new IdmError(400, `Not Allowed on RDN: Entry ${name}=${id},ou=${kind},o=${realm},o=root,ou=identities cannot be modified because the change to attribute ${name} would have removed a value used in the RDN`, undefined, undefined, true);
+  }
+
   /** An update that names no revision (`*` is any) is tried again on the record another write left; one that names one is refused. */
   private async update(type: ManagedType, id: string, op: Operation, skipRead: boolean): Promise<Reply> {
     for (let attempts = 1; ; attempts++) {
@@ -785,6 +815,7 @@ export class ManagedStore {
     if (!patching && !op.notified && isDocument(op.request.body) && [undefined, "*", stored._rev].includes(revision(op.request))) {
       const named = namedRelations(type, Object.keys(op.request.body));
       if (this.equalContent(type, key, op, stored, this.attach(key, {}, named))) {
+        this.keepsId(type, id, op, op.request.body);
         this.evidence.measured("a PUT whose content is what the record holds runs no hook but the onCreate of one without If-Match, and leaves _rev as it was", RELATIONSHIPS);
         if (named.length > 0 || Object.hasOwn(op.request.body, "_rev") || type.onRetrieve !== undefined) this.evidence.assumed("so does one that names a relationship or its own _rev, and no onRetrieve runs");
         if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");
@@ -835,6 +866,7 @@ export class ManagedStore {
     }
     const object = await this.prepare(type, id, op, oldObject, "update");
     if (this.records.get(key) !== original) return undefined;
+    if (!patching && !op.notified) this.keepsName(type, id, op, document(op.request.body));
     this.evidence.assumed("revisions are monotonic decimal strings starting at zero");
     this.checkClaims(type, id, object, oldObject);
     this.sync.check(type.name, "update", op.notified);
@@ -1137,6 +1169,10 @@ export class ManagedStore {
     }
     const name = op.request.query?._action;
     const script = typeof name === "string" ? own(type.actions, name) : undefined;
+    if (!script && !op.internal && (name === "bind" || name === "unbind")) {
+      this.evidence.measured("bind and unbind are not actions of a managed record", "docs/api/19-config-access.md (An end user's token, 2026-12-27)");
+      throw new IdmError(400, `Action ${name} is not supported.`);
+    }
     if (!script) missing(this.evidence, `managed object action: ${String(name)}`);
     const object = await this.read(type, id, op);
     this.evidence.measured("object action reads twice and discards script completion");
