@@ -22,7 +22,7 @@
 //!   cannot read or write — they are skipped, never converted or dropped.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, RemoteRef, RemoteScript};
+use super::{Kind, RemoteRef, RemoteScript, Wanted};
 use crate::managed::api::is_inline_hook;
 use crate::{Error, Result};
 use serde_json::Value;
@@ -90,10 +90,15 @@ fn hook_slot<'a>(doc: &'a mut Value, object: &str, hook: &str) -> Result<&'a mut
     })
 }
 
-pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
+pub async fn list(tenant: &str) -> Result<Vec<RemoteRef>> {
+    refs_from_doc(&fetch_managed_doc(tenant).await?)
+}
+
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
     let mut doc = fetch_managed_doc(tenant).await?;
     refs_from_doc(&doc)?
         .iter()
+        .filter(|reference| wanted(reference))
         .map(|reference| script_in(&mut doc, &reference.name))
         .collect()
 }

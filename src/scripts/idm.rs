@@ -4,7 +4,7 @@
 //! name-derived-from-`_id`. See `docs/api/11-idm-endpoints.md`.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript, idm_config};
+use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript, Wanted, idm_config};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -50,7 +50,7 @@ fn has_inline_source(cfg: &Value) -> bool {
     }
 }
 
-pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
     let configs = idm_config::list_whole(tenant, ID_PREFIX, has_inline_source).await?;
     Ok(configs
         .into_iter()
@@ -58,6 +58,7 @@ pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
             reference: ref_from_id(&id),
             raw_config,
         })
+        .filter(|script| wanted(&script.reference))
         .collect())
 }
 

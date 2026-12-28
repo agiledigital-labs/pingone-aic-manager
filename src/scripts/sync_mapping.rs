@@ -24,7 +24,7 @@
 //!   API cannot read or write, so they are skipped and treated as read-only.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, RemoteRef, RemoteScript};
+use super::{Kind, RemoteRef, RemoteScript, Wanted};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -322,11 +322,19 @@ fn refs_from_doc(doc: &Value) -> Result<Vec<RemoteRef>> {
     Ok(out)
 }
 
-pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
-    let mut doc = get_sync_doc(tenant).await?;
-    refs_from_doc(&doc)?
+pub async fn list(tenant: &str) -> Result<Vec<RemoteRef>> {
+    refs_from_doc(&get_sync_doc(tenant).await?)
+}
+
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    scripts_in(&mut get_sync_doc(tenant).await?, wanted)
+}
+
+fn scripts_in(doc: &mut Value, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    refs_from_doc(doc)?
         .iter()
-        .map(|reference| script_in(&mut doc, &reference.name))
+        .filter(|reference| wanted(reference))
+        .map(|reference| script_in(doc, &reference.name))
         .collect()
 }
 
@@ -568,6 +576,21 @@ mod tests {
         ));
         assert!(!is_inline_script(&json!({"source": "x"})));
         assert!(!is_inline_script(&json!("text")));
+    }
+
+    #[test]
+    fn a_slot_that_cannot_be_read_fails_only_when_it_is_wanted() {
+        // The second `email` is listed, but a lookup finds the first.
+        let mut doc = serde_json::json!({"mappings": [
+            {"name": "map", "onCreate": {"type": "text/javascript", "source": "1"}},
+            {"name": "other", "properties": [
+                {"target": "email", "transform": {"type": "text/javascript", "file": "x.js"}},
+                {"target": "email", "transform": {"type": "text/javascript", "source": "2"}},
+            ]},
+        ]});
+        let wanted = scripts_in(&mut doc, &|r| r.name == "map.onCreate").unwrap();
+        assert_eq!(wanted.len(), 1);
+        scripts_in(&mut doc, &|_| true).unwrap_err();
     }
 
     #[test]

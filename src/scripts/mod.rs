@@ -73,6 +73,10 @@ pub(crate) fn refuse_chosen_id(opts: &NewScriptOpts) -> Result<()> {
     }
 }
 
+/// Which scripts a whole listing should return. One that is not wanted is never
+/// resolved, so a broken slot fails only the command that asked for it.
+type Wanted<'a> = dyn Fn(&RemoteRef) -> bool + Sync + 'a;
+
 /// The script-like resource families we sync. The single dispatch point for
 /// all AM-vs-IDM differences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
@@ -172,22 +176,31 @@ impl Kind {
     // ----- async I/O (delegates to the per-kind module) ------------------
 
     pub async fn list(self, tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
-        if self == Kind::Am {
-            return am::list(tenant, realm).await;
-        }
-        let scripts = self.list_whole(tenant, realm).await?;
+        let scripts = match self {
+            Kind::Am => return am::list(tenant, realm).await,
+            Kind::IdmManagedHook => return managed_hooks::list(tenant).await,
+            Kind::IdmSyncMapping => return sync_mapping::list(tenant).await,
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                self.list_whole(tenant, realm, &|_| true).await?
+            }
+        };
         Ok(scripts.into_iter().map(|script| script.reference).collect())
     }
 
-    /// Every script of this kind with its config. No kind needs a second
+    /// The `wanted` scripts of this kind with their configs. No kind needs a second
     /// request for the bodies: each listing already carries them.
-    pub async fn list_whole(self, tenant: &str, realm: &str) -> Result<Vec<RemoteScript>> {
+    pub async fn list_whole(
+        self,
+        tenant: &str,
+        realm: &str,
+        wanted: &Wanted<'_>,
+    ) -> Result<Vec<RemoteScript>> {
         match self {
-            Kind::Am => am::list_whole(tenant, realm).await,
-            Kind::IdmEndpoint => idm::list_whole(tenant).await,
-            Kind::IdmSchedule => schedule::list_whole(tenant).await,
-            Kind::IdmManagedHook => managed_hooks::list_whole(tenant).await,
-            Kind::IdmSyncMapping => sync_mapping::list_whole(tenant).await,
+            Kind::Am => am::list_whole(tenant, realm, wanted).await,
+            Kind::IdmEndpoint => idm::list_whole(tenant, wanted).await,
+            Kind::IdmSchedule => schedule::list_whole(tenant, wanted).await,
+            Kind::IdmManagedHook => managed_hooks::list_whole(tenant, wanted).await,
+            Kind::IdmSyncMapping => sync_mapping::list_whole(tenant, wanted).await,
         }
     }
 
