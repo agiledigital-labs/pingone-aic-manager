@@ -1543,7 +1543,7 @@ pub(crate) async fn run_with_runtime(
                                 // forced retry is the first place a refusal
                                 // can appear — and dropping the outcome here
                                 // reported a push that never happened.
-                                let retry = prod_hint(
+                                let retry = match prod_hint(
                                     runtime
                                         .push_forced(
                                             sync::PushContext::new(
@@ -1556,7 +1556,15 @@ pub(crate) async fn run_with_runtime(
                                             yes,
                                         )
                                         .await,
-                                )?;
+                                ) {
+                                    Ok(outcome) => outcome,
+                                    Err(e) if batch_fatal(&e) => return Err(e),
+                                    Err(e) => {
+                                        eprintln!("! {full}: {e}");
+                                        failed += 1;
+                                        continue;
+                                    }
+                                };
                                 match &retry {
                                     sync::PushOutcome::Refused { refusal, .. } => {
                                         invalid += 1;

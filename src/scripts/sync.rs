@@ -2216,10 +2216,13 @@ fn same_name(tracked: &RemoteRef, remote: &RemoteRef, realm: &str) -> Result<()>
     let full =
         |r: &RemoteRef| super::full_name(r.kind, r.kind.realm_scoped().then_some(realm), &r.name);
     let (old, new) = (full(tracked), full(remote));
+    let quote = crate::cli::shell_quote;
     Err(Error::Config(format!(
         "{old} was renamed to {new} on the tenant, so nothing was written. \
-         `aic script pull {new}` and move your edits to it; if another script now has the \
-         old name, `aic script pull {old}` tracks that one"
+         `aic script pull {pull_new}` and move your edits to it; if another script now has the \
+         old name, `aic script pull {pull_old}` tracks that one",
+        pull_new = quote(&new),
+        pull_old = quote(&old),
     )))
 }
 
@@ -5847,23 +5850,49 @@ mod tests {
             Reconcile,
             ResolveLocal,
         }
-        // The tenant's source is the snapshot's, a third version, or already
-        // the local one: the name decides, whatever the content says.
-        for remote in ["old", "drifted", "local edit"] {
-            for (verb, force) in [
-                (Verb::Push, false),
-                (Verb::Push, true),
-                (Verb::Reconcile, false),
-                (Verb::ResolveLocal, true),
-            ] {
-                let case = format!("{verb:?} force={force} remote={remote}");
-                let (dir, store, workspace, reference) = push_fixture("old", "local edit");
+        use base64::Engine as _;
+        let am_script = |reference: &RemoteRef, source: &str| {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(source);
+            script(
+                reference.clone(),
+                json!({ "_id": reference.id, "name": reference.name, "script": encoded }),
+            )
+        };
+        let edited = [
+            (Verb::Push, false),
+            (Verb::Push, true),
+            (Verb::Reconcile, false),
+            (Verb::ResolveLocal, true),
+        ];
+        // Only a forced verb asks the tenant about a file with no local edits.
+        let clean = [(Verb::Push, true), (Verb::ResolveLocal, true)];
+        // The name decides, whether the tenant's source is the snapshot's, a
+        // third version, or already the local one.
+        let cases = [
+            ("edit", "old", &edited[..]),
+            ("edit", "drifted", &edited[..]),
+            ("edit", "edit", &edited[..]),
+            ("old", "drifted", &clean[..]),
+        ];
+        for (local, remote, verbs) in cases {
+            for &(verb, force) in verbs {
+                let case = format!("{verb:?} force={force} local={local} remote={remote}");
+                let dir = tmp();
+                let store = store_at(&dir.join(".aic-sync"));
+                let workspace = dir.join("workspace");
+                let reference = am_ref("Old");
+                store
+                    .record(&am_script(&reference, "old"), "alpha")
+                    .unwrap();
+                let path = workspace_file_in(&workspace, "alpha", &reference);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, local).unwrap();
                 let before = snapshot_bytes(&store, &reference);
                 let renamed = RemoteRef {
-                    name: "Renamed".into(),
+                    name: "Email OTP".into(),
                     ..reference.clone()
                 };
-                let io = FakeSyncIo::new(vec![Ok(endpoint_script(&renamed, remote, "renamed"))]);
+                let io = FakeSyncIo::new(vec![Ok(am_script(&renamed, remote))]);
                 let context = test_context(&store, &workspace, &io, "tenant");
                 let request = test_request(&reference);
                 let options = push_options(force, SyntaxGate::Check);
@@ -5876,19 +5905,19 @@ mod tests {
                             .err()
                     }
                 }
-                .unwrap_or_else(|| panic!("{case}: expected a refusal"));
+                .unwrap_or_else(|| panic!("{case}: expected a refusal"))
+                .to_string();
 
-                assert!(
-                    error
-                        .to_string()
-                        .contains("was renamed to endpoint/Renamed"),
-                    "{case}: {error}"
-                );
+                for expected in [
+                    "alpha/Old was renamed to alpha/Email OTP on the tenant",
+                    "`aic script pull 'alpha/Email OTP'`",
+                    "`aic script pull alpha/Old`",
+                ] {
+                    assert!(error.contains(expected), "{case}: {error}");
+                }
                 assert_eq!(io.write_count(), 0, "{case}");
                 assert_eq!(snapshot_bytes(&store, &reference), before, "{case}");
-                let tracked: Vec<_> = store.load_manifest().unwrap();
-                assert_eq!(tracked.len(), 1, "{case}");
-                assert_eq!(tracked[0].reference.name, reference.name, "{case}");
+                assert_eq!(std::fs::read(&path).unwrap(), local.as_bytes(), "{case}");
                 std::fs::remove_dir_all(dir).unwrap();
             }
         }

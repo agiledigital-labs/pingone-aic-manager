@@ -3659,9 +3659,11 @@ remote`, `conflict`, or `converged` — also names who last wrote it and
   `watch`, `sync` with local edits and `sync --resolve local` refuse, name the
   new ref and write nothing. `--force` does not override it: it accepts drifted
   content, not a different target. To keep your edits, `aic script pull` the new
-  ref, move them into its file and push that; `aic script rename` with the old
-  and new names then retires the old one. If another script has taken the old
-  name, `aic script pull` of the old ref tracks that script instead.
+  ref, move them into its file and push that. Then delete the old file and run
+  `aic script rename` with the old and new names, which stops tracking the old
+  one without writing to the tenant; it refuses while the old file differs from
+  the tenant's source. If another script has taken the old name, `aic script
+pull` of the old ref tracks that script instead.
 - **Accepted script writes are confirmed before the snapshot advances.** Push
   and sync re-fetch the resource and compare its decoded source with the exact
   bytes submitted. A mismatch reports “write accepted, but read-back did not
