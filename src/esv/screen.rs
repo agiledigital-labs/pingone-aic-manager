@@ -60,6 +60,12 @@ pub enum Event {
         tenant: String,
         outcome: RefreshOutcome,
     },
+    /// The secret half of a poll, sent before [`Event::Listed`].
+    SecretsListed {
+        tenant: String,
+        secrets: std::result::Result<Vec<serde_json::Value>, String>,
+        pending: std::result::Result<Vec<serde_json::Value>, String>,
+    },
     SaveResult {
         tenant: String,
         id: String,
@@ -84,6 +90,11 @@ pub enum Event {
 pub fn apply_event(app: &mut App, event: Event) {
     match event {
         Event::Listed { tenant, outcome } => ops::apply_refresh(app, tenant, outcome),
+        Event::SecretsListed {
+            tenant,
+            secrets,
+            pending,
+        } => crate::secrets::ops::apply_refresh(app, &tenant, &secrets, &pending),
         Event::SaveResult { tenant, id, result } => ops::apply_save_result(app, tenant, id, result),
         Event::DeleteResult { tenant, id, result } => {
             ops::apply_delete_result(app, tenant, id, result)
@@ -284,5 +295,74 @@ pub(crate) fn confirm_delete(app: &mut App) {
         app.input_mode = InputMode::ProdConfirm;
     } else {
         ops::execute_delete_plan(app, plan, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::View;
+    use crate::esv::api::StartupStatus;
+    use crate::esv::state::ApplyState;
+    use serde_json::json;
+
+    const TENANT: &str = "sandbox";
+
+    fn app() -> App {
+        let mut app = App::for_test(Vec::new(), View::Esvs);
+        app.esv.list.data.insert(TENANT.into(), LoadState::Loading);
+        app
+    }
+
+    fn secrets_listed(pending: std::result::Result<Vec<serde_json::Value>, String>) -> Event {
+        Event::SecretsListed {
+            tenant: TENANT.into(),
+            secrets: Ok(vec![json!({ "_id": "esv-secret" })]),
+            pending,
+        }
+    }
+
+    fn listed(pending_secrets_read: bool) -> Event {
+        Event::Listed {
+            tenant: TENANT.into(),
+            outcome: RefreshOutcome {
+                variables: Ok(vec![json!({ "_id": "esv-variable" })]),
+                pending_variables: Ok(vec![]),
+                pending_secrets_read,
+                startup: Ok(StartupStatus::Ready),
+            },
+        }
+    }
+
+    #[test]
+    fn secrets_show_while_the_variables_are_still_loading() {
+        let mut app = app();
+
+        apply_event(&mut app, secrets_listed(Ok(vec![])));
+
+        assert!(matches!(
+            app.secret.list.data.get(TENANT),
+            Some(LoadState::Loaded(secrets)) if secrets.len() == 1
+        ));
+        assert!(matches!(
+            app.esv.list.data.get(TENANT),
+            Some(LoadState::Loading)
+        ));
+    }
+
+    #[test]
+    fn the_apply_state_waits_for_both_halves_of_the_poll() {
+        let pending = Ok(vec![json!({ "_id": "esv-secret" })]);
+        for (pending, read, expected) in [
+            (Ok(vec![]), true, Some(ApplyState::NoChanges)),
+            (pending, true, Some(ApplyState::Unapplied(1))),
+            (Err("unavailable".to_string()), false, None),
+        ] {
+            let mut app = app();
+            apply_event(&mut app, secrets_listed(pending));
+            assert_eq!(app.esv.apply_states.get(TENANT), None);
+            apply_event(&mut app, listed(read));
+            assert_eq!(app.esv.apply_states.get(TENANT).copied(), expected);
+        }
     }
 }

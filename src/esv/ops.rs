@@ -85,18 +85,31 @@ pub fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     let tx = app.events.tx.clone();
     let tenant_name = name.clone();
     tokio::spawn(async move {
-        let (variables, pending_variables, secrets, pending_secrets, startup) = tokio::join!(
+        // The variable list takes AIC around 60 ms per variable, so the
+        // secrets are shown without waiting for it.
+        let secrets = async {
+            let (secrets, pending) = tokio::join!(
+                crate::esv::api::list_secrets(&tenant_name),
+                crate::esv::api::list_pending_secrets(&tenant_name),
+            );
+            let pending_secrets_read = pending.is_ok();
+            let _ = tx.send(AppEvent::Esv(Event::SecretsListed {
+                tenant: tenant_name.clone(),
+                secrets: secrets.map_err(|e| e.to_string()),
+                pending: pending.map_err(|e| e.to_string()),
+            }));
+            pending_secrets_read
+        };
+        let (pending_secrets_read, variables, pending_variables, startup) = tokio::join!(
+            secrets,
             crate::esv::api::list_variables(&tenant_name),
             crate::esv::api::list_pending_variables(&tenant_name),
-            crate::esv::api::list_secrets(&tenant_name),
-            crate::esv::api::list_pending_secrets(&tenant_name),
             crate::esv::api::startup_status(&tenant_name),
         );
         let outcome = RefreshOutcome {
             variables: variables.map_err(|e| e.to_string()),
             pending_variables: pending_variables.map_err(|e| e.to_string()),
-            secrets: secrets.map_err(|e| e.to_string()),
-            pending_secrets: pending_secrets.map_err(|e| e.to_string()),
+            pending_secrets_read,
             startup: startup.map_err(|e| e.to_string()),
         };
         let _ = tx.send(AppEvent::Esv(Event::Listed {
@@ -327,12 +340,6 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
         }
     };
 
-    // Hand the secret half of the poll to the secrets screen. Whether the
-    // pending-secret fetch succeeded gates "authoritative" below, since the
-    // pending count now folds in secrets.
-    let secret_pending_refreshed = outcome.pending_secrets.is_ok();
-    crate::secrets::ops::apply_refresh(app, &tenant, &outcome.secrets, &outcome.pending_secrets);
-
     match outcome.startup {
         Ok(StartupStatus::Restarting) => {
             set_apply_state(
@@ -342,7 +349,7 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
             );
         }
         Ok(StartupStatus::Ready)
-            if variables_refreshed && pending_refreshed && secret_pending_refreshed =>
+            if variables_refreshed && pending_refreshed && outcome.pending_secrets_read =>
         {
             set_apply_state(
                 app,

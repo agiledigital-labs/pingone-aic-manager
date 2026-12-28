@@ -87,8 +87,10 @@ impl ApplyState {
 pub struct RefreshOutcome {
     pub variables: std::result::Result<Vec<serde_json::Value>, String>,
     pub pending_variables: std::result::Result<Vec<serde_json::Value>, String>,
-    pub secrets: std::result::Result<Vec<serde_json::Value>, String>,
-    pub pending_secrets: std::result::Result<Vec<serde_json::Value>, String>,
+    /// Whether the poll's secret half, applied earlier by its own event, read
+    /// the pending secrets. The pending count folds them in, so without them
+    /// "no changes" cannot be concluded.
+    pub pending_secrets_read: bool,
     pub startup: std::result::Result<StartupStatus, String>,
 }
 
