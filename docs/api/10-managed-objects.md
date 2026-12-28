@@ -2780,6 +2780,14 @@ and `eq "abc"` are each a 400** `illegal filter assertion value '<v>'`, not
 an empty result. `frIndexedInteger2 eq 7.5` and `eq "abc"` are the same 400 on
 both user types (2026-12-29); the other integer attributes were not probed.
 
+**A number with no `.` must be a long** (REST, 2026-12-29). `1e3`, `1E3`,
+`1e-3`, `1e+3`, `-1e3`, `9223372036854775808`, `-9223372036854775809` and
+`99999999999999999999` are each the 400 `A value could not be parsed as a valid
+query filter`, against an integer, a date, a string or a field the schema lacks.
+The largest and smallest longs are a 200. With a `.` an exponent parses:
+`frIndexedInteger1 eq 1.5e3` is a 200 and `eq 1.5e-3` the illegal-value 400 for
+`0.0015`; which records `1.5e3` matches was not settled.
+
 **Date attributes in a filter** (verified 2026-12-29). All ten
 `frIndexedDate1`–`5` and `frUnindexedDate1`–`5` on `alpha_user`, and
 `frIndexedDate1`, `frIndexedDate2` on `bravo_user`, over REST; AM's next-gen

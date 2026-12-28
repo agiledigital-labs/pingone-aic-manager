@@ -640,6 +640,14 @@ describe("may-act scripts", () => {
     expect({ status, may_act: accessToken?.may_act, idToken }).toEqual({ status: 200, may_act: { sub: "a" }, idToken: undefined });
   });
 
+  it("leaves the id token's unread without the openid scope", async () => {
+    const config = { oauthProvider: { coreOAuth2Config: { oidcMayActScript: "id" }, pluginsConfig: {} } };
+    const empty = { providerOverridesEnabled: true, oidcMayActScript: "[Empty]" };
+    expect(await exchange({ config, overrides: empty, scripts: { id: may("") } }, ["extra"])).toMatchObject({ status: 200 });
+    expect(await exchange({ config, overrides: empty, scripts: { id: may("") } })).toMatchObject({ status: 501 });
+    expectEmulationFailure("a client whose oidcMayActScript is empty where the realm has one");
+  });
+
   it("runs the client's own when the realm has one too", async () => {
     const config = { oauthProvider: { coreOAuth2Config: { accessTokenMayActScript: "realms", oidcMayActScript: "realms" }, pluginsConfig: {} } };
     const { accessToken, idToken } = await exchange({ config, overrides: both, scripts: { realms: may(`token.setMayAct({ sub: "realm" });`), access: may(`token.setMayAct({ sub: "a" });`), id: may(`token.setMayAct({ sub: "i" });`) } });
@@ -686,6 +694,7 @@ describe("default ACR values", () => {
 
   it.each<[string, string[], string | undefined, RegExp]>([
     ["a value mapped to a journey", ["strong"], undefined, /^defaultAcrValues that the realm's loaMapping gives a journey: strong$/],
+    ["a value mapped to [Empty] before one mapped to a journey", ["login", "strong"], undefined, /^defaultAcrValues that the realm's loaMapping gives a journey: strong$/],
     ["an acr_values the realm maps", [], "login", /^acr_values that the realm's loaMapping has: login$/],
   ])("faults on %s", async (_, defaults, acr_values, cause) => {
     const { engine, session } = await setup(given(defaults));
@@ -786,6 +795,15 @@ describe("a client with a journey of its own", () => {
     expectEmulationFailure(/^the user of a session.*$/s);
     expect((await get(own, query)).status).toBe(501);
     await engine.idm.request({ method: "PUT", path: `${at}/${String(_id)}`, headers: { "If-None-Match": "*" }, body: user });
+    expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
+  });
+
+  it.each(["response_type", "scope"])("faults on a %s sent twice, empty first, and can still finish", async (name) => {
+    const { engine, approve, start, get, back } = await pinned();
+    const { params } = await start(), query = back(params), own = await approve(params);
+    const sent = await engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, cookies: { sso: own }, query: { ...query, [name]: ["", query[name]!] } });
+    expect(sent.status).toBe(501);
+    expectEmulationFailure(`OAuth2 authorize parameter sent twice: ${name}`);
     expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
   });
 

@@ -76,8 +76,7 @@ export const filterTable: FilterRow[] = [
   same('userName.first eq "x"', "ast", [], "reviewer repro: dotted name is one key; unknown field is 0 rows, measured"),
   same('/a:b eq "x"', "ast", [], "reviewer repro: any non-space pointer"),
   same('nomé eq "x"', "ast", [], "reviewer repro: non-ASCII pointer"),
-  // Round 3 wrongly had `count eq 1e3` here as certainly valid; it is
-  // unmeasured (see the fault rows). A `.` probably makes it a double.
+  // `count eq 1e3` is the parse error (below); a `.` probably makes it a double.
   // Round 5 P2-2: it parses, but a decimal against a number field is unknown (see below).
   undecided("count eq 1.5e3", "type", "count", "exponent with a `.`: probably a double; against a number, unmeasured"),
   same("count eq 9007199254740991", "ast", [], "2^53 - 1: the largest integer a JS number holds exactly"),
@@ -98,6 +97,14 @@ export const filterTable: FilterRow[] = [
   same("text pr)", "parse", "parse", ") with no ("),
   same("()", "parse", "parse", ") where an expression belongs"),
   same("text", "parse", "parse", "input ends where the operator belongs"),
+  // Any field, a string one or one the schema lacks too (REST, 2026-12-29).
+  same("count eq 1e3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("count eq 1E3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("count eq 1e-3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("text eq 1e3", "parse", "parse", "an exponent with no `.` against a string, measured"),
+  same("count eq 99999999999999999999", "parse", "parse", "beyond a long, measured"),
+  same("count eq 9223372036854775808", "parse", "parse", "the largest long + 1, measured"),
+  same("count eq -9223372036854775809", "parse", "parse", "the smallest long - 1, measured"),
   same("count eq 1 and", "parse", "parse", "input ends where an expression belongs"),
   // The fault: AIC may parse these.
   same("", "unsupported", "fault", "empty filter, unmeasured (P2-3)"),
@@ -132,12 +139,9 @@ export const filterTable: FilterRow[] = [
   same('text in "x"', "ast", "fault", "in with a scalar, unmeasured"),
   // Round-3 P2-1: each of these is probably rejected by AIC. That is a
   // hypothesis, not a measurement, so they are the fault, not AIC's catchable
-  // parse error.
-  same("count eq 1e3", "unsupported", "fault", "exponent with no `.`: unmeasured on AIC"),
-  same("count eq 1E3", "unsupported", "fault", "exponent with no `.`"),
-  same("count eq 1e-3", "unsupported", "fault", "exponent with no `.`"),
-  same("count eq 99999999999999999999", "unsupported", "fault", "beyond Java long"),
-  same("count eq 9223372036854775808", "unsupported", "fault", "Long.MAX_VALUE + 1"),
+  // parse error. The two longs are known to parse.
+  same("count eq 9223372036854775807", "unsupported", "fault", "the largest long: parses on AIC, but a JS number cannot hold it"),
+  same("count eq -9223372036854775808", "unsupported", "fault", "the smallest long: parses on AIC"),
   same("count eq 9007199254740993", "unsupported", "fault", "2^53 + 1: a JS number rounds it to 2^53"),
   same('text\teq "x"', "unsupported", "fault", "tab separator: unmeasured on AIC"),
   same('text eq "x"\tand count pr', "unsupported", "fault", "tab separator"),

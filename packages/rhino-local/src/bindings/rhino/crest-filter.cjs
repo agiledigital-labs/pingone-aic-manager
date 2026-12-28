@@ -31,8 +31,8 @@
 //
 // Also `unsupported`, from E19 fix round 3, because AIC is unmeasured for
 // them. They are hypotheses here, not AIC measurements, so these are faults,
-// not catchable: an exponent with no `.` (`1e3`), an integer beyond 2^53 - 1
-// (a JS number cannot hold the long a filter would compare), any separator but
+// not catchable: an integer beyond 2^53 - 1 that a Java long holds (a JS
+// number cannot hold the long a filter would compare), any separator but
 // U+0020 (a tab or newline is probably part of a token), and a `!` glued to
 // the word or string before it (`and!(`).
 var __rhinoLocalCrestFilter = (function () {
@@ -61,12 +61,20 @@ var __rhinoLocalCrestFilter = (function () {
     }) + '"';
   }
 
+  // Whether a Java long holds an integer, compared as text: a JS number cannot.
+  function isLong(text) {
+    var digits = text.replace("-", "");
+    var limit = digits === text ? "9223372036854775807" : "9223372036854775808";
+    return digits.length < limit.length || (digits.length === limit.length && digits <= limit);
+  }
+
   function numberValue(text) {
-    if (/[eE]/.test(text) && text.indexOf(".") < 0) {
-      reject("unsupported", "an exponent with no . (unmeasured on AIC): " + text);
+    var integer = text.indexOf(".") < 0;
+    if (integer && (/[eE]/.test(text) || !isLong(text))) {
+      reject("parse", "a number with no . that is not a long: " + text);
     }
     var number = Number(text);
-    if (text.indexOf(".") < 0 && Math.abs(number) > 9007199254740991) {
+    if (integer && Math.abs(number) > 9007199254740991) {
       reject("unsupported", "an integer beyond 2^53 - 1: " + text);
     }
     return number;

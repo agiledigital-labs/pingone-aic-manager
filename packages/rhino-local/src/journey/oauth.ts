@@ -375,13 +375,14 @@ export class OAuth {
     if (!wanted.length) return undefined;
     const mapping = this.realm("advancedOIDCConfig.loaMapping");
     if (!isDocument(mapping)) host.missing("defaultAcrValues or acr_values without the realm's advancedOIDCConfig.loaMapping, which says whether one of them asks for a journey: put it in `oauthProvider` of JourneyConfig");
-    const key = wanted.find((value) => Object.hasOwn(mapping, value));
-    if (key === undefined) {
+    const keys = wanted.filter((value) => Object.hasOwn(mapping, value));
+    if (!keys.length) {
       evidence.measured("defaultAcrValues and acr_values that the realm's loaMapping does not have change nothing, and the id token's acr is not one of them", ACR_SOURCE);
       return undefined;
     }
-    if (given.acr_values !== undefined) host.missing(`acr_values that the realm's loaMapping has: ${key}`);
-    if (mapping[key] !== "[Empty]") host.missing(`defaultAcrValues that the realm's loaMapping gives a journey: ${key}`);
+    if (given.acr_values !== undefined) host.missing(`acr_values that the realm's loaMapping has: ${keys[0]}`);
+    const journeys = keys.filter((key) => mapping[key] !== "[Empty]");
+    if (journeys.length) host.missing(`defaultAcrValues that the realm's loaMapping gives a journey: ${journeys[0]}`);
     evidence.measured("a defaultAcrValues that the realm's loaMapping has with the journey [Empty] sends authorize to the login page for the journey \"[Empty]\", with a session or without", ACR_SOURCE);
     return this.login(request, { authIndexType: "service", authIndexValue: "[Empty]" });
   }
@@ -495,7 +496,7 @@ export class OAuth {
       tokenName: "access_token", token_type: "Bearer", authGrantId: ids.authGrantId, ...(nonce === null ? {} : { nonce }), client_id: client.id, nbf: iat,
       grant_type: "authorization_code", scope, auth_time: session.authTime, realm, exp, iat, expires_in: lifetime, jti: ids.jti, ...extras, ...fields,
     };
-    const accessMayAct = this.mayActScript(client, "accessTokenMayActScript"), idMayAct = this.mayActScript(client, "oidcMayActScript");
+    const accessMayAct = this.mayActScript(client, "accessTokenMayActScript");
     if (accessMayAct !== undefined) {
       host.evidence.measured("accessTokenMayActScript runs after the access token script, and can replace the may_act and act that one set", MAY_ACT_SOURCE);
       const stamped = await this.mayAct(accessMayAct, code.user, session, { ...base, scopes: [...scope], mayAct: token.mayAct as JsonValue, act: token.act as JsonValue }, claimed,
@@ -507,6 +508,7 @@ export class OAuth {
     const refresh = this.refreshToken(client);
     let idToken: string | undefined;
     if (scope.includes("openid")) {
+      const idMayAct = this.mayActScript(client, "oidcMayActScript");
       const own = this.idClaims(request, client, code, codeText, session, access, iat);
       let stamped: Document = {};
       if (idMayAct !== undefined) {
@@ -790,10 +792,11 @@ export class OAuth {
         pairs.push([key, value]);
       }
     }
-    const out: Record<string, string> = {};
+    const out: Record<string, string> = {}, seen = new Set<string>();
     for (const [key, value] of pairs) {
       if (!known.includes(key)) host.missing(`OAuth2 ${endpoint} parameter: ${key}`);
-      if (Object.hasOwn(out, key)) host.missing(`OAuth2 ${endpoint} parameter sent twice: ${key}`);
+      if (seen.has(key)) host.missing(`OAuth2 ${endpoint} parameter sent twice: ${key}`);
+      seen.add(key);
       if (value === "") {
         if (key !== "scope" && !(authorize && key === "response_type")) host.missing(`OAuth2 ${endpoint} parameter with no value: ${key}`);
         continue;
