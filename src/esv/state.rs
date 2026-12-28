@@ -395,6 +395,9 @@ pub struct State {
     /// Tenants whose ESV refetch is currently in flight — guards against
     /// duplicate spawns when the user re-enters the tab or the poll fires.
     pub refreshing: HashSet<String>,
+    /// Tenants written to while a poll was in flight. That poll may have read
+    /// before the write, so another follows it.
+    pub refresh_again: HashSet<String>,
     /// When the last poll-refresh ran. Drives the 30s cadence in `tick`.
     pub last_poll: Instant,
 
@@ -463,6 +466,7 @@ impl Default for State {
         Self {
             list: TenantListState::new(),
             refreshing: HashSet::new(),
+            refresh_again: HashSet::new(),
             last_poll: Instant::now(),
             editing: None,
             recent_writes: HashMap::new(),

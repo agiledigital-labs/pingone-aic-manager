@@ -365,4 +365,39 @@ mod tests {
             assert_eq!(app.esv.apply_states.get(TENANT).copied(), expected);
         }
     }
+
+    /// The spawned poll is never awaited, so nothing leaves the test.
+    #[tokio::test]
+    async fn a_write_during_a_poll_starts_another_poll() {
+        let mut app = app();
+        app.settings = Some(crate::config::Settings {
+            encrypt_keys: false,
+            ..Default::default()
+        });
+        app.esv.refreshing.insert(TENANT.into());
+
+        ops::refresh_after_write(&mut app, TENANT);
+        apply_event(&mut app, secrets_listed(Ok(vec![])));
+        apply_event(&mut app, listed(true));
+
+        assert_eq!(app.esv.apply_states.get(TENANT), None);
+        assert!(app.esv.refreshing.contains(TENANT));
+
+        apply_event(&mut app, listed(true));
+        assert_eq!(
+            app.esv.apply_states.get(TENANT).copied(),
+            Some(ApplyState::NoChanges)
+        );
+        assert!(!app.esv.refreshing.contains(TENANT));
+    }
+
+    #[test]
+    fn another_tenants_secrets_leave_the_selection_alone() {
+        let mut app = App::for_test(vec![], View::Esvs);
+        app.secret.list.selected = 12;
+
+        apply_event(&mut app, secrets_listed(Ok(vec![])));
+
+        assert_eq!(app.secret.list.selected, 12);
+    }
 }

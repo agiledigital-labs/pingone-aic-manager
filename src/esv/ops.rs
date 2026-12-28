@@ -58,11 +58,18 @@ pub fn refresh(app: &mut App, force: bool) {
     refresh_tenant(app, &name, force);
 }
 
-/// Like [`refresh`] but for a specific tenant by name — used by async
-/// completion handlers so a result that lands after the user switched
-/// tenants still refreshes the tenant it actually mutated, not whichever
-/// one happens to be active now.
-pub fn refresh_tenant(app: &mut App, name: &str, force: bool) {
+/// Refresh after a write to `tenant`, by name: the result can land after the
+/// user switched tenants. A poll already in flight may have read before the
+/// write, so it cannot stand in for this one; another starts when it ends.
+pub fn refresh_after_write(app: &mut App, tenant: &str) {
+    if app.esv.refreshing.contains(tenant) {
+        app.esv.refresh_again.insert(tenant.to_string());
+    } else {
+        refresh_tenant(app, tenant, true);
+    }
+}
+
+fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     if !app.is_unlocked() {
         return;
     }
@@ -253,6 +260,7 @@ pub fn apply_restart_result(
 pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
     let is_active = app.active_tenant().is_some_and(|t| t.name == tenant);
     app.esv.refreshing.remove(&tenant);
+    let superseded = app.esv.refresh_again.remove(&tenant);
     let pending_for_merge = outcome
         .pending_variables
         .as_ref()
@@ -349,7 +357,10 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
             );
         }
         Ok(StartupStatus::Ready)
-            if variables_refreshed && pending_refreshed && outcome.pending_secrets_read =>
+            if variables_refreshed
+                && pending_refreshed
+                && outcome.pending_secrets_read
+                && !superseded =>
         {
             set_apply_state(
                 app,
@@ -360,11 +371,15 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
         Ok(StartupStatus::Ready) => {
             // Startup alone can prove "restarting", but it cannot prove
             // "no changes" without a fresh variable list. Keep the cached
-            // apply state until both tenant reads have succeeded together.
+            // apply state until both tenant reads have succeeded together,
+            // and none of them may predate a write.
         }
         Err(e) => {
             tracing::warn!("ESV startup-status refresh failed for {tenant}: {e}");
         }
+    }
+    if superseded {
+        refresh_tenant(app, &tenant, true);
     }
 }
 

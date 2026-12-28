@@ -25,9 +25,11 @@ pub fn apply_refresh(
                 .list
                 .data
                 .insert(tenant.to_string(), LoadState::Loaded(vs.clone()));
-            let n = rows(app, Some(tenant)).len();
-            if app.secret.list.selected >= n {
-                app.secret.list.selected = n.saturating_sub(1);
+            if app.active_tenant().is_some_and(|t| t.name == tenant) {
+                let n = rows(app, Some(tenant)).len();
+                if app.secret.list.selected >= n {
+                    app.secret.list.selected = n.saturating_sub(1);
+                }
             }
         }
         Err(e) => {
@@ -486,7 +488,7 @@ pub fn apply_op_result(
                 ""
             };
             app.push_toast(ToastKind::Success, format!("{label}: {id}{suffix}"));
-            crate::esv::ops::refresh_tenant(app, &tenant, true);
+            crate::esv::ops::refresh_after_write(app, &tenant);
             if reload {
                 reload_versions(app, tenant, id);
             }
@@ -496,7 +498,7 @@ pub fn apply_op_result(
             if reload {
                 reload_versions(app, tenant, id);
             } else {
-                crate::esv::ops::refresh_tenant(app, &tenant, true);
+                crate::esv::ops::refresh_after_write(app, &tenant);
             }
         }
     }
