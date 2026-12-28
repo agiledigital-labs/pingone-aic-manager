@@ -235,27 +235,28 @@ export class OAuth {
     if (clientId === undefined) host.missing("authorize without a client_id");
     const client = this.client(clientId);
     this.measured("an unknown client, or a redirect_uri the client does not register, is a 400 error page; other refusals go to the redirect_uri as error, error_description, iss and state");
-    if (request.method === "POST") this.refusals("an unknown client or redirect_uri comes before csrf, decision and scope");
+    this.refusals("an unknown client comes first, then the redirect_uri, then the response_type, and only then csrf, decision and scope");
     if (!client) return this.page(request, ...BAD_CLIENT);
     this.checkSettings(client);
     const registered = this.texts(client, "coreOAuth2ClientConfig", "redirectionUris");
     const target = given.redirect_uri ?? (registered.length === 1 ? registered[0]! : host.missing("authorize without a redirect_uri for a client that does not register exactly one"));
     if (!registered.includes(target)) return this.page(request, ...BAD_REDIRECT);
-    const back = (values: Readonly<Record<string, string | undefined>>): Reply => {
-      const url = new URL(target);
-      for (const [key, value] of Object.entries(values)) if (value !== undefined) url.searchParams.append(key, value);
-      return this.redirect(url.href);
+    const types = words(given.response_type), implicit = types.includes("token") || types.includes("id_token");
+    const refuse = (error: string, description: string): Reply => {
+      const pairs = Object.entries({ error_description: description, iss: this.issuer(request), state: given.state, error }).filter(([, value]) => value !== undefined);
+      // Not a form's encoding, which the redirect that carries a code has. Joined as text: URL would escape a quote.
+      const text = pairs.map(([key, value]) => `${key}=${encodeURIComponent(value!).replace(/%(?:2[4CF]|3[ABF]|40)/g, decodeURIComponent)}`).join("&");
+      return this.redirect(`${target}${implicit ? "#" : target.includes("?") ? "&" : "?"}${text}`);
     };
-    const refuse = (error: string, description: string): Reply => back({ error_description: description, iss: this.issuer(request), state: given.state, error });
-    if (given.response_type === undefined) {
-      this.refusals("a request without a response_type is a 500 server_error page, whatever its csrf");
-      return this.page(request, "server_error", "Missing parameter, 'response_type'", 500);
+    if (!types.length) {
+      this.refusals("a GET without a response_type is refused at the redirect_uri, and a POST by a 500 server_error page, whatever its csrf");
+      return request.method === "GET" ? refuse("invalid_request", "Missing parameter, 'response_type'") : this.page(request, "server_error", "Missing parameter, 'response_type'", 500);
     }
     const session = host.session(request, sessionToken);
     const allowed = this.texts(client, "coreOAuth2ClientConfig", "scopes").map((scope) => scope.split("|")[0]!);
     const asked = words(given.scope);
     const scopes = asked.length ? asked : this.texts(client, "coreOAuth2ClientConfig", "defaultScopes").map((scope) => scope.split("|")[0]!);
-    const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type);
+    const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(types.join(" "));
     const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
     const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
     const pinned = this.pinned(client);
@@ -265,10 +266,10 @@ export class OAuth {
     // one was sent with a bad scope alone.
     if (pinned === undefined || badType) this.oneOf(unordered, session !== undefined || !badType && !denied && given.csrf !== undefined);
     if (badType) {
-      this.refusals("a response type the client lacks, or AM does not know, is refused before csrf, decision and scope");
-      return refuse("unsupported_response_type", words(given.response_type).every((one) => RESPONSE_TYPES.includes(one)) ? "Client does not support this response type." : "Response type is not supported.");
+      this.refusals("a response type the client lacks, or AM does not know, is refused before csrf, decision and scope, in the redirect_uri's fragment when token or id_token is in it");
+      return refuse("unsupported_response_type", types.every((one) => RESPONSE_TYPES.includes(one)) ? "Client does not support this response type." : "Response type is not supported.");
     }
-    if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
+    if (types.join(" ") !== "code") host.missing(`authorize response_type: ${given.response_type}`);
     const scopeRefusal = !scopes.length ? "No scope requested and no default scope configured" : badScope ? "Unknown/invalid scope(s)" : undefined;
     let transaction: { used?: boolean } | undefined;
     if (pinned !== undefined) {
@@ -310,14 +311,18 @@ export class OAuth {
     if (given.code_challenge === undefined && this.provider("advancedOAuth2Config.codeVerifierEnforced") !== "false")
       host.missing("authorize without a code_challenge where the realm's codeVerifierEnforced is not \"false\"");
     const code = opaque();
-    if (transaction) transaction.used = true; // Last, so that a fault leaves the journey's approval to a request it can answer.
-    this.codes.set(code, {
+    const granted: Code = {
       client: client.id, session: session.token, user: this.user(session.live), scopes, redirectUri: given.redirect_uri, nonce: given.nonce, state: given.state,
       challenge: given.code_challenge === undefined ? undefined : { value: given.code_challenge, method },
       expires: host.now() + this.seconds(client, "authorizationCodeLifetime", "coreOAuth2Config.codeLifetime") * 1000,
-    });
+    };
+    // After the last fault, which leaves the journey's approval to a request that can be answered.
+    this.codes.set(code, granted);
+    if (transaction) transaction.used = true;
     this.measured("authorize answers 302 to the redirect_uri with code, iss, state and client_id, by GET or POST, as often as a session asks");
-    return back({ code, iss: this.issuer(request), state: given.state, client_id: client.id });
+    const url = new URL(target);
+    for (const [key, value] of Object.entries({ code, iss: this.issuer(request), state: given.state, client_id: client.id })) if (value !== undefined) url.searchParams.append(key, value);
+    return this.redirect(url.href);
   }
 
   /** The login page, with the authorize request as its goto: what a form holds is not in it. */
@@ -424,6 +429,7 @@ export class OAuth {
     if (given.redirect_uri !== code.redirectUri)
       return given.redirect_uri === undefined || code.redirectUri === undefined ? this.refusal(...BAD_GRANT) : this.refusal(...BAD_REDIRECT);
     if (code.challenge) {
+      if (unknownMethod) this.refusals("the exchange refuses an unknown code_challenge_method once there is a code_verifier");
       if (given.code_verifier === undefined) return this.refusal("invalid_grant", "code_verifier parameter required");
       if (unknownMethod) return this.refusal("invalid_request", "Invalid code challenge method specified.");
       if (sent !== code.challenge.value) return this.refusal(...BAD_GRANT);
@@ -789,7 +795,7 @@ export class OAuth {
       if (!known.includes(key)) host.missing(`OAuth2 ${endpoint} parameter: ${key}`);
       if (Object.hasOwn(out, key)) host.missing(`OAuth2 ${endpoint} parameter sent twice: ${key}`);
       if (value === "") {
-        if (key !== "scope") host.missing(`OAuth2 ${endpoint} parameter with no value: ${key}`);
+        if (key !== "scope" && !(authorize && key === "response_type")) host.missing(`OAuth2 ${endpoint} parameter with no value: ${key}`);
         continue;
       }
       out[key] = value;

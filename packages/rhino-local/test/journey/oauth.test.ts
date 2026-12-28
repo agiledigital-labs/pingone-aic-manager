@@ -132,7 +132,7 @@ describe("authorize", () => {
     ["an unknown scope", { scope: "openid nope" }, "invalid_scope", "Unknown/invalid scope(s)"],
     ["no decision", { decision: undefined }, "access_denied", "Resource Owner did not authorize the request"],
     ["a denial", { decision: "deny" }, "access_denied", "Resource Owner did not authorize the request"],
-    ["another response type", { response_type: "token" }, "unsupported_response_type", "Client does not support this response type."],
+    ["another response type", { response_type: "device_code" }, "unsupported_response_type", "Client does not support this response type."],
     ["an unknown response type, whatever else is wrong", { response_type: "code zz", csrf: "zz", decision: "deny", scope: "nope" }, "unsupported_response_type", "Response type is not supported."],
   ])("sends %s back to the redirect URI", async (_, over, error, error_description) => {
     const { engine, session } = await setup();
@@ -153,9 +153,19 @@ describe("authorize", () => {
     expect(result.rawBody).toContain(`"error":${JSON.stringify(error)}`);
   });
 
-  it("fails without a response_type", async () => {
+  it.each<[string, string]>([["token", "Client does not support this response type."], ["code id_token", "Client does not support this response type."], ["token zz", "Response type is not supported."]])(
+    "answers response_type=%s in the fragment, encoded as an error is", async (response_type, description) => {
+      const { engine, session } = await setup();
+      const { headers } = await authorize(engine, session, { response_type, state: "a b+c&d/e:f?g=h'(~*)é%,;@!$" });
+      expect(headers?.location).toBe(`${CB}#error_description=${description.replaceAll(" ", "%20")}&iss=https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha`
+        + "&state=a%20b%2Bc%26d/e:f?g%3Dh'(~*)%C3%A9%25,;@!$&error=unsupported_response_type");
+    });
+
+  it.each([undefined, ""])("refuses response_type %o by method", async (response_type) => {
     const { engine, session } = await setup();
-    const result = await authorize(engine, session, { response_type: undefined, csrf: "zz" });
+    const query = { client_id: "app", redirect_uri: CB, scope: "openid", ...(response_type === undefined ? {} : { response_type }) };
+    expect((await engine.requestOAuth({ method: "GET", path: `${AT}/authorize`, query })).headers?.location).toMatch(/cb\?error_description=Missing%20parameter,%20'response_type'&iss=.*&error=invalid_request$/);
+    const result = await authorize(engine, session, { response_type, csrf: "zz" });
     expect(result.status).toBe(500);
     expect(result.rawBody).toContain(`"error":${JSON.stringify({ description: "Missing parameter, 'response_type'", message: "server_error" })}`);
   });
@@ -755,7 +765,7 @@ describe("a client with a journey of its own", () => {
     expect(to(await post(engine, own, bad, { decision: "allow", csrf: own }))).toMatchObject({ at: CB, error: "invalid_scope" });
     for (const early of [{ client_id: "nobody" }, { redirect_uri: "https://other.example.com/" }])
       expect(await post(engine, own, { ...query, ...early }, { decision: "allow", csrf: own })).toMatchObject({ status: 400 });
-    expect(to(await post(engine, own, { ...query, response_type: "token" }, { decision: "allow", csrf: own }))).toMatchObject({ error: "unsupported_response_type" });
+    expect(to(await post(engine, own, { ...query, response_type: "zz" }, { decision: "allow", csrf: own }))).toMatchObject({ error: "unsupported_response_type" });
     expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
   });
 
@@ -765,6 +775,18 @@ describe("a client with a journey of its own", () => {
     expectEmulationFailure(/^the consent page.*$/s);
     expect((await get(own, query)).status).toBe(501);
     expect(to(await post(engine, own, query, { decision: "allow", csrf: own }))).toMatchObject(CODE);
+  });
+
+  it("keeps the approval while its user is missing", async () => {
+    const { engine, approve, start, get, back } = await pinned();
+    const { params } = await start(), query = back(params), own = await approve(params);
+    const at = "managed/alpha_user", { body } = await engine.idm.request({ method: "GET", path: at, query: { _queryFilter: 'userName eq "zed"' } });
+    const { _id, _rev, ...user } = (body as { result: Record<string, JsonValue>[] }).result[0]!;
+    await engine.idm.request({ method: "DELETE", path: `${at}/${String(_id)}` });
+    expectEmulationFailure(/^the user of a session.*$/s);
+    expect((await get(own, query)).status).toBe(501);
+    await engine.idm.request({ method: "PUT", path: `${at}/${String(_id)}`, headers: { "If-None-Match": "*" }, body: user });
+    expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
   });
 
   it("reads its TxId from the query, and grants the scope that finishes it", async () => {

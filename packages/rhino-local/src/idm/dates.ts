@@ -29,8 +29,8 @@ export function storeDates(type: ManagedType, object: Document, evidence: Eviden
     const zone = /^[+-]00$/.test(hours) && minutes === "00" ? "Z" : `${hours}:${minutes}`;
     object[name] = `${year === "0000" ? "0001" : year}${rest}${seconds}${ms === "000" ? "" : `.${ms}`}${zone}`;
     if (stored && value !== stored[name] && object[name] === stored[name]) {
-      evidence.measured("a date written in another spelling of what is stored leaves _rev as it was", DATES);
-      evidence.assumed("an update that only spells a stored date another way runs its hooks and the sync");
+      evidence.measured("a date written in another spelling of what is stored is no change to the record, so it does not move _rev", DATES);
+      evidence.assumed("the update hooks and the sync take a stored date in another spelling for a change");
     }
   }
 }

@@ -546,28 +546,34 @@ of those fields exist on the id token, whose `aud` is the client id as a string.
 
 ### Refusals at `authorize`
 
-| Case                                     | Answer                                                                                                   |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| no scope, and no default scope           | redirect, `invalid_scope`, `No scope requested and no default scope configured`                          |
-| a scope the client lacks                 | redirect, `invalid_scope`, `Unknown/invalid scope(s)`                                                    |
-| no `decision`, or `deny`                 | redirect, `access_denied`, `Resource Owner did not authorize the request`                                |
-| `response_type=token`, client has `code` | redirect, `unsupported_response_type`, `Client does not support this response type.`                     |
-| no session, or one that ended            | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
-| a `redirect_uri` that is not registered  | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
-| an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
-| `response_type=zz`, `code zz` or `none`  | redirect, `unsupported_response_type`, `Response type is not supported.`                                 |
-| no `response_type`, or an empty one      | **500** HTML, `server_error`, `Missing parameter, 'response_type'`                                       |
-| no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
+| Case                                           | Answer                                                                                                   |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| no scope, and no default scope                 | redirect, `invalid_scope`, `No scope requested and no default scope configured`                          |
+| a scope the client lacks                       | redirect, `invalid_scope`, `Unknown/invalid scope(s)`                                                    |
+| no `decision`, or `deny`                       | redirect, `access_denied`, `Resource Owner did not authorize the request`                                |
+| `response_type=token`, client has `code`       | redirect **in the fragment**, `unsupported_response_type`, `Client does not support this response type.` |
+| no session, or one that ended                  | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
+| a `redirect_uri` that is not registered        | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
+| an unknown client                              | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
+| `response_type=zz`, `code zz` or `none`        | redirect, `unsupported_response_type`, `Response type is not supported.`                                 |
+| a GET with no `response_type`, or an empty one | redirect, `invalid_request`, `Missing parameter, 'response_type'`                                        |
+| the same as a POST                             | **500** HTML, `server_error`, `Missing parameter, 'response_type'`                                       |
+| no `csrf`, or a wrong one (a POST)             | 400 HTML, `bad_request`, no description                                                                  |
 
 With several wrong at once (2026-12-29) the order is: an unknown client, a bad
 `redirect_uri`, a bad `response_type`, a missing or wrong `csrf`, `deny`, a bad
 scope. A client with a pinned journey keeps its approval through each of them.
-Not measured: an unknown client with a bad `redirect_uri` or `response_type`, and
-those two together. No session comes before a bad scope
+No session comes before a bad scope
 (2026-12-27).
 
 `token`, `id_token`, `code token` and `device_code` get the message about the
-client, so AM knows those types. `CODE` gets the other one.
+client, so AM knows those types. `CODE` gets the other one. With `token` or
+`id_token` among the words, known or not, the refusal is in the fragment:
+`<redirect_uri>#error_description=…&iss=…&state=…&error=…`.
+
+The values of a refusal are encoded for a URL, not as a form is: a space is `%20`,
+and `/ : ? @ , ; ! $ ' ( ) * ~` stay as they are. The redirect with a `code`
+encodes them as a form (`+`, `%2F`) (2026-12-29).
 
 `authorize` does not look at `code_challenge_method`: with `zz`, `s256` or
 `PLAIN` it gives a code all the same. The exchange then answers 400
