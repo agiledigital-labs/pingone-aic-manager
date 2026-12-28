@@ -4,15 +4,19 @@ import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ConfigInput, type Document, type InternalRole, type ManagedType, type RestRequest } from "../../src/idm/index.ts";
 import type { JsonValue } from "../../src/protocol.ts";
 import { RhinoRunner } from "../../src/runner.ts";
+import { Links, relation } from "../../src/idm/relationships.ts";
 import { js } from "./fixtures.ts";
 
 const S = { type: "string" };
 const node = (extra: Document = {}): Document => ({ type: "relationship", validate: true, resourceCollection: [{ path: "internal/role", label: "Internal Role" }], ...extra });
+const toUser = (reversePropertyName: string): Document => ({ type: "relationship", validate: true, reverseRelationship: true, reversePropertyName,
+  resourceCollection: [{ path: "managed/alpha_user", label: "User" }] });
 const withHook = (event: string, role: string) => js(`if (object.name === '${event}') object.one = { _ref: 'internal/role/${role}' };`);
 const thing = { name: "thing", schema: { properties: { name: S, one: node(), shown: node({ returnByDefault: true }), loose: node({ validate: false }),
   many: { type: "array", items: node() } }, required: ["name"] }, onCreate: withHook("create", "desk"), onUpdate: withHook("update", "openidm-reg") } as unknown as ManagedType;
 const user = { name: "alpha_user", schema: { properties: { userName: S,
-  authzRoles: { type: "array", returnByDefault: false, items: node({ reverseRelationship: true, reversePropertyName: "authzMembers" }) } } } } as unknown as ManagedType;
+  authzRoles: { type: "array", returnByDefault: false, items: node({ reverseRelationship: true, reversePropertyName: "authzMembers" }) },
+  manager: { ...toUser("reports"), returnByDefault: false }, reports: { type: "array", returnByDefault: false, items: toUser("manager") } } } } as unknown as ManagedType;
 const DESK: InternalRole = { _id: "desk", _rev: "abc-7", name: "Service desk", description: "Operators", condition: null, privileges: [{ name: "p" }], temporalConstraints: [] };
 
 let runner: RhinoRunner;
@@ -98,6 +102,25 @@ describe("authzRoles", () => {
       await patch(USER, "add", "/authzRoles/-", role("openidm-reg"));
       expect((await call("GET", `${USER}/authzRoles`, undefined, { _queryFilter })).body).toMatchObject({ resultCount: count });
     });
+  it("is kept under the role's authzMembers, in each fork apart", () => {
+    let id = 0;
+    const links = new Links(() => `e${++id}`), by = relation(user, "authzRoles")!, members = () => links.from("internal/role/desk", "authzMembers").map((link) => link.far);
+    const first = links.add(by, "managed/u1", "internal/role/desk", {}), second = links.add(by, "managed/u2", "internal/role/openidm-reg", {});
+    expect(members()).toEqual(["managed/u1"]);
+    links.retarget(second, "internal/role/desk", {});
+    expect(members()).toEqual(["managed/u1", "managed/u2"]);
+    const fork = new Links(() => "f1");
+    fork.inherit(links);
+    links.remove(first);
+    expect(members()).toEqual(["managed/u2"]);
+    expect(fork.from("internal/role/desk", "authzMembers")).toHaveLength(2);
+  });
+  it.each(["authzMembers", "loose/*"])("cannot name what the role is not known to hold: %s", async (selector) => {
+    expectEmulationFailure(selector === "authzMembers" ? /^idm-relationship\/read: .* authzMembers of a linked record$/ : /^idm-relationship\/read: .*internal\/role\/nope.*$/);
+    const path = selector === "authzMembers" ? `${USER}/authzRoles` : ONE;
+    if (path === ONE) await make(ONE, { name: "x", loose: role("nope") });
+    expect((await call("GET", path, undefined, selector === "authzMembers" ? { _queryFilter: "true", _fields: selector } : { _fields: selector })).status).toBe(501);
+  });
   it("is written from an IDM script, whose refusal it can catch", async () => {
     const source = `var P = 'managed/${USER}', out = {};
       openidm.patch(P, null, [{ operation: 'add', field: '/authzRoles/-', value: { _ref: 'internal/role/openidm-reg' } }]);
@@ -112,7 +135,59 @@ describe("authzRoles", () => {
   });
 });
 
+describe("a query of users by their links", () => {
+  const OTHER = "alpha_user/00000000-0000-4000-8000-000000000002";
+  beforeEach(async () => {
+    await make(OTHER, { userName: "u2" });
+    await make(USER, { userName: "u1", authzRoles: [role("desk")], manager: { _ref: `managed/${OTHER}` } });
+  });
+  it.each<[string, string[]]>([["authzRoles pr", ["u1"]], ["!(authzRoles pr)", ["u2"]], ["manager pr", ["u1"]], ["reports pr", ["u2"]],
+    ["!(reports pr)", ["u1"]], ['authzRoles/_ref eq "internal/role/desk"', []], ['authzRoles/_refResourceId eq "desk"', []], ["authzRoles/_ref pr", []],
+    ['authzRoles eq "desk"', []], ['!(manager/_refResourceId eq "x")', ["u1", "u2"]]])("%s", async (_queryFilter, found) => {
+    const { status, body } = await call("GET", "alpha_user", undefined, { _queryFilter, _sortKeys: "userName" });
+    expect([status, (body.result as Document[] | undefined)?.map((one) => one.userName)]).toEqual([200, found]);
+  });
+  it("no longer finds a record whose link was removed, from either end", async () => {
+    await patch(USER, "replace", "/authzRoles", []);
+    await call("DELETE", OTHER);
+    for (const _queryFilter of ["authzRoles pr", "manager pr", "reports pr"]) {
+      expect((await call("GET", "alpha_user", undefined, { _queryFilter })).body).toMatchObject({ resultCount: 0 });
+    }
+  });
+});
+
+describe("a write whose answer cannot be given", () => {
+  const unknown = /^idm-relationship\/read: .*internal\/role\/nope.*$/;
+  const fields = { _fields: "loose/*" };
+  it("creates nothing", async () => {
+    expectEmulationFailure(unknown);
+    expect((await call("PUT", ONE, { name: "x", loose: role("nope") }, fields, { "If-None-Match": "*" })).status).toBe(501);
+    expect((await call("GET", ONE)).status).toBe(404);
+  });
+  it("changes nothing", async () => {
+    await make(ONE, { name: "x", loose: role("desk") });
+    expectEmulationFailure(unknown);
+    expect((await call("PATCH", ONE, [{ operation: "replace", field: "/loose", value: role("nope") }, { operation: "replace", field: "/name", value: "y" }], fields)).status).toBe(501);
+    expect(await get(ONE, "name,loose")).toMatchObject({ name: "x", loose: role("desk") });
+  });
+  it("makes no link", async () => {
+    await make(USER, { userName: "u1" });
+    expectEmulationFailure(/^idm-relationship\/read: .* authzMembers of a linked record$/);
+    expect((await call("POST", `${USER}/authzRoles`, role("desk"), { _action: "create", _fields: "authzMembers" })).status).toBe(501);
+    expect(await get(USER, "authzRoles")).toMatchObject({ authzRoles: [] });
+  });
+});
+
 describe("the roles the test supplies", () => {
+  it("add to the built-in ones, and are the whole of what the tenant adds", async () => {
+    expect((await make(ONE, { name: "x", one: role("openidm-admin") })).status).toBe(201);
+    expect(message(await patch(ONE, "replace", "/one", role("other")))).toEqual(absent("other"));
+  });
+  it("cannot be changed through a read", async () => {
+    await make(ONE, { name: "x", one: role("desk") });
+    ((await get(ONE, "one/*")).one as Document).name = "changed";
+    expect(await get(ONE, "one/*")).toMatchObject({ one: { name: "Service desk" } });
+  });
   it("are optional: without them the built-in ones are known, and another is a fault", async () => {
     emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [thing] } }), runner);
     expect((await make(ONE, { name: "x", one: role("platform-provisioning") })).status).toBe(201);

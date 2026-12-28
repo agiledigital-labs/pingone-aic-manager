@@ -175,8 +175,12 @@ describe("authorize", () => {
   it("says when it guesses which of two faults AM names", async () => {
     const { engine, session } = await setup();
     const guessed = (result: { provenance: unknown }) => JSON.stringify(result.provenance).includes("which of two things wrong");
-    for (const [over, guess] of [[{ scope: "nope" }, false], [{ scope: "nope", csrf: undefined }, false], [{ scope: "nope", csrf: "zz" }, true], [{ scope: "nope", decision: "deny" }, true]] as const)
-      expect(guessed(await authorize(engine, session, over))).toBe(guess);
+    for (const csrf of ["zz", undefined]) for (const over of [{ scope: "nope" }, { decision: "deny" }]) {
+      const refused = await authorize(engine, session, { ...over, csrf });
+      expect([refused.status, guessed(refused)]).toEqual([400, false]);
+    }
+    const denied = await authorize(engine, session, { scope: "nope", decision: "deny" });
+    expect([denied.params.error, guessed(denied)]).toEqual(["access_denied", false]);
     for (const [over, guess] of [[{ redirect_uri: "https://other.example.com/" }, false], [{ redirect_uri: "https://other.example.com/", code_verifier: "wrong" }, true]] as const) {
       const { params } = await authorize(engine, session, { code_challenge: "right" });
       const first = await token(engine, params.code, { code_verifier: "right", ...over });
@@ -598,14 +602,14 @@ describe("may-act scripts", () => {
     read("client", function () { return clientProperties.clientId; }); read("may", function () { return token.getMayAct(); });
     token.setMayAct(out);`);
   it("reads the claims of each token by name", async () => {
-    const common = ["sub", "subname", "aud", "iat", "exp", "realm", "tokenName", "acr", "tier", "scope", "cts", "grant_type", "auth_level", "expires_in", "azp", "none"];
+    const common = ["sid", "sub", "subname", "aud", "iat", "exp", "realm", "tokenName", "acr", "tier", "scope", "cts", "grant_type", "auth_level", "expires_in", "azp", "none"];
     const { accessToken, idToken } = await exchange({ overrides: both, atm: `accessToken.setField("tier", "gold"); accessToken.setMayAct({ sub: "atm" });`,
       scripts: { access: report(common.filter((name) => name !== "none").concat("none")), id: report(common) } });
     const prohibited = (name: string) => `threw InternalError: Access to Java class "${name}" is prohibited.`;
-    expect(accessToken!.may_act).toEqual({ sub: `string:${ID}`, subname: `string:${ID}`, aud: "string:app", iat: `number:${String(accessToken!.iat)}`, exp: `number:${String(accessToken!.exp)}`, realm: "string:/alpha",
+    expect(accessToken!.may_act).toEqual({ sid: "null", sub: `string:${ID}`, subname: `string:${ID}`, aud: "string:app", iat: `number:${String(accessToken!.iat)}`, exp: `number:${String(accessToken!.exp)}`, realm: "string:/alpha",
       tokenName: "string:access_token", acr: "null", tier: "string:gold", scope: prohibited("java.util.LinkedHashSet"), cts: prohibited("org.forgerock.am.cts.api.tokens.TokenType"),
       grant_type: "string:authorization_code", auth_level: "number:0", expires_in: "number:3600", azp: "null", none: "null", scopes: `string:["openid"]`, user: `string:${ID}`, client: "string:app", may: expect.stringMatching(/^object:/) as string });
-    expect(idToken!.may_act).toEqual({ sub: `string:${ID}`, subname: `string:${ID}`, aud: "string:app", iat: `number:${String(idToken!.iat)}`, exp: `number:${String(idToken!.exp)}`, realm: "string:/alpha",
+    expect(idToken!.may_act).toEqual({ sid: `string:${String(idToken!.sid)}`, sub: `string:${ID}`, subname: `string:${ID}`, aud: "string:app", iat: `number:${String(idToken!.iat)}`, exp: `number:${String(idToken!.exp)}`, realm: "string:/alpha",
       tokenName: "string:id_token", acr: "string:0", tier: "null", scope: "null", cts: "null", grant_type: "null", auth_level: "null", expires_in: "null", azp: "string:app", none: "null", scopes: "string:[]", user: `string:${ID}`, client: "string:app", may: "null" });
   });
 
@@ -615,9 +619,24 @@ describe("may-act scripts", () => {
     expect({ status, may_act: accessToken?.may_act, idToken }).toEqual({ status: 200, may_act: { sub: "a" }, idToken: undefined });
   });
 
+  it("runs the client's own when the realm has one too", async () => {
+    const config = { oauthProvider: { coreOAuth2Config: { accessTokenMayActScript: "realms", oidcMayActScript: "realms" }, pluginsConfig: {} } };
+    const { accessToken, idToken } = await exchange({ config, overrides: both, scripts: { realms: may(`token.setMayAct({ sub: "realm" });`), access: may(`token.setMayAct({ sub: "a" });`), id: may(`token.setMayAct({ sub: "i" });`) } });
+    expect([accessToken, idToken]).toMatchObject([{ may_act: { sub: "a" } }, { may_act: { sub: "i" } }]);
+  });
+
   it.each(["access", "id"])("answers a 500 when the %s one throws", async (which) => {
     const scripts = { access: may(""), id: may(""), [which]: may(`throw new Error("no");`) };
     expect(await exchange({ overrides: both, scripts })).toMatchObject({ status: 500, body: { error: "server_error", error_description: "Error running may_act script" } });
+  });
+
+  it("gives the access token's objects and arrays, which it can change, and the id token none of them", async () => {
+    const { accessToken, idToken } = await exchange({ overrides: both,
+      atm: `accessToken.setField("box", { a: 1, b: { c: "x" } }); accessToken.setField("list", ["p", "q"]); accessToken.setField("aud", ["a1", "b1"]);`,
+      scripts: { access: may(`token.getField("box").a = 2; token.setMayAct({ inner: token.getField("box").b.c, keys: Object.keys(token.getField("box")).join(), aud: token.getField("aud").length, last: token.getField("list")[1] });`), id: may(`token.setMayAct({ none: token.getField("box") === null && token.getField("list") === null });`) } });
+    expect(accessToken).toMatchObject({ box: { a: 2, b: { c: "x" } }, list: ["p", "q"], aud: ["a1", "b1"], may_act: { inner: "x", keys: "a,b", aud: 2, last: "q" } });
+    expect(idToken).toMatchObject({ aud: "app", may_act: { none: true } });
+    expect(idToken).not.toHaveProperty("box");
   });
 
   it("faults on a field whose value was not measured", async () => {
@@ -666,6 +685,7 @@ describe("a client with a journey of its own", () => {
   const pinned = async () => {
     const made = await setup({ advanced: { treeName: inherited("p") }, scripts: { p: script(`
         if (callbacks.isEmpty()) callbacksBuilder.textInputCallback("Code");
+        else if (callbacks.getTextInputCallbacks().get(0) === "fail") throw new Error("no");
         else { nodeState.putShared("username", "zed"); action.goTo("true").putSessionProperty("type", String(requestParameters.get("authIndexType").get(0))); }`) },
       claims: `({ values: { type: session.getProperty("type") } });`,
       config: { trees: { t: { entryNodeId: "n", nodes: { n: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } } } }, p: other },
@@ -704,6 +724,73 @@ describe("a client with a journey of its own", () => {
     const again = await get(session, query);
     expect(again).toMatchObject({ at: LOGIN, params: { authIndexType: "composite_advice" } });
     expect(again.params.authIndexValue).not.toBe(params.authIndexValue);
+  });
+
+  const post = (engine: JourneyEmulator, session: string | undefined, query: Record<string, string>, form: Record<string, string>) =>
+    engine.requestOAuth({ method: "POST", path: `${AT}/authorize`, ...(session === undefined ? {} : { cookies: { sso: session } }), query, form });
+  const to = (result: { headers?: Record<string, string> }) => {
+    const location = result.headers!.location!;
+    return Object.fromEntries([["at", location.split("?")[0]!], ...new URL(location).searchParams]) as Record<string, string>;
+  };
+  const CODE = { at: CB, code: expect.any(String) as string }, ADVICE = { at: LOGIN, authIndexType: "composite_advice" };
+
+  it("refuses by csrf, then decision, then scope once it is done, and can still finish", async () => {
+    const { engine, approve, start, get, back } = await pinned();
+    const { params } = await start(), query = back(params), own = await approve(params);
+    const bad = { ...query, scope: "nope" };
+    for (const [asked, form] of [[query, { decision: "allow", csrf: "no" }], [query, { decision: "deny", csrf: "no" }], [bad, { decision: "allow", csrf: "no" }]] as const)
+      expect(await post(engine, own, asked, form)).toMatchObject({ status: 400, rawBody: expect.stringContaining('"message":"bad_request"') as string });
+    for (const asked of [query, bad]) expect(to(await post(engine, own, asked, { decision: "deny", csrf: own }))).toMatchObject({ at: CB, error: "access_denied" });
+    expect(to(await post(engine, own, bad, { decision: "allow", csrf: own }))).toMatchObject({ at: CB, error: "invalid_scope" });
+    expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
+  });
+
+  it("reads its TxId from the query, and grants the scope that finishes it", async () => {
+    const { engine, approve, start, back } = await pinned();
+    const { params } = await start(), query = back(params), own = await approve(params);
+    const { TxId, oauthObjectKey, ...rest } = query, form = { decision: "allow", csrf: own };
+    expect(to(await post(engine, own, { ...rest, oauthObjectKey: oauthObjectKey! }, { ...form, TxId: TxId! }))).toMatchObject(ADVICE);
+    expect(to(await post(engine, own, rest, form))).toMatchObject(ADVICE);
+    const done = to(await post(engine, own, { ...query, scope: "openid extra" }, { ...form, TxId: TxId!, oauthObjectKey: oauthObjectKey! }));
+    expect(done).toMatchObject(CODE);
+    expect(((await token(engine, done.code!)).body as { scope: string }).scope.split(" ").sort()).toEqual(["extra", "openid"]);
+  });
+
+  it("puts nothing of a form in its goto, which only a POST of the form again finishes", async () => {
+    const { engine, approve, get, back } = await pinned();
+    const form = { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", decision: "allow" };
+    const params = to(await post(engine, undefined, {}, form)), query = back(params), own = await approve(params);
+    expect(Object.keys(query).sort()).toEqual(["TxId", "oauthObjectKey"]);
+    expect(await get(own, query)).toMatchObject({ status: 400, rawBody: expect.stringContaining(`{"description":"Missing parameter, 'client_id'","message":"invalid_request"}`) as string });
+    expect(to(await post(engine, own, query, { ...form, csrf: own }))).toMatchObject(CODE);
+  });
+
+  it("asks again after a journey that failed, whose advice still works", async () => {
+    const { engine, session, approve, start, get, back } = await pinned();
+    const { params } = await start(), query = back(params), at = { authIndexType: params.authIndexType!, authIndexValue: params.authIndexValue! };
+    const first = await engine.request({ method: "POST", path: "authenticate", query: at, body: {} });
+    const answer = structuredClone(first.body) as { callbacks: { input: { value: string }[] }[] };
+    answer.callbacks[0]!.input[0]!.value = "fail";
+    expect(await engine.request({ method: "POST", path: "authenticate", query: at, body: answer })).toMatchObject({ status: 401 });
+    expect(await get(session, query)).toMatchObject({ at: LOGIN, params: { authIndexType: "composite_advice" } });
+    expect(await get(await approve(params), query)).toMatchObject({ at: CB });
+  });
+
+  it("approves a transaction for the first of two journeys only", async () => {
+    const { engine, start, get, back } = await pinned();
+    const { params } = await start(), at = { authIndexType: params.authIndexType!, authIndexValue: params.authIndexValue! };
+    const ask = (body: JsonValue) => engine.request({ method: "POST", path: "authenticate", query: at, body });
+    const [one, two, three] = [await ask({}), await ask({}), await ask({})];
+    const answers = await Promise.all([ask(one.body), ask(two.body)]);
+    expect(answers.map(({ status }) => status).sort()).toEqual([200, 500]);
+    expect(await ask(three.body)).toMatchObject({ status: 500, body: { message: "Unable to approve transaction" } });
+    const { tokenId } = answers.find(({ status }) => status === 200)!.body as { tokenId: string };
+    expect(await get(tokenId, back(params))).toMatchObject({ at: CB });
+  });
+
+  it("starts a new one for a TxId AM never gave", async () => {
+    const { session, start, get, back } = await pinned();
+    expect(await get(session, { ...back((await start()).params), TxId: "4f0f7b52-3c0e-4a59-9d0a-7f1d3f1f0a11" })).toMatchObject({ at: LOGIN, params: { authIndexType: "composite_advice" } });
   });
 
   it("asks for it whatever session there is, and before it is done", async () => {

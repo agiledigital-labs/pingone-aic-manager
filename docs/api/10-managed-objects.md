@@ -2796,15 +2796,31 @@ both user types (2026-12-29); the other integer attributes were not probed.
 | `notadate`, `2026`, `""`, a number, `true`                                               | 400                                                                |
 | `sw` or `co` with `2026` or `20260601`                                                   | 400                                                                |
 | `sw` or `co` with a whole date and time                                                  | 200; which records it matches was not settled                      |
+| `2026-02-30…`, `2025-02-29…`, `1500-02-29…`, `…+24:00`, `…+00:75`, `1.5`, `-5`           | 400                                                                |
+| `…+15:00`, `…+18:00`                                                                     | an instant                                                         |
+| `0001-…`, `0099-…`                                                                       | that year, not 1901 or 1999; `0000-…` is `0001-…`                  |
+| `1e3`, not quoted                                                                        | 400 `A value could not be parsed as a valid query filter`          |
 
 The 400 is `The request cannot be processed because it contained an illegal
 filter assertion value '<literal>' for field '/frIndexedDate2'`. Over REST and in
-AM's error text it is HTML-escaped: `'` is `&#39;` and `+` is `&#43;`.
+AM's error text it is HTML-escaped: `'` is `&#39;` and `+` is `&#43;`. With two
+such literals in one filter, whatever joins them, it names the one written first.
 
-Written values are stricter to read back than to filter on: `20260601000000Z`
-and `2026-06-01T00:00Z` are stored as `2026-06-01T00:00:00Z`, a fraction is
-stored to the millisecond, and an offset is kept as written. `2026-06-01`, no
-zone, `+1000`, `notadate` and `""` are a 400 on write, `… an error occurred while
+**A write takes the forms a filter takes and the compact one**, and stores one
+spelling (`frIndexedDate2`, 2026-12-29):
+
+| Written                                            | Stored, and answered        |
+| -------------------------------------------------- | --------------------------- |
+| `20260601000000Z`, `2026-06-01T00:00Z`, `…00.000Z` | `2026-06-01T00:00:00Z`      |
+| `…00.5Z`, `20260601000000.5Z`                      | `…00.500Z`                  |
+| `…00.123456Z`, `…00.1239+10:00`                    | `…00.123Z`, `…00.123+10:00` |
+| `…T10:00:00+10:00`, `…+10`, `20260601100000+1000`  | `2026-06-01T10:00:00+10:00` |
+| `+00:00`, `-00:00`, lower-case `z`                 | `Z`                         |
+| `0000-01-01T00:00:00Z`                             | `0001-01-01T00:00:00Z`      |
+| a date alone, no zone, `…T00:00:00+1000`, `…T00Z`  | 400                         |
+| `2026-02-30…`, month 13, hour 24, second 60, `""`  | 400                         |
+
+The 400 is `The request cannot be processed because an error occurred while
 encoding the values for the field '/frIndexedDate2': 'Could not parse the JSON
 value '…' as an ISO 8601 date and time'`.
 
@@ -2815,9 +2831,12 @@ record has no value for the property:
 | Filter, on a record without the property         | `alpha_user`, `bravo_user` | a type under `managed/*` |
 | ------------------------------------------------ | -------------------------- | ------------------------ |
 | `!(x eq …)`, `!(x co …)`, `!(x sw …)`, `!(x pr)` | matches                    | matches                  |
-| `!(x gt …)`                                      | **does not match**         | matches                  |
-| `!(x ge …)`, `!(x lt …)`, `!(x le …)`            | not measured               | matches                  |
+| `!(x gt …)`, and `ge`, `lt`, `le`                | **does not match**         | matches                  |
+| `!(x gt … or false)`, `!(x gt … and true)`       | matches                    | not measured             |
 | `x gt …`                                         | does not match             | does not match           |
+
+The rule holds only for a `!` directly on the comparison, once double negations
+have cancelled: `!(!(x gt …))` does not match, and `!(!(x gt …) or false)` does.
 
 So on a user `frIndexedDate2 gt d` and `!(frIndexedDate2 gt d)` together leave
 out everyone with no date. It was measured on `frIndexedDate2` and on the string
@@ -2825,6 +2844,21 @@ out everyone with no date. It was measured on `frIndexedDate2` and on the string
 `!(frIndexedDate2 pr) or !(frIndexedDate2 gt d)`. On the generic type it was
 measured for a string, a number, a nested string and an undeclared property, with
 `null` stored or nothing.
+
+**Querying by a relationship** (verified 2026-12-29). Three throwaway
+`alpha_user` records, one with a `manager` and an `authzRoles` link, in a query of
+`managed/alpha_user` over REST:
+
+| Filter                                                                                                   | Finds                                     |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `authzRoles pr`, `manager pr`                                                                            | the user with the link                    |
+| `reports pr`                                                                                             | the manager, though `manager` was written |
+| `!(authzRoles pr)`                                                                                       | the others                                |
+| `manager/_ref eq …`, `manager/_refResourceId eq …`, `authzRoles/_ref pr`, `authzRoles/_refResourceId pr` | nobody, 200                               |
+| `authzRoles/name pr`, `authzRoles eq …`, `gt …`, `sw …`                                                  | nobody, 200                               |
+| `!(manager/_refResourceId eq …)`, `!(authzRoles/_ref eq …)`                                              | everybody                                 |
+
+To find users by whom they link to, query the relationship from the other end.
 
 **An explicitly written `[]` is not present.** a wrote `[]` to
 `frIndexedMultivalued1` and `frUnindexedMultivalued1` and PATCHed `roles` to

@@ -349,10 +349,15 @@ Three steps. `<advice>` is the `authIndexValue` from step 1, URL-encoded.
 
 Step 3 posts the **`goto` URL** — it already carries every authorize parameter,
 so do not rebuild it. Keep its query as the query: a POST without the `TxId`
-that is in it starts a new transaction. **Do not resend `oauthObjectKey`** in
-the step-3 body: that re-issues the advice and returns no code (measured
-2026-09-03). In the query, where `goto` has it, it makes no difference
-(2026-12-29).
+that is in it, or with it only in the body, starts a new transaction.
+`oauthObjectKey` makes no difference, in the query, the body or both (measured
+2026-12-29; the 2026-09-03 note that it re-issued the advice from the body did
+not repeat).
+
+If step 1 was itself a POST with a form, `goto` has only `TxId` and
+`oauthObjectKey`. A GET of it is a 400 `invalid_request`,
+`Missing parameter, 'client_id'`. POST the form again, with the `csrf`, to
+`authorize?TxId=…`.
 
 A `GET` of `goto` instead of a `POST` returns AM's `OAuth2 Authorization Server`
 HTML shell — a browser resolves that client-side, a script cannot. Post the
@@ -382,7 +387,7 @@ Realm `alpha`, a throwaway client, user and journeys, deleted afterwards.
 | the same with a scope the client lacks                                    | the `invalid_scope` redirect, session or not                                                               |
 | a POST with `decision=deny` or a wrong `csrf`, before the journey         | a new advice                                                                                               |
 | `goto` before the journey is done                                         | a new advice                                                                                               |
-| `goto` with the session the journey gave                                  | the code, once; the same again gives a new advice. A changed `state` is accepted                           |
+| `goto` with the session the journey gave                                  | the code, once; the same again gives a new advice. So are its other parameters: see below                  |
 | `goto` with that session, by POST with `decision=deny`, or a wrong `csrf` | the `access_denied` redirect, and the 400 `bad_request` page                                               |
 | `goto` with another live session, or none, after the journey              | 302 to the login page with `authIndexType=service&authIndexValue=<tree>`; the transaction can still finish |
 | the advice again, without a session, after its journey succeeded          | 500, `{"code":500,"reason":"Internal Server Error","message":"Unable to approve transaction"}`             |
@@ -398,7 +403,18 @@ Realm `alpha`, a throwaway client, user and journeys, deleted afterwards.
   it is the first of them. `auth_time` is that of the new login. `acr_values`
   on the request does not avoid the advice.
 
-Not measured: a pinned journey that fails.
+- **The transaction does not hold on to the request.** With the `TxId`, a
+  changed `scope` gives a code with the changed scope, and a changed `state`, an
+  added `nonce` or `code_challenge` and another `oauthObjectKey` are taken.
+- A `TxId` that was never issued gets a new advice, like none at all.
+- After the approval, a refusal does not use the transaction up: a bad `csrf` is
+  the 400 page even with a bad scope or a `deny`, and `deny` with a bad scope is
+  `access_denied`.
+- A journey that fails is the usual 401 `Login failure`. `goto` then gets a new
+  advice. The first advice can still be tried again, and once its journey
+  succeeds the first `goto` gives the code.
+- Two logins started from one advice: the first to finish is a 200, the second
+  the 500 above.
 
 ### Default ACR values (verified 2026-12-29)
 
@@ -522,7 +538,11 @@ Next-gen scripts, set on the client with `providerOverridesEnabled`. A client
 | access | each claim in "The tokens" by name, whatever the modification script `setField`, and its `may_act` and `act`                                                                                           | `scope` (`java.util.LinkedHashSet`), `cts` (`org.forgerock.am.cts.api.tokens.TokenType`) |
 | id     | `sub`, `subname`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `realm`, `iss`, `tokenName`, `tokenType`, `auditTrackingId`, `at_hash`, `c_hash`, `s_hash`, `sid`, `azp`, `org.forgerock.openidconnect.ops` | none                                                                                     |
 
-Any other name is null. `nonce`, when one was sent, was not read.
+Any other name is null. `nonce`, when one was sent, was not read. A field the
+modification script `setField` on the access token reads back whatever its type:
+string, number, boolean, object, array, or an `aud` with several values. An
+object read this way is the token's own, so changing it changes the claim. None
+of those fields exist on the id token, whose `aud` is the client id as a string.
 
 ### Refusals at `authorize`
 
@@ -537,8 +557,9 @@ Any other name is null. `nonce`, when one was sent, was not read.
 | an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
 | no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
 
-No session is noticed before a bad scope, and so is a missing `csrf` (both sent
-together, 2026-12-27).
+With several wrong at once (2026-12-29): a missing or wrong `csrf` comes before
+`deny`, and `deny` before a bad scope. No session comes before a bad scope
+(2026-12-27).
 
 A redirect carries `error_description`, `iss`, `state`, `error`. The HTML is
 titled `OAuth2 Error Page` and holds the error in a `pageData` script variable.
@@ -643,7 +664,8 @@ know, or none, is 401 `invalid_token` at userinfo.
   `authIndexType`/`authIndexValue`: see
   [Pinning the sign-in journey](#pinning-the-sign-in-journey-treename). The
   three-step advice flow was driven to a `code` and an `access_token`; adding
-  `oauthObjectKey` to step 3 returned an advice instead.
+  `oauthObjectKey` to step 3 returned an advice instead, which did not repeat on
+  2026-12-29.
 - Tenant: `<your-tenant>.forgeblocks.com`, realm `alpha`
 - Date: 2026-08-15
 - Calls: `POST …/OAuth2Client?_action=template` still returns the 115-field,

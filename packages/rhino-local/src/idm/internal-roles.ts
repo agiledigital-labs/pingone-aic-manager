@@ -21,7 +21,7 @@ const BUILT_IN: Readonly<Record<string, string>> = {
 
 export class InternalRoles {
   private readonly roles = new Map<string, Document>();
-  /** Whether the caller listed the tenant's roles, so that one that is not here does not exist. */
+  /** Whether the caller listed the roles its tenant adds to the built-in ones, so that one that is not here does not exist. */
   readonly complete: boolean;
 
   constructor(supplied: readonly InternalRole[] | undefined) {
@@ -31,7 +31,7 @@ export class InternalRoles {
   }
 
   private add({ _id, _rev, name, description, condition }: InternalRole): void {
-    this.roles.set(`${INTERNAL_ROLE}/${_id}`, { _id, _rev: _rev ?? "0", name: name ?? null, description: description ?? null, condition: condition ?? null });
+    this.roles.set(`${INTERNAL_ROLE}/${_id}`, Object.freeze({ _id, _rev: _rev ?? "0", name: name ?? null, description: description ?? null, condition: condition ?? null }));
   }
 
   /** The fields of its own that a role has, by `internal/role/<id>`. */

@@ -882,13 +882,17 @@ against a throwaway endpoint that echoed its request:
 
 - An `undefined` anywhere in the content, at the top, in a nested object or in an
   array, is sent as `null` and its key is kept, as for `create` and `update`.
-  `NaN` is sent as the string `"NaN"`.
-- A param that is `undefined` or `null` is left out. A param holding an object
-  throws `The value '{z=null}' for additional parameter 'p' is not of expected
-type String`.
+  `NaN`, `Infinity` and `-Infinity` are sent as strings, and `-0` as `0`.
+- A param that is `undefined` or `null` is left out. A number is sent as Java
+  writes a double, `1` as `"1.0"` and `-0` as `"-0.0"`; a boolean as `"true"`.
+- A param holding an object or an array throws an error a script can catch, `The
+value '{z=null}' for additional parameter 'p' is not of expected type String`. With
+  several, it names the first in the order they were written. A numeric key is an
+  `InternalError` instead.
 - `undefined` as the whole content, params or fields argument is an
   `InternalError: Can't find method …IdmIntegrationServiceScriptWrapper.action(…)`.
-  `null` content is accepted, and so is leaving the trailing arguments out.
+  `null` content is accepted, `null` params are no params, and the trailing
+  arguments can be left out.
 
 ### `openidm.query` fields argument (verified 2026-12-27)
 

@@ -2114,7 +2114,8 @@ when required"):
 
 - On `alpha_user` and `bravo_user`, a negated ordering does not match a record
   with no value for the property, while a negated `eq`, `co`, `sw` or `pr` does.
-  A type under `managed/*` matches in every case. The table is in
+  A type under `managed/*` matches in every case. It is only the `!` directly on
+  the comparison: `!(x gt … or false)` matches the record. The table is in
   `docs/api/10-managed-objects.md`, "Negating a comparison on an absent value".
 - Every user date attribute filters by instant with all five comparison
   operators. The 2026-11-06 notes covered only two of them, with `eq`, `gt` and
@@ -2122,9 +2123,11 @@ when required"):
 
 ## 2026-12-29 — a pinned client's `goto` keeps `oauthObjectKey`, and its id token has no `acr`
 
-- The 2026-09-03 note that resending `oauthObjectKey` returns no code is about
-  the POST body. In the query of `goto`, where AM puts it, it changes nothing
-  (`docs/api/05-oauth2-oidc.md`, "What a pinned client's transaction accepts").
+- The 2026-09-03 note that resending `oauthObjectKey` returns no code did not
+  repeat. In the query, the body or both, it changes nothing
+  (`docs/api/05-oauth2-oidc.md`, "Driving a tree-pinned client headlessly").
+- The transaction does not hold on to the request it was started for: the
+  approved `TxId` gives a code for a changed `scope`.
 - An id token from a client with a `treeName` has no `acr` unless the client has
   `defaultAcrValues`.
 - A `defaultAcrValues` entry that `loaMapping` maps to `[Empty]` sends every

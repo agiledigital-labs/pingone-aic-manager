@@ -24,6 +24,13 @@ export class Transactions {
     this.held.set(id, { client, tree });
     return id;
   }
+  /** Gives one the session its journey made. False when it has one already: AM approves a transaction once. */
+  approve(id: string, session: string): boolean {
+    const transaction = this.held.get(id)!;
+    if (transaction.session !== undefined) return false;
+    transaction.session = session;
+    return true;
+  }
   get(id: string | undefined): Transaction | undefined { return id === undefined ? undefined : this.held.get(id); }
 }
 

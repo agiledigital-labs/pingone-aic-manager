@@ -522,7 +522,7 @@ var __rhinoLocalCrestFilter = (function () {
       return true;
     }
     if (value === undefined || value === null) {
-      return node.negated === true && ORDERING[op] === true && lane.absentOrdering ? lane.absentOrdering(field, op) : false;
+      return false;
     }
     // AIC parses an escaped quote but never matches it: `sn eq "Twelve\" B"`
     // is 200 with no rows against a record that holds it (docs/api/10). Only
@@ -551,24 +551,22 @@ var __rhinoLocalCrestFilter = (function () {
     return undecided === null ? false : undecided;
   }
 
-  // Neither true nor false: an ordering on a value a user record does not hold
-  // (docs/api/10, 2026-12-29). `!` leaves it as it is, so neither `f gt x` nor
-  // `!(f gt x)` matches the record.
-  var NEITHER = { neither: true };
-
-  // `lane` is { strings, quotedInteger, scalar, rule, absentOrdering, admits, label }: see
+  // `lane` is { strings, quotedInteger, scalar, rule, negatedAbsent, admits, label }: see
   // `scriptTesterLane` for the script tester's and src/idm/filter.ts for the IDM emulator's.
   function evaluate(ast, record, lane) {
-    var answer = decide(ast, record, lane);
-    return answer === NEITHER ? false : answer;
-  }
-
-  function decide(ast, record, lane) {
     switch (ast.kind) {
       case "true": return true;
       case "false": return false;
       case "not": {
-        var inner = decide(ast.inner, record, lane);
+        // AIC cancels a double negation before it reads a record (docs/api/10, 2026-12-29).
+        if (ast.inner.kind === "not") {
+          return evaluate(ast.inner.inner, record, lane);
+        }
+        var inner = evaluate(ast.inner, record, lane);
+        if (inner === false && ast.inner.kind === "cmp" && ORDERING[ast.inner.op] === true && lane.negatedAbsent) {
+          var value = walk(record, ast.inner.field).value;
+          return value === undefined || value === null ? lane.negatedAbsent(ast.inner.field, ast.inner.op) : true;
+        }
         return inner === true ? false : inner === false ? true : inner;
       }
       case "and": return combine(ast, record, lane, false);
@@ -580,18 +578,18 @@ var __rhinoLocalCrestFilter = (function () {
   }
 
   // Kleene `and` (`settled` false) or `or` (`settled` true): one side that
-  // settles it is the answer; otherwise an unknown wins over NEITHER, which
-  // wins over the plain other answer.
+  // settles it is the answer; otherwise an unknown wins over the plain other
+  // answer.
   function combine(ast, record, lane, settled) {
-    var left = decide(ast.left, record, lane);
+    var left = evaluate(ast.left, record, lane);
     if (left === settled) {
       return settled;
     }
-    var right = decide(ast.right, record, lane);
+    var right = evaluate(ast.right, record, lane);
     if (right === settled || left === !settled) {
       return right;
     }
-    return right === !settled || right === NEITHER ? left : left === NEITHER ? right : left;
+    return left;
   }
 
   // parse, then what a lane can evaluate. `evaluated` lists the operators the
@@ -612,20 +610,19 @@ var __rhinoLocalCrestFilter = (function () {
     };
     var reason = null;
     var ne = false;
-    (function check(node, positive, negated) {
+    (function check(node, positive) {
       if (node.kind === "and") {
-        check(node.left, positive, negated);
-        check(node.right, positive, negated);
+        check(node.left, positive);
+        check(node.right, positive);
       } else if (node.kind === "or") {
-        check(node.left, false, negated);
-        check(node.right, false, negated);
+        check(node.left, false);
+        check(node.right, false);
       } else if (node.kind === "not") {
-        check(node.inner, false, true);
+        check(node.inner, false);
       } else if (node.kind === "pr") {
         node.positive = positive;
       } else if (node.kind === "cmp") {
         node.positive = positive;
-        node.negated = negated;
         if (node.op === "ne") {
           ne = true;
         } else if (!admits(node) && reason === null) {
@@ -638,7 +635,7 @@ var __rhinoLocalCrestFilter = (function () {
             : "an escaped quote outside a bare eq reached through and alone; AIC's answer there is unmeasured";
         }
       }
-    })(parsed.ast, true, false);
+    })(parsed.ast, true);
     if (reason !== null) {
       return { error: "unsupported", reason: reason };
     }
@@ -849,12 +846,12 @@ var __rhinoLocalCrestFilter = (function () {
     return null;
   }
 
-  // An ordering under `!` on a value the record does not hold. A user type's
-  // answer is NEITHER, measured on description and frIndexedDate2; a JSON-stored
-  // property (null here, for the lane to say) is an ordinary non-match.
-  function absentOrdering(type, field) {
+  // Whether `!(f gt x)`, of the comparison alone, leaves out a record that does
+  // not hold `f`: so on a user type (measured on description and frIndexedDate2),
+  // and not on a JSON-stored property.
+  function negationNeedsValue(type, field) {
     var user = type === "alpha_user" || type === "bravo_user";
-    return user && !/^custom_|\//.test(fieldName(field)) ? NEITHER : null;
+    return user && !/^custom_|\//.test(fieldName(field));
   }
 
   function phoneDigits(text) {
@@ -871,9 +868,9 @@ var __rhinoLocalCrestFilter = (function () {
   // `Z` in either case. Digits past the millisecond are dropped, in a literal as
   // in a stored value.
   var INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:Z|([+-])(\d{2})(?::(\d{2}))?)$/i;
-  // Milliseconds since the epoch; NaN for an ISO form whose month, day, hour,
-  // minute or second is out of range (a 400: month 13, hour 24, second 60);
-  // null for anything whose reading was not measured.
+  // Milliseconds since the epoch; NaN for an ISO form with a part out of range
+  // (a 400: month 13, 30 February, hour 24, second 60, an offset of +24:00 or
+  // +00:75); null for anything whose reading was not measured.
   function instant(text) {
     var m = INSTANT.exec(text);
     if (m === null) {
@@ -888,11 +885,17 @@ var __rhinoLocalCrestFilter = (function () {
       return NaN;
     }
     var offset = m[8] === undefined ? 0 : Number(m[9]) * 60 + Number(m[10] || 0);
-    var ms = Date.UTC(Number(m[1]), month - 1, day, hour, minute, second, Number(((m[7] || "") + "000").slice(0, 3)));
-    // 30 February, and an offset past 14:00, were not probed.
-    if (new Date(ms).getUTCDate() !== day || offset > 14 * 60 || Number(m[10] || 0) > 59) {
+    // Date.UTC reads the years 0 to 99 as 1900 to 1999.
+    var date = new Date(0);
+    // DS keeps the year 0 as the year 1.
+    date.setUTCFullYear(Number(m[1]) || 1, month - 1, day);
+    if (date.getUTCDate() !== day || offset > 23 * 60 + 59 || Number(m[10] || 0) > 59) {
+      return NaN;
+    }
+    if (offset > 18 * 60) {
       return null;
     }
+    var ms = date.setUTCHours(hour, minute, second, Number(((m[7] || "") + "000").slice(0, 3)));
     return m[8] === "-" ? ms + offset * 60000 : ms - offset * 60000;
   }
   // The shapes measured to be a 400: letters only, digits only and "", a
@@ -1057,7 +1060,7 @@ var __rhinoLocalCrestFilter = (function () {
         return PHONE_OPS[op] && typeof value === "string" && phoneText(value) && /[0-9]/.test(value)
           ? null : unknown(field, op, "rule");
       case "instant":
-        if (plainInteger || typeof value === "boolean") {
+        if (typeof value === "boolean" || typeof value === "number" && DECIMAL.test(node.spelling)) {
           return illegal(String(value));
         }
         if (typeof value !== "string") {
@@ -1120,7 +1123,7 @@ var __rhinoLocalCrestFilter = (function () {
       quotedInteger: function () { return false; },
       scalar: function () {},
       rule: function (field) { return fieldRule(type, field); },
-      absentOrdering: function (field) { return absentOrdering(type, field) || false; },
+      negatedAbsent: function (field) { return !negationNeedsValue(type, field); },
       admits: function (node) {
         return node.op === "eq" || node.op === "co" || node.op === "sw" ||
           (ORDERING[node.op] === true && fieldRule(type, node.field) === "instant");
@@ -1139,7 +1142,9 @@ var __rhinoLocalCrestFilter = (function () {
     unmeasuredStrings: unmeasuredStrings,
     scriptTesterLane: scriptTesterLane,
     fieldRule: fieldRule,
-    absentOrdering: absentOrdering,
+    negationNeedsValue: negationNeedsValue,
+    instant: instant,
+    notInstant: notInstant,
     assertions: assertions,
     compareText: compareText,
     transforms: transforms,

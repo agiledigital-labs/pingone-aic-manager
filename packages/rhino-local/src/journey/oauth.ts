@@ -199,10 +199,10 @@ export class OAuth {
     if (id === undefined || !transaction) this.host.missing("authIndexType composite_advice whose advice is not one that authorize gave for a client with a treeName");
     return { ...transaction, id };
   }
-  /** The journey of a transaction succeeded with `session`. */
-  approve(id: string, session: string): void {
+  /** The journey of a transaction succeeded with `session`; false when another run of it did so first. */
+  approve(id: string, session: string): boolean {
     this.host.evidence.measured("the session a transaction's journey gives finishes the authorize request it was made for, once", PINNED_SOURCE);
-    this.transactions.get(id)!.session = session;
+    return this.transactions.approve(id, session);
   }
 
   /**
@@ -224,6 +224,10 @@ export class OAuth {
     const host: OAuthHost = this.host;
     const given = this.parameters(request, AUTHORIZE_PARAMETERS, "authorize");
     const clientId = given.client_id;
+    if (clientId === undefined && request.method === "GET" && given.TxId !== undefined) {
+      host.evidence.measured("a GET of a goto without the request's parameters, as one that began with a POST has, is a 400 page", PINNED_SOURCE);
+      return this.page(request, "invalid_request", "Missing parameter, 'client_id'");
+    }
     if (clientId === undefined) host.missing("authorize without a client_id");
     const client = this.client(clientId);
     this.measured("an unknown client, or a redirect_uri the client does not register, is a 400 error page; other refusals go to the redirect_uri as error, error_description, iss and state");
@@ -246,19 +250,25 @@ export class OAuth {
     const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type);
     const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
     const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
-    const twoWrong = (): void => this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied && given.csrf !== undefined));
     const pinned = this.pinned(client);
-    if (pinned === undefined || badType) twoWrong();
+    if (pinned === undefined && request.method === "POST" && Object.keys(request.query ?? {}).length) host.missing("OAuth2 authorize by POST with query parameters for a client without a treeName");
+    const unordered = [badType, !session || badCsrf, badScope, denied];
+    // With a session the order of csrf, decision and scope is measured. Of the three, a request without
+    // one was sent with a bad scope alone.
+    if (pinned === undefined || badType) this.oneOf(unordered, !badType && (session !== undefined || !denied && given.csrf !== undefined));
     if (badType) return refuse("unsupported_response_type", "Client does not support this response type.");
     if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
     const scopeRefusal = !scopes.length ? "No scope requested and no default scope configured" : badScope ? "Unknown/invalid scope(s)" : undefined;
     if (pinned !== undefined) {
-      host.evidence.measured("a client with a treeName has its scope checked, then its transaction, then its csrf and decision, with a session or without", PINNED_SOURCE);
-      if (scopeRefusal !== undefined) return refuse("invalid_scope", scopeRefusal);
-      const unfinished = this.unfinished(request, given, client.id, pinned, session, sessionToken !== undefined);
-      if (unfinished) return unfinished;
-      twoWrong();
-      if (badCsrf || denied) host.evidence.assumed("an authorize request refused after its journey has used up its transaction");
+      host.evidence.measured("a client with a treeName has its scope checked, then its transaction; once its journey is done its csrf comes first, then its decision, then its scope", PINNED_SOURCE);
+      const transaction = this.finished(given, client.id, pinned, session, sessionToken !== undefined);
+      if (!transaction) {
+        if (badScope && (badCsrf || denied || given.TxId !== undefined)) host.evidence.assumed("a pinned client's bad scope is refused before its journey is done whatever its csrf, decision and TxId");
+        return scopeRefusal !== undefined ? refuse("invalid_scope", scopeRefusal) : this.unfinished(request, given, client.id, pinned);
+      }
+      // AM leaves the transaction to finish another time when it refuses.
+      if (!badCsrf && !denied && !badScope) transaction.used = true;
+      else if (!badCsrf && !denied) host.evidence.assumed("a bad scope leaves a finished journey's transaction unused, as a refused csrf and decision do");
     } else {
       if ((given.TxId ?? given.oauthObjectKey) !== undefined) host.missing("authorize with a TxId or oauthObjectKey for a client without a treeName");
       const login = this.acrLogin(request, given, client);
@@ -270,14 +280,14 @@ export class OAuth {
     if (!session) {
       if (request.method === "GET") host.evidence.assumed("the goto of a GET authorize without a session keeps its query");
       this.measured("authorize without a live session goes to the login page, with itself as goto");
-      return this.login(request, given);
+      return this.login(request);
     }
     session.live.used = host.now();
     if (request.method === "POST") this.measured("a POST to authorize needs decision=allow and the session's token as csrf, consent implied or not; a missing or wrong csrf is a 400 error page");
     if (badCsrf) return this.page(request, "bad_request");
+    if (denied) return refuse("access_denied", "Resource Owner did not authorize the request");
     if (scopeRefusal !== undefined) return refuse("invalid_scope", scopeRefusal);
     if (!asked.length) host.evidence.assumed("authorize without a scope grants the client's defaultScopes");
-    if (denied) return refuse("access_denied", "Resource Owner did not authorize the request");
     if (request.method === "GET") {
       if (this.value(client, "advancedOAuth2ClientConfig", "isConsentImplied") !== true || this.provider("consent.clientsCanSkipConsent", client, "clientsCanSkipConsent") !== true)
         host.missing("the consent page: a GET needs the client's isConsentImplied and clientsCanSkipConsent (its own where its overrides are on, else the realm's); POST authorize with decision=allow and csrf=<the session> instead");
@@ -298,10 +308,11 @@ export class OAuth {
     return back({ code, iss: this.issuer(request), state: given.state, client_id: client.id });
   }
 
-  /** The login page, with the authorize request as its goto. */
-  private login(request: OAuthRequest, given: Readonly<Record<string, string>>, index: Readonly<Record<string, string>> = {}, kept: Readonly<Record<string, string>> = {}): Reply {
+  /** The login page, with the authorize request as its goto: what a form holds is not in it. */
+  private login(request: OAuthRequest, index: Readonly<Record<string, string>> = {}, kept: Readonly<Record<string, string>> = {}): Reply {
     const at = this.absolute(request, this.rooted(request));
-    const query = new URLSearchParams({ ...(request.method === "GET" ? given : {}), ...kept }).toString();
+    const given = Object.entries(request.query ?? {}).flatMap(([key, value]) => typeof value === "string" ? [[key, value]] : value.map((one) => [key, one]));
+    const query = new URLSearchParams({ ...Object.fromEntries(given) as Record<string, string>, ...kept }).toString();
     const login = new URL(this.absolute(request, "/am/UI/Login"));
     login.search = new URLSearchParams({ realm: `/${this.host.config.realm}`, ...index, goto: query ? `${at}?${query}` : at }).toString();
     return this.redirect(this.withPort(login));
@@ -315,28 +326,29 @@ export class OAuth {
     return tree;
   }
 
-  /** Where a pinned client's authorize is sent, or undefined once its journey has been done for it. */
-  private unfinished(request: OAuthRequest, given: Readonly<Record<string, string>>, client: string, tree: string,
-    session: { token: string; live: LiveSession } | undefined, exchanging: boolean): Reply | undefined {
-    const host: OAuthHost = this.host, { evidence } = host;
+  /** The transaction that `session` finishes, or undefined when the pinned client's request has no such one. */
+  private finished(given: Readonly<Record<string, string>>, client: string, tree: string,
+    session: { token: string; live: LiveSession } | undefined, exchanging: boolean): { used?: boolean } | undefined {
+    const { evidence } = this.host;
     if (exchanging && session && (session.live.fixture || session.live.tree === tree)) {
       evidence.assumed("exchangeSession for a client with a treeName: a session its journey made, or a sessions fixture, is the one the journey gave when authorize sent the user to it");
-      return undefined;
+      return {};
     }
     const transaction = this.transactions.get(given.TxId);
-    if (transaction && (transaction.client !== client || transaction.tree !== tree)) host.missing("authorize with a TxId of another client or journey");
+    if (transaction && (transaction.client !== client || transaction.tree !== tree)) this.host.missing("authorize with a TxId of another client or journey");
+    return session && transaction?.session === session.token && !transaction.used ? transaction : undefined;
+  }
+  /** Where a pinned client's authorize is sent before its journey is done for it. */
+  private unfinished(request: OAuthRequest, given: Readonly<Record<string, string>>, client: string, tree: string): Reply {
+    const { evidence } = this.host;
+    const transaction = this.transactions.get(given.TxId);
     if (transaction?.session !== undefined && !transaction.used) {
-      if (transaction.session === session?.token) {
-        transaction.used = true;
-        return undefined;
-      }
       evidence.measured("authorize with a TxId whose journey is done, by another session or none, goes to the login page for the journey by name", PINNED_SOURCE);
-      return this.login(request, given, { authIndexType: "service", authIndexValue: tree });
+      return this.login(request, { authIndexType: "service", authIndexValue: tree });
     }
-    evidence.measured("authorize for a client with a treeName goes to the login page with a new TransactionConditionAdvice, whatever session it has, and so does a TxId that is used or whose journey is not done", PINNED_SOURCE);
-    if (request.method === "POST") evidence.assumed("the goto of a pinned client's POST authorize has none of the form's parameters");
+    evidence.measured("authorize for a client with a treeName goes to the login page with a new TransactionConditionAdvice, whatever session it has, and so does a TxId that is unknown, used or whose journey is not done; its goto has the request's query, and nothing of a form", PINNED_SOURCE);
     const id = this.transactions.begin(client, tree), oauthObjectKey = randomUUID();
-    return this.login(request, given, { authIndexType: "composite_advice", authIndexValue: advice(id), oauthObjectKey }, { TxId: id, oauthObjectKey });
+    return this.login(request, { authIndexType: "composite_advice", authIndexValue: advice(id), oauthObjectKey }, { TxId: id, oauthObjectKey });
   }
 
   /** The login page that an acr of the client's asks for: only a key of the realm's `loaMapping` does. */
@@ -354,7 +366,7 @@ export class OAuth {
     if (given.acr_values !== undefined) host.missing(`acr_values that the realm's loaMapping has: ${key}`);
     if (mapping[key] !== "[Empty]") host.missing(`defaultAcrValues that the realm's loaMapping gives a journey: ${key}`);
     evidence.measured("a defaultAcrValues that the realm's loaMapping has with the journey [Empty] sends authorize to the login page for the journey \"[Empty]\", with a session or without", ACR_SOURCE);
-    return this.login(request, given, { authIndexType: "service", authIndexValue: "[Empty]" });
+    return this.login(request, { authIndexType: "service", authIndexValue: "[Empty]" });
   }
 
   /** Labels the refusal of a request with more than one thing wrong, unless AM was asked with those two. */
@@ -501,10 +513,9 @@ export class OAuth {
    */
   private async mayAct(script: string, user: string, session: LiveSession, given: Document, held: Document, unseen: readonly string[]): Promise<{ claims: Document } | { refusal: Reply }> {
     const { evidence, run } = this.host;
-    const scalar = (value: JsonValue): boolean => typeof value !== "object" || value === null;
     const refused: Document = { scope: "java.util.LinkedHashSet", cts: "org.forgerock.am.cts.api.tokens.TokenType" };
     const names = Object.keys(held).filter((name) => !["may_act", "act"].includes(name));
-    const unknown = names.filter((name) => !Object.hasOwn(refused, name) && (unseen.includes(name) || !scalar(held[name]!)));
+    const unknown = names.filter((name) => !Object.hasOwn(refused, name) && unseen.includes(name));
     const result = await run(script, { context: "OAUTH2_MAY_ACT", user, session, given: { ...given, held: {
       values: Object.fromEntries(names.filter((name) => !unknown.includes(name) && !Object.hasOwn(refused, name)).map((name) => [name, held[name]!])),
       refused: Object.fromEntries(Object.entries(refused).filter(([name]) => names.includes(name))), unknown,
@@ -514,7 +525,12 @@ export class OAuth {
       evidence.assumed("a may-act script whose may_act holds a Date fails a code exchange as it does a client credentials one");
       return { refusal: this.failure(result.refusal) };
     }
-    return { claims: { ...(result.mayActPresent === true ? { may_act: result.mayAct! } : {}), ...(result.actPresent === true ? { act: result.act! } : {}) } };
+    const left = result.held as Document;
+    for (const [name, value] of Object.entries(left)) if (JSON.stringify(value) !== JSON.stringify(held[name])) {
+      if (Array.isArray(value)) evidence.assumed("a may-act script that changes an array token.getField gave it changes the claim, as a change to an object does");
+      else evidence.measured("a may-act script that changes an object token.getField gave it changes the access token's claim", MAY_ACT_SOURCE);
+    }
+    return { claims: { ...left, ...(result.mayActPresent === true ? { may_act: result.mayAct! } : {}), ...(result.actPresent === true ? { act: result.act! } : {}) } };
   }
   /** The may-act script of a client, its own where its overrides are on, else the realm's. */
   private mayActScript(client: Client, name: "accessTokenMayActScript" | "oidcMayActScript"): string | undefined {
@@ -734,11 +750,22 @@ export class OAuth {
   private parameters(request: OAuthRequest, known: readonly string[], endpoint: string): Record<string, string> {
     const host: OAuthHost = this.host;
     const pairs: [string, string][] = [];
+    const authorize = endpoint === "authorize";
     for (const [key, value] of Object.entries(request.query ?? {})) for (const one of typeof value === "string" ? [value] : value) pairs.push([key, one]);
     if (request.method === "POST") {
-      // The goto of a pinned client's authorize has the request in its query.
-      if (pairs.length && !(endpoint === "authorize" && pairs.some(([key]) => key === "TxId"))) host.missing(`OAuth2 ${endpoint} by POST with query parameters`);
-      pairs.push(...request.form ? Object.entries(request.form) : [...new URLSearchParams(request.rawBody ?? "")]);
+      if (pairs.length && !authorize) host.missing(`OAuth2 ${endpoint} by POST with query parameters`);
+      for (const [key, value] of request.form ? Object.entries(request.form) : new URLSearchParams(request.rawBody ?? "")) {
+        const queried = pairs.find(([name]) => name === key)?.[1];
+        if (authorize && key === "TxId" && queried === undefined) {
+          host.evidence.measured("authorize reads TxId from its query alone, so one in the form changes nothing", PINNED_SOURCE);
+          continue;
+        }
+        if (authorize && (key === "TxId" || key === "oauthObjectKey") && queried === value) {
+          host.evidence.measured("TxId and oauthObjectKey may be in the form as well as the query", PINNED_SOURCE);
+          continue;
+        }
+        pairs.push([key, value]);
+      }
     }
     const out: Record<string, string> = {};
     for (const [key, value] of pairs) {

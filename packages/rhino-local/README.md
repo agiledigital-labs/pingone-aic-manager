@@ -298,7 +298,7 @@ colliding `openidm.create`, `Resource 'managed/<type>' not found` from
 `aic-script-tester-pull-profile`) does not declare, or the `_queryFilter` parse error for a filter AIC is measured (or
 certain) to reject, such as `name eq` or the word form `not (…)` (raised before any record is read, so an empty
 collection does not hide it). A filter the harness's CREST grammar cannot read, an operator it does not evaluate
-(`gt`/`ge`/`lt`/`le`, except `gt`/`lt` on `alpha_user`'s measured date fields), `ne` (refused by AIC, in words not measured from a script), an empty or `null` filter, an escaped quote anywhere
+(`gt`/`ge`/`lt`/`le`, except on the date attributes of `alpha_user` and `bravo_user`), `ne` (refused by AIC, in words not measured from a script), an empty or `null` filter, an escaped quote anywhere
 but a bare `eq` joined by `and` alone, and a record whose match turns on letter case, spaces or Unicode normalisation
 (AIC folds them for some fields, unmeasured for the rest), on a type mismatch (a number field against a quoted
 integer such as `"7"` is decided on `alpha_user` `frIndexedInteger1` only, and this lane knows no other types), on a decimal literal against a
@@ -1957,7 +1957,8 @@ sends it: the pool hands each lease the hashes earlier leases shipped. The
 subject script is cached the same way, keyed by its text and its source name,
 so the tests and callback steps of one script compile it once. A case therefore costs a few
 milliseconds, plus executing the libraries it `require`s, however large the
-library map. `node bench/run.ts [--workers=N]` and `node bench/micro.ts`
+library map. `node bench/run.ts [--workers=N]`, `node bench/micro.ts` and
+`node bench/journey.ts [records]` (what a journey costs as the store grows)
 measure this on invented fixtures.
 
 Use `BENCH_SHAPE=single-read node bench/run.ts --workers=4` for the same test
@@ -2373,9 +2374,10 @@ const config = new IdmConfig({
 });
 ```
 
-That is then the whole list, and a link to a role that isn't in it is AIC's 400. Without `internalRoles`, a link
+Those and the built-in roles are then all there are, and a link to any other is AIC's 400. Without `internalRoles`, a link
 to a role that isn't built in is a fault. `internal/role` itself is not served: reading, querying or writing a role
-is still a fault, and so is `authzMembers`.
+is still a fault, and so is `authzMembers`. In a query of users, `authzRoles pr` and its negation work, and a filter on
+a field of the role finds nobody, as on the tenant.
 
 Three things are still refused for the whole configuration, before routing: a malformed
 schema or script, a property whose `notifyRelationships` names itself, and a `default` AIC would call invalid or that no probe covered, because AIC

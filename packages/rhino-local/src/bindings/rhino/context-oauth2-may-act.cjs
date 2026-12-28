@@ -195,12 +195,23 @@ function __rhinoLocalMaReadSlot(which) {
 }
 
 // The token of a code exchange, whose claims the journey emulator knows
-// (measured 2026-12-29): its own claims by name, null for anything else.
+// (measured 2026-12-29): its own claims by name, null for anything else. An
+// object or array is the token's own, so a change to it changes the claim.
 function __rhinoLocalMaHeld(held, key) {
   var own = Object.prototype.hasOwnProperty;
   if (own.call(held.refused, key)) {throw __rhinoLocalShutterError(held.refused[key]);}
   if (held.unknown.indexOf(key) !== -1) {throw __rhinoLocalCtxUnmeasured("token.getField(\"" + key + "\")");}
   return own.call(held.values, key) ? held.values[key] : null;
+}
+
+// Those objects and arrays as the script left them.
+function __rhinoLocalMaHeldAfter(held) {
+  var out = {};
+  if (held === null) {return out;}
+  __rhinoLocalMaEachEntry(held.values, function (key, value) {
+    if (value !== null && typeof value === "object") {out[key] = __rhinoLocalMaNormalizeRoot(value, key);}
+  });
+  return out;
 }
 
 function __rhinoLocalMaField(key) {
@@ -429,6 +440,7 @@ function __rhinoLocalMaResult() {
     mayAct: may.value,
     actPresent: act.present,
     act: act.value,
+    held: __rhinoLocalMaHeldAfter(__rhinoLocalMa.held),
     scope: __rhinoLocalMa.scope.slice(),
     seedScope: __rhinoLocalMa.seedScope.slice(),
     refusal: null,

@@ -938,8 +938,8 @@ export class JourneyEmulator {
     }
     if (!isDocument(body)) this.missing("authenticate request body shape");
     if (advised?.session !== undefined) {
-      if (Object.keys(request.cookies ?? {}).length || Object.hasOwn(body, "authId")) this.missing("a transaction's journey asked for again, with a cookie or an authId");
-      this.measuredTransaction("the advice of a transaction whose journey is done is a 500, Unable to approve transaction");
+      if (Object.keys(request.cookies ?? {}).length) this.missing("a transaction's journey asked for again, with a cookie");
+      this.measuredTransaction("the advice of a transaction whose journey is done is a 500, Unable to approve transaction, with the authId of another run of it too");
       return this.error(500, "Unable to approve transaction");
     }
     const name = advised?.tree ?? authIndexValue;
@@ -1156,6 +1156,10 @@ export class JourneyEmulator {
         );
         const tokenId = randomUUID();
         const session = state.session;
+        if (state.transaction !== undefined && !this.tokens.approve(state.transaction, tokenId)) {
+          this.measuredTransaction("of two journeys run for one transaction, the second to succeed is a 500, Unable to approve transaction");
+          return this.error(500, "Unable to approve transaction");
+        }
         // The user is looked up when something asks: a journey may succeed for a name IDM does not hold.
         const service = incoming?.Service?.replace(`/${this.config.realm}:`, "").split("|") ?? [];
         this.live.set(tokenId, liveSession({
@@ -1163,7 +1167,6 @@ export class JourneyEmulator {
           Service: service.length && !(service.length === 1 && service[0] === rootTree)
             ? `/${this.config.realm}:${[rootTree, ...service.filter((name) => name !== rootTree)].join("|")}` : rootTree,
         }, this.nowMs(), false, session, rootTree));
-        if (state.transaction !== undefined) this.tokens.approve(state.transaction, tokenId);
         return {
           status: 200,
           body: {

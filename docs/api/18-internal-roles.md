@@ -191,8 +191,9 @@ relationship's own route.
   the relationship's own route, although `authzRoles` has no `notifySelf`.
 - A query of `managed/alpha_user/<id>/authzRoles` can filter on `_ref`, `_refResourceId`,
   `_refResourceCollection` and the role's `name`.
-- `authzRoles pr` finds the users who have a role. `authzRoles/_ref eq` and `authzRoles/_refResourceId eq` in a
-  query of `managed/alpha_user` find nobody.
+- In a query of `managed/alpha_user`, `authzRoles pr` finds the users who have a role and `!(authzRoles pr)` the
+  others. `authzRoles/_ref eq`, `authzRoles/_refResourceId eq` and `authzRoles/name pr` find nobody. The rule is the
+  one for every relationship of a user: `docs/api/10-managed-objects.md`, "Querying by a relationship".
 - The role's `authzMembers` lists the users linked through `authzRoles`. It stays empty for one-way links.
 - Deleting a role removes the `authzRoles` links to it. A one-way link stays, and still reads as a reference.
 

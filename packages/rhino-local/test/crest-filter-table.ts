@@ -382,12 +382,30 @@ export const collectionTable: CollectionRow[] = [
   alpha("frIndexedDate2 gt true", illegal("true", "/frIndexedDate2"), illegal("true", "/frIndexedDate2"), "a boolean is a 400 (measured)"),
   alpha('frIndexedDate2 sw "2025"', illegal("2025", "/frIndexedDate2"), illegal("2025", "/frIndexedDate2"), "sw converts its literal too (measured)"),
   alpha('frIndexedDate2 sw "2025-12-31T23:00:00Z"', "fault", missingOn("alpha_user", "sw", "rule", "frIndexedDate2"), "sw with a whole date is accepted; what it matches is not known"),
-  alpha('frIndexedDate2 eq "2025-02-30T00:00:00Z"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate2"), "a day past the month's end was not probed"),
+  ...["2025-02-30T00:00:00Z", "2025-02-29T00:00:00Z", "2025-04-31T00:00:00Z", "2026-06-02T00:00:00+24:00", "2026-06-01T01:15:00+00:75"].map((literal) =>
+    alpha(`frIndexedDate2 eq "${literal}"`, illegal(literal, "/frIndexedDate2"), illegal(literal, "/frIndexedDate2"), `"${literal}" is a 400 (measured over REST)`)),
+  alpha("frIndexedDate2 gt 1.5", illegal("1.5", "/frIndexedDate2"), illegal("1.5", "/frIndexedDate2"), "and so is a fraction (measured over REST)"),
+  alpha('frIndexedDate1 eq "2026-01-01T14:00:00+15:00"', ["a"], ["a"], "an offset past 14:00 (measured)"),
+  alpha('frIndexedDate1 eq "2026-01-01T17:00:00+18:00"', ["a"], ["a"], "up to 18:00 (measured)"),
+  alpha('frIndexedDate1 eq "2026-01-01T18:00:00+19:00"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "+19:00 was not probed"),
+  ...["and", "or"].flatMap((join) => [["one", "two"], ["two", "one"]].map(([first, second]) =>
+    alpha(`frIndexedDate1 eq "${first}" ${join} frIndexedDate2 eq "${second}"`, illegal(first!, "/frIndexedDate1"), illegal(first!, "/frIndexedDate1"), "the 400 names the literal written first (measured over REST)"))),
+  ...[["eq", ".123", ["a"]], ["eq", ".124", []], ["gt", ".122", ["a"]], ["gt", ".123", []], ["lt", ".124", ["a"]]].map(([op, ms, ids]) =>
+    ({ ...alpha(`frIndexedDate1 ${op as string} "2026-06-01T00:00:00${ms as string}Z"`, ids as string[], ids as string[], "to the millisecond (measured)"),
+      records: [{ _id: "a", ...user({ frIndexedDate1: "2026-06-01T00:00:00.123Z" }) }] })),
+  ...[['eq "0001-01-01T00:00:00Z"', ["a"]], ['eq "0000-01-01T00:00:00Z"', ["a"]], ['eq "1901-01-01T00:00:00Z"', ["b"]], ['lt "0050-01-01T00:00:00Z"', ["a"]], ['gt "0000-01-01T00:00:00Z"', ["b"]]].map(([comparison, ids]) =>
+    ({ ...alpha(`frIndexedDate1 ${comparison as string}`, ids as string[], ids as string[], "the first century is not the twentieth, and the year 0 is the year 1 (measured)"),
+      records: [{ _id: "a", ...user({ frIndexedDate1: "0001-01-01T00:00:00Z" }) }, { _id: "b", ...user({ frIndexedDate1: "1901-01-01T00:00:00Z" }) }] })),
   alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z")', ["a"], ["a"], "a negated ordering leaves out the record with no value (measured)"),
-  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z"))', ["b"], ["b"], "and so does its double negation"),
+  ...["ge", "lt", "le"].map((op) => alpha(`!(frIndexedDate1 ${op} "2026-01-01T00:00:00Z")`, [op === "ge" ? "a" : "b"], [op === "ge" ? "a" : "b"], `and so does ${op} (measured)`)),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z"))', ["b"], ["b"], "and so does its double negation (measured)"),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z") or userName eq "x")', ["b", "c"], ["b", "c"], "but not a negation of anything more than the comparison (measured)"),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z") and userName pr)', ["b", "c"], ["b", "c"], "(measured)"),
+  alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z" or userName eq "x")', ["a", "c"], ["a", "c"], "(measured)"),
+  alpha('!(userName eq "x" or frIndexedDate1 gt "2026-01-01T00:00:00Z")', ["a", "c"], ["a", "c"], "in either order (measured)"),
   alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z" and userName eq "x")', ["a", "b", "c"], ["a", "b", "c"], "a false side settles it, so the record with no date is kept (measured)"),
   alpha('!(frIndexedDate1 eq "2026-01-02T00:00:00Z")', ["a", "c"], ["a", "c"], "a negated eq keeps it (measured)"),
-  alpha('!(userName gt "v" or frIndexedDate1 gt "2026-01-01T00:00:00Z")', "fault", ["a"], "the string ordering is false, the absent one neither (assumed combination)"),
+  alpha('!(userName gt "v" or frIndexedDate1 gt "2026-01-01T00:00:00Z")', "fault", ["a", "c"], "two orderings (measured)"),
   alpha('!(sn gt "x")', "fault", [], "description behaved so: no record holds sn (measured on description)"),
   alpha('frIndexedDate1 eq "notadate" and telephoneNumber eq "(04) 9999 9999"', "fault", missingOn("alpha_user", "eq", "rule", "telephoneNumber"),
     "an undecided leaf outranks a 400 elsewhere: which AIC reports first is unmeasured"),
@@ -423,8 +441,6 @@ export const collectionTable: CollectionRow[] = [
   // Stored values outside the decided forms (review pf-02 P2-1): each is refused by its own guard.
   offForm({ telephoneNumber: "(02) 9999-9999" }, 'telephoneNumber eq "0299999999"', "eq", "rule", "telephoneNumber", "stored parentheses were not probed"),
   offForm({ telephoneNumber: 61299999999 }, 'telephoneNumber eq "61299999999"', "eq", "type", "telephoneNumber", "a stored number is not a telephone string"),
-  offForm({ frIndexedDate1: "2026-01-01" }, 'frIndexedDate1 eq "2026-01-01T00:00:00Z"', "eq", "rule", "frIndexedDate1",
-    "AIC refuses to store a date alone, so a record holding one has no answer"),
   offForm({ frIndexedInteger1: "7" }, "frIndexedInteger1 eq 7", "eq", "type", "frIndexedInteger1", "a stored string is not the DS integer"),
   offForm({ frIndexedInteger1: 7.5 }, "frIndexedInteger1 eq 7", "eq", "type", "frIndexedInteger1", "a stored fraction is not the DS integer"),
   // Integer 2-5 and unindexed: the existing quoted-integer reading; other literals are refused before any record.
