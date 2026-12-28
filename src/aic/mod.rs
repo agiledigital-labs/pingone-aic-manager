@@ -28,6 +28,9 @@ pub(crate) struct AicClient {
     /// that sends no credential — see [`Self::get_text_unauthenticated`].
     http_no_redirect: reqwest::Client,
     pub token_cache: Arc<Mutex<TokenCache>>,
+    /// Held while minting, so requests that find the cache empty together wait
+    /// for one token instead of each asking for its own.
+    minting: Arc<tokio::sync::Mutex<()>>,
     /// The private JWK used to mint tokens.
     jwk: serde_json::Value,
     external_token: Option<ExternalToken>,
@@ -107,6 +110,7 @@ impl AicClient {
             http,
             http_no_redirect,
             token_cache: Arc::new(Mutex::new(TokenCache::new())),
+            minting: Arc::new(tokio::sync::Mutex::new(())),
             jwk,
             external_token,
         }
@@ -125,14 +129,14 @@ impl AicClient {
     /// the cached token is shorter-lived than that. If a fresh token cannot
     /// meet the floor, report the lifetime issued by the tenant.
     pub async fn bearer_with_min_ttl(&self, min_ttl: i64) -> Result<(String, i64)> {
-        // Check cache first
-        {
-            let cache = self.token_cache.lock().unwrap();
-            if let Some((token, expires_at)) = cache.get_with_min_ttl(min_ttl) {
-                return Ok((token.to_string(), expires_at));
-            }
+        if let Some(cached) = self.cached_bearer(min_ttl) {
+            return Ok(cached);
         }
-        // Mint a fresh token
+        let _minting = self.minting.lock().await;
+        // Another request may have minted while this one waited.
+        if let Some(cached) = self.cached_bearer(min_ttl) {
+            return Ok(cached);
+        }
         let minted = auth::mint_token(&self.http, &self.tenant, &self.jwk).await?;
         auth::check_minted_min_ttl(minted.expires_in, min_ttl)?;
         {
@@ -140,6 +144,13 @@ impl AicClient {
             cache.store(minted.access_token.clone(), minted.expires_at);
         }
         Ok((minted.access_token, minted.expires_at))
+    }
+
+    fn cached_bearer(&self, min_ttl: i64) -> Option<(String, i64)> {
+        let cache = self.token_cache.lock().unwrap();
+        cache
+            .get_with_min_ttl(min_ttl)
+            .map(|(token, expires_at)| (token.to_string(), expires_at))
     }
 
     /// Mint a token that carries only `scopes`, and do not store it.
@@ -639,6 +650,21 @@ pub(crate) mod tests {
         let error = no_lifetime.bearer_with_min_ttl(899).await.unwrap_err();
         assert!(error.to_string().contains("no expires_in"));
         assert_eq!(no_lifetime.token_cache.lock().unwrap().expires_at(), 0);
+    }
+
+    #[tokio::test]
+    async fn requests_that_need_a_token_together_mint_one() {
+        // The endpoint answers a single connection, so a second mint fails.
+        let mut configured = tenant(token_endpoint("fr:am:*").await);
+        configured.sa_id = Some("sa".into());
+        configured.scopes = vec!["fr:am:*".into()];
+        let client = AicClient::new(configured, synthetic_signing_key());
+
+        let bearers = futures::future::join_all((0..8).map(|_| client.bearer())).await;
+
+        for bearer in bearers {
+            assert_eq!(bearer.unwrap(), "narrow-token");
+        }
     }
 
     #[tokio::test]
