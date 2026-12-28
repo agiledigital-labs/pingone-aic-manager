@@ -668,11 +668,13 @@ telephoneNumberMatch`; `frIndexedDate1`–`5` / `frUnindexedDate1`–`5` are
     match `+614-9999-9999`, `eq "61499999998"` does not). Decided only when
     both hold nothing but digits, `+`, space and `-`, and the literal holds a
     digit; parentheses, dots and ordering were not probed.
-  - `frIndexedDate1`, `frUnindexedDate1`: `eq`, `gt` and `lt` compare
-    instants across offsets, for literals and values of the form
-    `YYYY-MM-DDThh:mm:ss` with `Z` or `±hh:mm`. `eq "notadate"` is a 400
-    `illegal filter assertion value`. `ge`/`le`, fractional seconds,
-    date-only and GeneralizedTime-form literals were not probed.
+  - `frIndexedDate1`–`5`, `frUnindexedDate1`–`5`, on `bravo_user` too
+    (2026-12-29): `eq`, `gt`, `ge`, `lt` and `le` compare instants to the
+    millisecond. A literal that is not an ISO date and time with a zone is a
+    400 `illegal filter assertion value` for every operator. `sw`/`co` with a
+    whole date, and a day past the month's end, stay refused.
+  - `!(x gt …)` does not match a user record without `x`, and does match one of
+    a type under `managed/*` (2026-12-29).
   - `frIndexedInteger1`: an integral literal of either JSON type (`7`, `"7"`,
     `7.0`, `7.00`, `"7.0"`) equals the integer, and `ge 7.0` orders by it;
     `eq 7.5`, `lt 7.5`, `gt 6.5`, `eq "7.5"` and `eq "abc"` are the 400.
@@ -689,17 +691,17 @@ telephoneNumberMatch`; `frIndexedDate1`–`5` / `frUnindexedDate1`–`5` are
   let a fixture with no matching rows pass where AIC throws. When a filter
   holds both, the refusal wins: which leaf AIC reports first is unmeasured.
 
-  **Still refused, by name:** `bravo_user` (none of it was probed), and on
-  `alpha_user` `frIndexedDate2`–`5`, `frUnindexedDate2`–`5` (every
-  comparison) and `frIndexedInteger2`–`5`, `frUnindexedInteger1`–`5` (any
-  literal but a plain or canonical quoted integer). The probe note suggests
+  **Still refused, by name:** `bravo_user` except its dates, and on
+  `alpha_user` `frIndexedInteger2`–`5`, `frUnindexedInteger1`–`5` (any
+  literal but a plain or canonical quoted integer; `frIndexedInteger2 eq 7.5`
+  and `eq "abc"` are the measured 400 on both types). The probe note suggests
   the families share the measured rule; the emulator does not assume it.
 
   **The script tester (AM's `openidm.query`).** The second probe ran the
   rules through AM's next-gen binding and got exactly the REST rows, so the
   script tester decides the same `alpha_user` rules. Its grammar evaluates
-  `eq`, `co` and `sw` everywhere and ordering only on the two instant fields
-  (`gt`/`lt` measured there); integer ordering stays the fault, as it was
+  `eq`, `co` and `sw` everywhere and ordering only on the date fields
+  (measured there); integer ordering stays the fault, as it was
   not measured through this binding. A literal AIC cannot convert throws
   AM's measured surface: a catchable `JavaException` whose message is
   `org.forgerock.openam.scripting.wrappers.ResourceExceptionScriptAdapter: `

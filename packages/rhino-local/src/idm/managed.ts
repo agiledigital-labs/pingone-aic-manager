@@ -10,7 +10,7 @@ import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeVa
 import type { ValueVerdict } from "./policy.ts";
 import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
-import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
+import { absentOrdering, type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
 import { type Change, changes, collectionOf, compare, computation, compute, COMPUTED, computesFrom, idOf, type Known, type Link, Links, mistyped, passedOn, reached, reference, type Relation, relation, relations, relationship, RELATIONSHIPS, wanted } from "./relationships.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
@@ -1373,6 +1373,7 @@ const QUERY_SOURCE = "docs/api/10-managed-objects.md (eq/gt/lt ignore case and e
 // Probed 2026-11-04 with a case-swapped eq; every one folded (doc 10).
 const CASE_PROBED = ["givenName", "sn", "description", "frIndexedString1", "frUnindexedString1"];
 const ORDERING = ["gt", "ge", "lt", "le"];
+const NEGATED = "docs/api/10-managed-objects.md (Negating a comparison on an absent value, 2026-12-29)";
 
 /**
  * Letter case and edge spaces in string comparisons, from doc 10 (2026-11-04). Only `alpha_user`
@@ -1420,6 +1421,19 @@ function stringPolicy(type: string, evidence: Evidence, jsonStored: (field: stri
       const stored = jsonStored(name(field));
       return fieldRule(type, name(field)) ?? (stored === "wildcard" ? "json" : stored === "own" ? "jsonOwn" : null);
     },
+    absentOrdering(field, op) {
+      const neither = absentOrdering(type, field);
+      if (neither) {
+        const behavior = `!(… ${op} …) does not match a user record without the property`;
+        if (op === "gt") evidence.measured(behavior, NEGATED);
+        else evidence.assumed(`${behavior}, like gt`);
+        return neither;
+      }
+      const behavior = "an ordering under ! matches a record without the property";
+      if (jsonStored(name(field)) === "wildcard") evidence.measured(`${behavior}, on a JSON-stored type`, NEGATED);
+      else evidence.assumed(`${behavior}, as on a type under managed/*`);
+      return false;
+    },
     label(provenance, behavior, source) {
       if (provenance === "measured") evidence.measured(behavior, source);
       else evidence.assumed(behavior);
@@ -1455,7 +1469,7 @@ function stringPolicy(type: string, evidence: Evidence, jsonStored: (field: stri
         unicode: "match turns on Unicode normalisation or characters RFC 4518 maps to nothing",
         type: "match compares different JSON types, or an object or null element, which nothing measured",
         presence: "answer for an empty string, array or object is unmeasured",
-        rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the 2026-11-06 probe measured neither this field nor this operator and literal form",
+        rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the probes measured neither this field nor this operator and literal form",
         path: "pointer reads through an array, measured only as a bare eq reached through and alone",
       }[dimension];
       return missing(evidence, `query ${op} whose ${what}: ${type} ${field}`, "openidm-query-filter");

@@ -2767,14 +2767,61 @@ that sorts later as text; b `2026-01-02T00:00:00Z`) **compare as instants**:
 and an offset literal orders the same way. **`eq "notadate"` is a 400**:
 `The request cannot be processed because it contained an illegal filter
 assertion value 'notadate' for field '/frIndexedDate1'` (quotes HTML-escaped
-over REST). Not probed: `ge`/`le`, fractional seconds, date-only and
-GeneralizedTime-form literals, the other date attributes.
+over REST). The other operators, literal forms and date attributes are in
+"Date attributes in a filter" below.
 
 `frIndexedInteger1` (a `7`, b `8`) **converts the literal to an integer
 whatever its JSON type**: `eq 7`, `eq "7"`, `eq 7.0`, `eq 7.00` and
 `eq "7.0"` → a; `ge 7.0` → a, b. **`eq 7.5`, `lt 7.5`, `gt 6.5`, `eq "7.5"`
 and `eq "abc"` are each a 400** `illegal filter assertion value '<v>'`, not
-an empty result. The other integer attributes were not probed.
+an empty result. `frIndexedInteger2 eq 7.5` and `eq "abc"` are the same 400 on
+both user types (2026-12-29); the other integer attributes were not probed.
+
+**Date attributes in a filter** (verified 2026-12-29). All ten
+`frIndexedDate1`–`5` and `frUnindexedDate1`–`5` on `alpha_user`, and
+`frIndexedDate1`, `frIndexedDate2` on `bravo_user`, over REST; AM's next-gen
+`openidm.query` gave the same rows. `eq`, `gt`, `ge`, `lt` and `le` compare
+**instants**, to the millisecond; `pr` is presence.
+
+| Literal                                                                                  | Result                                                             |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `2026-06-01T00:00:00Z`, `…+10:00`, `…+10`, lower-case `t`/`z`, `2026-06-01T00:00Z`       | an instant                                                         |
+| `…00.5Z`, `…00.123Z`                                                                     | an instant                                                         |
+| `…00.123456Z`, `…00.1239Z` against a stored `…00.123Z`                                   | equal: digits past the millisecond are dropped, for every operator |
+| `20260601000000Z`, `20260601000000.5Z`, `2026-06-01`, no zone, `+1000`, `2026-06-01T00Z` | 400                                                                |
+| month 13, `T24:00:00Z`, second `60`, `,` before the fraction, a space for the `T`        | 400                                                                |
+| `notadate`, `2026`, `""`, a number, `true`                                               | 400                                                                |
+| `sw` or `co` with `2026` or `20260601`                                                   | 400                                                                |
+| `sw` or `co` with a whole date and time                                                  | 200; which records it matches was not settled                      |
+
+The 400 is `The request cannot be processed because it contained an illegal
+filter assertion value '<literal>' for field '/frIndexedDate2'`. Over REST and in
+AM's error text it is HTML-escaped: `'` is `&#39;` and `+` is `&#43;`.
+
+Written values are stricter to read back than to filter on: `20260601000000Z`
+and `2026-06-01T00:00Z` are stored as `2026-06-01T00:00:00Z`, a fraction is
+stored to the millisecond, and an offset is kept as written. `2026-06-01`, no
+zone, `+1000`, `notadate` and `""` are a 400 on write, `… an error occurred while
+encoding the values for the field '/frIndexedDate2': 'Could not parse the JSON
+value '…' as an ISO 8601 date and time'`.
+
+**Negating a comparison on an absent value** (verified 2026-12-29). On a user
+type `!(…)` treats an ordering differently from the other operators when the
+record has no value for the property:
+
+| Filter, on a record without the property         | `alpha_user`, `bravo_user` | a type under `managed/*` |
+| ------------------------------------------------ | -------------------------- | ------------------------ |
+| `!(x eq …)`, `!(x co …)`, `!(x sw …)`, `!(x pr)` | matches                    | matches                  |
+| `!(x gt …)`                                      | **does not match**         | matches                  |
+| `!(x ge …)`, `!(x lt …)`, `!(x le …)`            | not measured               | matches                  |
+| `x gt …`                                         | does not match             | does not match           |
+
+So on a user `frIndexedDate2 gt d` and `!(frIndexedDate2 gt d)` together leave
+out everyone with no date. It was measured on `frIndexedDate2` and on the string
+`description`, over REST and from AM. To include them write
+`!(frIndexedDate2 pr) or !(frIndexedDate2 gt d)`. On the generic type it was
+measured for a string, a number, a nested string and an undeclared property, with
+`null` stored or nothing.
 
 **An explicitly written `[]` is not present.** a wrote `[]` to
 `frIndexedMultivalued1` and `frUnindexedMultivalued1` and PATCHed `roles` to
@@ -3164,6 +3211,13 @@ protocol=2.2,resource=1.0`, then 200). `info/ping` stayed `ACTIVE_READY`.
   undefaulted property 200, key absent. Q1–Q4 on `zzemu_pol` repeated two
   minutes later with identical results. All 24 records deleted, each confirmed
   by a 404.
+- Date: 2026-12-29 — date filters and negation, sandbox, throwaway users and a
+  throwaway type under `managed/*` (`zz` prefix; config restored and compared,
+  every record deleted): `GET /openidm/managed/{alpha_user,bravo_user,<type>}?_queryFilter=…`
+  with each date attribute, operator and literal form above, stored values with
+  and without fractions, and `!(…)` over present, absent and `null` values; the
+  date and string rows again through `openidm.query` in a throwaway next-gen
+  decision node.
 - Date: 2026-11-06 — E19 second live probe (orchestrator probe note 2 and
   its captures `compare.out`, `am-errshape.out`; read by the fix-round writer,
   not re-run): three throwaway `alpha_user` records (`zzemu-e19b-` prefix),

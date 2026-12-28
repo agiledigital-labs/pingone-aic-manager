@@ -2109,3 +2109,13 @@ when required"):
   source's `onSync` hook sees the failure (`docs/api/16-sync-mappings.md`).
 - `recon`'s `reconById` with `waitForCompletion` answers `state: "SUCCESS"` even
   when the record failed, so a script cannot use that state to tell.
+
+## 2026-12-29 — `!(x gt …)` leaves out users who have no `x`
+
+- On `alpha_user` and `bravo_user`, a negated ordering does not match a record
+  with no value for the property, while a negated `eq`, `co`, `sw` or `pr` does.
+  A type under `managed/*` matches in every case. The table is in
+  `docs/api/10-managed-objects.md`, "Negating a comparison on an absent value".
+- Every user date attribute filters by instant with all five comparison
+  operators. The 2026-11-06 notes covered only two of them, with `eq`, `gt` and
+  `lt`.
