@@ -2206,6 +2206,26 @@ async fn push_batch_with(
     outcomes
 }
 
+/// A script renamed on the tenant is no longer the one this name tracks, and
+/// another may have taken the name since. `--force` does not override this: it
+/// accepts the tenant's content, not a different target.
+fn same_name(tracked: &RemoteRef, remote: &RemoteRef, realm: &str) -> Result<()> {
+    if tracked.name == remote.name {
+        return Ok(());
+    }
+    let full =
+        |r: &RemoteRef| super::full_name(r.kind, r.kind.realm_scoped().then_some(realm), &r.name);
+    let (old, new) = (full(tracked), full(remote));
+    let quote = crate::cli::shell_quote;
+    Err(Error::Config(format!(
+        "{old} was renamed to {new} on the tenant, so nothing was written. \
+         `aic script pull {pull_new}` and move your edits to it; if another script now has the \
+         old name, `aic script pull {pull_old}` tracks that one",
+        pull_new = quote(&new),
+        pull_old = quote(&old),
+    )))
+}
+
 async fn push_with(
     context: &SyncContext<'_, impl SyncIo>,
     request: PushContext<'_>,
@@ -2256,6 +2276,7 @@ async fn push_with(
 
     // Conflict check: refetch remote, compare decoded bytes to the snapshot.
     let remote = context.io.fetch(kind, tenant, realm, &r.id).await?;
+    same_name(r, &remote.reference, realm)?;
     let remote_src = kind.decode_source(&remote.raw_config)?;
 
     if remote_src == local_src {
@@ -2779,6 +2800,9 @@ async fn reconcile_with(
         }
     };
     let local_changed = local != snapshot;
+    if local_changed {
+        same_name(r, &remote_script.reference, realm)?;
+    }
 
     match (local_changed, remote_changed) {
         (false, false) => Ok(ReconcileOutcome::InSync),
@@ -5816,6 +5840,87 @@ mod tests {
             b"local"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_script_renamed_on_the_tenant_is_never_pushed_to() {
+        #[derive(Debug, Clone, Copy)]
+        enum Verb {
+            Push,
+            Reconcile,
+            ResolveLocal,
+        }
+        use base64::Engine as _;
+        let am_script = |reference: &RemoteRef, source: &str| {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(source);
+            script(
+                reference.clone(),
+                json!({ "_id": reference.id, "name": reference.name, "script": encoded }),
+            )
+        };
+        let edited = [
+            (Verb::Push, false),
+            (Verb::Push, true),
+            (Verb::Reconcile, false),
+            (Verb::ResolveLocal, true),
+        ];
+        // Only a forced verb asks the tenant about a file with no local edits.
+        let clean = [(Verb::Push, true), (Verb::ResolveLocal, true)];
+        // The name decides, whether the tenant's source is the snapshot's, a
+        // third version, or already the local one.
+        let cases = [
+            ("edit", "old", &edited[..]),
+            ("edit", "drifted", &edited[..]),
+            ("edit", "edit", &edited[..]),
+            ("old", "drifted", &clean[..]),
+        ];
+        for (local, remote, verbs) in cases {
+            for &(verb, force) in verbs {
+                let case = format!("{verb:?} force={force} local={local} remote={remote}");
+                let dir = tmp();
+                let store = store_at(&dir.join(".aic-sync"));
+                let workspace = dir.join("workspace");
+                let reference = am_ref("Old");
+                store
+                    .record(&am_script(&reference, "old"), "alpha")
+                    .unwrap();
+                let path = workspace_file_in(&workspace, "alpha", &reference);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, local).unwrap();
+                let before = snapshot_bytes(&store, &reference);
+                let renamed = RemoteRef {
+                    name: "Email OTP".into(),
+                    ..reference.clone()
+                };
+                let io = FakeSyncIo::new(vec![Ok(am_script(&renamed, remote))]);
+                let context = test_context(&store, &workspace, &io, "tenant");
+                let request = test_request(&reference);
+                let options = push_options(force, SyntaxGate::Check);
+                let error = match verb {
+                    Verb::Push => push_with(&context, request, options).await.err(),
+                    Verb::Reconcile => reconcile_with(&context, request, options).await.err(),
+                    Verb::ResolveLocal => {
+                        reconcile_resolved_with(&context, request, Resolution::Local, options)
+                            .await
+                            .err()
+                    }
+                }
+                .unwrap_or_else(|| panic!("{case}: expected a refusal"))
+                .to_string();
+
+                for expected in [
+                    "alpha/Old was renamed to alpha/Email OTP on the tenant",
+                    "`aic script pull 'alpha/Email OTP'`",
+                    "`aic script pull alpha/Old`",
+                ] {
+                    assert!(error.contains(expected), "{case}: {error}");
+                }
+                assert_eq!(io.write_count(), 0, "{case}");
+                assert_eq!(snapshot_bytes(&store, &reference), before, "{case}");
+                assert_eq!(std::fs::read(&path).unwrap(), local.as_bytes(), "{case}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
     }
 
     #[tokio::test]
