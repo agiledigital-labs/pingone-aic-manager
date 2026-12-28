@@ -990,12 +990,14 @@ fn read_pull_file(path: &Path, label: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_pull(
     tenant: &str,
     realm: &str,
     id: &str,
     remote: &Value,
     local: Option<&[u8]>,
+    snapshot_bytes: Option<&[u8]>,
     decision: PullDecision,
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
@@ -1010,6 +1012,7 @@ fn install_pull(
         id,
         remote,
         local,
+        snapshot_bytes,
         decision,
         skip_backup,
     )
@@ -1024,11 +1027,14 @@ fn install_pull_at(
     id: &str,
     remote: &Value,
     preflight_local: Option<&[u8]>,
+    preflight_snapshot: Option<&[u8]>,
     decision: PullDecision,
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
     let local = read_pull_file(path, "oauth client export")?;
-    if local.as_deref() != preflight_local {
+    // A push of an export that was already there moves only the snapshot.
+    let synced = read_pull_file(snapshot, "oauth client snapshot")?;
+    if local.as_deref() != preflight_local || synced.as_deref() != preflight_snapshot {
         return Err(Error::Config(format!(
             "oauth client {id} export changed during pull preflight; nothing was installed"
         )));
@@ -1508,9 +1514,11 @@ pub async fn run(cmd: OauthCommand) -> Result<()> {
             let realm = realm_arg("oauth", realm)?;
             let path = export_path(&tenant, &realm, &id)?;
             let snapshot = snapshot_path(&tenant, &realm, &id)?;
-            let client = api::read_client(&tenant, &realm, &id).await?;
+            // Read before the tenant, so the installer sees a push that lands
+            // during the read.
             let local = read_pull_file(&path, "oauth client export")?;
             let snapshot_bytes = read_pull_file(&snapshot, "oauth client snapshot")?;
+            let client = api::read_client(&tenant, &realm, &id).await?;
             let decision = pull_decision(local.as_deref(), &client, snapshot_bytes.as_deref());
             if crate::pullguard::needs_consent(decision, force.operation())
                 && !confirm_destructive(
@@ -1529,6 +1537,7 @@ pub async fn run(cmd: OauthCommand) -> Result<()> {
                 &id,
                 &client,
                 local.as_deref(),
+                snapshot_bytes.as_deref(),
                 decision,
                 force.backup(),
             )?;
@@ -1710,6 +1719,7 @@ mod tests {
             "client",
             &remote,
             Some(original),
+            std::fs::read(&snapshot).ok().as_deref(),
             PullDecision::Protected,
             false,
         )
@@ -1725,6 +1735,37 @@ mod tests {
             serde_json::from_slice::<Value>(&std::fs::read(&snapshot).unwrap()).unwrap(),
             remote
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push of an export left as it was moves only the snapshot.
+    #[test]
+    fn oauth_pull_refuses_a_push_made_after_preflight() {
+        let dir = std::env::temp_dir().join(format!("oauth-pull-push-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("export.json");
+        let snapshot = dir.join("snapshot.json");
+        let backups = dir.join("backups");
+        write_bytes(&path, b"local").unwrap();
+        write_bytes(&snapshot, b"pushed").unwrap();
+
+        let error = install_pull_at(
+            &path,
+            &snapshot,
+            &backups,
+            "alpha",
+            "client",
+            &json!({"name": "client", "enabled": true}),
+            Some(b"local"),
+            Some(b"before the push"),
+            PullDecision::Protected,
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("changed during pull preflight"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"local");
+        assert_eq!(std::fs::read(&snapshot).unwrap(), b"pushed");
+        assert!(!backups.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1748,6 +1789,7 @@ mod tests {
             "client",
             &json!({"name": "client", "enabled": true}),
             Some(preflight),
+            std::fs::read(&snapshot).ok().as_deref(),
             PullDecision::Install,
             false,
         )
@@ -1780,6 +1822,7 @@ mod tests {
                 "client",
                 &json!({"name": "client", "enabled": true}),
                 Some(original),
+                std::fs::read(&snapshot).ok().as_deref(),
                 PullDecision::Protected,
                 false,
             )
@@ -1808,6 +1851,7 @@ mod tests {
                 "client",
                 &json!({"new": true}),
                 Some(b"old local"),
+                std::fs::read(&snapshot).ok().as_deref(),
                 PullDecision::Install,
                 false,
             )
@@ -1856,6 +1900,7 @@ mod tests {
                 "client",
                 &remote,
                 Some(original),
+                std::fs::read(&snapshot).ok().as_deref(),
                 PullDecision::Protected,
                 force.backup(),
             )

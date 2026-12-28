@@ -69,6 +69,15 @@ pub fn refresh_after_write(app: &mut App, tenant: &str) {
     }
 }
 
+/// Poll again after a variable write that landed during a poll, which may have
+/// read the old value. With no poll running the cache is already right, and a
+/// new poll could still answer with the old value.
+fn repeat_running_poll(app: &mut App, tenant: &str) {
+    if app.esv.refreshing.contains(tenant) {
+        app.esv.refresh_again.insert(tenant.to_string());
+    }
+}
+
 fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     if !app.is_unlocked() {
         return;
@@ -1019,6 +1028,7 @@ pub fn apply_save_result(
         .remove(&(tenant.clone(), id.clone()));
     match result {
         Ok(SaveOutcome { body, created }) => {
+            repeat_running_poll(app, &tenant);
             if let Some(LoadState::Loaded(items)) = app.esv.list.data.get_mut(&tenant)
                 && let Some(slot) = items.iter_mut().find(|v| id_of(v) == id)
             {
@@ -1066,6 +1076,7 @@ pub fn apply_delete_result(
 
     match result {
         Ok(DeleteOutcome) => {
+            repeat_running_poll(app, &tenant);
             app.esv.recent_writes.remove(&(tenant.clone(), id.clone()));
             app.esv.failed_writes.remove(&(tenant.clone(), id.clone()));
             refresh_apply_state_from_cache(app, &tenant);
@@ -1107,6 +1118,7 @@ pub fn apply_undo_result(
                     format!("Undo applied but log update failed: {e}"),
                 );
             }
+            repeat_running_poll(app, &tenant);
             match applied {
                 UndoApplied::Upsert { id, body } => {
                     if let Some(LoadState::Loaded(items)) = app.esv.list.data.get_mut(&tenant) {

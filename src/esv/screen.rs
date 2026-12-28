@@ -303,7 +303,7 @@ mod tests {
     use super::*;
     use crate::app::View;
     use crate::esv::api::StartupStatus;
-    use crate::esv::state::ApplyState;
+    use crate::esv::state::{ApplyState, UndoApplied};
     use serde_json::json;
 
     const TENANT: &str = "sandbox";
@@ -399,5 +399,56 @@ mod tests {
         apply_event(&mut app, secrets_listed(Ok(vec![])));
 
         assert_eq!(app.secret.list.selected, 12);
+    }
+
+    #[tokio::test]
+    async fn an_undo_during_a_poll_starts_another_poll() {
+        for applied in [
+            UndoApplied::Upsert {
+                id: "esv-variable".into(),
+                body: json!({ "_id": "esv-variable" }),
+            },
+            UndoApplied::SecretRemoved {
+                id: "esv-secret".into(),
+            },
+        ] {
+            let mut app = app();
+            app.settings = Some(crate::config::Settings {
+                encrypt_keys: false,
+                ..Default::default()
+            });
+            app.esv.refreshing.insert(TENANT.into());
+
+            apply_event(
+                &mut app,
+                Event::UndoResult {
+                    undo_id: UndoId::new(),
+                    tenant: TENANT.into(),
+                    result: Ok(UndoOutcome {
+                        description: "a change".into(),
+                        applied,
+                    }),
+                },
+            );
+            apply_event(&mut app, listed(true));
+
+            assert!(app.esv.refreshing.contains(TENANT));
+        }
+    }
+
+    #[test]
+    fn a_late_versions_reply_leaves_another_secrets_cursor_alone() {
+        let mut app = App::for_test(vec![], View::Esvs);
+        app.secret.version_target = Some((TENANT.into(), "esv-open".into()));
+        app.secret.version_selected = 2;
+        for (id, expected) in [("esv-closed", 2), ("esv-open", 0)] {
+            crate::secrets::ops::apply_versions_listed(
+                &mut app,
+                TENANT.into(),
+                id.into(),
+                Ok(vec![json!({ "version": "1" })]),
+            );
+            assert_eq!(app.secret.version_selected, expected, "{id}");
+        }
     }
 }

@@ -613,14 +613,21 @@ impl SnapshotStore {
     /// the installer reads the selected ones again and reports the failure.
     fn snapshots(&self) -> HashMap<PathBuf, Vec<u8>> {
         let mut found = HashMap::new();
-        let mut folders = vec![self.dir.join("configs")];
-        while let Some(folder) = folders.pop() {
-            let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-            for entry in entries {
+        // Links are followed, as reading one snapshot by its path does. Each
+        // folder carries the real folders above it, so a link back up ends.
+        let mut folders = vec![(self.dir.join("configs"), Vec::new())];
+        while let Some((folder, mut above)) = folders.pop() {
+            let Ok(real) = folder.canonicalize() else {
+                continue;
+            };
+            if above.contains(&real) {
+                continue;
+            }
+            above.push(real);
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
                 let path = entry.path();
-                // Follows links, as reading one snapshot by its path does.
                 match std::fs::metadata(&path) {
-                    Ok(kind) if kind.is_dir() => folders.push(path),
+                    Ok(kind) if kind.is_dir() => folders.push((path, above.clone())),
                     Ok(kind) if kind.is_file() => {
                         if let Ok(bytes) = std::fs::read(&path) {
                             found.insert(path, bytes);
@@ -1926,11 +1933,6 @@ fn install_remote(
     expected_local: LocalExpectation<'_>,
     skip_backup: bool,
 ) -> Result<PullStatus> {
-    // Supporting files are managed output, not user source. Every pull repairs
-    // them even when the source itself is already current. They go first, so a
-    // failure there replaces nothing and the check below stays next to the
-    // write it guards.
-    write_workspace_supporting_files_in(workspace_tree, realm, script)?;
     let dest = workspace_file_in(workspace_tree, realm, &script.reference);
     let local = read_local(&dest)?;
     if let LocalExpectation::Exact(expected) = expected_local
@@ -1950,10 +1952,20 @@ fn install_remote(
         Some(_) => PullStatus::Updated,
     };
 
+    // Supporting files are managed output, not user source. Every pull repairs
+    // them even when the source itself is already current. They go between the
+    // backup and the source, so a failure there replaces nothing, and the source
+    // is read again because writing them left time for an edit.
+    write_workspace_supporting_files_in(workspace_tree, realm, script)?;
     if differs {
+        if read_local(&dest)? != local {
+            return Err(Error::Config(
+                "local source changed during the pull; this entry was not installed".into(),
+            ));
+        }
         write_workspace_source_in(workspace_tree, realm, script, remote_source)?;
     }
-    if let Err(error) = store.save_config(&script.reference, realm, &script.raw_config) {
+    if let Err(error) = store.record(script, realm) {
         if !differs {
             return Err(error);
         }
@@ -1964,11 +1976,10 @@ fn install_remote(
             _ => String::new(),
         };
         return Err(Error::Config(format!(
-            "{} was replaced{kept}, but its snapshot was not written: {error}",
+            "{} was replaced{kept}, but the pull was not recorded: {error}",
             dest.display()
         )));
     }
-    store.upsert(SyncedScript::new(&script.reference, realm))?;
     Ok(status)
 }
 
@@ -2415,11 +2426,17 @@ struct RemoteReads<'a, Io> {
 
 impl<'a, Io: SyncIo> RemoteReads<'a, Io> {
     async fn prepare(io: &'a Io, tenant: &'a str, local: &[LocalSide<'_>]) -> Result<Self> {
-        let mut wanted: HashMap<(Kind, &str), HashSet<&str>> = HashMap::new();
+        let mut wanted: Vec<((Kind, &str), HashSet<&str>)> = Vec::new();
         for entry in local.iter().filter(|l| l.needs_remote).map(|l| l.entry) {
             let realm = entry.realm.as_deref().unwrap_or_default();
-            let ids = wanted.entry((entry.reference.kind, realm)).or_default();
-            ids.insert(&entry.reference.id);
+            let key = (entry.reference.kind, realm);
+            let id = entry.reference.id.as_str();
+            match wanted.iter_mut().find(|(group, _)| *group == key) {
+                Some((_, ids)) => {
+                    ids.insert(id);
+                }
+                None => wanted.push((key, HashSet::from([id]))),
+            }
         }
         // Up to this many are read at once, which a listing does not beat.
         let listings = wanted
@@ -2434,12 +2451,13 @@ impl<'a, Io: SyncIo> RemoteReads<'a, Io> {
                     ((kind, realm.to_owned(), id), script)
                 }))
             });
-        let listed = futures::future::try_join_all(listings).await?;
-        Ok(Self {
-            io,
-            tenant,
-            listed: listed.into_iter().flatten().collect(),
-        })
+        // Not `try_join_all`, so that when two fail the first in manifest order
+        // is the one reported.
+        let mut listed = HashMap::new();
+        for scripts in futures::future::join_all(listings).await {
+            listed.extend(scripts?);
+        }
+        Ok(Self { io, tenant, listed })
     }
 
     /// A script the listing left out is read by itself, so a deleted one still
@@ -4903,11 +4921,19 @@ mod tests {
         let folder = dir.join("moved/idm");
         std::fs::rename(&folder, dir.join("moved-idm")).unwrap();
         std::os::unix::fs::symlink(dir.join("moved-idm"), &folder).unwrap();
+        // Links back up do not multiply the walk.
+        for name in ["up", "up-too"] {
+            std::os::unix::fs::symlink(dir.join("moved-idm"), dir.join("moved-idm").join(name))
+                .unwrap();
+        }
+        assert_eq!(store.snapshots().len(), 1);
 
         let io = StaggeredIo::new(1, None);
         let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
             .await
             .unwrap();
+        // The pull itself needs only the listing.
+        assert!(io.fetched.lock().unwrap().is_empty());
         assert_eq!(plan.entries[0].snapshot.as_deref(), Some(&b"s00"[..]));
         plan.install(false).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -4929,6 +4955,34 @@ mod tests {
 
         let manifest = store.load_manifest().unwrap();
         assert_eq!(manifest[0].reference.id, "endpoint/recreated");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pull_that_cannot_be_recorded_names_what_it_replaced() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let remote = endpoint_script(&endpoint_ref("s00"), "new", "remote");
+        let source = workspace_file_in(&workspace, "", &remote.reference);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "old").unwrap();
+        std::fs::create_dir_all(dir.join(".aic-sync/manifest.json.lock")).unwrap();
+
+        let error = install_remote(
+            &store,
+            &workspace,
+            "",
+            &remote,
+            b"new",
+            LocalExpectation::Any,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("was replaced"), "{error}");
+        assert!(error.contains("previous file kept at"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
