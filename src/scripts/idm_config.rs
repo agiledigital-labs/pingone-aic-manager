@@ -7,30 +7,37 @@ use crate::{Error, Result};
 use serde_json::Value;
 
 /// The ids under `prefix` whose object `has_script`.
-pub(super) async fn list_ids(
+/// Every config under `prefix` that carries a script, as `(id, config)`. A
+/// listed config is the whole object, the same as [`fetch`] returns.
+pub(super) async fn list_whole(
     tenant: &str,
     prefix: &str,
     has_script: impl Fn(&Value) -> bool,
-) -> Result<Vec<String>> {
-    // The list returns full objects and cannot be filtered by prefix.
-    let body = crate::aic::api::get(tenant, "/openidm/config?_queryFilter=true").await?;
-    let configs = body
-        .get("result")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Api {
+) -> Result<Vec<(String, Value)>> {
+    // The list cannot be filtered by prefix.
+    let mut body = crate::aic::api::get(tenant, "/openidm/config?_queryFilter=true").await?;
+    let Some(Value::Array(configs)) = body.get_mut("result").map(Value::take) else {
+        return Err(Error::Api {
             status: 0,
             body: format!("unexpected /openidm/config list shape: {body}"),
-        })?;
-    Ok(ids_in(configs, prefix, has_script))
+        });
+    };
+    Ok(scripts_in(configs, prefix, has_script))
 }
 
-fn ids_in(configs: &[Value], prefix: &str, has_script: impl Fn(&Value) -> bool) -> Vec<String> {
+fn scripts_in(
+    configs: Vec<Value>,
+    prefix: &str,
+    has_script: impl Fn(&Value) -> bool,
+) -> Vec<(String, Value)> {
     configs
-        .iter()
+        .into_iter()
         .filter(|config| has_script(config))
-        .filter_map(|config| config.get("_id").and_then(Value::as_str))
-        .filter(|id| id.starts_with(prefix))
-        .map(str::to_owned)
+        .filter_map(|config| {
+            let id = config.get("_id")?.as_str()?;
+            id.starts_with(prefix)
+                .then(|| (id.to_owned(), config.clone()))
+        })
         .collect()
 }
 
@@ -67,15 +74,21 @@ mod tests {
 
     #[test]
     fn only_scripted_objects_under_the_prefix_are_listed() {
-        let configs = [
+        let configs = vec![
             json!({"_id": "endpoint/a", "source": "1"}),
             json!({"_id": "endpoint/fileBacked", "file": "x.js"}),
             json!({"_id": "schedule/a", "source": "1"}),
             json!({"source": "1"}),
         ];
-        let ids = ids_in(&configs, "endpoint/", |config| {
+        let scripts = scripts_in(configs, "endpoint/", |config| {
             config.get("source").is_some()
         });
-        assert_eq!(ids, ["endpoint/a"]);
+        assert_eq!(
+            scripts,
+            [(
+                "endpoint/a".to_owned(),
+                json!({"_id": "endpoint/a", "source": "1"})
+            )]
+        );
     }
 }

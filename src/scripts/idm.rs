@@ -50,9 +50,15 @@ fn has_inline_source(cfg: &Value) -> bool {
     }
 }
 
-pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    let ids = idm_config::list_ids(tenant, ID_PREFIX, has_inline_source).await?;
-    Ok(ids.iter().map(|id| ref_from_id(id)).collect())
+pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
+    let configs = idm_config::list_whole(tenant, ID_PREFIX, has_inline_source).await?;
+    Ok(configs
+        .into_iter()
+        .map(|(id, raw_config)| RemoteScript {
+            reference: ref_from_id(&id),
+            raw_config,
+        })
+        .collect())
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {

@@ -21,6 +21,7 @@ use crate::{Error, Result};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -250,6 +251,25 @@ impl PullPlan {
         self.install_with(skip_backup, |_, _| {})
     }
 
+    /// Refuse when the local source or its snapshot is no longer what the plan
+    /// was judged against. A push of an edit that was already there moves only
+    /// the snapshot.
+    fn recheck(&self, entry: &PreparedPull, outcome: &str) -> Result<()> {
+        let reference = &entry.script.reference;
+        let local = read_local(&workspace_file_in(
+            &self.workspace_tree,
+            &entry.realm,
+            reference,
+        ))?;
+        let snapshot = self.store.pull_snapshot_source(reference, &entry.realm)?;
+        if local != entry.local || snapshot != entry.snapshot {
+            return Err(Error::Config(format!(
+                "local source changed after pull preflight; {outcome}"
+            )));
+        }
+        Ok(())
+    }
+
     fn install_with(
         self,
         skip_backup: bool,
@@ -257,61 +277,73 @@ impl PullPlan {
     ) -> std::result::Result<Vec<PullOutcome>, PullInstallError> {
         let total = self.entries.len();
         for entry in &self.entries {
-            let path =
-                workspace_file_in(&self.workspace_tree, &entry.realm, &entry.script.reference);
-            let local = read_local(&path).map_err(|source| PullInstallError {
-                installed: Vec::new(),
-                failed: pull_entry_name(entry),
-                total,
-                source: Box::new(source),
-            })?;
-            if local != entry.local {
-                return Err(PullInstallError {
+            self.recheck(entry, "nothing was installed")
+                .map_err(|source| PullInstallError {
                     installed: Vec::new(),
                     failed: pull_entry_name(entry),
                     total,
-                    source: Box::new(Error::Config(
-                        "local source changed during pull preflight; nothing was installed".into(),
-                    )),
-                });
-            }
+                    source: Box::new(source),
+                })?;
         }
 
         let mut installed = Vec::with_capacity(total);
+        let mut tracked = Vec::with_capacity(total);
+        let mut failure = None;
         for (index, entry) in self.entries.iter().enumerate() {
             before_entry(index, entry);
-            let status = match install_remote(
-                &self.store,
-                &self.workspace_tree,
-                &entry.realm,
-                &entry.script,
-                &entry.remote_source,
-                LocalExpectation::Exact(entry.local.as_deref()),
-                skip_backup,
-            ) {
-                Ok(status) => status,
-                Err(source) => {
-                    return Err(PullInstallError {
-                        installed,
-                        failed: pull_entry_name(entry),
-                        total,
-                        source: Box::new(source),
+            let status = self
+                .recheck(entry, "this entry was not installed")
+                .and_then(|()| {
+                    install_files(
+                        &self.store,
+                        &self.workspace_tree,
+                        &entry.realm,
+                        &entry.script,
+                        &entry.remote_source,
+                        LocalExpectation::Exact(entry.local.as_deref()),
+                        skip_backup,
+                    )
+                });
+            match status {
+                Ok(status) => {
+                    let synced = SyncedScript::new(&entry.script.reference, &entry.realm);
+                    installed.push(PullOutcome {
+                        name: synced.reference.name.clone(),
+                        kind: synced.reference.kind,
+                        realm: synced.realm.clone(),
+                        status,
                     });
+                    tracked.push(synced);
                 }
-            };
-            installed.push(PullOutcome {
-                name: entry.script.reference.name.clone(),
-                kind: entry.script.reference.kind,
-                realm: entry
-                    .script
-                    .reference
-                    .kind
-                    .realm_scoped()
-                    .then(|| entry.realm.clone()),
-                status,
+                Err(source) => {
+                    failure = Some((pull_entry_name(entry), source));
+                    break;
+                }
+            }
+        }
+        // Once for the batch, also after a failure: each manifest write is
+        // flushed to disk, which cost more than the pull itself. A pull killed
+        // before this leaves its files untracked, and the next pull adopts them.
+        if let Err(error) = self.store.upsert(tracked) {
+            failure = Some(match failure {
+                None => ("the script manifest".to_owned(), error),
+                Some((failed, source)) => (
+                    failed,
+                    Error::Config(format!(
+                        "{source}; the script manifest was not updated either: {error}"
+                    )),
+                ),
             });
         }
-        Ok(installed)
+        match failure {
+            None => Ok(installed),
+            Some((failed, source)) => Err(PullInstallError {
+                installed,
+                failed,
+                total,
+                source: Box::new(source),
+            }),
+        }
     }
 }
 
@@ -534,6 +566,15 @@ pub struct SyncedScript {
     pub realm: Option<String>,
 }
 
+impl SyncedScript {
+    fn new(reference: &RemoteRef, realm: &str) -> Self {
+        Self {
+            reference: reference.clone(),
+            realm: SnapshotStore::realm_key(reference.kind, realm),
+        }
+    }
+}
+
 const MANIFEST: crate::statefile::Describe = crate::statefile::Describe {
     what: "the script manifest",
     unreadable: |path, error| {
@@ -544,6 +585,13 @@ const MANIFEST: crate::statefile::Describe = crate::statefile::Describe {
         ))
     },
 };
+
+/// The source a stored snapshot holds, or `None` when it cannot be read as one:
+/// a pull then treats the script as never synced.
+fn snapshot_source(kind: Kind, bytes: &[u8]) -> Option<Vec<u8>> {
+    let raw: Value = serde_json::from_slice(bytes).ok()?;
+    kind.decode_source(&raw).ok()
+}
 
 /// On-disk record of the last-synced state for one tenant (both realms + IDM).
 #[derive(Debug)]
@@ -575,10 +623,30 @@ impl SnapshotStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let Some(raw) = serde_json::from_slice::<Value>(&bytes).ok() else {
-            return Ok(None);
-        };
-        Ok(r.kind.decode_source(&raw).ok())
+        Ok(snapshot_source(r.kind, &bytes))
+    }
+
+    /// Every snapshot on disk, by path.
+    fn snapshots(&self) -> Result<HashMap<PathBuf, Vec<u8>>> {
+        let mut found = HashMap::new();
+        let mut folders = vec![self.dir.join("configs")];
+        while let Some(folder) = folders.pop() {
+            let entries = match std::fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    folders.push(entry.path());
+                } else if kind.is_file() {
+                    found.insert(entry.path(), std::fs::read(entry.path())?);
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn backups_dir(&self) -> PathBuf {
@@ -610,17 +678,23 @@ impl SnapshotStore {
         kind.realm_scoped().then(|| realm.to_string())
     }
 
-    /// Insert or replace a manifest entry, keyed by (kind, name, realm).
-    fn upsert(&self, entry: &SyncedScript) -> Result<()> {
+    /// Insert or replace manifest entries, keyed by (kind, name, realm), in one
+    /// write.
+    fn upsert(&self, changed: Vec<SyncedScript>) -> Result<()> {
+        if changed.is_empty() {
+            return Ok(());
+        }
         self.update_manifest(|entries| {
-            if let Some(slot) = entries.iter_mut().find(|e| {
-                e.reference.kind == entry.reference.kind
-                    && e.reference.name == entry.reference.name
-                    && e.realm == entry.realm
-            }) {
-                *slot = entry.clone();
-            } else {
-                entries.push(entry.clone());
+            for entry in changed {
+                if let Some(slot) = entries.iter_mut().find(|e| {
+                    e.reference.kind == entry.reference.kind
+                        && e.reference.name == entry.reference.name
+                        && e.realm == entry.realm
+                }) {
+                    *slot = entry;
+                } else {
+                    entries.push(entry);
+                }
             }
         })
     }
@@ -684,10 +758,7 @@ impl SnapshotStore {
     /// Record a script as synced: store its raw config + manifest entry.
     fn record(&self, script: &RemoteScript, realm: &str) -> Result<()> {
         self.save_config(&script.reference, realm, &script.raw_config)?;
-        self.upsert(&SyncedScript {
-            reference: script.reference.clone(),
-            realm: Self::realm_key(script.reference.kind, realm),
-        })
+        self.upsert(vec![SyncedScript::new(&script.reference, realm)])
     }
 
     fn lookup(&self, kind: Kind, name: &str, realm: &str) -> Result<Option<SyncedScript>> {
@@ -735,6 +806,9 @@ fn lossy(bytes: &[u8]) -> String {
 trait SyncIo {
     async fn list(&self, kind: Kind, tenant: &str, realm: &str) -> Result<Vec<RemoteRef>>;
 
+    /// [`Self::list`], with every script's config.
+    async fn list_whole(&self, kind: Kind, tenant: &str, realm: &str) -> Result<Vec<RemoteScript>>;
+
     async fn fetch(&self, kind: Kind, tenant: &str, realm: &str, id: &str) -> Result<RemoteScript>;
 
     async fn write_checked(
@@ -762,6 +836,10 @@ struct LiveSyncIo;
 impl SyncIo for LiveSyncIo {
     async fn list(&self, kind: Kind, tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
         kind.list(tenant, realm).await
+    }
+
+    async fn list_whole(&self, kind: Kind, tenant: &str, realm: &str) -> Result<Vec<RemoteScript>> {
+        kind.list_whole(tenant, realm).await
     }
 
     async fn fetch(&self, kind: Kind, tenant: &str, realm: &str, id: &str) -> Result<RemoteScript> {
@@ -972,7 +1050,8 @@ pub fn preview_source(tenant: &str, c: &Candidate) -> Option<String> {
 // Pull
 // ---------------------------------------------------------------------------
 
-/// Fetch and classify every selected script before any workspace mutation.
+/// Read and classify every selected script before any workspace mutation, with
+/// one listing per target.
 pub async fn prepare_pull(tenant: &str, targets: Vec<PullTarget>) -> Result<PullPlan> {
     let store = SnapshotStore::open(tenant);
     let workspace_tree = ProjectConfig::workspace_tree(tenant);
@@ -986,31 +1065,31 @@ async fn prepare_pull_with(
     tenant: &str,
     targets: Vec<PullTarget>,
 ) -> Result<PullPlan> {
+    let snapshots = store.snapshots()?;
     let mut entries = Vec::new();
     for target in targets {
-        let refs: Vec<_> = io
-            .list(target.kind, tenant, &target.realm)
+        let scripts: Vec<_> = io
+            .list_whole(target.kind, tenant, &target.realm)
             .await?
             .into_iter()
-            .filter(|reference| target.selector.matches(reference))
+            .filter(|script| target.selector.matches(&script.reference))
             .collect();
         if let Selector::Name(name) = &target.selector
-            && refs.is_empty()
+            && scripts.is_empty()
         {
             return Err(Error::Config(format!(
                 "no {} script named {name:?}",
                 target.kind.as_str()
             )));
         }
-        let prepared: Vec<_> = refs
-            .iter()
-            .map(|reference| {
-                prepare_entry(store, workspace_tree, io, tenant, &target.realm, reference)
-            })
-            .collect();
-        let mut prepared = stream::iter(prepared).buffered(FETCH_CONCURRENCY);
-        while let Some(entry) = prepared.try_next().await? {
-            entries.push(entry);
+        for script in scripts {
+            entries.push(prepare_entry(
+                store,
+                &snapshots,
+                workspace_tree,
+                &target.realm,
+                script,
+            )?);
         }
     }
     Ok(PullPlan {
@@ -1022,34 +1101,25 @@ async fn prepare_pull_with(
     })
 }
 
-/// Fetch one script and classify it against the local copy.
+/// Classify one listed script against the local copy.
 ///
-/// The local copy is read **before** the fetch. Other fetches keep this one's
-/// reply waiting, and a push from another terminal in that time makes the reply
-/// the older version; the installer's recheck then sees a local file that is not
-/// the one read here, and refuses.
-async fn prepare_entry(
+/// `snapshots` were read **before** the listing. A push from another terminal
+/// while the listing is on its way makes it the older version; that push moves
+/// the snapshot, so the local copy it leaves matches no snapshot read earlier
+/// and counts as protected, and the installer's recheck refuses as well.
+fn prepare_entry(
     store: &SnapshotStore,
+    snapshots: &HashMap<PathBuf, Vec<u8>>,
     workspace_tree: &Path,
-    io: &impl SyncIo,
-    tenant: &str,
     realm: &str,
-    reference: &RemoteRef,
+    script: RemoteScript,
 ) -> Result<PreparedPull> {
+    let reference = &script.reference;
     let kind = reference.kind;
-    let path = |reference: &RemoteRef| workspace_file_in(workspace_tree, realm, reference);
-    let mut reference = reference.clone();
-    let (local, snapshot, script) = loop {
-        let local = read_local(&path(&reference))?;
-        let snapshot = store.pull_snapshot_source(&reference, realm)?;
-        let script = io.fetch(kind, tenant, realm, &reference.id).await?;
-        if path(&script.reference) == path(&reference) {
-            break (local, snapshot, script);
-        }
-        // Renamed since it was listed: it installs under the new name, so that
-        // is the copy to read, and again before the fetch.
-        reference = script.reference;
-    };
+    let local = read_local(&workspace_file_in(workspace_tree, realm, reference))?;
+    let snapshot = snapshots
+        .get(&store.config_path(reference, realm))
+        .and_then(|bytes| snapshot_source(kind, bytes));
     let remote_source = kind.decode_source(&script.raw_config)?;
     let protected = local
         .as_ref()
@@ -1846,6 +1916,29 @@ fn install_remote(
     expected_local: LocalExpectation<'_>,
     skip_backup: bool,
 ) -> Result<PullStatus> {
+    let status = install_files(
+        store,
+        workspace_tree,
+        realm,
+        script,
+        remote_source,
+        expected_local,
+        skip_backup,
+    )?;
+    store.upsert(vec![SyncedScript::new(&script.reference, realm)])?;
+    Ok(status)
+}
+
+/// [`install_remote`] without the manifest entry, which a batch writes once.
+fn install_files(
+    store: &SnapshotStore,
+    workspace_tree: &Path,
+    realm: &str,
+    script: &RemoteScript,
+    remote_source: &[u8],
+    expected_local: LocalExpectation<'_>,
+    skip_backup: bool,
+) -> Result<PullStatus> {
     let dest = workspace_file_in(workspace_tree, realm, &script.reference);
     let local = read_local(&dest)?;
     if let LocalExpectation::Exact(expected) = expected_local
@@ -1871,7 +1964,7 @@ fn install_remote(
     // Supporting files are managed output, not user source. Every pull repairs
     // them even when the source itself is already current.
     write_workspace_supporting_files_in(workspace_tree, realm, script)?;
-    store.record(script, realm)?;
+    store.save_config(&script.reference, realm, &script.raw_config)?;
     Ok(status)
 }
 
@@ -3936,6 +4029,20 @@ mod tests {
         }
     }
 
+    /// A whole listing out of a fake's `list` and `fetch`.
+    async fn whole_from_fetches(
+        io: &impl SyncIo,
+        kind: Kind,
+        tenant: &str,
+        realm: &str,
+    ) -> Result<Vec<RemoteScript>> {
+        let mut scripts = Vec::new();
+        for reference in io.list(kind, tenant, realm).await? {
+            scripts.push(io.fetch(kind, tenant, realm, &reference.id).await?);
+        }
+        Ok(scripts)
+    }
+
     impl SyncIo for FakeSyncIo {
         async fn list(&self, _kind: Kind, _tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
             self.lists
@@ -3943,6 +4050,15 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .expect("unexpected list")
+        }
+
+        async fn list_whole(
+            &self,
+            kind: Kind,
+            tenant: &str,
+            realm: &str,
+        ) -> Result<Vec<RemoteScript>> {
+            whole_from_fetches(self, kind, tenant, realm).await
         }
 
         async fn fetch(
@@ -4328,7 +4444,7 @@ mod tests {
                     script: endpoint_script(&one, "remote one", "remote"),
                     remote_source: b"remote one".to_vec(),
                     local: Some(b"local one".to_vec()),
-                    snapshot: None,
+                    snapshot: Some(b"old".to_vec()),
                     protected: true,
                 },
                 PreparedPull {
@@ -4336,7 +4452,7 @@ mod tests {
                     script: endpoint_script(&two, "remote two", "remote"),
                     remote_source: b"remote two".to_vec(),
                     local: Some(b"local two".to_vec()),
-                    snapshot: None,
+                    snapshot: Some(b"old".to_vec()),
                     protected: true,
                 },
             ],
@@ -4391,7 +4507,6 @@ mod tests {
         names: Vec<String>,
         failing: Option<&'static str>,
         unscripted: Option<&'static str>,
-        renamed: Option<(&'static str, &'static str)>,
         after_reply: Option<&'a dyn Fn(&str)>,
         in_flight: Mutex<(usize, usize)>,
     }
@@ -4402,7 +4517,6 @@ mod tests {
                 names: (0..count).map(|n| format!("s{n:02}")).collect(),
                 failing,
                 unscripted: None,
-                renamed: None,
                 after_reply: None,
                 in_flight: Mutex::new((0, 0)),
             }
@@ -4416,6 +4530,15 @@ mod tests {
     impl SyncIo for StaggeredIo<'_> {
         async fn list(&self, _: Kind, _: &str, _: &str) -> Result<Vec<RemoteRef>> {
             Ok(self.names.iter().map(|name| endpoint_ref(name)).collect())
+        }
+
+        async fn list_whole(
+            &self,
+            kind: Kind,
+            tenant: &str,
+            realm: &str,
+        ) -> Result<Vec<RemoteScript>> {
+            whole_from_fetches(self, kind, tenant, realm).await
         }
 
         async fn fetch(&self, _: Kind, _: &str, _: &str, id: &str) -> Result<RemoteScript> {
@@ -4442,11 +4565,6 @@ mod tests {
             let mut script = endpoint_script(&endpoint_ref(name), name, "remote");
             if self.unscripted == Some(name.as_str()) {
                 script.raw_config = serde_json::json!({ "_id": script.reference.id });
-            }
-            if let Some((from, to)) = self.renamed
-                && from == name
-            {
-                script.reference.name = to.to_string();
             }
             if let Some(after_reply) = self.after_reply {
                 after_reply(name);
@@ -4476,7 +4594,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bulk_reads_overlap_up_to_the_limit_and_keep_the_listed_order() {
+    async fn status_reads_overlap_up_to_the_limit_and_keep_the_listed_order() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let workspace = dir.join("workspace");
@@ -4492,7 +4610,6 @@ mod tests {
             .map(|entry| entry.script.reference.name.clone())
             .collect();
         assert_eq!(planned, io.names);
-        assert_eq!(io.peak(), FETCH_CONCURRENCY);
 
         plan.install(false).unwrap();
 
@@ -4552,14 +4669,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bulk_pull_reports_the_first_failure_in_listed_order() {
+    async fn a_listed_script_without_a_source_fails_the_pull() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let workspace = dir.join("workspace");
-        // `s02` answers before `s01`, whose config holds no source.
         let io = StaggeredIo {
             unscripted: Some("s01"),
-            ..StaggeredIo::new(3, Some("s02"))
+            ..StaggeredIo::new(3, None)
         };
 
         let error = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
@@ -4572,26 +4688,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_script_renamed_after_it_was_listed_installs_under_the_new_name() {
+    async fn a_first_pull_that_stops_partway_tracks_what_it_installed() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let workspace = dir.join("workspace");
-        let old = workspace_file_in(&workspace, "", &endpoint_ref("s00"));
-        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        std::fs::write(&old, "old copy").unwrap();
+        let io = StaggeredIo::new(3, None);
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
+            .await
+            .unwrap();
+        let blocked = workspace_file_in(&workspace, "", &endpoint_ref("s02"));
+
+        plan.install_with(false, |index, _| {
+            if index == 2 {
+                std::fs::write(&blocked, "a new file").unwrap();
+            }
+        })
+        .unwrap_err();
+
+        let tracked: Vec<_> = store
+            .load_manifest()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.reference.name)
+            .collect();
+        assert_eq!(tracked, ["s00", "s01"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_edit_pushed_during_the_listing_stops_even_a_forced_install() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let pushed = endpoint_ref("s00");
+        let path = workspace_file_in(&workspace, "", &pushed);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "edit").unwrap();
+        store
+            .record(&endpoint_script(&pushed, "s00", "snapshot"), "")
+            .unwrap();
+        // The push leaves the file as it was and moves only the snapshot.
+        let push = |_: &str| {
+            store
+                .record(&endpoint_script(&pushed, "edit", "snapshot"), "")
+                .unwrap();
+        };
         let io = StaggeredIo {
-            renamed: Some(("s00", "new")),
+            after_reply: Some(&push),
             ..StaggeredIo::new(1, None)
         };
 
         let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
             .await
             .unwrap();
-        plan.install(false).unwrap();
+        assert_eq!(plan.protected_refs(), ["endpoint/s00"]);
+        plan.install(false).unwrap_err();
 
-        let new = workspace_file_in(&workspace, "", &endpoint_ref("new"));
-        assert_eq!(std::fs::read(&new).unwrap(), b"s00");
-        assert_eq!(std::fs::read(&old).unwrap(), b"old copy");
+        assert_eq!(std::fs::read(&path).unwrap(), b"edit");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4659,10 +4812,11 @@ mod tests {
             std::fs::write(path, b"local edit").unwrap();
         }
         let io = FakeSyncIo {
-            lists: Mutex::new(vec![Ok(vec![one.clone(), other, two.clone()])].into()),
+            lists: Mutex::new(vec![Ok(vec![one.clone(), other.clone(), two.clone()])].into()),
             fetches: Mutex::new(
                 vec![
                     Ok(mapping_script(&one, "remote one")),
+                    Ok(mapping_script(&other, "remote other")),
                     Ok(mapping_script(&two, "remote two")),
                 ]
                 .into(),

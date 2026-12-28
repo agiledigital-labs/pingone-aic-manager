@@ -379,6 +379,18 @@ pub async fn list(tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
     .await
 }
 
+/// [`list`], with every script whole: a listed script is the same document its
+/// own `GET` returns (measured 2026-12-29).
+pub async fn list_whole(tenant: &str, realm: &str) -> Result<Vec<RemoteScript>> {
+    list_paged(tenant, realm, None, |raw| {
+        is_syncable(raw).then(|| RemoteScript {
+            reference: ref_from_config(raw),
+            raw_config: raw.clone(),
+        })
+    })
+    .await
+}
+
 /// Page the scripts collection, projecting **each page as it arrives**.
 ///
 /// The projection is not a convenience: without it every script's base64 body

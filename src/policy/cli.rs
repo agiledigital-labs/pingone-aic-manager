@@ -1750,12 +1750,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("policy-pull-snap-{}", uuid::Uuid::new_v4()));
         let path = dir.join("Two.json");
         let snapshot = dir.join(SNAPSHOT_DIR).join("Two.json");
-        let old = json!({"name": "Two", "value": "old"});
-        write_json(&path, &old).unwrap();
-        write_json(&snapshot, &old).unwrap();
-        let mut read_only = std::fs::metadata(&snapshot).unwrap().permissions();
-        read_only.set_readonly(true);
-        std::fs::set_permissions(&snapshot, read_only).unwrap();
+        write_json(&path, &json!({"name": "Two", "value": "old"})).unwrap();
+        // A link to nowhere: no snapshot to read, and none can be written.
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join(SNAPSHOT_DIR)).unwrap();
         let entry = prepare_pull_entry(
             Kind::Policy,
             "Two".into(),

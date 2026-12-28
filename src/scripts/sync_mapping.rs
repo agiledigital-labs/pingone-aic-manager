@@ -317,19 +317,28 @@ fn refs_from_doc(doc: &Value) -> Result<Vec<RemoteRef>> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    // A name twice in the document reaches the same slot both times.
+    out.dedup_by(|a, b| a.name == b.name);
     Ok(out)
 }
 
-pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    let doc = get_sync_doc(tenant).await?;
-    refs_from_doc(&doc)
+pub async fn list_whole(tenant: &str) -> Result<Vec<RemoteScript>> {
+    let mut doc = get_sync_doc(tenant).await?;
+    refs_from_doc(&doc)?
+        .iter()
+        .map(|reference| script_in(&mut doc, &reference.name))
+        .collect()
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {
     let name = name_from_id(id);
+    parse_name(name)?;
+    script_in(&mut get_sync_doc(tenant).await?, name)
+}
+
+fn script_in(doc: &mut Value, name: &str) -> Result<RemoteScript> {
     let parsed = parse_name(name)?;
-    let mut doc = get_sync_doc(tenant).await?;
-    let slot = slot_value_mut(&mut doc, &parsed)?;
+    let slot = slot_value_mut(doc, &parsed)?;
     if !is_inline_script(slot) {
         return Err(read_only_error(&parsed));
     }

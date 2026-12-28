@@ -172,12 +172,22 @@ impl Kind {
     // ----- async I/O (delegates to the per-kind module) ------------------
 
     pub async fn list(self, tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
+        if self == Kind::Am {
+            return am::list(tenant, realm).await;
+        }
+        let scripts = self.list_whole(tenant, realm).await?;
+        Ok(scripts.into_iter().map(|script| script.reference).collect())
+    }
+
+    /// Every script of this kind with its config. No kind needs a second
+    /// request for the bodies: each listing already carries them.
+    pub async fn list_whole(self, tenant: &str, realm: &str) -> Result<Vec<RemoteScript>> {
         match self {
-            Kind::Am => am::list(tenant, realm).await,
-            Kind::IdmEndpoint => idm::list(tenant, realm).await,
-            Kind::IdmSchedule => schedule::list(tenant, realm).await,
-            Kind::IdmManagedHook => managed_hooks::list(tenant, realm).await,
-            Kind::IdmSyncMapping => sync_mapping::list(tenant, realm).await,
+            Kind::Am => am::list_whole(tenant, realm).await,
+            Kind::IdmEndpoint => idm::list_whole(tenant).await,
+            Kind::IdmSchedule => schedule::list_whole(tenant).await,
+            Kind::IdmManagedHook => managed_hooks::list_whole(tenant).await,
+            Kind::IdmSyncMapping => sync_mapping::list_whole(tenant).await,
         }
     }
 
