@@ -505,7 +505,11 @@ public final class Runner {
             if (hasPreamble) {
               Script preambleScript;
               phase = Timing.now();
-              try { preambleScript = cx.compileString(preamble, preambleName, line, null); }
+              try {
+                // One text for most journey steps and cases: what differs is in preambleData.
+                preambleScript = ScriptCache.compile(
+                    cx, "preamble:" + ScriptCache.sha256(preamble), () -> preamble, preambleName, line, "preamble");
+              }
               finally { Timing.add("preambleCompile", phase); }
               phase = Timing.now();
               try { preambleScript.exec(cx, scope); }
