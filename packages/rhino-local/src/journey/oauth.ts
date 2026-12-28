@@ -1,6 +1,7 @@
 /**
  * AM's OAuth2 endpoints for a journey's session: `authorize`, `access_token` and `userinfo` of the
- * authorization code grant, with the realm's or the client's next-gen claims and access-token scripts.
+ * authorization code grant, with the realm's or the client's next-gen claims, access-token and may-act
+ * scripts.
  *
  * Measured 2026-12-27 with a throwaway client (docs/api/05-oauth2-oidc.md, "Authorization code from a
  * journey session"). Another grant, response type or endpoint is a fault, and so is a setting whose
@@ -13,9 +14,13 @@ import type { Evidence } from "../idm/provenance.ts";
 import type { Document } from "../idm/types.ts";
 import type { JsonValue } from "../protocol.ts";
 import type { JourneyConfig } from "./config.ts";
+import { advice, transactionIn, Transactions, type Transaction } from "./transactions.ts";
 import type { AuthenticateResult, OAuthRequest } from "./types.ts";
 
 export const OAUTH_SOURCE = "docs/api/05-oauth2-oidc.md (Authorization code from a journey session, 2026-12-27)";
+export const PINNED_SOURCE = "docs/api/05-oauth2-oidc.md (What a pinned client's transaction accepts, 2026-12-29)";
+const ACR_SOURCE = "docs/api/05-oauth2-oidc.md (Default ACR values, 2026-12-29)";
+const MAY_ACT_SOURCE = "docs/api/05-oauth2-oidc.md (May-act scripts on a code exchange, 2026-12-29)";
 /** Any `/oauth2/` path is this file's to answer or refuse. */
 export const OAUTH_PATH = /(?:^|\/)oauth2\//;
 const ROUTE = /^(?:\/am)?\/?oauth2\/(?:realms\/root\/realms\/)?([^/]+)\/(authorize|access_token|userinfo)$/;
@@ -29,6 +34,8 @@ export type LiveSession = {
   readonly ops: string;
   /** From `JourneyOptions.sessions` rather than a journey this emulator ran. */
   readonly fixture: boolean;
+  /** The journey that made it, or undefined for a fixture. */
+  readonly tree?: string;
   /** Minutes, where a journey set them. */
   readonly maxSessionTime?: number;
   readonly maxIdleTime?: number;
@@ -37,8 +44,8 @@ export type LiveSession = {
 };
 /** The realm defaults, in minutes (docs/api/25, "Set Session Properties"). */
 const MAX_SESSION_TIME = 120, MAX_IDLE_TIME = 45;
-export function liveSession(properties: Record<string, string>, nowMs: number, fixture: boolean, limits: { maxSessionTime?: number; maxIdleTime?: number } = {}): LiveSession {
-  return { properties, authTime: Math.floor(nowMs / 1000), fixture, sid: trackingId(), ops: randomBytes(32).toString("base64"), used: nowMs,
+export function liveSession(properties: Record<string, string>, nowMs: number, fixture: boolean, limits: { maxSessionTime?: number; maxIdleTime?: number } = {}, tree?: string): LiveSession {
+  return { properties, authTime: Math.floor(nowMs / 1000), fixture, ...(tree === undefined ? {} : { tree }), sid: trackingId(), ops: randomBytes(32).toString("base64"), used: nowMs,
     ...(limits.maxSessionTime === undefined ? {} : { maxSessionTime: limits.maxSessionTime }), ...(limits.maxIdleTime === undefined ? {} : { maxIdleTime: limits.maxIdleTime }) };
 }
 /** Whether a session a journey made has run out. A fixture's times are not known, so it stays. */
@@ -51,7 +58,7 @@ export function sessionEnded(session: LiveSession, nowMs: number, evidence: Evid
   return total || idle;
 }
 
-export type OAuthContext = "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION";
+export type OAuthContext = "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION" | "OAUTH2_MAY_ACT";
 /** What a context's script is run with. `given` is the seed its bindings are built from. */
 export type OAuthScript = { context: OAuthContext; given: Document; user: string; session: LiveSession | undefined;
   /** For {@link OAuthContext} `OIDC_CLAIMS`: the id token's claims are wanted, rather than userinfo's. */
@@ -141,18 +148,14 @@ const PROVIDER_DEFAULTS: Readonly<Record<string, JsonValue>> = {
 const NONE = ["", "[Empty]"], NOT = [false], JAVA = ["PROVIDER", "JAVA"], NO_ITEMS = [[], {}];
 const CLIENT_SETTINGS: readonly (readonly [string, readonly JsonValue[]])[] = [
   ["coreOAuth2ClientConfig.loopbackInterfaceRedirection", NOT],
-  ["advancedOAuth2ClientConfig.treeName", NONE],
   ["advancedOAuth2ClientConfig.subjectType", ["Public", "public"]],
   ["advancedOAuth2ClientConfig.mixUpMitigation", NOT],
   ["advancedOAuth2ClientConfig.require_pushed_authorization_requests", NOT],
   ["coreOpenIDClientConfig.defaultMaxAgeEnabled", NOT],
-  ["coreOpenIDClientConfig.defaultAcrValues", NO_ITEMS],
   ["signEncOAuth2ClientConfig.mTLSCertificateBoundAccessTokens", NOT],
 ];
 /** The realm's, with the name a client overrides it by. */
 const PROVIDER_SETTINGS: readonly (readonly [string, string | undefined, readonly JsonValue[]])[] = [
-  ["coreOAuth2Config.accessTokenMayActScript", "accessTokenMayActScript", NONE],
-  ["coreOAuth2Config.oidcMayActScript", "oidcMayActScript", NONE],
   ["pluginsConfig.validateScopePluginType", "validateScopePluginType", JAVA],
   ["pluginsConfig.authorizeEndpointDataProviderPluginType", "authorizeEndpointDataProviderPluginType", JAVA],
   ["coreOAuth2Config.usePolicyEngineForScope", "usePolicyEngineForScope", NOT],
@@ -167,7 +170,7 @@ const PROVIDER_SETTINGS: readonly (readonly [string, string | undefined, readonl
   ["advancedOIDCConfig.defaultACR", undefined, NO_ITEMS],
   ["advancedOIDCConfig.storeOpsTokens", undefined, [true]],
 ];
-const AUTHORIZE_PARAMETERS = ["client_id", "response_type", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "decision", "csrf"];
+const AUTHORIZE_PARAMETERS = ["client_id", "response_type", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "decision", "csrf", "acr_values", "TxId", "oauthObjectKey"];
 const TOKEN_PARAMETERS = ["grant_type", "code", "redirect_uri", "client_id", "client_secret", "code_verifier"];
 const GRANTS = ["authorization_code", "client_credentials", "password", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code",
   "urn:ietf:params:oauth:grant-type:jwt-bearer", "urn:ietf:params:oauth:grant-type:token-exchange", "urn:ietf:params:oauth:grant-type:saml2-bearer",
@@ -182,13 +185,30 @@ export class OAuth {
   private readonly host: OAuthHost;
   private codes = new Map<string, Code>();
   private grants = new Map<string, Grant>();
+  private readonly transactions = new Transactions();
   constructor(host: OAuthHost) { this.host = host; }
   inherit(parent: OAuth): void {
     this.codes = structuredClone(parent.codes);
     this.grants = structuredClone(parent.grants);
+    this.transactions.inherit(parent.transactions);
   }
 
-  /** `session` stands for the session cookie. */
+  /** The transaction an `authIndexType=composite_advice` names. */
+  advised(text: string): Transaction & { id: string } {
+    const id = transactionIn(text), transaction = this.transactions.get(id);
+    if (id === undefined || !transaction) this.host.missing("authIndexType composite_advice whose advice is not one that authorize gave for a client with a treeName");
+    return { ...transaction, id };
+  }
+  /** The journey of a transaction succeeded with `session`. */
+  approve(id: string, session: string): void {
+    this.host.evidence.measured("the session a transaction's journey gives finishes the authorize request it was made for, once", PINNED_SOURCE);
+    this.transactions.get(id)!.session = session;
+  }
+
+  /**
+   * `session` stands for the session cookie, for a caller that exchanges a session and was sent to no
+   * journey: the pinned journey's own is then taken as the one its transaction approved.
+   */
   async request(request: OAuthRequest, session?: string): Promise<Reply> {
     const [, realm, endpoint] = ROUTE.exec(request.path) ?? [];
     if (realm !== this.host.config.realm || !["GET", "POST"].includes(request.method)) this.host.missing(`OAuth2 route: ${request.method} ${request.path}`);
@@ -226,24 +246,37 @@ export class OAuth {
     const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(given.response_type);
     const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
     const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
-    this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied && given.csrf !== undefined));
+    const twoWrong = (): void => this.oneOf([badType, !session || badCsrf, badScope, denied], !badType && (session ? given.csrf === undefined : !denied && given.csrf !== undefined));
+    const pinned = this.pinned(client);
+    if (pinned === undefined || badType) twoWrong();
     if (badType) return refuse("unsupported_response_type", "Client does not support this response type.");
     if (given.response_type !== "code") host.missing(`authorize response_type: ${given.response_type}`);
+    const scopeRefusal = !scopes.length ? "No scope requested and no default scope configured" : badScope ? "Unknown/invalid scope(s)" : undefined;
+    if (pinned !== undefined) {
+      host.evidence.measured("a client with a treeName has its scope checked, then its transaction, then its csrf and decision, with a session or without", PINNED_SOURCE);
+      if (scopeRefusal !== undefined) return refuse("invalid_scope", scopeRefusal);
+      const unfinished = this.unfinished(request, given, client.id, pinned, session, sessionToken !== undefined);
+      if (unfinished) return unfinished;
+      twoWrong();
+      if (badCsrf || denied) host.evidence.assumed("an authorize request refused after its journey has used up its transaction");
+    } else {
+      if ((given.TxId ?? given.oauthObjectKey) !== undefined) host.missing("authorize with a TxId or oauthObjectKey for a client without a treeName");
+      const login = this.acrLogin(request, given, client);
+      if (login) {
+        this.oneOf([true, badScope, badCsrf, denied]);
+        return login;
+      }
+    }
     if (!session) {
-      const at = this.absolute(request, this.rooted(request));
       if (request.method === "GET") host.evidence.assumed("the goto of a GET authorize without a session keeps its query");
-      const query = request.method === "GET" ? new URLSearchParams(Object.entries(given)).toString() : "";
-      const login = new URL(this.absolute(request, "/am/UI/Login"));
-      login.search = new URLSearchParams({ realm: `/${host.config.realm}`, goto: query ? `${at}?${query}` : at }).toString();
       this.measured("authorize without a live session goes to the login page, with itself as goto");
-      return this.redirect(this.withPort(login));
+      return this.login(request, given);
     }
     session.live.used = host.now();
     if (request.method === "POST") this.measured("a POST to authorize needs decision=allow and the session's token as csrf, consent implied or not; a missing or wrong csrf is a 400 error page");
     if (badCsrf) return this.page(request, "bad_request");
-    if (!scopes.length) return refuse("invalid_scope", "No scope requested and no default scope configured");
+    if (scopeRefusal !== undefined) return refuse("invalid_scope", scopeRefusal);
     if (!asked.length) host.evidence.assumed("authorize without a scope grants the client's defaultScopes");
-    if (badScope) return refuse("invalid_scope", "Unknown/invalid scope(s)");
     if (denied) return refuse("access_denied", "Resource Owner did not authorize the request");
     if (request.method === "GET") {
       if (this.value(client, "advancedOAuth2ClientConfig", "isConsentImplied") !== true || this.provider("consent.clientsCanSkipConsent", client, "clientsCanSkipConsent") !== true)
@@ -263,6 +296,65 @@ export class OAuth {
     });
     this.measured("authorize answers 302 to the redirect_uri with code, iss, state and client_id, by GET or POST, as often as a session asks");
     return back({ code, iss: this.issuer(request), state: given.state, client_id: client.id });
+  }
+
+  /** The login page, with the authorize request as its goto. */
+  private login(request: OAuthRequest, given: Readonly<Record<string, string>>, index: Readonly<Record<string, string>> = {}, kept: Readonly<Record<string, string>> = {}): Reply {
+    const at = this.absolute(request, this.rooted(request));
+    const query = new URLSearchParams({ ...(request.method === "GET" ? given : {}), ...kept }).toString();
+    const login = new URL(this.absolute(request, "/am/UI/Login"));
+    login.search = new URLSearchParams({ realm: `/${this.host.config.realm}`, ...index, goto: query ? `${at}?${query}` : at }).toString();
+    return this.redirect(this.withPort(login));
+  }
+
+  /** The journey a client pins, or undefined when it pins none. */
+  private pinned(client: Client): string | undefined {
+    const tree = this.value(client, "advancedOAuth2ClientConfig", "treeName");
+    if (tree === undefined || NONE.includes(tree as string)) return undefined;
+    if (typeof tree !== "string" || !this.host.config.tree(tree)) this.host.missing(`OAuth2 client ${client.id}: its treeName ${JSON.stringify(tree)} is not a journey of the configuration`);
+    return tree;
+  }
+
+  /** Where a pinned client's authorize is sent, or undefined once its journey has been done for it. */
+  private unfinished(request: OAuthRequest, given: Readonly<Record<string, string>>, client: string, tree: string,
+    session: { token: string; live: LiveSession } | undefined, exchanging: boolean): Reply | undefined {
+    const host: OAuthHost = this.host, { evidence } = host;
+    if (exchanging && session && (session.live.fixture || session.live.tree === tree)) {
+      evidence.assumed("exchangeSession for a client with a treeName: a session its journey made, or a sessions fixture, is the one the journey gave when authorize sent the user to it");
+      return undefined;
+    }
+    const transaction = this.transactions.get(given.TxId);
+    if (transaction && (transaction.client !== client || transaction.tree !== tree)) host.missing("authorize with a TxId of another client or journey");
+    if (transaction?.session !== undefined && !transaction.used) {
+      if (transaction.session === session?.token) {
+        transaction.used = true;
+        return undefined;
+      }
+      evidence.measured("authorize with a TxId whose journey is done, by another session or none, goes to the login page for the journey by name", PINNED_SOURCE);
+      return this.login(request, given, { authIndexType: "service", authIndexValue: tree });
+    }
+    evidence.measured("authorize for a client with a treeName goes to the login page with a new TransactionConditionAdvice, whatever session it has, and so does a TxId that is used or whose journey is not done", PINNED_SOURCE);
+    if (request.method === "POST") evidence.assumed("the goto of a pinned client's POST authorize has none of the form's parameters");
+    const id = this.transactions.begin(client, tree), oauthObjectKey = randomUUID();
+    return this.login(request, given, { authIndexType: "composite_advice", authIndexValue: advice(id), oauthObjectKey }, { TxId: id, oauthObjectKey });
+  }
+
+  /** The login page that an acr of the client's asks for: only a key of the realm's `loaMapping` does. */
+  private acrLogin(request: OAuthRequest, given: Readonly<Record<string, string>>, client: Client): Reply | undefined {
+    const host: OAuthHost = this.host, { evidence } = host;
+    const wanted = given.acr_values === undefined ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues") : words(given.acr_values);
+    if (!wanted.length) return undefined;
+    const mapping = this.realm("advancedOIDCConfig.loaMapping");
+    if (!isDocument(mapping)) host.missing("defaultAcrValues or acr_values without the realm's advancedOIDCConfig.loaMapping, which says whether one of them asks for a journey: put it in `oauthProvider` of JourneyConfig");
+    const key = wanted.find((value) => Object.hasOwn(mapping, value));
+    if (key === undefined) {
+      evidence.measured("defaultAcrValues and acr_values that the realm's loaMapping does not have change nothing, and the id token's acr is not one of them", ACR_SOURCE);
+      return undefined;
+    }
+    if (given.acr_values !== undefined) host.missing(`acr_values that the realm's loaMapping has: ${key}`);
+    if (mapping[key] !== "[Empty]") host.missing(`defaultAcrValues that the realm's loaMapping gives a journey: ${key}`);
+    evidence.measured("a defaultAcrValues that the realm's loaMapping has with the journey [Empty] sends authorize to the login page for the journey \"[Empty]\", with a session or without", ACR_SOURCE);
+    return this.login(request, given, { authIndexType: "service", authIndexValue: "[Empty]" });
   }
 
   /** Labels the refusal of a request with more than one thing wrong, unless AM was asked with those two. */
@@ -363,17 +455,34 @@ export class OAuth {
     if (Object.keys(extras).length) host.evidence.assumed("setAct, setMayAct, setPermissions and setClaims write claims of those names");
     const nonce = token.nonce as string | null;
     this.measured("the claims of a stateless access token and of an id token; the body's expires_in is one less than the token's");
-    const access = jwt({
+    const claimed: Document = {
       sub: code.user, cts: "OAUTH2_STATELESS_GRANT", auth_level: token.authLevel as number, auditTrackingId: ids.auditTrackingId, subname: code.user, iss: this.issuer(request),
       tokenName: "access_token", token_type: "Bearer", authGrantId: ids.authGrantId, ...(nonce === null ? {} : { nonce }), client_id: client.id, nbf: iat,
       grant_type: "authorization_code", scope, auth_time: session.authTime, realm, exp, iat, expires_in: lifetime, jti: ids.jti, ...extras, ...fields,
-    });
+    };
+    const accessMayAct = this.mayActScript(client, "accessTokenMayActScript"), idMayAct = this.mayActScript(client, "oidcMayActScript");
+    if (accessMayAct !== undefined) {
+      host.evidence.measured("accessTokenMayActScript runs after the access token script, and can replace the may_act and act that one set", MAY_ACT_SOURCE);
+      const stamped = await this.mayAct(accessMayAct, code.user, session, { ...base, scopes: [...scope], mayAct: token.mayAct as JsonValue, act: token.act as JsonValue }, claimed,
+        ["nonce", "permissions", "claims"]);
+      if ("refusal" in stamped) return stamped.refusal;
+      Object.assign(claimed, stamped.claims);
+    }
+    const access = jwt(claimed);
     const refresh = this.refreshToken(client);
     let idToken: string | undefined;
     if (scope.includes("openid")) {
+      const own = this.idClaims(request, client, code, codeText, session, access, iat);
+      let stamped: Document = {};
+      if (idMayAct !== undefined) {
+        host.evidence.measured("oidcMayActScript runs next, before the claims script, and its may_act and act are the id token's, over the claims script's", MAY_ACT_SOURCE);
+        const result = await this.mayAct(idMayAct, code.user, session, { ...base, scopes: [] }, { sub: code.user, subname: code.user, ...own }, ["nonce"]);
+        if ("refusal" in result) return result.refusal;
+        stamped = result.claims;
+      }
       const claims = await this.claims(client, { ...base, scopes: [...scope], oidc: { sub: code.user } }, code.user, scope, session);
       if (!claims) return this.failure("Error running OIDC claims plugin");
-      idToken = this.idToken(request, client, code, codeText, session, access, iat, claims);
+      idToken = jwt({ ...own, ...claims, ...stamped });
       host.idm.refuseToken(idToken, "idToken");
     } else this.measured("without the openid scope there is no id token, and the claims script does not run");
     this.grants.set(access, { client: client.id, session: code.session, user: code.user, scopes: scope, expires: exp * 1000 });
@@ -386,18 +495,53 @@ export class OAuth {
     } };
   }
 
-  private idToken(request: OAuthRequest, client: Client, code: Code, codeText: string, session: LiveSession, access: string, iat: number, claims: Document): string {
+  /**
+   * Runs a may-act script on the token whose claims are `held`, and returns the claims it stamps, or the
+   * refusal. `unseen` are the names whose getField was not measured where the token has them.
+   */
+  private async mayAct(script: string, user: string, session: LiveSession, given: Document, held: Document, unseen: readonly string[]): Promise<{ claims: Document } | { refusal: Reply }> {
+    const { evidence, run } = this.host;
+    const scalar = (value: JsonValue): boolean => typeof value !== "object" || value === null;
+    const refused: Document = { scope: "java.util.LinkedHashSet", cts: "org.forgerock.am.cts.api.tokens.TokenType" };
+    const names = Object.keys(held).filter((name) => !["may_act", "act"].includes(name));
+    const unknown = names.filter((name) => !Object.hasOwn(refused, name) && (unseen.includes(name) || !scalar(held[name]!)));
+    const result = await run(script, { context: "OAUTH2_MAY_ACT", user, session, given: { ...given, held: {
+      values: Object.fromEntries(names.filter((name) => !unknown.includes(name) && !Object.hasOwn(refused, name)).map((name) => [name, held[name]!])),
+      refused: Object.fromEntries(Object.entries(refused).filter(([name]) => names.includes(name))), unknown,
+    } } });
+    if (!result) return { refusal: this.failure("Error running may_act script") };
+    if (typeof result.refusal === "string") {
+      evidence.assumed("a may-act script whose may_act holds a Date fails a code exchange as it does a client credentials one");
+      return { refusal: this.failure(result.refusal) };
+    }
+    return { claims: { ...(result.mayActPresent === true ? { may_act: result.mayAct! } : {}), ...(result.actPresent === true ? { act: result.act! } : {}) } };
+  }
+  /** The may-act script of a client, its own where its overrides are on, else the realm's. */
+  private mayActScript(client: Client, name: "accessTokenMayActScript" | "oidcMayActScript"): string | undefined {
+    const mine = this.override(client, name), realm = this.realm(`coreOAuth2Config.${name}`) ?? "";
+    const own = mine !== undefined && mine !== "PROVIDER";
+    if (own && NONE.includes(mine as string) && !NONE.includes(realm as string)) this.host.missing(`a client whose ${name} is empty where the realm has one`);
+    const script = own ? mine : realm;
+    if (typeof script !== "string") this.host.missing(`${name}: ${JSON.stringify(script)}`);
+    return NONE.includes(script) ? undefined : script;
+  }
+
+  /** AM's own claims of an id token, `sub` and `subname` apart. */
+  private idClaims(request: OAuthRequest, client: Client, code: Code, codeText: string, session: LiveSession, access: string, iat: number): Document {
     const host: OAuthHost = this.host;
     const algorithm = this.value(client, "signEncOAuth2ClientConfig", "idTokenSignedResponseAlg");
     if (algorithm !== undefined && algorithm !== "RS256") host.missing(`idTokenSignedResponseAlg: ${String(algorithm)}`);
     if (this.value(client, "signEncOAuth2ClientConfig", "idTokenEncryptionEnabled") === true) host.missing("an encrypted id token");
     if (this.provider("advancedOIDCConfig.alwaysAddClaimsToToken", client, "alwaysAddClaimsToToken") !== true) host.missing("alwaysAddClaimsToToken false: which claims the id token then has");
-    host.evidence.assumed("the acr of an id token is \"0\", as after a journey that left the authentication level at 0");
-    return jwt({
+    const pinned = this.pinned(client) !== undefined;
+    if (pinned) host.evidence.measured("the id token of a client with a treeName has the first of its defaultAcrValues as acr, or no acr", PINNED_SOURCE);
+    else host.evidence.assumed("the acr of an id token is \"0\", as after a journey that left the authentication level at 0");
+    const acr = pinned ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues")[0] : "0";
+    return {
       at_hash: halfHash(access), auditTrackingId: trackingId(), iss: this.issuer(request), tokenName: "id_token", ...(code.nonce === undefined ? {} : { nonce: code.nonce }), sid: session.sid,
-      aud: client.id, c_hash: halfHash(codeText), acr: "0", "org.forgerock.openidconnect.ops": session.ops, ...(code.state === undefined ? {} : { s_hash: halfHash(code.state) }), azp: client.id,
-      auth_time: session.authTime, realm: `/${host.config.realm}`, exp: iat + this.seconds(client, "jwtTokenLifetime", "coreOIDCConfig.jwtTokenLifetime", "coreOpenIDClientConfig"), tokenType: "JWTToken", iat, ...claims,
-    });
+      aud: client.id, c_hash: halfHash(codeText), ...(acr === undefined ? {} : { acr }), "org.forgerock.openidconnect.ops": session.ops, ...(code.state === undefined ? {} : { s_hash: halfHash(code.state) }), azp: client.id,
+      auth_time: session.authTime, realm: `/${host.config.realm}`, exp: iat + this.seconds(client, "jwtTokenLifetime", "coreOIDCConfig.jwtTokenLifetime", "coreOpenIDClientConfig"), tokenType: "JWTToken", iat,
+    };
   }
 
   /** What the claims script gives the id token, or userinfo, where there is no session; undefined when it threw. */
@@ -592,7 +736,8 @@ export class OAuth {
     const pairs: [string, string][] = [];
     for (const [key, value] of Object.entries(request.query ?? {})) for (const one of typeof value === "string" ? [value] : value) pairs.push([key, one]);
     if (request.method === "POST") {
-      if (pairs.length) host.missing(`OAuth2 ${endpoint} by POST with query parameters`);
+      // The goto of a pinned client's authorize has the request in its query.
+      if (pairs.length && !(endpoint === "authorize" && pairs.some(([key]) => key === "TxId"))) host.missing(`OAuth2 ${endpoint} by POST with query parameters`);
       pairs.push(...request.form ? Object.entries(request.form) : [...new URLSearchParams(request.rawBody ?? "")]);
     }
     const out: Record<string, string> = {};

@@ -3151,7 +3151,7 @@ node's `expiration`, and `useScript: true`, are missing.
 **Exchanging the session for tokens.** `journey.exchangeSession(tokenId, { clientId, scopes })` does what an
 application does after a login: `authorize`, then `access_token`, by the authorization code flow
 (doc 05, "Authorization code from a journey session"). The realm's or the client's next-gen access token
-modification and claims scripts run, with `session`, `identity`, `openidm` and the rest bound to this
+modification, may-act and claims scripts run, with `session`, `identity`, `openidm` and the rest bound to this
 emulator's own session and records.
 
 ```ts
@@ -3179,11 +3179,17 @@ For a test of the endpoints themselves, `journey.requestOAuth({ method, path, fo
 of codes and tokens answer as measured. A session ends after its `maxSessionTime` or `maxIdleTime`, 120 and
 45 minutes unless the journey set them, by the `now` of the options. These requests leave no log record.
 
+**A client with its own journey (`treeName`).** `exchangeSession` takes the `tokenId` of that journey, run by
+name, or a `sessions` fixture. The session of another journey gets what AM gives it: a 302 to the login page and no tokens. To test the
+redirects themselves, `requestOAuth` the `authorize`, run the journey with the `authIndexType` and
+`authIndexValue` of its `location`, then request the `goto` with the new session (doc 05, "What a pinned
+client's transaction accepts"). A client's `defaultAcrValues` need the realm's
+`advancedOIDCConfig.loaMapping` in `oauthProvider`, which an export has.
+
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
 grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
-opaque tokens, a client or realm setting whose effect is not modelled (a client's own `treeName`, a may-act
-or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
+opaque tokens, a client or realm setting whose effect is not modelled (a scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:

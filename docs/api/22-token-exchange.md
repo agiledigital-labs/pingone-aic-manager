@@ -548,8 +548,10 @@ None. First-hand observation only.
    presumed, 2026-09-10: `aic oauth exchange list` prints the number and
    deliberately does not interpret it. Every client on the sandbox has `0`, so
    there is not even an accidental observation to go on.
-5. **`oidcMayActScript`** — the id-token twin of the access-token may-act hook,
-   untested.
+5. **`oidcMayActScript`** — the id-token twin of the access-token may-act hook.
+   Measured 2026-12-29 on a code exchange
+   ([05](05-oauth2-oidc.md#may-act-scripts-on-a-code-exchange-verified-2026-12-29)).
+   Its effect on a token exchange is still untested.
 6. **Can `aud` hold only the resource server?** Ping's docs tie the leading
    client-id audience value to the provider's
    `includeClientIdClaimInStatelessTokens`, which is realm-wide with no client

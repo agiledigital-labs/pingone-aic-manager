@@ -348,13 +348,16 @@ Three steps. `<advice>` is the `authIndexValue` from step 1, URL-encoded.
 ```
 
 Step 3 posts the **`goto` URL** — it already carries every authorize parameter,
-so do not rebuild it. **Do not resend `oauthObjectKey`**: including it in the
-step-3 body re-issues the advice and returns no code (measured 2026-09-03; the
-same request without it returns the code).
+so do not rebuild it. Keep its query as the query: a POST without the `TxId`
+that is in it starts a new transaction. **Do not resend `oauthObjectKey`** in
+the step-3 body: that re-issues the advice and returns no code (measured
+2026-09-03). In the query, where `goto` has it, it makes no difference
+(2026-12-29).
 
 A `GET` of `goto` instead of a `POST` returns AM's `OAuth2 Authorization Server`
 HTML shell — a browser resolves that client-side, a script cannot. Post the
-decision.
+decision. Where the client skips the consent page ("The flow" below), the `GET`
+gives the code.
 
 Reading the resulting token by hand, with `jq` alone:
 
@@ -368,6 +371,48 @@ The two `gsub`s are not optional: `@base64d` in jq 1.8.2 takes the standard
 alphabet only, and a JWT part containing base64url's `-` or `_` fails with
 `is not valid base64 data` (measured 2026-09-03). Missing padding it handles by
 itself.
+
+### What a pinned client's transaction accepts (verified 2026-12-29)
+
+Realm `alpha`, a throwaway client, user and journeys, deleted afterwards.
+
+| Request                                                                   | Answer                                                                                                     |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `authorize`, GET or POST, no session or any session                       | 302 to the login page with a new advice, a session the same journey made by name included                  |
+| the same with a scope the client lacks                                    | the `invalid_scope` redirect, session or not                                                               |
+| a POST with `decision=deny` or a wrong `csrf`, before the journey         | a new advice                                                                                               |
+| `goto` before the journey is done                                         | a new advice                                                                                               |
+| `goto` with the session the journey gave                                  | the code, once; the same again gives a new advice. A changed `state` is accepted                           |
+| `goto` with that session, by POST with `decision=deny`, or a wrong `csrf` | the `access_denied` redirect, and the 400 `bad_request` page                                               |
+| `goto` with another live session, or none, after the journey              | 302 to the login page with `authIndexType=service&authIndexValue=<tree>`; the transaction can still finish |
+| the advice again, without a session, after its journey succeeded          | 500, `{"code":500,"reason":"Internal Server Error","message":"Unable to approve transaction"}`             |
+
+- `goto` has the request's parameters, then `TxId`, whose value is the UUID in
+  the advice, and `oauthObjectKey`.
+- The journey runs as it does by name. A script reads `composite_advice` as
+  `requestParameters.authIndexType`.
+- With a session cookie the journey still runs, even where that session came
+  from the same journey. `existingSession` is bound and `username` is in the
+  node state. Success gives a new `tokenId`, and the older session stays alive.
+- **The id token has no `acr`**, unless the client has `defaultAcrValues`: then
+  it is the first of them. `auth_time` is that of the new login. `acr_values`
+  on the request does not avoid the advice.
+
+Not measured: a pinned journey that fails.
+
+### Default ACR values (verified 2026-12-29)
+
+`coreOpenIDClientConfig.defaultAcrValues` on a client without a `treeName`:
+
+- Values that are not keys of the provider's `advancedOIDCConfig.loaMapping`
+  change nothing. The code is issued and the id token's `acr` is `"0"`. With no
+  session the redirect is the plain login page. An `acr_values` that is not a
+  key does nothing either, and it replaces the client's defaults.
+- When any of the values is a key mapped to `[Empty]`, `authorize` goes to the
+  login page with `authIndexType=service&authIndexValue=[Empty]`, with a session
+  or without one, and gives no code.
+
+Not measured: a key mapped to a journey, and an `acr_values` that is a key.
 
 ### Terraform
 
@@ -419,6 +464,8 @@ afterwards.
 - `requestProperties.requestParams` lists `code`, `grant_type`, `redirect_uri`
   (if sent) and `client_id`, in that order; `client_secret` is filtered out. It
   is empty at userinfo.
+- May-act scripts run between the two: see
+  [below](#may-act-scripts-on-a-code-exchange-verified-2026-12-29).
 - A claims script that throws is `500 server_error`, `Error running OIDC claims
 plugin`; a token script, `Error running access token modification plugin`.
 
@@ -446,6 +493,36 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 - With no script set on the client or the provider, the realm's default claims script answers
   `profile` and `email` (`given_name`, `family_name`, `full_name`, `name`,
   `username`, `phone_number`, `email`).
+
+### May-act scripts on a code exchange (verified 2026-12-29)
+
+Next-gen scripts, set on the client with `providerOverridesEnabled`. A client
+`PUT` that names a script the realm lacks is a 400.
+
+- The order is: access token modification, `accessTokenMayActScript`,
+  `oidcMayActScript`, claims. Each sees the session properties the ones before
+  it set. Neither may-act script runs at userinfo.
+- `accessTokenMayActScript` stamps the access token only, and runs without the
+  `openid` scope. `oidcMayActScript` stamps the id token only, and needs that
+  scope.
+- **The access token script's `setMayAct` and `setAct` stay** unless
+  `accessTokenMayActScript` sets the same one. `setMayAct(null)` there makes the
+  claim JSON null, and leaves `act` alone.
+- The id token takes nothing from the access token: `getMayAct()` and
+  `getAct()` are null in `oidcMayActScript`. What it sets wins over a `may_act`
+  the claims script returns.
+- A throw in either is `500 server_error`, `Error running may_act script`.
+- `session` is bound. `identity.getName()` is the user's `_id`. `scopes` is the
+  token's in the first and `[]` in the second. `requestedScopes` is unbound.
+
+`token.getField(name)`:
+
+| Token  | Gives                                                                                                                                                                                                  | Throws, class prohibited                                                                 |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| access | each claim in "The tokens" by name, whatever the modification script `setField`, and its `may_act` and `act`                                                                                           | `scope` (`java.util.LinkedHashSet`), `cts` (`org.forgerock.am.cts.api.tokens.TokenType`) |
+| id     | `sub`, `subname`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `realm`, `iss`, `tokenName`, `tokenType`, `auditTrackingId`, `at_hash`, `c_hash`, `s_hash`, `sid`, `azp`, `org.forgerock.openidconnect.ops` | none                                                                                     |
+
+Any other name is null. `nonce`, when one was sent, was not read.
 
 ### Refusals at `authorize`
 
@@ -518,6 +595,10 @@ know, or none, is 401 `invalid_token` at userinfo.
 
 ## Verified against
 
+- 2026-12-29, realm `alpha`: `treeName`, `defaultAcrValues` and the two may-act
+  scripts on a code exchange, by `authorize`, `authenticate` and `access_token`
+  requests with throwaway clients, scripts, journeys and a user. Everything was
+  then deleted (`GET` 404).
 - 2026-12-27, realm `alpha`: the flow, tokens and refusals of "Authorization
   code from a journey session", sequences of
   `authorize`, `access_token` and `userinfo` with throwaway clients. The

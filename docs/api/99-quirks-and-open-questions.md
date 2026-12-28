@@ -2119,3 +2119,13 @@ when required"):
 - Every user date attribute filters by instant with all five comparison
   operators. The 2026-11-06 notes covered only two of them, with `eq`, `gt` and
   `lt`.
+
+## 2026-12-29 — a pinned client's `goto` keeps `oauthObjectKey`, and its id token has no `acr`
+
+- The 2026-09-03 note that resending `oauthObjectKey` returns no code is about
+  the POST body. In the query of `goto`, where AM puts it, it changes nothing
+  (`docs/api/05-oauth2-oidc.md`, "What a pinned client's transaction accepts").
+- An id token from a client with a `treeName` has no `acr` unless the client has
+  `defaultAcrValues`.
+- A `defaultAcrValues` entry that `loaMapping` maps to `[Empty]` sends every
+  `authorize` to the login page for a journey called `[Empty]`.

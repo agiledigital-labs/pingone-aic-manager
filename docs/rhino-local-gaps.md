@@ -1198,9 +1198,10 @@ test (`test/bindings/oauth2-may-act.e2e.test.ts`) replays the surface probe
 and the 38 result cases captured from a `client_credentials` token request.
 What it approximates or leaves out:
 
-- **One entry point.** Only the access-token may-act script on a
-  `client_credentials` grant was measured. Authorization-code, refresh and
-  token-exchange requests were not, and `oidcMayActScript` was not.
+- **Two entry points.** `testCase` runs the access-token may-act script on a
+  `client_credentials` grant. The journey emulator's code exchange runs both
+  may-act scripts (docs/api/05, "May-act scripts on a code exchange"). Refresh
+  and token-exchange requests were not measured.
 - **`for...in` over `token`.** AIC lists the Java bean members;
   the emulator does not. The conformance test drops `tokenMembers`.
 - **`cookieName`'s value** on next-gen. The capture records `typeof`

@@ -49,7 +49,7 @@ export type ScriptState = {
    */
   configProvider?: { resumed: boolean };
   /** A script an OAuth2 exchange runs: its context, the seed of its bindings, its user's `_id`, and whether AM binds `session`. */
-  oauth?: { context: "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION"; given: Document; user: string; session: boolean };
+  oauth?: { context: "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION" | "OAUTH2_MAY_ACT"; given: Document; user: string; session: boolean };
 };
 
 /*
@@ -252,10 +252,15 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
  * `idRepository.getIdentity` gives it, and `session` reads and writes the journey's session: both are
  * set after the context's seed, which binds a fixture identity and no session (docs/api/12, "OIDC claims").
  */
+const OAUTH_SEED = {
+  OIDC_CLAIMS: "__rhinoLocalSeedOidcClaims",
+  OAUTH2_ACCESS_TOKEN_MODIFICATION: "__rhinoLocalSeedAccessToken",
+  OAUTH2_MAY_ACT: "__rhinoLocalSeedMayAct",
+} as const;
 const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptState["oauth"]>): string => `
 (function (host) {
   var user = idRepository.getIdentity(${JSON.stringify(user)});
-  ${context === "OIDC_CLAIMS" ? "__rhinoLocalSeedOidcClaims" : "__rhinoLocalSeedAccessToken"}(${JSON.stringify(given)});
+  ${OAUTH_SEED[context]}(${JSON.stringify(given)});
   identity = user;
   if (!${session}) return;
   var held = {}, label = 'org.forgerock.openam.scripting.api.ScriptedSession', call = host('method', 'session');
