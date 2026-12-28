@@ -305,6 +305,7 @@ mod tests {
     use crate::esv::api::StartupStatus;
     use crate::esv::state::{ApplyState, UndoApplied};
     use serde_json::json;
+    use std::time::Instant;
 
     const TENANT: &str = "sandbox";
 
@@ -374,21 +375,21 @@ mod tests {
             encrypt_keys: false,
             ..Default::default()
         });
-        app.esv.refreshing.insert(TENANT.into());
+        app.esv.refreshing.insert(TENANT.into(), Instant::now());
 
         ops::refresh_after_write(&mut app, TENANT);
         apply_event(&mut app, secrets_listed(Ok(vec![])));
         apply_event(&mut app, listed(true));
 
         assert_eq!(app.esv.apply_states.get(TENANT), None);
-        assert!(app.esv.refreshing.contains(TENANT));
+        assert!(app.esv.refreshing.contains_key(TENANT));
 
         apply_event(&mut app, listed(true));
         assert_eq!(
             app.esv.apply_states.get(TENANT).copied(),
             Some(ApplyState::NoChanges)
         );
-        assert!(!app.esv.refreshing.contains(TENANT));
+        assert!(!app.esv.refreshing.contains_key(TENANT));
     }
 
     #[test]
@@ -418,7 +419,15 @@ mod tests {
                 encrypt_keys: false,
                 ..Default::default()
             });
-            app.esv.refreshing.insert(TENANT.into());
+            // Saved before this poll, so what the poll reads is newer.
+            app.esv.recent_writes.insert(
+                (TENANT.into(), "esv-variable".into()),
+                (
+                    Instant::now(),
+                    json!({ "_id": "esv-variable", "description": "older" }),
+                ),
+            );
+            app.esv.refreshing.insert(TENANT.into(), Instant::now());
 
             apply_event(
                 &mut app,
@@ -433,7 +442,7 @@ mod tests {
             );
             apply_event(&mut app, listed(true));
 
-            assert!(app.esv.refreshing.contains(TENANT));
+            assert!(app.esv.refreshing.contains_key(TENANT));
             let Some(LoadState::Loaded(variables)) = app.esv.list.data.get(TENANT) else {
                 panic!("the poll was not applied");
             };
@@ -477,6 +486,6 @@ mod tests {
             }),
         );
 
-        assert!(app.esv.refreshing.contains(TENANT));
+        assert!(app.esv.refreshing.contains_key(TENANT));
     }
 }
