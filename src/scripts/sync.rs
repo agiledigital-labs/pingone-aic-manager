@@ -2206,6 +2206,23 @@ async fn push_batch_with(
     outcomes
 }
 
+/// A script renamed on the tenant is no longer the one this name tracks, and
+/// another may have taken the name since. `--force` does not override this: it
+/// accepts the tenant's content, not a different target.
+fn same_name(tracked: &RemoteRef, remote: &RemoteRef, realm: &str) -> Result<()> {
+    if tracked.name == remote.name {
+        return Ok(());
+    }
+    let full =
+        |r: &RemoteRef| super::full_name(r.kind, r.kind.realm_scoped().then_some(realm), &r.name);
+    let (old, new) = (full(tracked), full(remote));
+    Err(Error::Config(format!(
+        "{old} was renamed to {new} on the tenant, so nothing was written. \
+         `aic script pull {new}` and move your edits to it; if another script now has the \
+         old name, `aic script pull {old}` tracks that one"
+    )))
+}
+
 async fn push_with(
     context: &SyncContext<'_, impl SyncIo>,
     request: PushContext<'_>,
@@ -2256,6 +2273,7 @@ async fn push_with(
 
     // Conflict check: refetch remote, compare decoded bytes to the snapshot.
     let remote = context.io.fetch(kind, tenant, realm, &r.id).await?;
+    same_name(r, &remote.reference, realm)?;
     let remote_src = kind.decode_source(&remote.raw_config)?;
 
     if remote_src == local_src {
@@ -2779,6 +2797,9 @@ async fn reconcile_with(
         }
     };
     let local_changed = local != snapshot;
+    if local_changed {
+        same_name(r, &remote_script.reference, realm)?;
+    }
 
     match (local_changed, remote_changed) {
         (false, false) => Ok(ReconcileOutcome::InSync),
@@ -5816,6 +5837,61 @@ mod tests {
             b"local"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_script_renamed_on_the_tenant_is_never_pushed_to() {
+        #[derive(Debug, Clone, Copy)]
+        enum Verb {
+            Push,
+            Reconcile,
+            ResolveLocal,
+        }
+        // The tenant's source is the snapshot's, a third version, or already
+        // the local one: the name decides, whatever the content says.
+        for remote in ["old", "drifted", "local edit"] {
+            for (verb, force) in [
+                (Verb::Push, false),
+                (Verb::Push, true),
+                (Verb::Reconcile, false),
+                (Verb::ResolveLocal, true),
+            ] {
+                let case = format!("{verb:?} force={force} remote={remote}");
+                let (dir, store, workspace, reference) = push_fixture("old", "local edit");
+                let before = snapshot_bytes(&store, &reference);
+                let renamed = RemoteRef {
+                    name: "Renamed".into(),
+                    ..reference.clone()
+                };
+                let io = FakeSyncIo::new(vec![Ok(endpoint_script(&renamed, remote, "renamed"))]);
+                let context = test_context(&store, &workspace, &io, "tenant");
+                let request = test_request(&reference);
+                let options = push_options(force, SyntaxGate::Check);
+                let error = match verb {
+                    Verb::Push => push_with(&context, request, options).await.err(),
+                    Verb::Reconcile => reconcile_with(&context, request, options).await.err(),
+                    Verb::ResolveLocal => {
+                        reconcile_resolved_with(&context, request, Resolution::Local, options)
+                            .await
+                            .err()
+                    }
+                }
+                .unwrap_or_else(|| panic!("{case}: expected a refusal"));
+
+                assert!(
+                    error
+                        .to_string()
+                        .contains("was renamed to endpoint/Renamed"),
+                    "{case}: {error}"
+                );
+                assert_eq!(io.write_count(), 0, "{case}");
+                assert_eq!(snapshot_bytes(&store, &reference), before, "{case}");
+                let tracked: Vec<_> = store.load_manifest().unwrap();
+                assert_eq!(tracked.len(), 1, "{case}");
+                assert_eq!(tracked[0].reference.name, reference.name, "{case}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
     }
 
     #[tokio::test]
