@@ -618,7 +618,8 @@ impl SnapshotStore {
             let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
             for entry in entries {
                 let path = entry.path();
-                match entry.file_type() {
+                // Follows links, as reading one snapshot by its path does.
+                match std::fs::metadata(&path) {
                     Ok(kind) if kind.is_dir() => folders.push(path),
                     Ok(kind) if kind.is_file() => {
                         if let Ok(bytes) = std::fs::read(&path) {
@@ -4889,6 +4890,26 @@ mod tests {
                 .iter()
                 .all(|entry| entry.state == ScriptState::LocalMissing)
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn snapshots_behind_a_linked_folder_are_still_read() {
+        let (dir, store, workspace) = pulled_endpoints(1).await;
+        let configs = dir.join(".aic-sync/configs");
+        std::fs::rename(&configs, dir.join("moved")).unwrap();
+        std::os::unix::fs::symlink(dir.join("moved"), &configs).unwrap();
+        let folder = dir.join("moved/idm");
+        std::fs::rename(&folder, dir.join("moved-idm")).unwrap();
+        std::os::unix::fs::symlink(dir.join("moved-idm"), &folder).unwrap();
+
+        let io = StaggeredIo::new(1, None);
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
+            .await
+            .unwrap();
+        assert_eq!(plan.entries[0].snapshot.as_deref(), Some(&b"s00"[..]));
+        plan.install(false).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
