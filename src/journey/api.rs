@@ -5,6 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf, is_separator};
 
+use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -614,6 +615,9 @@ pub(crate) fn journey_refs(tree: &Value, nodes: &Map<String, Value>) -> Result<V
     }
 }
 
+/// How many trees or nodes one command reads from the tenant at once.
+pub(crate) const READ_CONCURRENCY: usize = 8;
+
 /// The tree and every node it lists that exists, or an error naming each node
 /// that could not be read. A page's children count as listed: they are read
 /// after the page that names them, and recursively. The result is then held
@@ -635,34 +639,45 @@ where
     F: FnMut(String, String) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    let mut queue: VecDeque<(String, String)> = node_refs(&tree)?.into();
-    let mut seen: HashSet<String> = queue.iter().map(|(id, _)| id.clone()).collect();
+    // One level at a time: the tree's own nodes, then their pages' children.
+    let mut level: Vec<(String, String)> = node_refs(&tree)?;
+    let mut seen: HashSet<String> = level.iter().map(|(id, _)| id.clone()).collect();
     let mut nodes = Map::new();
     let mut unread = Vec::new();
-    while let Some((id, node_type)) = queue.pop_front() {
-        match fetch_node(node_type.clone(), id.clone()).await {
-            // A success whose body is not a config — `null` (an empty body
-            // decodes to it) or any non-object — is not an answer about the
-            // node either, so it is unread like a failure, never exported.
-            Ok(node) if !node.is_object() => unread.push(format!(
-                "{node_type}/{id} (came back as {}, not a config)",
-                shape(Some(&node))
-            )),
-            Ok(node) => {
-                match page_children(&id, &node_type, &node) {
-                    Ok(children) => {
-                        for child in children {
-                            if seen.insert(child.id.clone()) {
-                                queue.push_back((child.id, child.node_type));
+    while !level.is_empty() {
+        let reads: Vec<_> = level
+            .iter()
+            .map(|(id, node_type)| fetch_node(node_type.clone(), id.clone()))
+            .collect();
+        let read: Vec<Result<Value>> = stream::iter(reads)
+            .buffered(READ_CONCURRENCY)
+            .collect()
+            .await;
+        for ((id, node_type), outcome) in std::mem::take(&mut level).into_iter().zip(read) {
+            match outcome {
+                // A success whose body is not a config — `null` (an empty body
+                // decodes to it) or any non-object — is not an answer about the
+                // node either, so it is unread like a failure, never exported.
+                Ok(node) if !node.is_object() => unread.push(format!(
+                    "{node_type}/{id} (came back as {}, not a config)",
+                    shape(Some(&node))
+                )),
+                Ok(node) => {
+                    match page_children(&id, &node_type, &node) {
+                        Ok(children) => {
+                            for child in children {
+                                if seen.insert(child.id.clone()) {
+                                    level.push((child.id, child.node_type));
+                                }
                             }
                         }
+                        Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
                     }
-                    Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
+                    nodes.insert(id, node);
                 }
-                nodes.insert(id, node);
+                Err(Error::Api { status: 404, .. }) => {}
+                Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
             }
-            Err(Error::Api { status: 404, .. }) => {}
-            Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
         }
     }
     if !unread.is_empty() {
@@ -1380,6 +1395,36 @@ mod tests {
             requests,
             [("SetSuccessUrlNode".to_string(), "a".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn an_export_reads_nodes_together_up_to_the_limit() {
+        let count = READ_CONCURRENCY * 2 + 1;
+        let nodes: Map<String, Value> = (0..count)
+            .map(|n| (format!("n{n:02}"), json!({"nodeType": "SetSuccessUrlNode"})))
+            .collect();
+        let in_flight = std::cell::Cell::new(0);
+        let peak = std::cell::Cell::new(0);
+
+        let export = assemble_export_with(json!({"_id": "t", "nodes": nodes}), |_, id| {
+            let (in_flight, peak) = (&in_flight, &peak);
+            async move {
+                in_flight.set(in_flight.get() + 1);
+                peak.set(peak.get().max(in_flight.get()));
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                in_flight.set(in_flight.get() - 1);
+                Ok(json!({"_id": id}))
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(peak.get(), READ_CONCURRENCY);
+        assert_eq!(export.nodes.len(), count);
+        // Each reply is stored under the node that was asked for.
+        for (id, config) in &export.nodes {
+            assert_eq!(config["_id"], json!(id));
+        }
     }
 
     #[tokio::test]

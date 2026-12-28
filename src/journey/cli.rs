@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf, is_separator};
 
 use clap::Subcommand;
+use futures::{StreamExt, stream};
 use serde_json::Value;
 
 use crate::cli::force::{OperationAndBackupForce, OperationAndReuseForce};
@@ -562,8 +563,17 @@ async fn node_owners(
 ) -> Result<(std::collections::BTreeMap<String, Vec<String>>, Vec<String>)> {
     let mut owners: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut unread = Vec::new();
-    for name in api::list_trees(tenant, realm).await? {
-        match api::read_tree(tenant, realm, &name).await {
+    let names = api::list_trees(tenant, realm).await?;
+    let reads: Vec<_> = names
+        .iter()
+        .map(|name| api::read_tree(tenant, realm, name))
+        .collect();
+    let trees: Vec<Result<Value>> = stream::iter(reads)
+        .buffered(api::READ_CONCURRENCY)
+        .collect()
+        .await;
+    for (name, tree) in names.into_iter().zip(trees) {
+        match tree {
             Ok(tree) => {
                 for id in drift::node_ids(&serde_json::json!({ "tree": tree })) {
                     owners.entry(id).or_default().push(name.clone());
@@ -664,6 +674,25 @@ struct ScriptSearch {
     /// What could not be read or listed, when nothing was found: the search
     /// of this journey is incomplete, so "not found" is not an answer.
     unread: Vec<String>,
+}
+
+/// [`journey_uses_script_with`] for one of the tenant's journeys.
+async fn search_journey(tenant: &str, realm: &str, name: &str, script_id: &str) -> ScriptSearch {
+    match api::read_tree(tenant, realm, name).await {
+        Ok(tree) => {
+            journey_uses_script_with(&tree, script_id, |node_type, node_id| async move {
+                api::read_node(tenant, realm, &node_type, &node_id).await
+            })
+            .await
+        }
+        Err(error) => {
+            eprintln!("warning: could not read journey {name}: {error}");
+            ScriptSearch {
+                found: false,
+                unread: vec!["its tree".to_string()],
+            }
+        }
+    }
 }
 
 /// Whether any node of `tree` references `script_id`, reading each node
@@ -1238,20 +1267,15 @@ pub async fn run(cmd: JourneyCommand) -> Result<()> {
                 eprintln!("warning: skipped {row}");
             }
             unread.extend(skipped);
-            for name in names {
-                let tree = match api::read_tree(&tenant, &realm, &name).await {
-                    Ok(tree) => tree,
-                    Err(error) => {
-                        eprintln!("warning: could not read journey {name}: {error}");
-                        unread.push(format!("{name}: its tree"));
-                        continue;
-                    }
-                };
-                let search = journey_uses_script_with(&tree, &script_id, |node_type, node_id| {
-                    let (tenant, realm) = (&tenant, &realm);
-                    async move { api::read_node(tenant, realm, &node_type, &node_id).await }
-                })
+            let searches: Vec<_> = names
+                .iter()
+                .map(|name| search_journey(&tenant, &realm, name, &script_id))
+                .collect();
+            let searches: Vec<ScriptSearch> = stream::iter(searches)
+                .buffered(api::READ_CONCURRENCY)
+                .collect()
                 .await;
+            for (name, search) in names.into_iter().zip(searches) {
                 if search.found {
                     matches.push(name);
                 } else {
