@@ -1950,9 +1950,9 @@ Use `jfr summary` and `jfr print` to inspect the recordings. If the run also
 compiles the runner, retain recordings for the Java command `Runner`. The
 container lane uses its image's JVM settings.
 
-Within a JVM, the case prelude (generated mocks, identity policy, runtime) and
-each library body are compiled once and cached by content hash, and each
-distinct text crosses the pipe once per JVM, whichever lease, worker or file
+Within a JVM, the case prelude (generated mocks, identity policy, runtime), the
+preamble and each library body are compiled once and cached by content hash. Each
+distinct prelude and library text crosses the pipe once per JVM, whichever lease, worker or file
 sends it: the pool hands each lease the hashes earlier leases shipped. The
 subject script is cached the same way, keyed by its text and its source name,
 so the tests and callback steps of one script compile it once. A case therefore costs a few
@@ -1980,7 +1980,7 @@ Job shape (open enough to carry later mock bindings):
   per distinct text. `preamble` continues its line numbers
 - `preambleData` — optional string, visible to the preamble only as
   `__rhinoLocalPreambleData`; per-case data travels here rather than as a
-  literal that would be compiled every case
+  literal, which would make each case's preamble a new text to compile
 - `libraries` — optional `require()` id → body, compiled once per JVM per
   distinct body. The runtime's `require` reads them; an undeclared id is
   still refused
