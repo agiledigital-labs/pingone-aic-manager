@@ -395,7 +395,8 @@ pub struct Namespace {
     pub realm: Option<String>,
 }
 
-/// List each namespace, all at once, and return them in the order given.
+/// List each namespace, all at once. The lists, and which failure is reported,
+/// follow the order given.
 pub async fn list_namespaces(
     tenant: &str,
     namespaces: Vec<Namespace>,
@@ -403,8 +404,12 @@ pub async fn list_namespaces(
     let lists = namespaces
         .iter()
         .map(|ns| ns.kind.list(tenant, ns.realm_arg()));
-    let listed = futures::future::try_join_all(lists).await?;
-    Ok(namespaces.into_iter().zip(listed).collect())
+    let listed = futures::future::join_all(lists).await;
+    namespaces
+        .into_iter()
+        .zip(listed)
+        .map(|(ns, refs)| Ok((ns, refs?)))
+        .collect()
 }
 
 impl Namespace {

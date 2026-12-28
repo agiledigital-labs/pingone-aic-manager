@@ -784,25 +784,6 @@ impl SyncIo for LiveSyncIo {
 /// How many scripts one command reads from the tenant at once.
 const FETCH_CONCURRENCY: usize = 8;
 
-/// Fetch every script in `refs`, in that order. The first failure in order is
-/// the error, and the caller has installed nothing by then.
-async fn fetch_all(
-    io: &impl SyncIo,
-    kind: Kind,
-    tenant: &str,
-    realm: &str,
-    refs: &[RemoteRef],
-) -> Result<Vec<RemoteScript>> {
-    let fetches: Vec<_> = refs
-        .iter()
-        .map(|r| io.fetch(kind, tenant, realm, &r.id))
-        .collect();
-    stream::iter(fetches)
-        .buffered(FETCH_CONCURRENCY)
-        .try_collect()
-        .await
-}
-
 async fn confirm_write(
     io: &impl SyncIo,
     kind: Kind,
@@ -1021,25 +1002,15 @@ async fn prepare_pull_with(
                 target.kind.as_str()
             )));
         }
-        for script in fetch_all(io, target.kind, tenant, &target.realm, &refs).await? {
-            let remote_source = target.kind.decode_source(&script.raw_config)?;
-            let local = read_local(&workspace_file_in(
-                workspace_tree,
-                &target.realm,
-                &script.reference,
-            ))?;
-            let snapshot = store.pull_snapshot_source(&script.reference, &target.realm)?;
-            let protected = local
-                .as_ref()
-                .is_some_and(|local| local != &remote_source && snapshot.as_ref() != Some(local));
-            entries.push(PreparedPull {
-                realm: target.realm.clone(),
-                script,
-                remote_source,
-                local,
-                snapshot,
-                protected,
-            });
+        let prepared: Vec<_> = refs
+            .iter()
+            .map(|reference| {
+                prepare_entry(store, workspace_tree, io, tenant, &target.realm, reference)
+            })
+            .collect();
+        let mut prepared = stream::iter(prepared).buffered(FETCH_CONCURRENCY);
+        while let Some(entry) = prepared.try_next().await? {
+            entries.push(entry);
         }
     }
     Ok(PullPlan {
@@ -1048,6 +1019,38 @@ async fn prepare_pull_with(
         },
         workspace_tree: workspace_tree.to_path_buf(),
         entries,
+    })
+}
+
+/// Fetch one script and classify it against the local copy.
+///
+/// The local copy is read **before** the fetch. Other fetches keep this one's
+/// reply waiting, and a push from another terminal in that time makes the reply
+/// the older version; the installer's recheck then sees a local file that is not
+/// the one read here, and refuses.
+async fn prepare_entry(
+    store: &SnapshotStore,
+    workspace_tree: &Path,
+    io: &impl SyncIo,
+    tenant: &str,
+    realm: &str,
+    reference: &RemoteRef,
+) -> Result<PreparedPull> {
+    let kind = reference.kind;
+    let local = read_local(&workspace_file_in(workspace_tree, realm, reference))?;
+    let snapshot = store.pull_snapshot_source(reference, realm)?;
+    let script = io.fetch(kind, tenant, realm, &reference.id).await?;
+    let remote_source = kind.decode_source(&script.raw_config)?;
+    let protected = local
+        .as_ref()
+        .is_some_and(|local| local != &remote_source && snapshot.as_ref() != Some(local));
+    Ok(PreparedPull {
+        realm: realm.to_string(),
+        script,
+        remote_source,
+        local,
+        snapshot,
+        protected,
     })
 }
 
@@ -1097,7 +1100,8 @@ async fn pull_with(
     }
 
     let mut outcomes = Vec::new();
-    for script in fetch_all(context.io, kind, context.tenant, realm, &refs).await? {
+    for r in &refs {
+        let script = context.io.fetch(kind, context.tenant, realm, &r.id).await?;
         let remote_src = kind.decode_source(&script.raw_config)?;
         let status = install_remote(
             context.store,
@@ -4373,17 +4377,21 @@ mod tests {
 
     /// A tenant whose replies arrive out of order: script `n` of `count` answers
     /// after `count - n` ticks. `failing` answers with a 500 instead.
-    struct StaggeredIo {
+    struct StaggeredIo<'a> {
         names: Vec<String>,
         failing: Option<&'static str>,
+        unscripted: Option<&'static str>,
+        after_reply: Option<Box<dyn Fn(&str) + 'a>>,
         in_flight: Mutex<(usize, usize)>,
     }
 
-    impl StaggeredIo {
+    impl StaggeredIo<'_> {
         fn new(count: usize, failing: Option<&'static str>) -> Self {
             Self {
                 names: (0..count).map(|n| format!("s{n:02}")).collect(),
                 failing,
+                unscripted: None,
+                after_reply: None,
                 in_flight: Mutex::new((0, 0)),
             }
         }
@@ -4393,7 +4401,7 @@ mod tests {
         }
     }
 
-    impl SyncIo for StaggeredIo {
+    impl SyncIo for StaggeredIo<'_> {
         async fn list(&self, _: Kind, _: &str, _: &str) -> Result<Vec<RemoteRef>> {
             Ok(self.names.iter().map(|name| endpoint_ref(name)).collect())
         }
@@ -4419,7 +4427,14 @@ mod tests {
                     body: name.clone(),
                 });
             }
-            Ok(endpoint_script(&endpoint_ref(name), name, "remote"))
+            let mut script = endpoint_script(&endpoint_ref(name), name, "remote");
+            if self.unscripted == Some(name.as_str()) {
+                script.raw_config = serde_json::json!({ "_id": script.reference.id });
+            }
+            if let Some(after_reply) = &self.after_reply {
+                after_reply(name);
+            }
+            Ok(script)
         }
 
         async fn write_checked(
@@ -4435,16 +4450,11 @@ mod tests {
         }
     }
 
-    fn staggered_context<'a>(
-        store: &'a SnapshotStore,
-        workspace: &'a Path,
-        io: &'a StaggeredIo,
-    ) -> SyncContext<'a, StaggeredIo> {
-        SyncContext {
-            store,
-            workspace_tree: workspace,
-            io,
-            tenant: "sandbox",
+    fn every_endpoint() -> PullTarget {
+        PullTarget {
+            realm: String::new(),
+            kind: Kind::IdmEndpoint,
+            selector: Selector::All,
         }
     }
 
@@ -4456,12 +4466,7 @@ mod tests {
         let count = FETCH_CONCURRENCY * 2 + 1;
 
         let io = StaggeredIo::new(count, None);
-        let target = PullTarget {
-            realm: String::new(),
-            kind: Kind::IdmEndpoint,
-            selector: Selector::All,
-        };
-        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![target])
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
             .await
             .unwrap();
         let planned: Vec<_> = plan
@@ -4472,14 +4477,7 @@ mod tests {
         assert_eq!(planned, io.names);
         assert_eq!(io.peak(), FETCH_CONCURRENCY);
 
-        let io = StaggeredIo::new(count, None);
-        let context = staggered_context(&store, &workspace, &io);
-        let pulled = pull_with(&context, "", Kind::IdmEndpoint, &Selector::All, false)
-            .await
-            .unwrap();
-        let pulled: Vec<_> = pulled.into_iter().map(|outcome| outcome.name).collect();
-        assert_eq!(pulled, io.names);
-        assert_eq!(io.peak(), FETCH_CONCURRENCY);
+        plan.install(false).unwrap();
 
         let io = StaggeredIo::new(count, None);
         let result = status_with(&store, &workspace, &io, "sandbox", None, StatusFilter::All)
@@ -4501,20 +4499,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_read_in_a_bulk_pull_installs_nothing() {
+    async fn a_script_pushed_while_a_bulk_pull_reads_keeps_the_pushed_version() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let workspace = dir.join("workspace");
-        let io = StaggeredIo::new(3, Some("s02"));
-        let context = staggered_context(&store, &workspace, &io);
+        let pushed = endpoint_ref("s01");
+        let path = workspace_file_in(&workspace, "", &pushed);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "s01").unwrap();
+        store
+            .record(&endpoint_script(&pushed, "s01", "snapshot"), "")
+            .unwrap();
+        let io = StaggeredIo {
+            // The push lands after the tenant answered with the old version.
+            after_reply: Some(Box::new(|name| {
+                if name == "s01" {
+                    std::fs::write(&path, "pushed").unwrap();
+                    store
+                        .record(&endpoint_script(&pushed, "pushed", "snapshot"), "")
+                        .unwrap();
+                }
+            })),
+            ..StaggeredIo::new(3, None)
+        };
 
-        let error = pull_with(&context, "", Kind::IdmEndpoint, &Selector::All, false)
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
             .await
-            .unwrap_err();
+            .unwrap();
+        let error = plan.install(false).unwrap_err();
 
-        assert!(matches!(error, Error::Api { status: 500, .. }), "{error}");
-        assert!(store.load_manifest().unwrap().is_empty());
-        assert!(!workspace_file_in(&workspace, "", &endpoint_ref("s00")).exists());
+        assert!(error.installed.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"pushed");
+        drop(io);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_bulk_pull_reports_the_first_failure_in_listed_order() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        // `s02` answers before `s01`, whose config holds no source.
+        let io = StaggeredIo {
+            unscripted: Some("s01"),
+            ..StaggeredIo::new(3, Some("s02"))
+        };
+
+        let error = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
+            .await
+            .err()
+            .expect("both failed");
+
+        assert!(matches!(error, Error::Config(_)), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

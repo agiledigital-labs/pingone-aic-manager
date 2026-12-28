@@ -14,6 +14,10 @@ use crate::{Error, Result};
 /// The `Accept-API-Version` a call goes out with when it names none.
 pub(crate) const DEFAULT_API_VERSION: &str = "resource=1.0";
 
+/// How long a request waits for another's mint. A mint normally answers well
+/// inside a second.
+const MINT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Internal-only: the in-process AIC HTTP client used by the agent daemon.
 /// Frontends (TUI + CLI) normally go through `aic::api` / feature API modules so
 /// tenant administration calls normally land on the daemon's token cache and
@@ -28,9 +32,11 @@ pub(crate) struct AicClient {
     /// that sends no credential — see [`Self::get_text_unauthenticated`].
     http_no_redirect: reqwest::Client,
     pub token_cache: Arc<Mutex<TokenCache>>,
-    /// Held while minting, so requests that find the cache empty together wait
-    /// for one token instead of each asking for its own.
+    /// Held while minting, so requests that find the cache empty together share
+    /// one token instead of each asking for its own. A request waits at most
+    /// [`MINT_WAIT`] for it, then mints for itself.
     minting: Arc<tokio::sync::Mutex<()>>,
+    mint_wait: std::time::Duration,
     /// The private JWK used to mint tokens.
     jwk: serde_json::Value,
     external_token: Option<ExternalToken>,
@@ -111,6 +117,7 @@ impl AicClient {
             http_no_redirect,
             token_cache: Arc::new(Mutex::new(TokenCache::new())),
             minting: Arc::new(tokio::sync::Mutex::new(())),
+            mint_wait: MINT_WAIT,
             jwk,
             external_token,
         }
@@ -132,8 +139,9 @@ impl AicClient {
         if let Some(cached) = self.cached_bearer(min_ttl) {
             return Ok(cached);
         }
-        let _minting = self.minting.lock().await;
-        // Another request may have minted while this one waited.
+        let _minting = tokio::time::timeout(self.mint_wait, self.minting.lock()).await;
+        // Another request may have minted while this one waited. If its mint
+        // stalled instead, this one makes its own attempt.
         if let Some(cached) = self.cached_bearer(min_ttl) {
             return Ok(cached);
         }
@@ -665,6 +673,18 @@ pub(crate) mod tests {
         for bearer in bearers {
             assert_eq!(bearer.unwrap(), "narrow-token");
         }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_mint_does_not_hold_up_the_next_request() {
+        let mut configured = tenant(token_endpoint("fr:am:*").await);
+        configured.sa_id = Some("sa".into());
+        configured.scopes = vec!["fr:am:*".into()];
+        let mut client = AicClient::new(configured, synthetic_signing_key());
+        client.mint_wait = std::time::Duration::from_millis(1);
+        let _stalled = client.minting.lock().await;
+
+        assert_eq!(client.bearer().await.unwrap(), "narrow-token");
     }
 
     #[tokio::test]
