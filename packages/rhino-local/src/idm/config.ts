@@ -1,5 +1,6 @@
 /** Immutable tenant config snapshot, shared by emulator forks. No disk loading. */
 import type { JsonValue } from "../protocol.ts";
+import { InternalRoles } from "./internal-roles.ts";
 import type { ConfigInput, EndpointConfig, ManagedConfig, ManagedType } from "./types.ts";
 
 /**
@@ -62,6 +63,7 @@ export class IdmConfig {
   readonly complete: Readonly<{ managed: boolean; endpoints: boolean }>;
   /** The tenant's `config/access`, if supplied. */
   readonly access: ConfigInput["access"] | undefined;
+  readonly internalRoles: InternalRoles;
   private readonly types: ReadonlyMap<string, ManagedType>;
   private readonly repo: Readonly<Record<string, JsonValue>> | undefined;
   /** Mappings by source resource (`managed/<type>`), in config order. */
@@ -106,6 +108,19 @@ export class IdmConfig {
         }
       }
     }
+    if (input.internalRoles !== undefined) {
+      if (!Array.isArray(input.internalRoles)) throw new TypeError("Invalid IDM configuration: internalRoles must be an array");
+      const ids = new Set<string>();
+      for (const [index, role] of input.internalRoles.entries()) {
+        plainObject(role, `internalRoles[${index}]`);
+        if (typeof role._id !== "string" || role._id.length === 0) throw new TypeError(`Invalid IDM configuration: internalRoles[${index}]._id must be a nonempty string`);
+        for (const key of ["_rev", "name", "description", "condition"] as const) {
+          if (!["string", "undefined"].includes(typeof role[key]) && role[key] !== null) throw new TypeError(`Invalid IDM configuration: internalRoles[${index}].${key} must be a string`);
+        }
+        if (ids.has(role._id)) throw new TypeError(`Invalid IDM configuration: two internalRoles have the _id ${role._id}`);
+        ids.add(role._id);
+      }
+    }
     if (input.complete !== undefined) {
       plainObject(input.complete, "complete");
       for (const [namespace, value] of Object.entries(input.complete)) {
@@ -124,6 +139,7 @@ export class IdmConfig {
     this.endpoints = snapshot.endpoints ?? Object.freeze({});
     this.repo = snapshot.repo;
     this.access = snapshot.access;
+    this.internalRoles = new InternalRoles(snapshot.internalRoles);
     const sources = new Map<string, SyncMapping[]>();
     const names = new Map<string, SyncMapping>();
     for (const mapping of snapshot.sync.mappings as Array<Record<string, JsonValue>>) {

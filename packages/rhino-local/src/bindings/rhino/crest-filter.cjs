@@ -31,8 +31,8 @@
 //
 // Also `unsupported`, from E19 fix round 3, because AIC is unmeasured for
 // them. They are hypotheses here, not AIC measurements, so these are faults,
-// not catchable: an exponent with no `.` (`1e3`), an integer beyond 2^53 - 1
-// (a JS number cannot hold the long a filter would compare), any separator but
+// not catchable: an integer beyond 2^53 - 1 that a Java long holds (a JS
+// number cannot hold the long a filter would compare), any separator but
 // U+0020 (a tab or newline is probably part of a token), and a `!` glued to
 // the word or string before it (`and!(`).
 var __rhinoLocalCrestFilter = (function () {
@@ -61,12 +61,20 @@ var __rhinoLocalCrestFilter = (function () {
     }) + '"';
   }
 
+  // Whether a Java long holds an integer, compared as text: a JS number cannot.
+  function isLong(text) {
+    var digits = text.replace("-", "");
+    var limit = digits === text ? "9223372036854775807" : "9223372036854775808";
+    return digits.length < limit.length || (digits.length === limit.length && digits <= limit);
+  }
+
   function numberValue(text) {
-    if (/[eE]/.test(text) && text.indexOf(".") < 0) {
-      reject("unsupported", "an exponent with no . (unmeasured on AIC): " + text);
+    var integer = text.indexOf(".") < 0;
+    if (integer && (/[eE]/.test(text) || !isLong(text))) {
+      reject("parse", "a number with no . that is not a long: " + text);
     }
     var number = Number(text);
-    if (text.indexOf(".") < 0 && Math.abs(number) > 9007199254740991) {
+    if (integer && Math.abs(number) > 9007199254740991) {
       reject("unsupported", "an integer beyond 2^53 - 1: " + text);
     }
     return number;
@@ -551,36 +559,45 @@ var __rhinoLocalCrestFilter = (function () {
     return undecided === null ? false : undecided;
   }
 
-  // `lane` is { strings, quotedInteger, scalar, rule, admits, label }: see
+  // `lane` is { strings, quotedInteger, scalar, rule, negatedAbsent, admits, label }: see
   // `scriptTesterLane` for the script tester's and src/idm/filter.ts for the IDM emulator's.
   function evaluate(ast, record, lane) {
     switch (ast.kind) {
       case "true": return true;
       case "false": return false;
       case "not": {
+        // AIC cancels a double negation before it reads a record (docs/api/10, 2026-12-29).
+        if (ast.inner.kind === "not") {
+          return evaluate(ast.inner.inner, record, lane);
+        }
         var inner = evaluate(ast.inner, record, lane);
+        if (inner === false && ast.inner.kind === "cmp" && ORDERING[ast.inner.op] === true && lane.negatedAbsent) {
+          var value = walk(record, ast.inner.field).value;
+          return value === undefined || value === null ? lane.negatedAbsent(ast.inner.field, ast.inner.op) : true;
+        }
         return inner === true ? false : inner === false ? true : inner;
       }
-      case "and": {
-        var andLeft = evaluate(ast.left, record, lane);
-        if (andLeft === false) {
-          return false;
-        }
-        var andRight = evaluate(ast.right, record, lane);
-        return andRight === false ? false : andLeft === true ? andRight : andLeft;
-      }
-      case "or": {
-        var orLeft = evaluate(ast.left, record, lane);
-        if (orLeft === true) {
-          return true;
-        }
-        var orRight = evaluate(ast.right, record, lane);
-        return orRight === true ? true : orLeft === false ? orRight : orLeft;
-      }
+      case "and": return combine(ast, record, lane, false);
+      case "or": return combine(ast, record, lane, true);
       case "pr":
       case "cmp": return compareField(record, ast, lane);
     }
     return false;
+  }
+
+  // Kleene `and` (`settled` false) or `or` (`settled` true): one side that
+  // settles it is the answer; otherwise an unknown wins over the plain other
+  // answer.
+  function combine(ast, record, lane, settled) {
+    var left = evaluate(ast.left, record, lane);
+    if (left === settled) {
+      return settled;
+    }
+    var right = evaluate(ast.right, record, lane);
+    if (right === settled || left === !settled) {
+      return right;
+    }
+    return left;
   }
 
   // parse, then what a lane can evaluate. `evaluated` lists the operators the
@@ -788,24 +805,28 @@ var __rhinoLocalCrestFilter = (function () {
   //                (`+` settled by the second probe, 2026-11-06: `eq
   //                "61499999999"`, `eq "6+1499999999"` and `co "+9999"` all
   //                match `+614-9999-9999`; `eq "61499999998"` does not).
-  //   instant      frIndexedDate1, frUnindexedDate1: eq, gt and lt compare
-  //                instants; `eq "notadate"` is a 400.
+  //   instant      frIndexedDate1-5, frUnindexedDate1-5: eq, gt, ge, lt and
+  //                le compare instants to the millisecond; a literal that is
+  //                not an ISO date and time with a zone is a 400 for any
+  //                operator (2026-12-29, all ten on alpha_user; frIndexedDate1
+  //                and 2 on bravo_user, which gave the same answers).
   //   integer      frIndexedInteger1: an integral literal of either JSON type
   //                equals the integer; 7.5, "7.5" and "abc" are a 400.
   //   emptyAbsent  frIndexedMultivalued1, frUnindexedMultivalued1, roles: an
   //                explicitly written [] is not present.
-  // The other members of each family, and every one on bravo_user, were not
-  // probed: dsInteger (an integer attribute whose 400s are unmeasured) and
+  // The other members of each family, and all but the dates on bravo_user, were
+  // not probed: dsInteger (an integer attribute whose 400s are unmeasured) and
   // dsRefused (no comparison is decided). Every lane applies the measured
   // rules: the script tester's openidm.query was measured to return the same
   // rows (second probe, 2026-11-06), so its lane decides them too. It admits
   // ordering only on the instant fields, the one ordering measured through
   // that binding.
   var PROBE = "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)";
+  var DATE_PROBE = "docs/api/10-managed-objects.md (Date attributes in a filter, 2026-12-29)";
   var GENERIC_PROBE = "docs/api/10-managed-objects.md (What each schema key does, 2026-12-24)";
   var PHONE_OPS = { eq: true, sw: true, co: true };
-  var INSTANT_OPS = { eq: true, gt: true, lt: true };
-  var DECIDED_INTEGER_OPS = { eq: true, gt: true, ge: true, lt: true, le: true };
+  var QUOTED_NUMBER_OPS = { eq: true, gt: true, lt: true };
+  var NUMERIC_OPS = { eq: true, gt: true, ge: true, lt: true, le: true };
   var ILLEGAL_NUMBER_OPS = { eq: true, gt: true, lt: true };
 
   function fieldName(field) {
@@ -822,7 +843,7 @@ var __rhinoLocalCrestFilter = (function () {
       return alpha ? "phone" : "dsRefused";
     }
     if (/^fr(?:Indexed|Unindexed)Date[1-5]$/.test(f)) {
-      return alpha && /Date1$/.test(f) ? "instant" : "dsRefused";
+      return "instant";
     }
     if (/^fr(?:Indexed|Unindexed)Integer[1-5]$/.test(f)) {
       return alpha && f === "frIndexedInteger1" ? "integer" : "dsInteger";
@@ -831,6 +852,14 @@ var __rhinoLocalCrestFilter = (function () {
       return "emptyAbsent";
     }
     return null;
+  }
+
+  // Whether `!(f gt x)`, of the comparison alone, leaves out a record that does
+  // not hold `f`: so on a user type (measured on description and frIndexedDate2),
+  // and not on a JSON-stored property.
+  function negationNeedsValue(type, field) {
+    var user = type === "alpha_user" || type === "bravo_user";
+    return user && !/^custom_|\//.test(fieldName(field));
   }
 
   function phoneDigits(text) {
@@ -842,28 +871,59 @@ var __rhinoLocalCrestFilter = (function () {
     return /^[0-9+ -]*$/.test(text);
   }
 
-  // The measured literal forms: seconds precision, `Z` or a `+hh:mm` offset.
-  var INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:Z|([+-])(\d{2}):(\d{2}))$/;
+  // The literal and stored forms measured (docs/api/10, 2026-12-29): seconds
+  // optional, a fraction after `.`, `Z` or a `+hh:mm` or `+hh` offset, `T` and
+  // `Z` in either case. Digits past the millisecond are dropped, in a literal as
+  // in a stored value.
+  var INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:Z|([+-])(\d{2})(?::(\d{2}))?)$/i;
+  // Milliseconds since the epoch; NaN for an ISO form with a part out of range
+  // (a 400: month 13, 30 February, hour 24, second 60, an offset of +24:00 or
+  // +00:75); null for anything whose reading was not measured.
   function instant(text) {
     var m = INSTANT.exec(text);
     if (m === null) {
       return null;
     }
-    var n = [];
-    var i;
-    for (i = 1; i <= 9; i += 1) {
-      n.push(m[i] === undefined || m[i] === "+" || m[i] === "-" ? m[i] : Number(m[i]));
+    var month = Number(m[2]);
+    var day = Number(m[3]);
+    var hour = Number(m[4]);
+    var minute = Number(m[5]);
+    var second = Number(m[6] || 0);
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return NaN;
     }
-    var ms = Date.UTC(n[0], n[1] - 1, n[2], n[3], n[4], n[5]);
-    var check = new Date(ms);
-    if (n[1] < 1 || n[1] > 12 || check.getUTCDate() !== n[2] || n[3] > 23 || n[4] > 59 || n[5] > 59 ||
-        (n[6] !== undefined && (n[7] > 23 || n[8] > 59))) {
+    var offset = m[8] === undefined ? 0 : Number(m[9]) * 60 + Number(m[10] || 0);
+    // Date.UTC reads the years 0 to 99 as 1900 to 1999.
+    var date = new Date(0);
+    // DS keeps the year 0 as the year 1.
+    date.setUTCFullYear(Number(m[1]) || 1, month - 1, day);
+    if (date.getUTCDate() !== day || offset > 23 * 60 + 59 || Number(m[10] || 0) > 59) {
+      return NaN;
+    }
+    if (offset > 18 * 60) {
       return null;
     }
-    if (n[6] !== undefined) {
-      ms -= (n[6] === "-" ? -1 : 1) * (n[7] * 60 + n[8]) * 60000;
+    var ms = date.setUTCHours(hour, minute, second, Number(((m[7] || "") + "000").slice(0, 3)));
+    return m[8] === "-" ? ms + offset * 60000 : ms - offset * 60000;
+  }
+  // The shapes measured to be a 400: letters only, digits only and "", a
+  // compact date and time, a date alone, an hour alone, a space for the `T`, no
+  // zone, an offset with no colon, and a comma before the fraction.
+  var NOT_INSTANT = [
+    /^[A-Za-z]*$/, /^\d+$/, /^\d{14}(?:\.\d+)?Z$/, /^\d{4}-\d{2}-\d{2}$/, /^\d{4}-\d{2}-\d{2}T\d{2}Z$/,
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z$/, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{4}|,\d+Z)?$/,
+  ];
+  function notInstant(text) {
+    if (isNaN(instant(text))) {
+      return true;
     }
-    return ms;
+    var i;
+    for (i = 0; i < NOT_INSTANT.length; i += 1) {
+      if (NOT_INSTANT[i].test(text)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // A quoted literal: how IDM converts one to the integer syntax is
@@ -912,10 +972,10 @@ var __rhinoLocalCrestFilter = (function () {
         return unknown(field, op, "type");
       }
       var stored = instant(actual);
-      if (stored === null) {
+      if (stored === null || isNaN(stored)) {
         return unknown(field, op, "rule");
       }
-      lane.label("measured", op + " on alpha_user " + f + " compares instants across offsets", PROBE);
+      lane.label("measured", op + " on a user date attribute compares instants across offsets, to the millisecond", DATE_PROBE);
       return compareNumbers(stored, op, instant(expected));
     }
     if (rule === "integer") {
@@ -936,13 +996,13 @@ var __rhinoLocalCrestFilter = (function () {
       var own = rule === "jsonOwn";
       var ownNote = own ? ", assumed for a type with its own genericMapping entry like managed/*" : "";
       if (typeof expected === "string") {
-        if (positive && INSTANT_OPS[op]) {
+        if (positive && QUOTED_NUMBER_OPS[op]) {
           lane.label(own ? "assumed" : "measured", op + " on a generic (JSON-stored) type: a quoted literal never matches a number" + ownNote, PROBE);
           return false;
         }
         return unknown(field, op, "type");
       }
-      if (typeof expected === "number" && DECIDED_INTEGER_OPS[op]) {
+      if (typeof expected === "number" && NUMERIC_OPS[op]) {
         var probed = op === "eq" || op === "gt";
         lane.label(probed && !own ? "measured" : "assumed", probed
           ? op + " on a generic (JSON-stored) type compares numbers by value, decimals included" + ownNote
@@ -956,8 +1016,9 @@ var __rhinoLocalCrestFilter = (function () {
   // Filter-level: the leaves AIC answers before reading a record. A literal a
   // measured rule refuses is AIC's 400 (`illegal`); any other literal on a
   // ruled field that the lane cannot decide is `unknown`, so an empty
-  // collection cannot pass where AIC would throw. Unknown wins over illegal,
-  // because which leaf AIC names first is unmeasured.
+  // collection cannot pass where AIC would throw. Of two
+  // illegal ones AIC names the first written. Unknown wins over illegal: what AIC
+  // does with that leaf decides which of the two it would name.
   function assertions(ast, lane) {
     var found = null;
     var illegal = null;
@@ -1008,15 +1069,19 @@ var __rhinoLocalCrestFilter = (function () {
         return PHONE_OPS[op] && typeof value === "string" && phoneText(value) && /[0-9]/.test(value)
           ? null : unknown(field, op, "rule");
       case "instant":
+        if (typeof value === "boolean" || typeof value === "number" && DECIMAL.test(node.spelling)) {
+          return illegal(String(value));
+        }
         if (typeof value !== "string") {
           return unknown(field, op, "type");
         }
-        if (instant(value) !== null && INSTANT_OPS[op]) {
-          return null;
+        if (notInstant(value)) {
+          return illegal(value);
         }
-        return op === "eq" && /^[A-Za-z]+$/.test(value) ? illegal(value) : unknown(field, op, "rule");
+        // `sw` and `co` with a whole date are accepted; what they match is not known.
+        return NUMERIC_OPS[op] && instant(value) !== null ? null : unknown(field, op, "rule");
       case "integer":
-        if (!DECIDED_INTEGER_OPS[op]) {
+        if (!NUMERIC_OPS[op]) {
           return unknown(field, op, "type");
         }
         if (typeof value === "number") {
@@ -1042,8 +1107,12 @@ var __rhinoLocalCrestFilter = (function () {
         }
         return unknown(field, op, "type");
       case "dsInteger":
-        if (plainInteger && DECIDED_INTEGER_OPS[op]) {
+        if (plainInteger && NUMERIC_OPS[op]) {
           return null;
+        }
+        // Measured on frIndexedInteger2 of both user types (2026-12-29).
+        if (fieldName(field) === "frIndexedInteger2" && op === "eq" && (typeof value === "string" ? /^[A-Za-z]+$/.test(value) : typeof value === "number" && /^-?\d+\.\d*[1-9]$/.test(node.spelling))) {
+          return illegal(String(value));
         }
         return op === "eq" && typeof value === "string" && canonicalInteger(value) ? null : unknown(field, op, "type");
     }
@@ -1054,8 +1123,8 @@ var __rhinoLocalCrestFilter = (function () {
   // for a collection it knows by name only. The measured alpha_user field
   // rules do apply: AM's openidm.query returned exactly the REST and IDM
   // rows on every probed rule (second probe, 2026-11-06, docs/api/12). Its
-  // grammar evaluates eq, co and sw, plus ordering on an instant field (gt
-  // and lt were measured through this binding; `assertions` refuses ge/le).
+  // grammar evaluates eq, co and sw, plus ordering on an instant field, which
+  // this binding answered as REST did (2026-12-29).
   function scriptTesterLane(collection) {
     var type = String(collection).replace(/^managed\//, "");
     return {
@@ -1063,6 +1132,7 @@ var __rhinoLocalCrestFilter = (function () {
       quotedInteger: function () { return false; },
       scalar: function () {},
       rule: function (field) { return fieldRule(type, field); },
+      negatedAbsent: function (field) { return !negationNeedsValue(type, field); },
       admits: function (node) {
         return node.op === "eq" || node.op === "co" || node.op === "sw" ||
           (ORDERING[node.op] === true && fieldRule(type, node.field) === "instant");
@@ -1081,6 +1151,9 @@ var __rhinoLocalCrestFilter = (function () {
     unmeasuredStrings: unmeasuredStrings,
     scriptTesterLane: scriptTesterLane,
     fieldRule: fieldRule,
+    negationNeedsValue: negationNeedsValue,
+    instant: instant,
+    notInstant: notInstant,
     assertions: assertions,
     compareText: compareText,
     transforms: transforms,

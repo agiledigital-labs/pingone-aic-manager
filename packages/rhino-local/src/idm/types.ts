@@ -46,6 +46,15 @@ export type AccessRule = {
   readonly customAuthz?: string;
   readonly excludePatterns?: string;
 };
+/** A role as `GET /openidm/internal/role?_queryFilter=true` lists it. What else the tenant returns is not read. */
+export type InternalRole = {
+  readonly _id: string;
+  readonly _rev?: string;
+  readonly name?: string | null;
+  readonly description?: string | null;
+  readonly condition?: string | null;
+  readonly [key: string]: unknown;
+};
 export type ConfigInput = {
   readonly managed: ManagedConfig;
   /** Keys are bare endpoint names, as in config/endpoint/<name>. */
@@ -77,6 +86,12 @@ export type ConfigInput = {
    * an administrator's, as before.
    */
   readonly access?: { readonly configs: readonly AccessRule[]; readonly [key: string]: unknown };
+  /**
+   * The tenant's internal roles, as listed (the `result` of `internal/role?_queryFilter=true`), which a relationship
+   * such as `authzRoles` links to. The roles every tenant has are known without it. Supplied, it is the whole list: a
+   * link to a role that is not in it is AIC's 400. Without it, a link to an unknown role is a fault.
+   */
+  readonly internalRoles?: readonly InternalRole[];
 };
 export type RestRequest = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

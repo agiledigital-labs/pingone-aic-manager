@@ -69,7 +69,7 @@ export type View = {
 };
 /** `revision`: whether the link is one `config/repo.ds` maps, whose expansion also carries `_refResourceRev`. */
 export type Far = { readonly fields: Document; readonly revision: boolean;
-  /** Virtual properties the record's default read leaves out: what naming one through a link returns was not measured. */
+  /** Its relationships, and the virtual properties its default read leaves out: what naming one through a link returns was not measured. */
   readonly undecided: ReadonlySet<string> };
 
 export function view(type: ManagedType, record: Document, selectors: readonly string[], options: View, evidence: Evidence): Document {
@@ -176,7 +176,7 @@ function expanded(through: string, kind: "one" | "many", value: JsonValue, child
     if (far.revision) merged._refResourceRev = far.fields._rev ?? null;
     // A has-many list answers a named field of its records with their _id and _rev alone.
     const picked = whole ? Object.keys(far.fields) : kind === "one" ? children.filter((rest) => rest.length === 1).map((rest) => rest[0]!) : [];
-    for (const name of picked) if (far.undecided.has(name)) missing(evidence, `_fields naming the virtual property ${name} of a linked record`, "idm-relationship/read");
+    for (const name of picked) if (far.undecided.has(name)) missing(evidence, `_fields naming the virtual property or relationship ${name} of a linked record`, "idm-relationship/read");
     for (const name of picked) if (Object.hasOwn(far.fields, name)) setOwn(merged, name, far.fields[name] as JsonValue);
     setOwn(merged, "_rev", far.fields._rev ?? null);
     setOwn(merged, "_id", far.fields._id ?? null);

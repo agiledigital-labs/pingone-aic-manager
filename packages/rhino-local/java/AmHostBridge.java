@@ -2,6 +2,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.Callable;
@@ -214,6 +215,11 @@ final class AmHostBridge extends BaseFunction {
       "docs/api/12-script-bindings-matrix.md (openidm write content with an undefined value,"
           + " 2026-12-27)";
 
+  private static final String NO_METHOD =
+      "Can't find method org.forgerock.openam.integration.idm.scripting.IdmIntegrationServiceScriptWrapper.";
+  private static final String ACTION_SOURCE =
+      "docs/api/12-script-bindings-matrix.md (openidm.action content and params, 2026-12-29)";
+
   /** True when the parsed headers carry exactly the Content-Type every measurement sent. */
   private static boolean jsonContentType(Object headers) {
     if (!(headers instanceof Map)) return false;
@@ -281,6 +287,8 @@ final class AmHostBridge extends BaseFunction {
     private final String contentAt;
     /** The content is a patch, whose array elements stay missing when undefined. */
     private final boolean patch;
+    /** An openidm.action call: its content and its params, "[3]", have measured conversions. */
+    private final boolean action;
     private final boolean wire;
     private final StringBuilder out = new StringBuilder();
     private final IdentityHashMap<Object, Boolean> active = new IdentityHashMap<Object, Boolean>();
@@ -296,21 +304,22 @@ final class AmHostBridge extends BaseFunction {
     private int bodyDepth = -1;
 
     Encoder(Context cx, String where, String nullUnder) {
-      this(cx, where, nullUnder, null, false, false);
+      this(cx, where, nullUnder, null, "", false);
     }
 
     /**
      * nullUnder: undefined at or below this path is written as null (measured for HTTP bodies).
      * contentAt: undefined strictly below this path is written as null (measured for
-     * openidm.create, update and patch content). wire: numbers are rendered as AIC's httpClient
+     * openidm.create, update, patch and action content). wire: numbers are rendered as AIC's httpClient
      * writes them.
      */
-    Encoder(Context cx, String where, String nullUnder, String contentAt, boolean patch, boolean wire) {
+    Encoder(Context cx, String where, String nullUnder, String contentAt, String label, boolean wire) {
       this.cx = cx;
       this.where = where;
       this.nullUnder = nullUnder;
       this.contentAt = contentAt;
-      this.patch = patch;
+      this.patch = "openidm.patch".equals(label);
+      this.action = "openidm.action".equals(label);
       this.wire = wire;
     }
 
@@ -527,6 +536,15 @@ final class AmHostBridge extends BaseFunction {
           }
           return this;
         }
+        if (action && path.startsWith("[2]") && !wrapped && (nonFinite || negativeZero)) {
+          if (nonFinite) {
+            calls.note("measured", "openidm.action content NaN and ±Infinity are sent as strings", ACTION_SOURCE);
+          } else {
+            calls.note("assumed", "openidm.action content -0 is sent as 0: an endpoint's JSON text of it is", null);
+          }
+          out.append(nonFinite ? Json.quote(ScriptRuntime.numberToString(number, 10)) : "0");
+          return this;
+        }
         if (nonFinite || negativeZero) {
           throw shape("non-finite or negative-zero number", path);
         }
@@ -587,6 +605,7 @@ final class AmHostBridge extends BaseFunction {
                   : Collections.<String>emptySet();
       java.util.TreeMap<Integer, Object> elements = new java.util.TreeMap<Integer, Object>();
       LinkedHashMap<String, Object> fields = new LinkedHashMap<String, Object>();
+      boolean numbered = false;
       for (Object id : object.getAllIds()) {
         if (array && "length".equals(id)) continue;
         String at =
@@ -605,6 +624,7 @@ final class AmHostBridge extends BaseFunction {
           if (!(id instanceof Integer)) throw shape("array property", at);
           elements.put((Integer) id, item);
         } else {
+          numbered |= id instanceof Integer;
           fields.put(String.valueOf(id), item);
         }
       }
@@ -621,6 +641,7 @@ final class AmHostBridge extends BaseFunction {
       } else {
         out.append('{');
         boolean first = true;
+        if (action && "[3]".equals(path)) fields = parameters(fields, numbered);
         for (Map.Entry<String, Object> field : fields.entrySet()) {
           if (!first) out.append(',');
           first = false;
@@ -630,6 +651,59 @@ final class AmHostBridge extends BaseFunction {
         out.append('}');
       }
       active.remove(object);
+    }
+
+    /** openidm.action's params as AM sends them (docs/api/12): strings, without the empty ones. */
+    private LinkedHashMap<String, Object> parameters(Map<String, Object> given, boolean numbered) {
+      if (numbered) {
+        calls.note("measured", "openidm.action params with a numeric key are an InternalError", ACTION_SOURCE);
+        throw ScriptRuntime.constructError(
+            "InternalError",
+            "class java.lang.Integer cannot be cast to class java.lang.String (java.lang.Integer and"
+                + " java.lang.String are in module java.base of loader 'bootstrap')");
+      }
+      LinkedHashMap<String, Object> sent = new LinkedHashMap<String, Object>();
+      for (Map.Entry<String, Object> one : given.entrySet()) {
+        Object value = one.getValue();
+        String name = one.getKey();
+        if (value == null || Undefined.isUndefined(value)) {
+          calls.note("measured", "an openidm.action parameter that is undefined or null is left out", ACTION_SOURCE);
+        } else if (value instanceof CharSequence || value instanceof Wrapper) {
+          sent.put(name, value);
+        } else if (value instanceof Number || value instanceof Boolean) {
+          calls.note("measured", "an openidm.action parameter that is a number or a boolean is sent as Java's text of it", ACTION_SOURCE);
+          sent.put(name, javaText(value));
+        } else {
+          String at = child("[3]", name);
+          Object plain = Json.parse(new Encoder(cx, where, null, at, "", false).write(value, at).text());
+          calls.note("measured", "an openidm.action parameter that is an object or an array is refused", ACTION_SOURCE);
+          calls.note("assumed", "that refusal's javaException has the code 400", null);
+          throw thrown(cx, "The value '" + javaText(plain) + "' for additional parameter '" + name
+              + "' is not of expected type String", "400", null);
+        }
+      }
+      return sent;
+    }
+
+    /** A script's plain value as Java's String.valueOf gives it, a number being a double. */
+    private String javaText(Object value) {
+      if (value instanceof Number) return Double.toString(((Number) value).doubleValue());
+      StringBuilder text = new StringBuilder();
+      if (value instanceof Map) {
+        for (Map.Entry<?, ?> one : ((Map<?, ?>) value).entrySet()) {
+          text.append(text.length() == 0 ? "" : ", ").append(one.getKey()).append('=').append(javaText(one.getValue()));
+        }
+        return "{" + text + "}";
+      }
+      if (value instanceof List) {
+        String between = "";
+        for (Object one : (List<?>) value) {
+          text.append(between).append(javaText(one));
+          between = ", ";
+        }
+        return "[" + text + "]";
+      }
+      return String.valueOf(value);
     }
 
     private boolean ownHidden(ScriptableObject object, String name) {
@@ -644,7 +718,7 @@ final class AmHostBridge extends BaseFunction {
   private Object encode(
       Context cx, String label, Object[] values, String nullUnder, String contentAt) {
     Encoder encoder =
-        new Encoder(cx, "AM host " + label + " argument: ", nullUnder, contentAt, "openidm.patch".equals(label), false);
+        new Encoder(cx, "AM host " + label + " argument: ", nullUnder, contentAt, label, false);
     encoder.out.append('[');
     for (int i = 0; i < values.length; i++) {
       if (i > 0) encoder.out.append(',');
@@ -655,7 +729,8 @@ final class AmHostBridge extends BaseFunction {
       calls.note("measured", "httpClient.send body undefined is sent as null", BODY_SOURCE);
     }
     if (encoder.contentNulled) {
-      calls.note("measured", label + " content holding undefined is sent as null", CONTENT_SOURCE);
+      calls.note("measured", label + " content holding undefined is sent as null",
+          "openidm.action".equals(label) ? ACTION_SOURCE : CONTENT_SOURCE);
     }
     return Json.parse(encoder.text());
   }
@@ -676,13 +751,18 @@ final class AmHostBridge extends BaseFunction {
     } catch (WrappedException e) {
       if (!(e.getWrappedException() instanceof HostCalls.HostException)) throw e;
       HostCalls.HostException host = (HostCalls.HostException) e.getWrappedException();
-      Scriptable error = errorType.construct(cx, top, new Object[] {host.getMessage()});
-      ScriptableObject.putProperty(error, "name", "JavaException");
-      ScriptableObject.putProperty(error, "code", String.valueOf(host.getCode()));
-      ScriptableObject.putProperty(error, "detail", toJs(cx, host.detail()));
-      throw new JavaScriptException(error, null, 0);
+      throw thrown(cx, host.getMessage(), String.valueOf(host.getCode()), host.detail());
     }
     return toJs(cx, result);
+  }
+
+  /** What a refusal by IDM, or by AM on the way to it, throws in a script. */
+  private JavaScriptException thrown(Context cx, String message, String code, Object detail) {
+    Scriptable error = errorType.construct(cx, top, new Object[] {message});
+    ScriptableObject.putProperty(error, "name", "JavaException");
+    ScriptableObject.putProperty(error, "code", code);
+    ScriptableObject.putProperty(error, "detail", toJs(cx, detail));
+    return new JavaScriptException(error, null, 0);
   }
 
   private final class HostMethod extends BaseFunction {
@@ -700,14 +780,30 @@ final class AmHostBridge extends BaseFunction {
             "openidm.query with a string as its fields argument finds no such method",
             "docs/api/12-script-bindings-matrix.md (openidm.query fields argument, 2026-12-27)");
         throw ScriptRuntime.constructError(
-            "InternalError",
-            "Can't find method org.forgerock.openam.integration.idm.scripting"
-                + ".IdmIntegrationServiceScriptWrapper.query(string,object,string).");
+            "InternalError", NO_METHOD + "query(string,object,string).");
       }
-      // docs/api/12: undefined anywhere inside write content is sent as null, so a schema default
-      // does not land.
-      boolean writes = "create".equals(method) || "update".equals(method) || "patch".equals(method);
-      return invoke(cx, method, encode(cx, "openidm." + method, args, null, writes ? "[2]" : null));
+      if ("action".equals(method)) checkAction(args);
+      // docs/api/12: undefined anywhere inside the content is sent as null, so a schema default
+      // does not land. The content is the third argument of all four.
+      boolean content = "create".equals(method) || "update".equals(method)
+          || "patch".equals(method) || "action".equals(method);
+      return invoke(cx, method, encode(cx, "openidm." + method, args, null, content ? "[2]" : null));
+    }
+
+    /** AM finds no `action` that takes undefined for its content, params or fields. */
+    private void checkAction(Object[] args) {
+      StringBuilder types = new StringBuilder();
+      boolean missing = false;
+      for (int i = 0; i < args.length; i++) {
+        boolean none = Undefined.isUndefined(args[i]);
+        missing |= none && i >= 2;
+        types.append(i == 0 ? "" : ",").append(
+            none ? "org.mozilla.javascript.Undefined"
+                : args[i] == null ? "null" : args[i] instanceof CharSequence ? "string" : "object");
+      }
+      if (!missing) return;
+      calls.note("measured", "openidm.action with undefined as a whole argument finds no such method", ACTION_SOURCE);
+      throw ScriptRuntime.constructError("InternalError", NO_METHOD + "action(" + types + ").");
     }
   }
 
@@ -974,7 +1070,7 @@ final class AmHostBridge extends BaseFunction {
           // not one, so AIC serializes it as a JSON string and sets the Content-Type, replacing
           // the script's header whatever it was: the urlencoded body a script built with + arrives
           // quoted, as application/json.
-          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, false, true);
+          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, "", true);
           text.write(body, "");
           assumed.addAll(text.assumed);
           for (String behavior : text.measured) calls.note("measured", behavior, NONJSON_SOURCE);
@@ -991,7 +1087,7 @@ final class AmHostBridge extends BaseFunction {
           wire.put("body", body.toString());
           assumed.add("httpClient body text for a string body, sent as the string itself");
         } else {
-          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, false, true);
+          Encoder text = new Encoder(cx, "AM host httpClient.send body: ", "", null, "", true);
           text.write(body, "");
           if (!(body == null
               || body == Undefined.instance

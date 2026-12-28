@@ -3475,13 +3475,13 @@ function __rhinoLocalParseFilter(filter, lane) {
 // a catchable JavaException whose message is the adapter's class and the
 // REST message, HTML escaping included (`&#39;`); no `(script#line)` suffix;
 // `e.javaException` answers getCode() 400 and getReason() "Bad Request", and
-// nothing else (getMessage and getClass are TypeErrors on AIC too). Only a
-// letter-only or decimal literal reaches here, so `'` is the one character
-// REST's error escaping can touch.
+// nothing else (getMessage and getClass are TypeErrors on AIC too). Of the
+// literals `assertions` calls illegal, only a date's `+` offset holds a character
+// REST's error escaping touches (`&#43;`, 2026-12-29).
 function __rhinoLocalIllegalAssertion(illegal) {
   return __rhinoLocalAdapterException(
     "The request cannot be processed because it contained an illegal filter assertion value &#39;" +
-      illegal.value + "&#39; for field &#39;" + illegal.field + "&#39;", 400);
+      illegal.value.replace(/\+/g, "&#43;") + "&#39; for field &#39;" + illegal.field + "&#39;", 400);
 }
 
 var __rhinoLocalUndecidedWhy = {
@@ -3490,7 +3490,7 @@ var __rhinoLocalUndecidedWhy = {
   unicode: "turns on Unicode normalisation or characters RFC 4518 maps to nothing",
   type: "compares different JSON types, or an object or null element, which nothing measured",
   presence: "asks pr of an empty string, array or object, which nothing measured",
-  rule: "is on a user field whose DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the 2026-11-06 probes measured neither this field nor this operator and literal form",
+  rule: "is on a user field whose DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the probes measured neither this field nor this operator and literal form",
   path: "reads through an array, measured only as a bare eq reached through and alone",
 };
 

@@ -19,7 +19,7 @@ const parseText = (filter: unknown) =>
 const rows = (answer: Answer) => (Array.isArray(answer) ? answer : []);
 /** AM's openidm.query 400 (second probe, 2026-11-06, docs/api/12): REST's escaping, the adapter's class, no suffix. */
 const amIllegal = (row: Illegal) =>
-  `org.forgerock.openam.scripting.wrappers.ResourceExceptionScriptAdapter: ${illegalMessage(row.illegal, row.field).replace(/'/g, "&#39;")}`;
+  `org.forgerock.openam.scripting.wrappers.ResourceExceptionScriptAdapter: ${illegalMessage(row.illegal, row.field).replace(/'/g, "&#39;").replace(/\+/g, "&#43;")}`;
 const isIllegal = (answer: CollectionRow["am"]): answer is Illegal => typeof answer === "object" && !Array.isArray(answer);
 
 describe("the shared grammar", () => {
@@ -84,9 +84,9 @@ const collectionCases = collectionTable.map((row) => [`${row.collection} ${row.f
 // converts assertions before reading: an empty collection must not pass vacuously. Record-level
 // unknowns (pr on [], a quoted literal on a number) do give [] there, as AIC does.
 const queryLevel: Array<[string, string, CollectionRow["am"]]> = [
-  ["alpha_user", 'telephoneNumber eq "(04) 9999 9999"', "fault"], ["alpha_user", 'frIndexedDate1 ge "2025-12-31T23:00:00Z"', "fault"],
+  ["alpha_user", 'telephoneNumber eq "(04) 9999 9999"', "fault"], ["alpha_user", 'frIndexedDate1 sw "2025-12-31T23:00:00Z"', "fault"],
   ["alpha_user", "frIndexedInteger1 eq 7.0e0", "fault"], ["alpha_user", "frIndexedInteger2 eq 7.0", "fault"],
-  ["bravo_user", 'telephoneNumber eq "+614-9999-9999"', "fault"], ["alpha_user", 'userName eq "u" or frIndexedDate2 eq "x"', "fault"],
+  ["bravo_user", 'telephoneNumber eq "+614-9999-9999"', "fault"], ["alpha_user", 'userName eq "u" or frIndexedInteger3 eq "x"', "fault"],
   ["alpha_user", 'frIndexedInteger1 eq "abc"', { illegal: "abc", field: "/frIndexedInteger1" }],
   ["alpha_user", 'frIndexedDate1 eq "notadate"', { illegal: "notadate", field: "/frIndexedDate1" }],
 ];

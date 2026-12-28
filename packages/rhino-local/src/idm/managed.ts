@@ -9,9 +9,11 @@ import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabili
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
 import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn } from "./document.ts";
+import { DATES, storeDates } from "./dates.ts";
 import { IdmError, invalidInput, missing } from "./errors.ts";
-import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
+import { type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, negationNeedsValue, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
+import { INTERNAL_ROLE, INTERNAL_ROLES, type InternalRoles, isInternalRole, ROLE_MEMBERS } from "./internal-roles.ts";
 import { type Change, changes, collectionOf, compare, computation, compute, COMPUTED, computesFrom, idOf, type Known, type Link, Links, mistyped, passedOn, reached, reference, type Relation, relation, relations, relationship, RELATIONSHIPS, wanted } from "./relationships.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { DeclaredSyncs } from "./sync.ts";
@@ -83,6 +85,7 @@ export class ManagedStore {
   private readonly newId: () => string;
   /** The type a collection's records have, or undefined for one the supplied config does not declare. */
   private readonly typeOf: (name: string) => ManagedType | undefined;
+  private readonly roles: InternalRoles;
   private readonly links: Links;
   constructor(
     records: Map<string, Document>,
@@ -94,6 +97,7 @@ export class ManagedStore {
     storage: (type: string) => StorageKind,
     linkStorage: (type: string, field: string) => LinkStorage,
     typeOf: (name: string) => ManagedType | undefined,
+    roles: InternalRoles,
     /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
   ) {
@@ -107,6 +111,7 @@ export class ManagedStore {
     this.storage = storage;
     this.linkStorage = linkStorage;
     this.typeOf = typeOf;
+    this.roles = roles;
     this.links = new Links(newId);
   }
 
@@ -249,6 +254,19 @@ export class ManagedStore {
     return view;
   }
 
+  /** `filter` for one record, with each leaf on one of `relationships` settled: whether it holds a link for a `pr`, false for the rest. */
+  private settleLinks(filter: Filter, key: string, relationships: ReadonlyMap<string, Relation>): Filter {
+    switch (filter.kind) {
+      case "and": case "or": return { ...filter, left: this.settleLinks(filter.left, key, relationships), right: this.settleLinks(filter.right, key, relationships) };
+      case "not": return { ...filter, inner: this.settleLinks(filter.inner, key, relationships) };
+      case "pr": case "cmp": {
+        const [name = "", ...rest] = pointerParts(filter.field), by = relationships.get(name);
+        return by ? { kind: filter.kind === "pr" && rest.length === 0 && this.linked(key, by).length > 0 ? "true" : "false" } : filter;
+      }
+      default: return filter;
+    }
+  }
+
   readIdentity(key: string): Document | null {
     const row = this.records.get(key);
     if (!row) return null;
@@ -275,9 +293,12 @@ export class ManagedStore {
     return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op);
   }
 
-  /** The links a record shows under a relationship. One to a record that is not there does not show. */
+  /** Whether a link to the record shows. One to a managed record that is not there does not. */
+  private shows(far: string): boolean { return isInternalRole(far) || this.records.has(far); }
+
+  /** The links a record shows under a relationship. */
   private linked(record: string, one: Relation): Link[] {
-    const found = this.links.from(record, one.name).filter((link) => this.records.has(link.far));
+    const found = this.links.from(record, one.name).filter((link) => this.shows(link.far));
     if (one.kind === "one" && found.length > 1) missing(this.evidence, `managed relationship: ${record}/${one.name}: more than one link from a has-one relationship`, "idm-relationship/read");
     return found;
   }
@@ -287,6 +308,19 @@ export class ManagedStore {
     for (const one of wanted) {
       const values = this.linked(record, one).map((link) => reference(link, own?.has(link.edge.id)));
       setOwn(object, one.name, one.kind === "many" ? values : values[0] ?? null);
+    }
+    return object;
+  }
+
+  /** `attach` as it will be once the plan is applied. A link still to be made has no id. */
+  private attachPlanned(plan: Plan, object: Document, wanted: readonly Relation[]): Document {
+    this.attach(plan.record, object, wanted);
+    for (const { relation: by, removed, added } of plan.changes) {
+      if (!wanted.some((one) => one.name === by.name)) continue;
+      const gone = new Set(removed.map((link) => link.edge.id));
+      const values: Document[] = [...this.linked(plan.record, by).filter((link) => !gone.has(link.edge.id)).map((link) => reference(link)),
+        ...added.filter((item) => this.shows(item.far)).map((item) => ({ _ref: item.far }))];
+      setOwn(object, by.name, by.kind === "many" ? values : values[0] ?? null);
     }
     return object;
   }
@@ -307,17 +341,29 @@ export class ManagedStore {
 
   /** The default fields of a record at the other end of a link, without its own relationships. */
   private far(record: string, op: Operation, mapped: boolean): Far | undefined {
+    if (isInternalRole(record)) return { fields: { ...this.role(record), privileges: null, temporalConstraints: null }, revision: mapped, undecided: new Set([ROLE_MEMBERS]) };
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
     const fields = this.projectVisible(type, stored, [], op);
-    for (const one of relations(type)) delete fields[one.name];
+    const links = relations(type).map((one) => one.name);
+    for (const name of links) delete fields[name];
     const undecided = Object.entries(type.schema.properties).filter(([, config]) => isVirtual(config) && config.returnByDefault !== true).map(([name]) => name);
-    return { fields, revision: mapped, undecided: new Set(undecided) };
+    return { fields, revision: mapped, undecided: new Set([...undecided, ...links]) };
+  }
+
+  /** An internal role's own fields, as a read through a link shows them. */
+  private role(record: string): Document {
+    const role = this.roles.get(record);
+    if (!role) missing(this.evidence, `managed relationship: the fields of ${record}, which no internalRoles describe`, "idm-relationship/read");
+    this.evidence.measured("a read through a link to an internal role shows its name, description and condition, and null for its privileges and temporalConstraints", INTERNAL_ROLES);
+    if (role._rev === "0") this.evidence.assumed("an internal role supplied without a _rev is at revision 0");
+    return role;
   }
 
   /** What a computed property reads of a record its paths lead to. */
   private reachedRecord(record: string, picked: readonly string[] | undefined): Document | undefined {
+    if (isInternalRole(record)) missing(this.evidence, `property behavior queryConfig: a property computed from ${record}`);
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
@@ -340,8 +386,9 @@ export class ManagedStore {
   }
 
   private known(): Known {
-    return { evidence: this.evidence, exists: (record) => this.records.has(record),
-      modelled: (collection) => collection.startsWith("managed/") && this.typeOf(collection.slice("managed/".length)) !== undefined };
+    return { evidence: this.evidence,
+      exists: (record) => !isInternalRole(record) ? this.records.has(record) : this.roles.get(record) ? true : this.roles.complete ? false : undefined,
+      modelled: (collection) => collection === INTERNAL_ROLE || collection.startsWith("managed/") && this.typeOf(collection.slice("managed/".length)) !== undefined };
   }
 
   /** Refuses links to a record whose own side of the relationship is a has-one that already holds another. */
@@ -349,6 +396,7 @@ export class ManagedStore {
     const { reverse } = change.relation;
     if (reverse === null) return;
     for (const item of change.added) {
+      if (isInternalRole(item.far) && reverse === ROLE_MEMBERS) continue; // A has-many.
       const type = this.typeOf(collectionOf(item.far).slice("managed/".length));
       const other = type && relation(type, reverse);
       if (!other) missing(this.evidence, `managed relationship: ${change.relation.type.name}/${change.relation.name}: its reversePropertyName ${reverse} is not a relationship of ${collectionOf(item.far)}`, "idm-relationship/write");
@@ -734,10 +782,12 @@ export class ManagedStore {
     const plan = this.planned(type, key, object, {});
     const sent = namedRelations(type, Object.keys(object));
     this.dropLinks(type, object);
+    storeDates(type, object, this.evidence);
     this.encodePassword(type, object);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: "0" }, injected);
-    this.projectVisible(type, record, fields(op.request.query?._fields), op); // Faults before the record is stored.
+    const selectors = fields(op.request.query?._fields);
+    this.projectVisible(type, this.attachPlanned(plan, structuredClone(record), this.selected(type, selectors)), selectors, op); // Faults before the record is stored.
     this.records.set(key, structuredClone(record));
     const { added, touched } = this.relink(type, plan);
     this.recompute(type, key, record);
@@ -747,7 +797,6 @@ export class ManagedStore {
     await this.spread(key, touched, [...this.changed(undefined, record).filter((name) => !empty(record[name])), ...touched.map(({ by }) => by.name)], op);
     const posted = this.attach(key, structuredClone(record), sent, added);
     await this.afterWrite(type, id, op, posted, null, "create", record);
-    const selectors = fields(op.request.query?._fields);
     return { status: 201, body: this.projectVisible(type, this.attach(key, posted, this.selected(type, selectors)), selectors, op) };
   }
 
@@ -877,11 +926,13 @@ export class ManagedStore {
     if (!patching) for (const [name, value] of Object.entries(this.keptValues(type, object, stored, op))) setOwn(object, name, value as JsonValue);
     const held = namedRelations(type, Object.keys(object));
     this.dropLinks(type, object, stored);
+    storeDates(type, object, this.evidence, stored);
     this.encodePassword(type, object, oldObject);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: stored._rev ?? "0" }, injected);
     const shown: Shown = { named: named.length > 0, changedByPatch: patching };
-    this.projectVisible(type, record, selectors, op, shown); // Faults before the record is stored.
+    const answer = selectors.length > 0 ? this.selected(type, selectors) : loading;
+    this.projectVisible(type, this.attachPlanned(plan, structuredClone(record), answer), selectors, op, shown); // Faults before the record is stored.
     // Before `recompute`, which reads the record back where a path leads to itself.
     this.records.set(key, structuredClone(record));
     const { added, touched, moved } = this.relink(type, plan);
@@ -894,7 +945,6 @@ export class ManagedStore {
     const posted = this.attach(key, structuredClone(record), held, added);
     await this.afterWrite(type, id, op, posted, oldObject, "update", record);
     this.evidence.assumed("managed update and patch return the stored object with status 200");
-    const answer = selectors.length > 0 ? this.selected(type, selectors) : loading;
     return { status: 200, body: this.projectVisible(type, this.attach(key, posted, answer), selectors, op, shown) };
   }
 
@@ -1059,16 +1109,23 @@ export class ManagedStore {
         missing(this.evidence, `managed relationship: ${at}: a create on a has-one relationship that holds a link. AIC answers 201 and goes on reading the old link; PATCH the record instead`, "idm-relationship/route");
       }
       if (current.some((link) => link.far === item.far)) {
+        if (!by.notifySelf && isInternalRole(item.far) && this.mapped(type, name)) {
+          if (method === "PUT") missing(this.evidence, `managed relationship: ${at}: a PUT of a second link to ${item.far}`, "idm-relationship/route");
+          this.evidence.measured("a second link to one internal role is refused on a mapped relationship's own route", INTERNAL_ROLES);
+          throw new IdmError(412, `Managed object '${key}' has already been assigned relationship '${item.far}'.`, undefined, undefined, true);
+        }
         this.evidence.measured("a second link to one record is refused on the link's own route where the property has notifySelf, and made where it has not", RELATIONSHIPS);
         if (by.notifySelf && method === "PUT") throw gone(edge);
         if (by.notifySelf) throw new IdmError(412, `Managed object '${key}' has already been assigned relationship '${item.far}'.`, undefined, undefined, true);
       }
       this.checkFree({ relation: by, removed: [], added: [item], edited: [] });
+      this.farShape(item.far, selectors, op); // Faults before the link is made.
       return { status: 201, body: await committed(this.links.add(by, key, item.far, item.properties ?? {})) };
     }
     if (collection) throw refuse(`The resource collection cannot be ${method === "PATCH" ? "patched" : "deleted"}`);
     if (method === "DELETE") {
       const link = find();
+      this.farShape(link.far, selectors, op); // Faults before the link goes.
       this.links.remove(link);
       return { status: 200, body: await committed(link) };
     }
@@ -1080,6 +1137,7 @@ export class ManagedStore {
     const item = wanted(by, patched, this.known());
     this.checkProperties(by, item.properties);
     const properties = item.properties ?? {};
+    this.farShape(item.far, selectors, op); // Faults before the link changes.
     if (item.far === link.far && isDeepStrictEqual(properties, link.edge.properties)) {
       this.evidence.assumed("a PATCH that leaves a link as it was notifies nobody");
       return { status: 200, body: this.ownShape(link, selectors, op) };
@@ -1107,15 +1165,22 @@ export class ManagedStore {
   /** A link as its own route returns it. Any `_fields` adds `_refResourceRev`; those of the linked record add to it. */
   private ownShape(link: Link, selectors: readonly string[], op: Operation): Document {
     const { _id, _rev, _ref, _refProperties, ...ids } = reference(link, true) as Record<string, JsonValue>;
-    const far = selectors.length > 0 ? this.far(link.far, op, true) : undefined;
+    const far = this.farShape(link.far, selectors, op);
     if (!far) return { _id: _id!, _rev: _rev!, _ref: _ref!, ...ids, _refProperties: _refProperties! };
+    return { _id: _id!, _rev: _rev!, ...ids, ...far, _ref: _ref!, _refProperties: _refProperties! };
+  }
+
+  /** What `_fields` adds of the linked record to a link's own shape. */
+  private farShape(record: string, selectors: readonly string[], op: Operation): Document | undefined {
+    const far = selectors.length > 0 ? this.far(record, op, true) : undefined;
+    if (!far) return undefined;
     this.evidence.measured("_fields on a link's own route adds _refResourceRev and the linked record's fields that it names", RELATIONSHIPS);
-    const picked: Document = {};
+    const picked: Document = {}, undecided = selectors.map((one) => pointerParts(one)[0]!).find((name) => far.undecided.has(name));
+    if (undecided !== undefined) missing(this.evidence, `_fields naming the virtual property or relationship ${undecided} of a linked record`, "idm-relationship/read");
     for (const name of selectors.includes("*") ? Object.keys(far.fields) : selectors.map((one) => one.replace(/^\//, ""))) {
-      if (far.undecided.has(name)) missing(this.evidence, `_fields naming the virtual property ${name} of a linked record`, "idm-relationship/read");
       if (name !== "_id" && name !== "_rev" && Object.hasOwn(far.fields, name)) setOwn(picked, name, far.fields[name] as JsonValue);
     }
-    return { _id: _id!, _rev: _rev!, ...ids, _refResourceRev: far.fields._rev ?? null, ...picked, _ref: _ref!, _refProperties: _refProperties! };
+    return { _refResourceRev: far.fields._rev ?? null, ...picked };
   }
 
   private queryLinks(type: ManagedType, key: string, by: Relation, op: Operation): Document {
@@ -1141,10 +1206,12 @@ export class ManagedStore {
       if (names.includes("_refResourceCollection")) this.evidence.assumed("a filter by _refResourceCollection on a generic relationship matches nothing, as one by _ref does");
       this.evidence.measured("a query of a generic relationship's links matches on _refResourceId alone", "docs/api/10-managed-objects.md (Querying a relationship collection)");
     }
-    const farType = far.length > 0 && mapped ? this.typeOf(by.targets[0]!.path.slice("managed/".length)) : undefined;
+    const toRole = far.length > 0 && mapped && by.targets[0]!.path === INTERNAL_ROLE;
+    if (toRole && names.some((name) => name !== "name")) missing(this.evidence, `a query of ${at} that filters by ${names.join(", ")} of an internal role (name was measured)`, "openidm-query-filter");
+    const farType = far.length > 0 && mapped && !toRole ? this.typeOf(by.targets[0]!.path.slice("managed/".length)) : undefined;
     if (farType) this.refusePrivateFilter(farType, filter);
     const policy = stringPolicy(farType?.name ?? at, this.evidence, (field) => farType ? this.jsonStored(farType.name, field) : false);
-    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, farType ? this.queried(link.far, this.records.get(link.far)!) :
+    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, toRole ? this.role(link.far) : farType ? this.queried(link.far, this.records.get(link.far)!) :
       mapped ? reference(link) : { _refResourceId: idOf(link.far) }, policy));
     const { page, cookie } = this.page(rows, `${key}/${by.name}`, query);
     const total = query._totalPagedResultsPolicy;
@@ -1252,12 +1319,18 @@ export class ManagedStore {
     this.refusePrivateFilter(type, filter);
     const sorted = fields(query._sortKeys).map((key) => key.replace(/^[+-]/, ""));
     const reached: string[] = [];
+    const linked = new Map<string, Relation>();
     for (const field of [...filterFields(filter), ...sorted]) {
       const name = pointerParts(field)[0] ?? "";
       const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name]! : undefined;
       if (relationship(config)) {
-        if (!positive(filter) || sorted.includes(field)) missing(this.evidence, `a query of ${type.name} whose filter negates or sorts by the relationship ${name}`, "openidm-query-filter");
-        this.evidence.measured("a filter on a relationship property of the queried type matches nothing", "docs/api/10-managed-objects.md (Querying a relationship collection, 2026-10-31)");
+        const mapped = this.mapped(type, name);
+        if (!mapped && !positive(filter) || sorted.includes(field)) missing(this.evidence, `a query of ${type.name} whose filter negates or sorts by the relationship ${name}`, "openidm-query-filter");
+        if (mapped) {
+          this.evidence.measured("of a relationship config/repo.ds maps, pr matches the records that have a link, from either end; any other filter on it matches none, and its negation all", "docs/api/10-managed-objects.md (Querying by a relationship, 2026-12-29)");
+          if (type.name !== "alpha_user") this.evidence.assumed(`a filter on a relationship of ${type.name} answers as one on a relationship of alpha_user does`);
+          linked.set(name, relation(type, name)!);
+        } else this.evidence.measured("a filter on a relationship property of the queried type matches nothing", "docs/api/10-managed-objects.md (Querying a relationship collection, 2026-10-31)");
       }
       if (config && computed(type, config) && type.name === "alpha_user" && comparesEqual(filter, field) && !sorted.includes(field)) {
         this.evidence.measured("an eq filter on the _refResourceId of a computed property of alpha_user matches the users whose list holds that record", COMPUTED);
@@ -1273,11 +1346,12 @@ export class ManagedStore {
     const illegal = illegalAssertion(filter, policy);
     if (illegal !== null) {
       this.evidence.measured("a literal a DS integer or time attribute cannot convert is a 400 illegal filter assertion value",
-        "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)");
+        fieldRule(type.name, illegal.field.slice(1)) === "instant" ? DATES : "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)");
+      this.evidence.measured("of two such literals the 400 names the one written first", DATES);
       throw new IdmError(400, `The request cannot be processed because it contained an illegal filter assertion value '${illegal.value}' for field '${illegal.field}'`,
         undefined, undefined, true);
     }
-    let rows = [...this.records.entries()].filter(([key, row]) => key.startsWith(`managed/${type.name}/`) && matchesFilter(filter, listedIds(this.queried(key, row), reached), policy)).map(([, row]) => structuredClone(row));
+    let rows = [...this.records.entries()].filter(([key, row]) => key.startsWith(`managed/${type.name}/`) && matchesFilter(linked.size > 0 ? this.settleLinks(filter, key, linked) : filter, listedIds(this.queried(key, row), reached), policy)).map(([, row]) => structuredClone(row));
     if (query._sortKeys !== undefined) {
       this.evidence.measured("nested query sort keys", "docs/api/10-managed-objects.md");
       this.evidence.assumed("sort nulls first and break ties by insertion order");
@@ -1373,6 +1447,7 @@ const QUERY_SOURCE = "docs/api/10-managed-objects.md (eq/gt/lt ignore case and e
 // Probed 2026-11-04 with a case-swapped eq; every one folded (doc 10).
 const CASE_PROBED = ["givenName", "sn", "description", "frIndexedString1", "frUnindexedString1"];
 const ORDERING = ["gt", "ge", "lt", "le"];
+const NEGATED = "docs/api/10-managed-objects.md (Negating a comparison on an absent value, 2026-12-29)";
 
 /**
  * Letter case and edge spaces in string comparisons, from doc 10 (2026-11-04). Only `alpha_user`
@@ -1420,6 +1495,16 @@ function stringPolicy(type: string, evidence: Evidence, jsonStored: (field: stri
       const stored = jsonStored(name(field));
       return fieldRule(type, name(field)) ?? (stored === "wildcard" ? "json" : stored === "own" ? "jsonOwn" : null);
     },
+    negatedAbsent(field) {
+      if (negationNeedsValue(type, field)) {
+        evidence.measured("a negated ordering on its own does not match a user record without the property", NEGATED);
+        return false;
+      }
+      const behavior = "an ordering under ! matches a record without the property";
+      if (jsonStored(name(field)) === "wildcard") evidence.measured(`${behavior}, on a JSON-stored type`, NEGATED);
+      else evidence.assumed(`${behavior}, as on a type under managed/*`);
+      return true;
+    },
     label(provenance, behavior, source) {
       if (provenance === "measured") evidence.measured(behavior, source);
       else evidence.assumed(behavior);
@@ -1455,7 +1540,7 @@ function stringPolicy(type: string, evidence: Evidence, jsonStored: (field: stri
         unicode: "match turns on Unicode normalisation or characters RFC 4518 maps to nothing",
         type: "match compares different JSON types, or an object or null element, which nothing measured",
         presence: "answer for an empty string, array or object is unmeasured",
-        rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the 2026-11-06 probe measured neither this field nor this operator and literal form",
+        rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the probes measured neither this field nor this operator and literal form",
         path: "pointer reads through an array, measured only as a bare eq reached through and alone",
       }[dimension];
       return missing(evidence, `query ${op} whose ${what}: ${type} ${field}`, "openidm-query-filter");

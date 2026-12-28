@@ -49,7 +49,7 @@ export const causes = {
   unicode: "match turns on Unicode normalisation or characters RFC 4518 maps to nothing",
   type: "match compares different JSON types, or an object or null element, which nothing measured",
   presence: "answer for an empty string, array or object is unmeasured",
-  rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the 2026-11-06 probe measured neither this field nor this operator and literal form",
+  rule: "field's DS matching rule is not caseIgnoreMatch (telephone, time or integer), and the probes measured neither this field nor this operator and literal form",
   path: "pointer reads through an array, measured only as a bare eq reached through and alone",
 } as const;
 /** The emulator's record-level refusal, with the fault id it carries. */
@@ -76,8 +76,7 @@ export const filterTable: FilterRow[] = [
   same('userName.first eq "x"', "ast", [], "reviewer repro: dotted name is one key; unknown field is 0 rows, measured"),
   same('/a:b eq "x"', "ast", [], "reviewer repro: any non-space pointer"),
   same('nomé eq "x"', "ast", [], "reviewer repro: non-ASCII pointer"),
-  // Round 3 wrongly had `count eq 1e3` here as certainly valid; it is
-  // unmeasured (see the fault rows). A `.` probably makes it a double.
+  // `count eq 1e3` is the parse error (below); a `.` probably makes it a double.
   // Round 5 P2-2: it parses, but a decimal against a number field is unknown (see below).
   undecided("count eq 1.5e3", "type", "count", "exponent with a `.`: probably a double; against a number, unmeasured"),
   same("count eq 9007199254740991", "ast", [], "2^53 - 1: the largest integer a JS number holds exactly"),
@@ -98,6 +97,14 @@ export const filterTable: FilterRow[] = [
   same("text pr)", "parse", "parse", ") with no ("),
   same("()", "parse", "parse", ") where an expression belongs"),
   same("text", "parse", "parse", "input ends where the operator belongs"),
+  // Any field, a string one or one the schema lacks too (REST, 2026-12-29).
+  same("count eq 1e3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("count eq 1E3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("count eq 1e-3", "parse", "parse", "an exponent with no `.`, measured"),
+  same("text eq 1e3", "parse", "parse", "an exponent with no `.` against a string, measured"),
+  same("count eq 99999999999999999999", "parse", "parse", "beyond a long, measured"),
+  same("count eq 9223372036854775808", "parse", "parse", "the largest long + 1, measured"),
+  same("count eq -9223372036854775809", "parse", "parse", "the smallest long - 1, measured"),
   same("count eq 1 and", "parse", "parse", "input ends where an expression belongs"),
   // The fault: AIC may parse these.
   same("", "unsupported", "fault", "empty filter, unmeasured (P2-3)"),
@@ -132,12 +139,9 @@ export const filterTable: FilterRow[] = [
   same('text in "x"', "ast", "fault", "in with a scalar, unmeasured"),
   // Round-3 P2-1: each of these is probably rejected by AIC. That is a
   // hypothesis, not a measurement, so they are the fault, not AIC's catchable
-  // parse error.
-  same("count eq 1e3", "unsupported", "fault", "exponent with no `.`: unmeasured on AIC"),
-  same("count eq 1E3", "unsupported", "fault", "exponent with no `.`"),
-  same("count eq 1e-3", "unsupported", "fault", "exponent with no `.`"),
-  same("count eq 99999999999999999999", "unsupported", "fault", "beyond Java long"),
-  same("count eq 9223372036854775808", "unsupported", "fault", "Long.MAX_VALUE + 1"),
+  // parse error. The two longs are known to parse.
+  same("count eq 9223372036854775807", "unsupported", "fault", "the largest long: parses on AIC, but a JS number cannot hold it"),
+  same("count eq -9223372036854775808", "unsupported", "fault", "the smallest long: parses on AIC"),
   same("count eq 9007199254740993", "unsupported", "fault", "2^53 + 1: a JS number rounds it to 2^53"),
   same('text\teq "x"', "unsupported", "fault", "tab separator: unmeasured on AIC"),
   same('text eq "x"\tand count pr', "unsupported", "fault", "tab separator"),
@@ -264,7 +268,7 @@ export const filterTable: FilterRow[] = [
  * `explicitMapping`. The AM lane knows collections by name only, so it has no
  * repo and no JSON rule; its openidm.query returned the REST rows on every
  * alpha_user rule (second probe, 2026-11-06), so it decides those, with its
- * own 400 surface, and evaluates ordering only on the instant fields.
+ * own 400 surface, and evaluates ordering only on the date fields.
  */
 const user = (extra: JsonObject) => ({ userName: "u", ...extra });
 export const collectionRecords: Record<string, Array<JsonObject & { _id: string }>> = {
@@ -364,13 +368,50 @@ export const collectionTable: CollectionRow[] = [
   alpha('frIndexedDate1 lt "2026-01-01T09:00:00+11:00"', [], [], "offset literal (measured)"),
   alpha('frIndexedDate1 eq "notadate"', illegal("notadate", "/frIndexedDate1"), illegal("notadate", "/frIndexedDate1"), "a non-date literal is a 400 (measured)"),
   alpha('frUnindexedDate1 eq "notadate"', illegal("notadate", "/frUnindexedDate1"), illegal("notadate", "/frUnindexedDate1"), "a non-date literal is a 400 (measured)"),
-  alpha('frIndexedDate1 ge "2026-01-01T00:00:00Z"', "fault", missingOn("alpha_user", "ge", "rule", "frIndexedDate1"), "ge was not probed"),
-  alpha('frIndexedDate1 eq "2026-01-01"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "date-only literal was not probed"),
-  alpha('frIndexedDate1 eq "2025-12-31T23:00:00.000Z"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "fractional seconds were not probed"),
-  alpha('frIndexedDate1 eq "20251231230000Z"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "GeneralizedTime form was not probed"),
-  alpha('frIndexedDate1 eq "2025-12-31T23:00:00"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "no zone: not probed, and not alphabetic, so not the measured 400"),
-  alpha('frIndexedDate2 eq "2025-12-31T23:00:00Z"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate2"), "date 2-5 were not probed"),
-  alpha('frIndexedDate1 eq "notadate" and frIndexedDate2 eq "x"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate2"),
+  // The rest of the family, every literal form and `!` (2026-12-29, REST and AM's openidm.query alike).
+  alpha('frIndexedDate1 ge "2025-12-31T23:00:00Z"', ["a", "b"], ["a", "b"], "ge holds the same instant (measured)"),
+  alpha('frIndexedDate1 le "2025-12-31T23:00:00Z"', ["a"], ["a"], "le holds the same instant (measured)"),
+  alpha('frIndexedDate2 gt "2025-12-31T22:59:59Z"', ["a"], ["a"], "date 2-5 follow the same rule (measured)"),
+  alpha('frUnindexedDate5 gt "2025-12-31T22:59:59Z"', [], [], "no record holds one (measured rule)"),
+  alpha('frIndexedDate1 eq "2025-12-31T23:00:00.000Z"', ["a"], ["a"], "a fraction (measured)"),
+  alpha('frIndexedDate1 lt "2025-12-31T23:00:00.001Z"', ["a"], ["a"], "milliseconds count (measured)"),
+  alpha('frIndexedDate1 eq "2025-12-31T23:00:00.0009Z"', ["a"], ["a"], "digits past the millisecond are dropped (measured)"),
+  alpha('frIndexedDate1 eq "2025-12-31T23:00Z"', ["a"], ["a"], "no seconds (measured)"),
+  alpha('frIndexedDate1 eq "2025-12-31t23:00:00z"', ["a"], ["a"], "lower-case t and z (measured)"),
+  alpha('frIndexedDate1 eq "2026-01-01T10:00:00+11"', ["a"], ["a"], "an offset of hours alone (measured)"),
+  ...["2025-12-31", "20251231230000Z", "20251231230000.5Z", "2025-12-31T23:00:00", "2025-12-31T23Z", "2025-13-01T00:00:00Z", "2025-12-31T24:00:00Z",
+    "2025-12-31T23:59:60Z", "2025-12-31T23:00:00,5Z", "2025-12-31 23:00:00Z", "2025-12-31T23:00:00+1000", "2025", ""].map((literal) =>
+    alpha(`frIndexedDate1 gt "${literal}"`, illegal(literal, "/frIndexedDate1"), illegal(literal, "/frIndexedDate1"), `"${literal}" is a 400 (measured)`)),
+  alpha("frIndexedDate2 gt 1780272000000", illegal("1780272000000", "/frIndexedDate2"), illegal("1780272000000", "/frIndexedDate2"), "a number is a 400 (measured)"),
+  alpha("frIndexedDate2 gt true", illegal("true", "/frIndexedDate2"), illegal("true", "/frIndexedDate2"), "a boolean is a 400 (measured)"),
+  alpha('frIndexedDate2 sw "2025"', illegal("2025", "/frIndexedDate2"), illegal("2025", "/frIndexedDate2"), "sw converts its literal too (measured)"),
+  alpha('frIndexedDate2 sw "2025-12-31T23:00:00Z"', "fault", missingOn("alpha_user", "sw", "rule", "frIndexedDate2"), "sw with a whole date is accepted; what it matches is not known"),
+  ...["2025-02-30T00:00:00Z", "2025-02-29T00:00:00Z", "2025-04-31T00:00:00Z", "2026-06-02T00:00:00+24:00", "2026-06-01T01:15:00+00:75"].map((literal) =>
+    alpha(`frIndexedDate2 eq "${literal}"`, illegal(literal, "/frIndexedDate2"), illegal(literal, "/frIndexedDate2"), `"${literal}" is a 400 (measured over REST)`)),
+  alpha("frIndexedDate2 gt 1.5", illegal("1.5", "/frIndexedDate2"), illegal("1.5", "/frIndexedDate2"), "and so is a fraction (measured over REST)"),
+  alpha('frIndexedDate1 eq "2026-01-01T14:00:00+15:00"', ["a"], ["a"], "an offset past 14:00 (measured)"),
+  alpha('frIndexedDate1 eq "2026-01-01T17:00:00+18:00"', ["a"], ["a"], "up to 18:00 (measured)"),
+  alpha('frIndexedDate1 eq "2026-01-01T18:00:00+19:00"', "fault", missingOn("alpha_user", "eq", "rule", "frIndexedDate1"), "+19:00 was not probed"),
+  ...["and", "or"].flatMap((join) => [["one", "two"], ["two", "one"]].map(([first, second]) =>
+    alpha(`frIndexedDate1 eq "${first}" ${join} frIndexedDate2 eq "${second}"`, illegal(first!, "/frIndexedDate1"), illegal(first!, "/frIndexedDate1"), "the 400 names the literal written first (measured over REST)"))),
+  ...[["eq", ".123", ["a"]], ["eq", ".124", []], ["gt", ".122", ["a"]], ["gt", ".123", []], ["lt", ".124", ["a"]]].map(([op, ms, ids]) =>
+    ({ ...alpha(`frIndexedDate1 ${op as string} "2026-06-01T00:00:00${ms as string}Z"`, ids as string[], ids as string[], "to the millisecond (measured)"),
+      records: [{ _id: "a", ...user({ frIndexedDate1: "2026-06-01T00:00:00.123Z" }) }] })),
+  ...[['eq "0001-01-01T00:00:00Z"', ["a"]], ['eq "0000-01-01T00:00:00Z"', ["a"]], ['eq "1901-01-01T00:00:00Z"', ["b"]], ['lt "0050-01-01T00:00:00Z"', ["a"]], ['gt "0000-01-01T00:00:00Z"', ["b"]]].map(([comparison, ids]) =>
+    ({ ...alpha(`frIndexedDate1 ${comparison as string}`, ids as string[], ids as string[], "the first century is not the twentieth, and the year 0 is the year 1 (measured)"),
+      records: [{ _id: "a", ...user({ frIndexedDate1: "0001-01-01T00:00:00Z" }) }, { _id: "b", ...user({ frIndexedDate1: "1901-01-01T00:00:00Z" }) }] })),
+  alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z")', ["a"], ["a"], "a negated ordering leaves out the record with no value (measured)"),
+  ...["ge", "lt", "le"].map((op) => alpha(`!(frIndexedDate1 ${op} "2026-01-01T00:00:00Z")`, [op === "ge" ? "a" : "b"], [op === "ge" ? "a" : "b"], `and so does ${op} (measured)`)),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z"))', ["b"], ["b"], "and so does its double negation (measured)"),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z") or userName eq "x")', ["b", "c"], ["b", "c"], "but not a negation of anything more than the comparison (measured)"),
+  alpha('!(!(frIndexedDate1 gt "2026-01-01T00:00:00Z") and userName pr)', ["b", "c"], ["b", "c"], "(measured)"),
+  alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z" or userName eq "x")', ["a", "c"], ["a", "c"], "(measured)"),
+  alpha('!(userName eq "x" or frIndexedDate1 gt "2026-01-01T00:00:00Z")', ["a", "c"], ["a", "c"], "in either order (measured)"),
+  alpha('!(frIndexedDate1 gt "2026-01-01T00:00:00Z" and userName eq "x")', ["a", "b", "c"], ["a", "b", "c"], "a false side settles it, so the record with no date is kept (measured)"),
+  alpha('!(frIndexedDate1 eq "2026-01-02T00:00:00Z")', ["a", "c"], ["a", "c"], "a negated eq keeps it (measured)"),
+  alpha('!(userName gt "v" or frIndexedDate1 gt "2026-01-01T00:00:00Z")', "fault", ["a", "c"], "two orderings (measured)"),
+  alpha('!(sn gt "x")', "fault", [], "description behaved so: no record holds sn (measured on description)"),
+  alpha('frIndexedDate1 eq "notadate" and telephoneNumber eq "(04) 9999 9999"', "fault", missingOn("alpha_user", "eq", "rule", "telephoneNumber"),
     "an undecided leaf outranks a 400 elsewhere: which AIC reports first is unmeasured"),
   // §3e frIndexedInteger1: the literal is converted to the DS integer syntax. The AM lane
   // evaluates no ordering on an integer field (none was measured through that binding).
@@ -404,13 +445,13 @@ export const collectionTable: CollectionRow[] = [
   // Stored values outside the decided forms (review pf-02 P2-1): each is refused by its own guard.
   offForm({ telephoneNumber: "(02) 9999-9999" }, 'telephoneNumber eq "0299999999"', "eq", "rule", "telephoneNumber", "stored parentheses were not probed"),
   offForm({ telephoneNumber: 61299999999 }, 'telephoneNumber eq "61299999999"', "eq", "type", "telephoneNumber", "a stored number is not a telephone string"),
-  offForm({ frIndexedDate1: "2026-01-01T00:00:00.000Z" }, 'frIndexedDate1 eq "2026-01-01T00:00:00Z"', "eq", "rule", "frIndexedDate1",
-    "stored fractional seconds were not probed"),
   offForm({ frIndexedInteger1: "7" }, "frIndexedInteger1 eq 7", "eq", "type", "frIndexedInteger1", "a stored string is not the DS integer"),
   offForm({ frIndexedInteger1: 7.5 }, "frIndexedInteger1 eq 7", "eq", "type", "frIndexedInteger1", "a stored fraction is not the DS integer"),
   // Integer 2-5 and unindexed: the existing quoted-integer reading; other literals are refused before any record.
   alpha('frIndexedInteger2 eq "7"', "fault", ["a"], "assumed like frIndexedInteger1 (round 5); the AM lane has no quoted-integer reading"),
-  alpha("frIndexedInteger2 eq 7.0", "fault", missingOn("alpha_user", "eq", "type", "frIndexedInteger2"), "integer 2-5 were not probed with decimals"),
+  alpha("frIndexedInteger2 eq 7.0", "fault", missingOn("alpha_user", "eq", "type", "frIndexedInteger2"), "integer 2-5 were not probed with integral decimals"),
+  alpha("frIndexedInteger2 eq 7.5", illegal("7.5", "/frIndexedInteger2"), illegal("7.5", "/frIndexedInteger2"), "a fraction is a 400 (measured 2026-12-29)"),
+  bravo('frIndexedInteger2 eq "abc"', illegal("abc", "/frIndexedInteger2"), illegal("abc", "/frIndexedInteger2"), "and so is a word, on bravo_user too (measured 2026-12-29)"),
   alpha('frUnindexedInteger1 eq "abc"', "fault", missingOn("alpha_user", "eq", "type", "frUnindexedInteger1"), "whether this is a 400 too was not probed"),
   // §3d: an explicitly written [] is not present.
   alpha("frIndexedMultivalued1 pr", ["b"], ["b"], "explicit [] reads as absent (measured)"),
@@ -423,7 +464,8 @@ export const collectionTable: CollectionRow[] = [
   // bravo_user: nothing in §3 was probed there.
   bravo('telephoneNumber eq "+614 9999 9999"', "fault", missingOn("bravo_user", "eq", "rule", "telephoneNumber"), "not probed on bravo_user"),
   bravo('telephoneNumber eq "+614-9999-9999"', "fault", missingOn("bravo_user", "eq", "rule", "telephoneNumber"), "refused by name, even byte-equal"),
-  bravo('frIndexedDate1 eq "2025-12-31T23:00:00Z"', "fault", missingOn("bravo_user", "eq", "rule", "frIndexedDate1"), "not probed on bravo_user"),
+  bravo('frIndexedDate1 eq "2025-12-31T23:00:00Z"', ["a"], ["a"], "dates follow alpha_user's rule (measured 2026-12-29)"),
+  bravo('!(frIndexedDate2 gt "2025-12-31T23:00:00Z")', [], [], "and so does a negated ordering on an absent value (measured)"),
   bravo("frIndexedInteger1 eq 7.0", "fault", missingOn("bravo_user", "eq", "type", "frIndexedInteger1"), "not probed on bravo_user"),
   bravo("frIndexedInteger1 eq 7", ["a"], ["a"], "control: a plain integer is decided"),
   bravo("frIndexedMultivalued1 pr", "fault", missingOn("bravo_user", "pr", "presence", "frIndexedMultivalued1"), "not probed on bravo_user"),

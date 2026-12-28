@@ -298,7 +298,7 @@ colliding `openidm.create`, `Resource 'managed/<type>' not found` from
 `aic-script-tester-pull-profile`) does not declare, or the `_queryFilter` parse error for a filter AIC is measured (or
 certain) to reject, such as `name eq` or the word form `not (…)` (raised before any record is read, so an empty
 collection does not hide it). A filter the harness's CREST grammar cannot read, an operator it does not evaluate
-(`gt`/`ge`/`lt`/`le`, except `gt`/`lt` on `alpha_user`'s measured date fields), `ne` (refused by AIC, in words not measured from a script), an empty or `null` filter, an escaped quote anywhere
+(`gt`/`ge`/`lt`/`le`, except on the date attributes of `alpha_user` and `bravo_user`), `ne` (refused by AIC, in words not measured from a script), an empty or `null` filter, an escaped quote anywhere
 but a bare `eq` joined by `and` alone, and a record whose match turns on letter case, spaces or Unicode normalisation
 (AIC folds them for some fields, unmeasured for the rest), on a type mismatch (a number field against a quoted
 integer such as `"7"` is decided on `alpha_user` `frIndexedInteger1` only, and this lane knows no other types), on a decimal literal against a
@@ -1957,7 +1957,8 @@ sends it: the pool hands each lease the hashes earlier leases shipped. The
 subject script is cached the same way, keyed by its text and its source name,
 so the tests and callback steps of one script compile it once. A case therefore costs a few
 milliseconds, plus executing the libraries it `require`s, however large the
-library map. `node bench/run.ts [--workers=N]` and `node bench/micro.ts`
+library map. `node bench/run.ts [--workers=N]`, `node bench/micro.ts` and
+`node bench/journey.ts [records]` (what a journey costs as the store grows)
 measure this on invented fixtures.
 
 Use `BENCH_SHAPE=single-read node bench/run.ts --workers=4` for the same test
@@ -2358,8 +2359,25 @@ subresource routes `managed/<type>/<id>/<property>` and `…/<edge id>`, the `<p
 `notifyRelationships`, which run the notified record's `onUpdate`, `postUpdate` and `onSync`.
 A **computed property** (`queryConfig`) is stored, and is recomputed on the record's own
 writes and when a link change notifies it, so it goes stale exactly where AIC's does. A link
-to anything but a type `config/managed` declares (`internal/role`, for one) is the fault
-`idm-relationship/write`.
+to anything but a type `config/managed` declares or an internal role is the fault `idm-relationship/write`.
+
+**Internal roles** can be linked to, from `authzRoles` or a relationship of your own (doc 18, "Links from managed
+objects"). The roles every tenant has (`openidm-admin`, `openidm-authorized`, `openidm-cert`, `openidm-reg`,
+`openidm-tasks-manager`, `platform-provisioning`) are known. Pass your own as `internalRoles` of `IdmConfig`, as
+`internal/role?_queryFilter=true` lists them:
+
+```ts
+const config = new IdmConfig({
+  managed,
+  sync,
+  internalRoles: [{ _id: "service-desk", name: "Service desk" }],
+});
+```
+
+Those and the built-in roles are then all there are, and a link to any other is AIC's 400. Without `internalRoles`, a link
+to a role that isn't built in is a fault. `internal/role` itself is not served: reading, querying or writing a role
+is still a fault, and so is `authzMembers`. In a query of users, `authzRoles pr` and its negation work, and a filter on
+a field of the role finds nobody, as on the tenant.
 
 Three things are still refused for the whole configuration, before routing: a malformed
 schema or script, a property whose `notifyRelationships` names itself, and a `default` AIC would call invalid or that no probe covered, because AIC
@@ -3135,7 +3153,7 @@ node's `expiration`, and `useScript: true`, are missing.
 **Exchanging the session for tokens.** `journey.exchangeSession(tokenId, { clientId, scopes })` does what an
 application does after a login: `authorize`, then `access_token`, by the authorization code flow
 (doc 05, "Authorization code from a journey session"). The realm's or the client's next-gen access token
-modification and claims scripts run, with `session`, `identity`, `openidm` and the rest bound to this
+modification, may-act and claims scripts run, with `session`, `identity`, `openidm` and the rest bound to this
 emulator's own session and records.
 
 ```ts
@@ -3163,11 +3181,17 @@ For a test of the endpoints themselves, `journey.requestOAuth({ method, path, fo
 of codes and tokens answer as measured. A session ends after its `maxSessionTime` or `maxIdleTime`, 120 and
 45 minutes unless the journey set them, by the `now` of the options. These requests leave no log record.
 
+**A client with its own journey (`treeName`).** `exchangeSession` takes the `tokenId` of that journey, run by
+name, or a `sessions` fixture. The session of another journey gets what AM gives it: a 302 to the login page and no tokens. To test the
+redirects themselves, `requestOAuth` the `authorize`, run the journey with the `authIndexType` and
+`authIndexValue` of its `location`, then request the `goto` with the new session (doc 05, "What a pinned
+client's transaction accepts"). A client's `defaultAcrValues` need the realm's
+`advancedOIDCConfig.loaMapping` in `oauthProvider`, which an export has.
+
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
 grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
-opaque tokens, a client or realm setting whose effect is not modelled (a client's own `treeName`, a may-act
-or scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
+opaque tokens, a client or realm setting whose effect is not modelled (a scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the
 emulator, a top-level variable and a member of a stored object included. One difference remains:
@@ -3214,8 +3238,9 @@ exceptions (`docs/api/12`, 2026-11-04): `undefined` anywhere in an
 and a top-level `undefined` field of `openidm.create` content is sent as `null`,
 so a schema `default` does not land and a `NOT_NULL` policy refuses it.
 Nested `undefined` in
-`openidm` content goes out as `null` too (2026-12-27); an array element inside a patch's `value` and
-a query parameter that is `undefined` stay missing. The HTTP mock receives the body as parsed
+`openidm` content goes out as `null` too, `openidm.action` content included (2026-12-27 and 2026-12-29),
+and an `openidm.action` parameter that is `undefined` or `null` is left out; an array element inside a
+patch's `value` and any other parameter that is `undefined` stay missing. The HTTP mock receives the body as parsed
 JSON and, as its third argument, `{ bodyText }`: the text AIC would send, where
 every JS number is a Java double (`1` is `1.0`), a boxed `java.lang.Integer` or
 `Long` is written as is, and no `body` key is `""`. Strings and keys are

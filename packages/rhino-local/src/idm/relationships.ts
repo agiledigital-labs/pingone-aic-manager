@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { JsonValue } from "../protocol.ts";
 import { isDocument, setOwn } from "./document.ts";
 import { IdmError, missing } from "./errors.ts";
+import { INTERNAL_ROLES, isInternalRole } from "./internal-roles.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
 
@@ -165,7 +166,8 @@ export type Known = {
   readonly evidence: Evidence;
   /** Whether the emulator holds records of the collection (`managed/<type>`). */
   readonly modelled: (collection: string) => boolean;
-  readonly exists: (record: string) => boolean;
+  /** Undefined where nothing says: an internal role that is neither built in nor supplied. */
+  readonly exists: (record: string) => boolean | undefined;
 };
 
 /** Reads one link of a write; AIC's refusal of a value that names no record it may link to. */
@@ -190,9 +192,16 @@ export function wanted(relation: Relation, value: JsonValue, known: Known): Want
     throw refuse(400, `Relationship ref, '${ref}', maps to an invalid collection of '${collection}', for field '${relation.name}' when it was expected to receive one of: '[${relation.targets.map((one) => one.path).join(", ")}]'`);
   }
   if (!known.modelled(collection)) missing(evidence, `managed relationship: ${path}: a link to ${collection}, which the supplied config/managed does not declare`, "idm-relationship/write");
-  if (relation.validate && !known.exists(ref)) evidence.measured("a link to a record that does not exist, the record being created included, is a 400", RELATIONSHIPS);
-  if (relation.validate && !known.exists(ref)) throw refuse(400, `The referenced object '${ref}', does not exist`);
-  if (!relation.validate) evidence.measured("validate: false accepts a link to a record that does not exist, which reads as no link", RELATIONSHIPS);
+  const exists = known.exists(ref);
+  if (relation.validate && exists === undefined) {
+    missing(evidence, `managed relationship: ${path}: a link to ${ref}, which is not a built-in role, and no internalRoles were supplied to say whether it exists`, "idm-relationship/write");
+  }
+  if (relation.validate && !exists) {
+    evidence.measured("a link to a record that does not exist, the record being created included, is a 400", RELATIONSHIPS);
+    throw refuse(400, `The referenced object '${ref}', does not exist`);
+  }
+  if (!relation.validate && isInternalRole(ref)) evidence.measured("validate: false accepts a link to an internal role that does not exist, and a read shows it", INTERNAL_ROLES);
+  else if (!relation.validate) evidence.measured("validate: false accepts a link to a record that does not exist, which reads as no link", RELATIONSHIPS);
   const properties = value._refProperties;
   if (properties !== undefined && !isDocument(properties)) missing(evidence, `managed relationship: ${path}: a _refProperties that is not an object`, "idm-relationship/write");
   return { far: ref, id: isDocument(properties) && typeof properties._id === "string" ? properties._id : undefined,

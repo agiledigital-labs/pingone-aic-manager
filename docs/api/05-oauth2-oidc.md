@@ -348,13 +348,21 @@ Three steps. `<advice>` is the `authIndexValue` from step 1, URL-encoded.
 ```
 
 Step 3 posts the **`goto` URL** — it already carries every authorize parameter,
-so do not rebuild it. **Do not resend `oauthObjectKey`**: including it in the
-step-3 body re-issues the advice and returns no code (measured 2026-09-03; the
-same request without it returns the code).
+so do not rebuild it. Keep its query as the query: a POST without the `TxId`
+that is in it, or with it only in the body, starts a new transaction.
+`oauthObjectKey` makes no difference, in the query, the body or both (measured
+2026-12-29; the 2026-09-03 note that it re-issued the advice from the body did
+not repeat).
+
+If step 1 was itself a POST with a form, `goto` has only `TxId` and
+`oauthObjectKey`. A GET of it is a 400 `invalid_request`,
+`Missing parameter, 'client_id'`. POST the form again, with the `csrf`, to
+`authorize?TxId=…`.
 
 A `GET` of `goto` instead of a `POST` returns AM's `OAuth2 Authorization Server`
 HTML shell — a browser resolves that client-side, a script cannot. Post the
-decision.
+decision. Where the client skips the consent page ("The flow" below), the `GET`
+gives the code.
 
 Reading the resulting token by hand, with `jq` alone:
 
@@ -368,6 +376,61 @@ The two `gsub`s are not optional: `@base64d` in jq 1.8.2 takes the standard
 alphabet only, and a JWT part containing base64url's `-` or `_` fails with
 `is not valid base64 data` (measured 2026-09-03). Missing padding it handles by
 itself.
+
+### What a pinned client's transaction accepts (verified 2026-12-29)
+
+Realm `alpha`, a throwaway client, user and journeys, deleted afterwards.
+
+| Request                                                                   | Answer                                                                                                     |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `authorize`, GET or POST, no session or any session                       | 302 to the login page with a new advice, a session the same journey made by name included                  |
+| the same with a scope the client lacks                                    | the `invalid_scope` redirect, session or not                                                               |
+| a POST with `decision=deny` or a wrong `csrf`, before the journey         | a new advice                                                                                               |
+| `goto` before the journey is done                                         | a new advice                                                                                               |
+| `goto` with the session the journey gave                                  | the code, once; the same again gives a new advice. So are its other parameters: see below                  |
+| `goto` with that session, by POST with `decision=deny`, or a wrong `csrf` | the `access_denied` redirect, and the 400 `bad_request` page                                               |
+| `goto` with another live session, or none, after the journey              | 302 to the login page with `authIndexType=service&authIndexValue=<tree>`; the transaction can still finish |
+| the advice again, without a session, after its journey succeeded          | 500, `{"code":500,"reason":"Internal Server Error","message":"Unable to approve transaction"}`             |
+
+- `goto` has the request's parameters, then `TxId`, whose value is the UUID in
+  the advice, and `oauthObjectKey`.
+- The journey runs as it does by name. A script reads `composite_advice` as
+  `requestParameters.authIndexType`.
+- With a session cookie the journey still runs, even where that session came
+  from the same journey. `existingSession` is bound and `username` is in the
+  node state. Success gives a new `tokenId`, and the older session stays alive.
+- **The id token has no `acr`**, unless the client has `defaultAcrValues`: then
+  it is the first of them. `auth_time` is that of the new login. `acr_values`
+  on the request does not avoid the advice.
+
+- **The transaction does not hold on to the request.** With the `TxId`, a
+  changed `scope` gives a code with the changed scope, and a changed `state`, an
+  added `nonce` or `code_challenge` and another `oauthObjectKey` are taken.
+- A `TxId` that was never issued gets a new advice, like none at all.
+- After the approval, a refusal does not use the transaction up: a bad `csrf` is
+  the 400 page even with a bad scope or a `deny`, and `deny` with a bad scope is
+  `access_denied`.
+- A journey that fails is the usual 401 `Login failure`. `goto` then gets a new
+  advice. The first advice can still be tried again, and once its journey
+  succeeds the first `goto` gives the code.
+- Two logins started from one advice: the first to finish is a 200, the second
+  the 500 above.
+
+### Default ACR values (verified 2026-12-29)
+
+`coreOpenIDClientConfig.defaultAcrValues` on a client without a `treeName`:
+
+- Values that are not keys of the provider's `advancedOIDCConfig.loaMapping`
+  change nothing. The code is issued and the id token's `acr` is `"0"`. With no
+  session the redirect is the plain login page. An `acr_values` that is not a
+  key does nothing either, and it replaces the client's defaults.
+- When any of the values is a key mapped to `[Empty]`, `authorize` goes to the
+  login page with `authIndexType=service&authIndexValue=[Empty]`, with a session
+  or without one, and gives no code.
+
+Not measured: a key mapped to a journey, and an `acr_values` that is a key. Of a
+client with a `treeName`: the id token's `acr` when `acr_values` was sent or when
+its first default is a key, and how long its transaction can still be finished.
 
 ### Terraform
 
@@ -419,6 +482,8 @@ afterwards.
 - `requestProperties.requestParams` lists `code`, `grant_type`, `redirect_uri`
   (if sent) and `client_id`, in that order; `client_secret` is filtered out. It
   is empty at userinfo.
+- May-act scripts run between the two: see
+  [below](#may-act-scripts-on-a-code-exchange-verified-2026-12-29).
 - A claims script that throws is `500 server_error`, `Error running OIDC claims
 plugin`; a token script, `Error running access token modification plugin`.
 
@@ -447,21 +512,90 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
   `profile` and `email` (`given_name`, `family_name`, `full_name`, `name`,
   `username`, `phone_number`, `email`).
 
+### May-act scripts on a code exchange (verified 2026-12-29)
+
+Next-gen scripts, set on the client with `providerOverridesEnabled`. A client
+`PUT` that names a script the realm lacks is a 400.
+
+- The order is: access token modification, `accessTokenMayActScript`,
+  `oidcMayActScript`, claims. Each sees the session properties the ones before
+  it set. Neither may-act script runs at userinfo.
+- `accessTokenMayActScript` stamps the access token only, and runs without the
+  `openid` scope. `oidcMayActScript` stamps the id token only, and needs that
+  scope.
+- **The access token script's `setMayAct` and `setAct` stay** unless
+  `accessTokenMayActScript` sets the same one. `setMayAct(null)` there makes the
+  claim JSON null, and leaves `act` alone.
+- The id token takes nothing from the access token: `getMayAct()` and
+  `getAct()` are null in `oidcMayActScript`. What it sets wins over a `may_act`
+  the claims script returns.
+- A throw in either is `500 server_error`, `Error running may_act script`.
+- `session` is bound. `identity.getName()` is the user's `_id`. `scopes` is the
+  token's in the first and `[]` in the second. `requestedScopes` is unbound.
+
+`token.getField(name)`:
+
+| Token  | Gives                                                                                                                                                                                                  | Throws, class prohibited                                                                 |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| access | each claim in "The tokens" by name, whatever the modification script `setField`, and its `may_act` and `act`                                                                                           | `scope` (`java.util.LinkedHashSet`), `cts` (`org.forgerock.am.cts.api.tokens.TokenType`) |
+| id     | `sub`, `subname`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `realm`, `iss`, `tokenName`, `tokenType`, `auditTrackingId`, `at_hash`, `c_hash`, `s_hash`, `sid`, `azp`, `org.forgerock.openidconnect.ops` | none                                                                                     |
+
+Any other name is null. `nonce`, when one was sent, was not read. A field the
+modification script `setField` on the access token reads back whatever its type:
+string, number, boolean, object, array, or an `aud` with several values. An
+object read this way is the token's own, so changing it changes the claim. None
+of those fields exist on the id token, whose `aud` is the client id as a string.
+
 ### Refusals at `authorize`
 
-| Case                                     | Answer                                                                                                   |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| no scope, and no default scope           | redirect, `invalid_scope`, `No scope requested and no default scope configured`                          |
-| a scope the client lacks                 | redirect, `invalid_scope`, `Unknown/invalid scope(s)`                                                    |
-| no `decision`, or `deny`                 | redirect, `access_denied`, `Resource Owner did not authorize the request`                                |
-| `response_type=token`, client has `code` | redirect, `unsupported_response_type`, `Client does not support this response type.`                     |
-| no session, or one that ended            | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
-| a `redirect_uri` that is not registered  | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
-| an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
-| no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
+| Case                                           | Answer                                                                                                   |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| no scope, and no default scope                 | redirect, `invalid_scope`, `No scope requested and no default scope configured`                          |
+| a scope the client lacks                       | redirect, `invalid_scope`, `Unknown/invalid scope(s)`                                                    |
+| no `decision`, or `deny`                       | redirect, `access_denied`, `Resource Owner did not authorize the request`                                |
+| `response_type=token`, client has `code`       | redirect **in the fragment**, `unsupported_response_type`, `Client does not support this response type.` |
+| no session, or one that ended                  | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
+| a `redirect_uri` that is not registered        | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
+| an unknown client                              | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
+| `response_type=zz`, `code zz` or `none`        | redirect, `unsupported_response_type`, `Response type is not supported.`                                 |
+| a GET with no `response_type`, or an empty one | redirect, `invalid_request`, `Missing parameter, 'response_type'`                                        |
+| the same as a POST                             | **500** HTML, `server_error`, `Missing parameter, 'response_type'`                                       |
+| no `csrf`, or a wrong one (a POST)             | 400 HTML, `bad_request`, no description                                                                  |
 
-No session is noticed before a bad scope, and so is a missing `csrf` (both sent
-together, 2026-12-27).
+With several wrong at once (2026-12-29) the order is: an unknown client, a bad
+`redirect_uri`, a bad `response_type`, a missing or wrong `csrf`, `deny`, a bad
+scope. A client with a pinned journey keeps its approval through each of them.
+No session comes before a bad scope
+(2026-12-27).
+
+`token`, `id_token`, `code token` and `device_code` get the message about the
+client, so AM knows those types. `CODE` gets the other one. With `token` or
+`id_token` among the words, known or not, the refusal is in the fragment:
+`<redirect_uri>#error_description=…&iss=…&state=…&error=…`.
+
+**The words of a `response_type` are a set** (2026-12-29). `code code` and
+`code` with a space after it give a code, and `id_token code` is as good as the
+registered `code id_token`. A space before or between the words is the
+`Response type is not supported.` refusal, as is a space alone.
+
+**The `redirect_uri` is used as it is registered**, not normalised
+(2026-12-29): `https://app.example.com` gives `https://app.example.com?code=…`,
+and `cb?a=b%20c'd` gives `cb?a=b%20c'd&code=…`. A registered `cb?` gives
+`cb?&code=…`, but `cb?error_description=…` and `cb#error_description=…` for a
+refusal. One with a fragment is the `redirect_uri_mismatch` page, registered or
+not.
+
+The values of a refusal are encoded for a URL, not as a form is: a space is `%20`,
+and `/ : ? @ , ; ! $ ' ( ) * ~` stay as they are. The redirect with a `code`
+encodes them as a form (`+`, `%2F`) (2026-12-29).
+
+`authorize` does not look at `code_challenge_method`: with `zz`, `s256` or
+`PLAIN` it gives a code all the same. The exchange then answers 400
+`invalid_request`, `Invalid code challenge method specified.`, or without a
+`code_verifier` the usual `code_verifier parameter required`. A
+`code_challenge_method` without a `code_challenge` is as good as neither: the
+exchange works without a verifier, and with one is 400 `invalid_grant`, `The
+provided access grant is invalid, expired, or revoked.` (all 2026-12-29).
 
 A redirect carries `error_description`, `iss`, `state`, `error`. The HTML is
 titled `OAuth2 Error Page` and holds the error in a `pageData` script variable.
@@ -518,6 +652,10 @@ know, or none, is 401 `invalid_token` at userinfo.
 
 ## Verified against
 
+- 2026-12-29, realm `alpha`: `treeName`, `defaultAcrValues` and the two may-act
+  scripts on a code exchange, by `authorize`, `authenticate` and `access_token`
+  requests with throwaway clients, scripts, journeys and a user. Everything was
+  then deleted (`GET` 404).
 - 2026-12-27, realm `alpha`: the flow, tokens and refusals of "Authorization
   code from a journey session", sequences of
   `authorize`, `access_token` and `userinfo` with throwaway clients. The
@@ -562,7 +700,8 @@ know, or none, is 401 `invalid_token` at userinfo.
   `authIndexType`/`authIndexValue`: see
   [Pinning the sign-in journey](#pinning-the-sign-in-journey-treename). The
   three-step advice flow was driven to a `code` and an `access_token`; adding
-  `oauthObjectKey` to step 3 returned an advice instead.
+  `oauthObjectKey` to step 3 returned an advice instead, which did not repeat on
+  2026-12-29.
 - Tenant: `<your-tenant>.forgeblocks.com`, realm `alpha`
 - Date: 2026-08-15
 - Calls: `POST …/OAuth2Client?_action=template` still returns the 115-field,

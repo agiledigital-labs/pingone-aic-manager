@@ -23,6 +23,7 @@ var __rhinoLocalMa = {
   grant: "",
   realm: "",
   expires: 3600,
+  held: null,
 };
 
 // Globals the context does not bind. `context` stays the engine's
@@ -193,6 +194,26 @@ function __rhinoLocalMaReadSlot(which) {
   return null;
 }
 
+// The token of a code exchange, whose claims the journey emulator knows
+// (measured 2026-12-29): its own claims by name, null for anything else. An
+// object or array is the token's own, so a change to it changes the claim.
+function __rhinoLocalMaHeld(held, key) {
+  var own = Object.prototype.hasOwnProperty;
+  if (own.call(held.refused, key)) {throw __rhinoLocalShutterError(held.refused[key]);}
+  if (held.unknown.indexOf(key) !== -1) {throw __rhinoLocalCtxUnmeasured("token.getField(\"" + key + "\")");}
+  return own.call(held.values, key) ? held.values[key] : null;
+}
+
+// Those objects and arrays as the script left them.
+function __rhinoLocalMaHeldAfter(held) {
+  var out = {};
+  if (held === null) {return out;}
+  __rhinoLocalMaEachEntry(held.values, function (key, value) {
+    if (value !== null && typeof value === "object") {out[key] = __rhinoLocalMaNormalizeRoot(value, key);}
+  });
+  return out;
+}
+
 function __rhinoLocalMaField(key) {
   if (key === null) {
     throw __rhinoLocalInternalError("null");
@@ -206,9 +227,10 @@ function __rhinoLocalMaField(key) {
     throw __rhinoLocalCtxUnmeasured("token.getField(" + __rhinoLocalArgShape([key]) + ")");
   }
   key = String(key);
-  if (key === "scope") {throw __rhinoLocalShutterError("java.util.TreeSet");}
   if (key === "may_act") {return __rhinoLocalMaReadSlot("may");}
   if (key === "act") {return __rhinoLocalMaReadSlot("act");}
+  if (__rhinoLocalMa.held !== null) {return __rhinoLocalMaHeld(__rhinoLocalMa.held, key);}
+  if (key === "scope") {throw __rhinoLocalShutterError("java.util.TreeSet");}
   if (key === "client_id" || key === "sub") {return __rhinoLocalMa.clientId;}
   if (key === "grant_type") {return __rhinoLocalMa.grant;}
   if (key === "realm") {return __rhinoLocalMa.realm;}
@@ -365,7 +387,12 @@ function __rhinoLocalSeedMayAct(given) {
   __rhinoLocalCtxBegin();
   __rhinoLocalCtxUnbind(__rhinoLocalMaUnbound);
   var d = __rhinoLocalMaDefaults(given);
-  __rhinoLocalMa.slots = { may: { state: "absent" }, act: { state: "absent" } };
+  // A code exchange's access token may have both from its modification script.
+  __rhinoLocalMa.slots = {
+    may: given.mayAct ? { state: "value", value: given.mayAct } : { state: "absent" },
+    act: given.act ? { state: "value", value: given.act } : { state: "absent" },
+  };
+  __rhinoLocalMa.held = given.held || null;
   __rhinoLocalMa.scope = d.scope.slice();
   __rhinoLocalMa.seedScope = d.scope.slice();
   __rhinoLocalMa.clientId = d.clientId;
@@ -413,6 +440,7 @@ function __rhinoLocalMaResult() {
     mayAct: may.value,
     actPresent: act.present,
     act: act.value,
+    held: __rhinoLocalMaHeldAfter(__rhinoLocalMa.held),
     scope: __rhinoLocalMa.scope.slice(),
     seedScope: __rhinoLocalMa.seedScope.slice(),
     refusal: null,
@@ -432,7 +460,7 @@ function __rhinoLocalMaFailed(refusal) {
   };
 }
 
-function __rhinoLocalHarvestMayAct() {
+function __rhinoLocalMaOutcome() {
   var result;
   try {
     result = __rhinoLocalMaResult();
@@ -444,6 +472,16 @@ function __rhinoLocalHarvestMayAct() {
     }
   }
   __rhinoLocalCtxAudit();
+  return result;
+}
+
+// What an exchange in the journey emulator stamps on the token.
+function __rhinoLocalJourneyMayAct() {
+  return JSON.stringify(__rhinoLocalMaOutcome());
+}
+
+function __rhinoLocalHarvestMayAct() {
+  var result = __rhinoLocalMaOutcome();
   var effects = JSON.parse(__rhinoLocalHarvest());
   effects.outcome = null;
   effects.discardedOutcome = null;

@@ -14,12 +14,12 @@ import type { Document, Provenance } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError, type RhinoRunner } from "../runner.ts";
 import type { DeviceProfile, DeviceProfiles } from "./device-nodes.ts";
-import { accessTokenClassAllowList, configProviderClassAllowList, decisionNodeClassAllowList, oidcClaimsClassAllowList } from "../bindings/allowlist.ts";
+import { accessTokenClassAllowList, configProviderClassAllowList, decisionNodeClassAllowList, mayActClassAllowList, oidcClaimsClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
 import { JourneyConfig } from "./config.ts";
-import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, sessionEnded, type LiveSession, type OAuthScript } from "./oauth.ts";
+import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, PINNED_SOURCE, sessionEnded, type LiveSession, type OAuthScript } from "./oauth.ts";
 import { customBlocked, journeyPreamble } from "./script.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
@@ -49,6 +49,12 @@ import type {
   TreeDocument,
 } from "./types.ts";
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
+/** How each context's script runs: what reads its result, and the classes it may name. */
+const OAUTH_RUN = {
+  OIDC_CLAIMS: { configHarvest: "__rhinoLocalJourneyOidcToken", allowed: oidcClaimsClassAllowList },
+  OAUTH2_ACCESS_TOKEN_MODIFICATION: { configHarvest: "__rhinoLocalJourneyAccessToken", allowed: accessTokenClassAllowList },
+  OAUTH2_MAY_ACT: { configHarvest: "__rhinoLocalJourneyMayAct", allowed: mayActClassAllowList },
+} as const;
 const RESPONSE_SOURCE =
   "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
 const IDENTITY_SOURCE = "docs/api/14-am-identity-attributes.md (idRepository in a journey, 2026-12-27)";
@@ -91,6 +97,8 @@ type State = {
   nextCallbackId?: number;
   /** How often this journey has taken a declared outcome of each node. */
   declaredVisits?: Record<string, number>;
+  /** The transaction this journey is done for, when an advice asked for it. */
+  transaction?: string;
   /** The journey's log identity (`trackingIds[0]`), kept across every round trip of it. */
   tracking?: string;
 };
@@ -544,11 +552,16 @@ export class JourneyEmulator {
   private measured(name: string): void {
     this.evidence.measured(name, SOURCE);
   }
+  private measuredTransaction(name: string): void {
+    this.evidence.measured(name, PINNED_SOURCE);
+  }
   private nowMs(): number {
     return this.options.now ? Number(this.options.now() / 1_000_000n) : Date.now();
   }
   request(request: AuthenticateRequest): Promise<AuthenticateResult> {
-    const tree = request.query.authIndexValue;
+    const { authIndexType, authIndexValue } = request.query;
+    // An advice is read below, where one that authorize never gave is a fault.
+    const tree = authIndexType === "composite_advice" ? "the journey of a transaction" : authIndexValue;
     const log = this.logs?.begin(request, this.config.realm);
     return this.answered(`authenticate ${tree}`, () => {
       log?.attempt();
@@ -739,7 +752,7 @@ export class JourneyEmulator {
     this.evidence.assumed(
       "existingSession is the caller-supplied complete cookie session snapshot",
     );
-    const reply = this.alreadyAuthenticated(name, tree, session, request, state, resumed);
+    const reply = state.transaction === undefined ? this.alreadyAuthenticated(name, tree, session, request, state, resumed) : undefined;
     if (!reply) this.sessionUser(session, state);
     return reply;
   }
@@ -911,8 +924,10 @@ export class JourneyEmulator {
       ].includes(request.path)
     )
       this.missing(`journey REST route: ${request.method} ${request.path}`);
-    if (request.query.authIndexType !== "service")
-      this.missing(`authIndexType: ${request.query.authIndexType}`);
+    const { authIndexType, authIndexValue } = request.query;
+    const advised = authIndexType === "composite_advice" ? this.tokens.advised(authIndexValue) : undefined;
+    if (!advised && authIndexType !== "service") this.missing(`authIndexType: ${authIndexType}`);
+    if (advised && log) this.missing("the log of a journey that a transaction asks for");
     let body: JsonValue = request.body ?? {};
     if (request.rawBody !== undefined) {
       try {
@@ -922,7 +937,12 @@ export class JourneyEmulator {
       }
     }
     if (!isDocument(body)) this.missing("authenticate request body shape");
-    const name = request.query.authIndexValue;
+    if (advised?.session !== undefined) {
+      if (Object.keys(request.cookies ?? {}).length) this.missing("a transaction's journey asked for again, with a cookie");
+      this.measuredTransaction("the advice of a transaction whose journey is done is a 500, Unable to approve transaction, with the authId of another run of it too");
+      return this.error(500, "Unable to approve transaction");
+    }
+    const name = advised?.tree ?? authIndexValue;
     const tree = this.config.tree(name);
     this.measured("unknown and innerTreeOnly direct journeys return No Configuration found");
     if (!tree || tree.innerTreeOnly) return this.error(400, "No Configuration found");
@@ -938,6 +958,7 @@ export class JourneyEmulator {
       this.measured("corrupted authId returns Invalid AuthId Signature");
       if (!restored || restored.frames[0]?.tree !== name)
         return this.error(400, "Authentication Error: Invalid AuthId Signature");
+      if (restored.transaction !== advised?.id) this.missing("an authId sent back with another transaction's advice, or without its own");
       state = restored;
       for (const entry of restored.provenance ?? [])
         this.evidence.add(entry.kind, entry.behavior, entry.source);
@@ -961,7 +982,9 @@ export class JourneyEmulator {
           },
         ],
         errorMessage: null,
+        ...(advised ? { transaction: advised.id } : {}),
       };
+      if (advised) this.measuredTransaction("the advice authorize gives runs the client's journey as authIndexType=service does, under a session the journey made too");
       this.evidence.assumed(
         "initial ambient state assumes shared realm/authLevel 0 and transient maxAuthenticationSessionDuration 300000; duration value and bucket are unmeasured",
       );
@@ -1113,7 +1136,10 @@ export class JourneyEmulator {
           }
         }
         const replaced = incoming && request.cookies?.[this.options.cookieName ?? ""];
-        if (replaced) {
+        if (replaced && state.transaction !== undefined) {
+          this.measuredTransaction("a transaction's journey under a session gives a new one and leaves that one alive");
+          this.evidence.assumed("the session a transaction's journey gives under another keeps that one's properties and names both journeys in Service, as a journey's that replaces it does");
+        } else if (replaced) {
           // Two requests racing under one session: the tenant answered the loser with a 500 once.
           if (this.ended.has(replaced))
             this.missing("a session that another journey replaced while this one was running");
@@ -1130,13 +1156,17 @@ export class JourneyEmulator {
         );
         const tokenId = randomUUID();
         const session = state.session;
+        if (state.transaction !== undefined && !this.tokens.approve(state.transaction, tokenId)) {
+          this.measuredTransaction("of two journeys run for one transaction, the second to succeed is a 500, Unable to approve transaction");
+          return this.error(500, "Unable to approve transaction");
+        }
         // The user is looked up when something asks: a journey may succeed for a name IDM does not hold.
         const service = incoming?.Service?.replace(`/${this.config.realm}:`, "").split("|") ?? [];
         this.live.set(tokenId, liveSession({
           ...incoming, ...session?.properties, UserToken: incoming?.UserToken ?? String(username), AuthLevel: String(state.shared.authLevel ?? 0),
           Service: service.length && !(service.length === 1 && service[0] === rootTree)
             ? `/${this.config.realm}:${[rootTree, ...service.filter((name) => name !== rootTree)].join("|")}` : rootTree,
-        }, this.nowMs(), false, session));
+        }, this.nowMs(), false, session, rootTree));
         return {
           status: 200,
           body: {
@@ -1279,7 +1309,6 @@ export class JourneyEmulator {
     if (script.language && script.language !== "JAVASCRIPT") this.missing(`script language: ${script.language}`);
     if (typeof script.script !== "string" || Buffer.from(script.script, "base64").toString("base64") !== script.script)
       this.missing("script base64 encoding");
-    const claims = context === "OIDC_CLAIMS";
     const response = await this.runner.eval(
       {
         engine: "am",
@@ -1287,8 +1316,8 @@ export class JourneyEmulator {
         timeoutMs: this.options.timeoutMs ?? 10000,
         source: Buffer.from(script.script, "base64").toString("utf8"),
         sourceName: name,
-        configHarvest: !claims ? "__rhinoLocalJourneyAccessToken" : idToken ? "__rhinoLocalJourneyOidcToken" : "__rhinoLocalJourneyOidcUserinfo",
-        classAllowList: claims ? oidcClaimsClassAllowList() : accessTokenClassAllowList(),
+        configHarvest: context === "OIDC_CLAIMS" && !idToken ? "__rhinoLocalJourneyOidcUserinfo" : OAUTH_RUN[context].configHarvest,
+        classAllowList: OAUTH_RUN[context].allowed(),
         ...journeyPreamble({
           shared: {}, transient: {}, callbacks: [], tree: "", inner: false, mustRun: false,
           identityResource: `managed/${this.config.realm}_user`,
@@ -1312,7 +1341,7 @@ export class JourneyEmulator {
     for (const line of response.logs ?? [])
       if (!SCRIPT_LOG_LEVELS.includes(line.level)) this.missing(`script logger level: ${line.level}`);
     if (response.outcome !== "ok") {
-      this.evidence.measured("a claims or access token script that throws is a 500 server_error, whatever it threw", OAUTH_SOURCE);
+      this.evidence.measured("a claims, access token or may-act script that throws is a 500 server_error, whatever it threw", OAUTH_SOURCE);
       return undefined;
     }
     if (typeof response.value !== "string") this.missing("OAuth2 script harvest serialization");

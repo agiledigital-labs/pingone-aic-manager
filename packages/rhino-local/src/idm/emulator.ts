@@ -71,7 +71,7 @@ export class IdmEmulator {
       });
     this.sync = new DeclaredSyncs(config, this.evidence, (path) => this.records.get(path), this, options.declaredSync);
     this.managed = new ManagedStore(this.records, this.scripts, this.evidence, this.policy, (type, field) => config.jsonStored(type, field),
-      this.sync, (type) => config.storage(type), (type, field) => config.linkStorage(type, field), (name) => config.managedType(name), () => (this.ids.getStore() ?? this.newId)());
+      this.sync, (type) => config.storage(type), (type, field) => config.linkStorage(type, field), (name) => config.managedType(name), config.internalRoles, () => (this.ids.getStore() ?? this.newId)());
     this.access = new Access(config, this.evidence, async (path, names) => {
       const context = this.chain.getStore() ?? {};
       return document((await this.route({ request: { method: "GET", path, query: { _fields: [...names] } }, context, internal: true }, "read")).body);

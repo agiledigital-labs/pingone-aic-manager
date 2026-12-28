@@ -148,7 +148,7 @@ describe("queryFilter grammar", () => {
         expect(result.status, row.why).toBe(400);
         expect(body, row.why).toEqual(escapeError({ code: 400, reason: "Bad Request", message: illegalMessage(row.idm.illegal, row.idm.field) }));
         expect(result.provenance).toContainEqual({ kind: "measured", behavior: "a literal a DS integer or time attribute cannot convert is a 400 illegal filter assertion value",
-          source: "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)" });
+          source: `docs/api/10-managed-objects.md (${row.idm.field.includes("Date") ? "Date attributes in a filter, 2026-12-29" : "E19 live probe, 2026-11-06"})` });
       }
     });
     it.each(cases)("script %s", async (_name, row) => {
@@ -173,7 +173,7 @@ describe("queryFilter grammar", () => {
     // AIC converts assertions before reading records: on an empty collection the 400 and the
     // query-level refusal still happen, so a script cannot pass on an empty fixture.
     it.each([["frIndexedInteger1 eq 7.5", 400], ['frIndexedDate1 eq "notadate"', 400], ['telephoneNumber eq "(04) 9999 9999"', 501],
-      ["frIndexedInteger1 ge 7.5", 501], ['frIndexedDate2 eq "2026-01-01T00:00:00Z"', 501], ['frIndexedInteger1 eq "7"', 200]])(
+      ["frIndexedInteger1 ge 7.5", 501], ['frIndexedDate2 eq "2026-01-01T00:00:00Z"', 200], ['frIndexedDate2 sw "2026-01-01T00:00:00Z"', 501], ['frIndexedInteger1 eq "7"', 200]])(
       "empty alpha_user: %s is %i", async (filter, status) => {
         if (status === 501) expectHarnessFault("openidm-query-filter");
         const result = await (await fresh(true, "none")).request({ method: "GET", path: "managed/alpha_user", query: { _queryFilter: filter as string } });
@@ -204,10 +204,15 @@ describe("queryFilter grammar", () => {
 
     // Provenance: what the probe measured is labelled measured, the inferred neighbours assumed.
     const PROBE = "docs/api/10-managed-objects.md (E19 live probe, 2026-11-06)";
+    const NEGATED = "docs/api/10-managed-objects.md (Negating a comparison on an absent value, 2026-12-29)";
     it.each([
       ["alpha_user", 'telephoneNumber eq "+614 9999 9999"', { kind: "measured", behavior: "eq on alpha_user telephoneNumber ignores spaces, hyphens and + (telephoneNumberMatch)", source: PROBE }],
       ["alpha_user", 'telephoneNumber co "+9999"', { kind: "measured", behavior: "co on alpha_user telephoneNumber ignores spaces, hyphens and + (telephoneNumberMatch)", source: PROBE }],
-      ["alpha_user", 'frUnindexedDate1 lt "2026-01-01T00:00:00Z"', { kind: "measured", behavior: "lt on alpha_user frUnindexedDate1 compares instants across offsets", source: PROBE }],
+      ["alpha_user", 'frUnindexedDate1 lt "2026-01-01T00:00:00Z"', { kind: "measured", behavior: "lt on a user date attribute compares instants across offsets, to the millisecond",
+        source: "docs/api/10-managed-objects.md (Date attributes in a filter, 2026-12-29)" }],
+      ["alpha_user", '!(frUnindexedDate1 lt "2026-01-01T00:00:00Z")', { kind: "measured", behavior: "a negated ordering on its own does not match a user record without the property", source: NEGATED }],
+      ["sink", "!(other gt 9)", { kind: "measured", behavior: "an ordering under ! matches a record without the property, on a JSON-stored type", source: NEGATED }],
+      ["linkedsink", "!(other gt 9)", { kind: "assumed", behavior: "an ordering under ! matches a record without the property, as on a type under managed/*" }],
       ["alpha_user", "frIndexedInteger1 eq 7.0", { kind: "measured", behavior: "eq on alpha_user frIndexedInteger1 converts an integral literal of either JSON type to the integer", source: PROBE }],
       ["alpha_user", "frIndexedInteger1 ge 7.0", { kind: "measured", behavior: "ge on alpha_user frIndexedInteger1 converts an integral literal of either JSON type to the integer", source: PROBE }],
       ["alpha_user", "frIndexedInteger1 gt 7", { kind: "assumed", behavior: "gt on alpha_user frIndexedInteger1 compares an integral literal numerically, like eq and ge" }],
@@ -495,10 +500,8 @@ describe("queryFilter grammar", () => {
       ['frIndexedInteger1 eq "7"', "bravo_user", "eq", "frIndexedInteger1", TYPE, "measured on alpha_user only"],
       ['!(frIndexedInteger1 eq "7")', "bravo_user", "eq", "frIndexedInteger1", TYPE, "and not its negation either"],
       ["frIndexedInteger1 eq 7.0", "bravo_user", "eq", "frIndexedInteger1", TYPE, "P2-2: decided on alpha_user since 2026-11-06, not on bravo_user"],
-      // P2-3: the alpha_user telephone and date-1 rules were measured on 2026-11-06 (the probe table
-      // above); bravo_user and date 2-5 were not.
+      // P2-3: the alpha_user telephone rule was measured on 2026-11-06 (the probe table above), bravo_user's was not.
       ['telephoneNumber eq "+61 2 9999 9999"', "bravo_user", "eq", "telephoneNumber", RULE, "the same DS attribute on bravo_user"],
-      ['frUnindexedDate2 eq "2026-01-01T11:00:00+11:00"', "alpha_user", "eq", "frUnindexedDate2", RULE, "the same instant spelt with an offset"],
     ])("%s on %s is refused with the fault id", async (filter, type, op, field, what) => {
       const cause = refusal(op, what, type, field);
       expectEmulationFailure(cause);

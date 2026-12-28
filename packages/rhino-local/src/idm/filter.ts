@@ -23,6 +23,8 @@ interface Lane {
   scalar(field: string, op: string, type: "number" | "boolean"): void;
   /** The field's matching rule (crest-filter.cjs `fieldRule`, or `json` for a JSON-stored property). */
   rule(field: string): FieldRule | null;
+  /** What `!` sees of an ordering on a value the record does not hold. */
+  negatedAbsent(field: string, op: string): boolean;
   label(provenance: "measured" | "assumed", behavior: string, source: string): void;
 }
 /** A field whose DS matching rule is not a string reading (crest-filter.cjs `fieldRule`). */
@@ -35,6 +37,9 @@ const grammar = createRequire(import.meta.url)(bindingsCrestFilterPath) as {
   prepare(input: unknown, evaluated: readonly string[]): Prepared;
   evaluate(ast: Ast, record: JsonValue, lane: Lane): Tri;
   fieldRule(type: string, field: string): FieldRule | null;
+  negationNeedsValue(type: string, field: string): boolean;
+  instant(text: string): number | null;
+  notInstant(text: string): boolean;
   assertions(ast: Ast, lane: Lane): { unknown: Blame } | { illegal: Illegal } | null;
   readField(record: JsonValue, path: string): JsonValue | undefined;
   readStrings(candidate: string, op: string, expected: string, cases: Transform[], spaces: Transform[]):
@@ -50,6 +55,13 @@ export const fieldValue = (value: JsonValue, path: string): JsonValue | undefine
 
 /** A user type's field whose DS matching rule no string reading describes (round 5; measured 2026-11-06). */
 export const fieldRule = (type: string, field: string): FieldRule | null => grammar.fieldRule(type, field);
+
+/** `!(field gt x)` on a user record with no such value: `Neither`, or null where the type is not a user type's own attribute. */
+export const negationNeedsValue = (type: string, field: string): boolean => grammar.negationNeedsValue(type, field);
+/** Milliseconds of a date and time; NaN where a part is out of range, null where its reading was not measured. */
+export const instant = (text: string): number | null => grammar.instant(text);
+/** Whether AIC was measured to refuse the text as a date and time. */
+export const notInstant = (text: string): boolean => grammar.notInstant(text);
 
 const evaluated: readonly Operator[] = ["eq", "co", "sw", "gt", "ge", "lt", "le"];
 
@@ -91,6 +103,9 @@ export interface StringPolicy {
   scalar(field: string, op: Operator, type: "number" | "boolean"): void;
   /** The field's matching rule, where it is not a string reading. */
   rule(field: string): FieldRule | null;
+  /** What `!` sees of an ordering on a value the record does not hold; labels it. */
+  /** Whether `!(field op x)` matches a record without the field. */
+  negatedAbsent(field: string, op: Operator): boolean;
   /** A measured field rule decided a leaf; the repository labels it. */
   label(provenance: "measured" | "assumed", behavior: string, source: string): void;
   /** The record's whole answer turns on something unmeasured; must refuse. */
@@ -116,6 +131,7 @@ function policyLane(policy: StringPolicy): Lane {
     quotedInteger: (field) => policy.quotedInteger(field),
     scalar: (field, op, type) => policy.scalar(field, op as Operator, type),
     rule: (field) => policy.rule(field),
+    negatedAbsent: (field, op) => policy.negatedAbsent(field, op as Operator),
     label: (provenance, behavior, source) => policy.label(provenance, behavior, source),
   };
 }
