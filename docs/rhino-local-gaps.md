@@ -462,7 +462,7 @@ reports `idm-runtime-script/<path>` (E15), and a write that would run a sync
 mapping reports `idm-implicit-sync/<mapping>`; its other `missing` sites, and the
 journey emulator's, have no ids yet. The tally lists them under `unidentified`, keyed by cause text, and
 giving them ids is a per-site change in `AmHostBridge.java` and
-`src/journey/engine.ts`.
+`src/journey/`.
 
 ## Known gaps (measured 2026-09-28)
 

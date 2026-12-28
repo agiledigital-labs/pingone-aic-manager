@@ -481,7 +481,7 @@ export class JourneyEmulator {
       this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
     const missing = (name: string): never => this.missing(name);
     this.hostCalls = new HostCalls({ realm: config.realm, idm, evidence: this.evidence, missing, http: options.http, idmIds: options.idmIds });
-    const scripts = new OAuthScripts({ config, runner, evidence: this.evidence, missing, calls: this.hostCalls, libraries: this.libraries, esv: this.esv, settings: options });
+    const scripts = new OAuthScripts({ config, runner, evidence: this.evidence, missing, calls: this.hostCalls, libraries: this.libraries, esv: this.esv, settings: this.options });
     this.tokens = new OAuth({
       config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
       missing,
