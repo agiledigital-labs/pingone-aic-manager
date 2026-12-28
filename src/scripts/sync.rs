@@ -1037,21 +1037,19 @@ async fn prepare_entry(
     reference: &RemoteRef,
 ) -> Result<PreparedPull> {
     let kind = reference.kind;
-    let read_copies = |reference: &RemoteRef| -> Result<_> {
-        let path = workspace_file_in(workspace_tree, realm, reference);
-        let copies = (
-            read_local(&path)?,
-            store.pull_snapshot_source(reference, realm)?,
-        );
-        Ok((path, copies))
+    let path = |reference: &RemoteRef| workspace_file_in(workspace_tree, realm, reference);
+    let mut reference = reference.clone();
+    let (local, snapshot, script) = loop {
+        let local = read_local(&path(&reference))?;
+        let snapshot = store.pull_snapshot_source(&reference, realm)?;
+        let script = io.fetch(kind, tenant, realm, &reference.id).await?;
+        if path(&script.reference) == path(&reference) {
+            break (local, snapshot, script);
+        }
+        // Renamed since it was listed: it installs under the new name, so that
+        // is the copy to read, and again before the fetch.
+        reference = script.reference;
     };
-    let (listed_path, mut copies) = read_copies(reference)?;
-    let script = io.fetch(kind, tenant, realm, &reference.id).await?;
-    if workspace_file_in(workspace_tree, realm, &script.reference) != listed_path {
-        // Renamed since it was listed: it installs under the new name.
-        copies = read_copies(&script.reference)?.1;
-    }
-    let (local, snapshot) = copies;
     let remote_source = kind.decode_source(&script.raw_config)?;
     let protected = local
         .as_ref()
