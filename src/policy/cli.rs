@@ -489,6 +489,26 @@ fn install_pull_entries(
     install_pull_entries_with(kind, realm, entries, backup_dir, skip_backup, |_, _| {})
 }
 
+/// `error`, with what the batch had already replaced before it stopped.
+fn stopped_partway(kind: Kind, installed: &[(String, Option<PathBuf>)], error: Error) -> Error {
+    if installed.is_empty() {
+        return error;
+    }
+    let landed = installed
+        .iter()
+        .map(|(name, backup)| match backup {
+            Some(backup) => format!("{name} (previous file kept at {})", backup.display()),
+            None => name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    Error::Config(format!(
+        "{error}\nalready pulled before that, {} {}(s):\n  {landed}",
+        installed.len(),
+        kind.label()
+    ))
+}
+
 fn install_pull_entries_with(
     kind: Kind,
     realm: &str,
@@ -500,7 +520,8 @@ fn install_pull_entries_with(
     let mut installed = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         before_entry(index, entry);
-        let backup = install_pull_entry(kind, realm, entry, backup_dir, skip_backup)?;
+        let backup = install_pull_entry(kind, realm, entry, backup_dir, skip_backup)
+            .map_err(|error| stopped_partway(kind, &installed, error))?;
         installed.push((entry.name.clone(), backup));
     }
     Ok(installed)
@@ -663,20 +684,24 @@ async fn pull(
     let tenant = tenant_for(tenant_arg)?;
     let realm = realm_arg("policy", realm_arg_value)?;
 
-    let names = match (name, all) {
+    // A listing carries each object whole, so `--all` reads nothing again.
+    let objects = match (name, all) {
         (Some(_), true) => {
             return Err(Error::Config(format!(
                 "pass a {} name or --all, not both",
                 kind.label()
             )));
         }
-        (Some(name), false) => vec![name],
+        (Some(name), false) => {
+            let object = read_object(kind, &tenant, &realm, &name).await?;
+            vec![(name, object)]
+        }
         (None, true) => list_objects(kind, &tenant, &realm)
             .await?
-            .iter()
+            .into_iter()
             .filter(|value| in_set(kind, value, set_filter.as_deref()))
-            .map(|value| object_name(kind, value))
-            .filter(|name| !name.is_empty())
+            .map(|value| (object_name(kind, &value), value))
+            .filter(|(name, _)| !name.is_empty())
             .collect(),
         (None, false) => {
             return Err(Error::Config(format!(
@@ -686,24 +711,17 @@ async fn pull(
         }
     };
 
-    if names.is_empty() {
+    if objects.is_empty() {
         println!("no {}s to pull from {tenant}/{realm}", kind.label());
         return Ok(());
     }
 
-    let mut entries = Vec::with_capacity(names.len());
-    for name in &names {
-        let remote = read_object(kind, &tenant, &realm, name).await?;
+    let mut entries = Vec::with_capacity(objects.len());
+    for (name, remote) in objects {
+        let path = object_path(kind, &tenant, &realm, &name)?;
+        let snapshot = snapshot_path(kind, &tenant, &realm, &name)?;
         let content = spec::content(&remote);
-        let path = object_path(kind, &tenant, &realm, name)?;
-        let snapshot = snapshot_path(kind, &tenant, &realm, name)?;
-        entries.push(prepare_pull_entry(
-            kind,
-            name.clone(),
-            content,
-            path,
-            snapshot,
-        )?);
+        entries.push(prepare_pull_entry(kind, name, content, path, snapshot)?);
     }
 
     let protected = protected_references(kind, &entries);
@@ -740,9 +758,10 @@ async fn pull(
     }
     println!(
         "pulled {} {}(s) -> {}",
-        names.len(),
+        entries.len(),
         kind.label(),
-        object_path(kind, &tenant, &realm, &names[0])?
+        entries[0]
+            .path
             .parent()
             .map(|parent| parent.display().to_string())
             .unwrap_or_default()
@@ -1619,6 +1638,11 @@ mod tests {
             error
                 .to_string()
                 .contains("policy Two changed during pull preflight")
+        );
+        assert!(
+            error.to_string().contains(
+                "already pulled before that, 1 policy(s):\n  One (previous file kept at "
+            )
         );
         assert_eq!(
             read_json(&entries[0].path).unwrap().unwrap()["value"],
