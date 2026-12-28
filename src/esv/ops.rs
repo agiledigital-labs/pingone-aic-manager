@@ -1150,12 +1150,12 @@ pub fn apply_undo_result(
                     if let Some(LoadState::Loaded(items)) = app.secret.list.data.get_mut(&tenant) {
                         items.retain(|v| id_of(v) != id);
                     }
-                    refresh(app, true);
+                    refresh_after_write(app, &tenant);
                 }
                 UndoApplied::SecretDescriptionSet => {
                     // The description lives only on the server object; re-poll
                     // to pull the reverted value back into the cache.
-                    refresh(app, true);
+                    refresh_after_write(app, &tenant);
                 }
             }
             refresh_apply_state_from_cache(app, &tenant);

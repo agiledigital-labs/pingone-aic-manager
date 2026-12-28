@@ -233,7 +233,7 @@ fn meta_label(k: &str) -> Span<'static> {
 
 /// The read-only metadata rows (ID … Loaded, plus a pending note) shown in both
 /// the static detail view and the interactive panel. `can_apply` is whether the
-/// `^S` key works now; it does not while the first poll is still running.
+/// `^S` key applies changes now; it does not while the first poll is running.
 fn meta_lines(secret: &serde_json::Value, can_apply: bool) -> Vec<Line<'static>> {
     let id = id_of(secret).to_string();
     let encoding = secret::encoding_of(secret).to_string();
@@ -308,10 +308,10 @@ fn draw_secret_panel(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let meta = secret::secret_in_cache(app, &tenant, &id);
-    let can_apply = crate::esv::state::can_request_restart(app, &tenant);
+    // In this panel ^S saves the description, so it is never named as apply.
     let lines = meta
         .as_ref()
-        .map(|secret| meta_lines(secret, can_apply))
+        .map(|secret| meta_lines(secret, false))
         .unwrap_or_default();
     let meta_h = lines.len() as u16;
     let desc_focused = app.secret.detail_focus == secret::DetailFocus::Description;
