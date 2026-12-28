@@ -1,7 +1,7 @@
 /** Journey-specific overlay over the existing AM binding runtime. Host work uses the runner bridge. */
 import { readFileSync } from "node:fs";
 import { casePreamble, type CasePreamble } from "../bindings/preamble.ts";
-import { bindingsJsonPath, generatedJsPath } from "../paths.ts";
+import { bindingsJsonPath } from "../paths.ts";
 import type { Given, CallbackEffect } from "../case/types.ts";
 import type { Document } from "../idm/types.ts";
 
@@ -59,14 +59,6 @@ export type ScriptState = {
  * bridge holds the harvest, the error message and the host transport in Java
  * fields. See java/AmHostBridge.java for what that does and does not cover.
  */
-/** Every global binding a generated stub belongs to, read from the stubs themselves. */
-function stubRoots(): string[] {
-  const generated = readFileSync(generatedJsPath, "utf8");
-  const roots = new Set<string>();
-  for (const match of generated.matchAll(/__rhinoLocalNotMocked\("([^".]+)/g))
-    if (match[1]) roots.add(match[1]);
-  return [...roots].sort();
-}
 /** utils members docs/api/12 measured; any other utils member is refused. */
 const MEASURED_UTILS = [
   ...["base64", "base64url"].flatMap((codec) =>
@@ -155,8 +147,8 @@ const customNodeViews = `
   __rhinoLocalCustomViews = out;
 })(__rhinoLocalJourneyHost, ${JSON.stringify(CUSTOM_VIEWS)});
 `;
-const overlay = (roots: string[], maps: { shared: boolean; transient: boolean }) => `
-(function (host, roots, measuredUtils, maps) {
+const overlay = (maps: { shared: boolean; transient: boolean }) => `
+(function (host, measuredUtils, maps) {
   host('install', __rhinoLocal, action);
   // Script logger lines go to the bridge, which holds them in Java: they survive a
   // throw, which no harvest does, and the author cannot rebind them.
@@ -170,29 +162,7 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
       __rhinoLocal[bucket].objectAttributes = __rhinoLocalAsJavaMap(value);
   });
 
-  // Generated stubs reach a global hook author code could rebind; replace each
-  // with a Java refusal named after its binding path.
-  var stub = /__rhinoLocalNotMocked\\("([^"]*)", "([^"]*)"/;
-  var seen = [];
-  function unstub(object, depth) {
-    if (depth > 3 || seen.indexOf(object) !== -1) return;
-    seen.push(object);
-    Object.keys(object).forEach(function (key) {
-      var value = object[key];
-      if (typeof value === 'function') {
-        var match = stub.exec(String(value));
-        if (match) object[key] = host('refusal', match[1] + '.' + match[2]);
-      } else if (value !== null && typeof value === 'object' &&
-          Object.prototype.toString.call(value) === '[object Object]') {
-        unstub(value, depth + 1);
-      }
-    });
-  }
-  var global = this;
-  roots.forEach(function (name) {
-    var binding = global[name];
-    if (binding !== null && typeof binding === 'object') unstub(binding, 0);
-  });
+  // Every generated stub calls this global.
   __rhinoLocalNotMocked = host('notMocked');
 
   function refuse(object, prefix, allowed) {
@@ -243,8 +213,7 @@ const overlay = (roots: string[], maps: { shared: boolean; transient: boolean })
   refuse(idRepository, 'idRepository', ['getIdentity', 'createUser']);
   refuse(secrets, 'secrets', []);
   refuse(cacheManager, 'cacheManager', []);
-})(__rhinoLocalJourneyHost, ${JSON.stringify(roots)}, ${JSON.stringify(MEASURED_UTILS)},
-  ${JSON.stringify(maps)});
+})(__rhinoLocalJourneyHost, ${JSON.stringify(MEASURED_UTILS)}, ${JSON.stringify(maps)});
 `;
 
 /**
@@ -342,7 +311,7 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
     ...(context ? { prelude: casePreamble({}, { context }).prelude } : {}),
     preamble:
       base.preamble +
-      overlay(stubRoots(), state.javaMaps ?? { shared: false, transient: false }) +
+      overlay(state.javaMaps ?? { shared: false, transient: false }) +
       (state.customNode ? customNodeViews : "") +
       // After the overlay, so the context's own views are the ones the script meets.
       (provider
