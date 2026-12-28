@@ -414,7 +414,6 @@ export class JourneyEmulator {
   private failures = new EmulationFailureJournal();
   private key = randomBytes(32);
   private snapshots = new Map<string, State>();
-  /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
   private readonly scripts: ScriptRunner;
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();

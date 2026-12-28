@@ -35,6 +35,7 @@ export class ScriptRunner {
   private readonly missing: (name: string) => never;
   private readonly settings: ScriptRunnerOptions["settings"];
   private readonly realm: string;
+  /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
   private readonly libraries: ReturnType<typeof libraryBodies>;
   private readonly esv: Readonly<Record<string, string | null>>;
   constructor({ config, runner, evidence, missing, esv, settings }: ScriptRunnerOptions) {
