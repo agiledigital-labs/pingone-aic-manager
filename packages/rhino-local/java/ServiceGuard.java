@@ -14,6 +14,10 @@ import org.mozilla.javascript.Undefined;
  * <p>In Java because every script of a journey guards about 150 members before it runs, and the
  * same walk in interpreted JavaScript was a third of the script's time. Defined for the preamble
  * only; the runtime captures it.
+ *
+ * <p>A callback that a guarded method runs ({@code requestHeaders.forEach}) uses the Java stack, as
+ * one of {@code Array.prototype.forEach} does. So a script that nests some 500 of them inside each
+ * other ends in the harness's stack-overflow fault, and not in an error the script can catch.
  */
 final class ServiceGuard extends BaseFunction {
   static final String NAME = "__rhinoLocalServiceGuardHost";
