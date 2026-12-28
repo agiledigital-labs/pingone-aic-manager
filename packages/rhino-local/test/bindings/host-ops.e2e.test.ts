@@ -9,10 +9,10 @@ import { RhinoRunner } from "../../src/runner.ts";
  * defines it for the preamble only; if a script could reach it by name, the
  * local shutter would be more permissive than AIC's.
  *
- * Not a sandbox: Rhino's `__parent__` walks a mock's closure scopes, so
- * `utils.base64.encode.__parent__.method.__parent__.__parent__.hostOp` still reaches it (checked
- * 2026-09-29). Disabling that would also disable `__proto__`, which scripts use.
- * A script that walks mock internals is outside what the harness models.
+ * Not a sandbox: Rhino's `__parent__` walks a function's closure scopes. A mock's
+ * methods are the service guard's wrappers (`java/ServiceGuard.java`), whose parent
+ * is the global scope, so the walk does not start from one. Disabling `__parent__`
+ * would also disable `__proto__`, which scripts use.
  */
 describe("the utils host bridge on the real Rhino engine", () => {
   let runner: RhinoRunner;
@@ -57,41 +57,16 @@ describe("the utils host bridge on the real Rhino engine", () => {
     });
   });
 
-  // So what the dispatcher accepts is the limit instead: nothing the public
-  // utils surface refuses. ECDSA is the control that the path reaches it: an
-  // RSA-2048 keygen here once outran the 5 s script budget under parallel load,
-  // a false red. The test's own timeout also stays above the script budget.
-  it("reached through __parent__, refuses what utils refuses", { timeout: 30_000 }, async () => {
-    const result = await runCase(
-      runner,
-      defineCase({
-        name: "host-ops-parent",
-        script: [
-          "var op = utils.base64.encode.__parent__.method.__parent__.__parent__.hostOp;",
-          "function attempt(f) {",
-          "  try { return String(typeof f()); } catch (e) { return 'threw'; }",
-          "}",
-          "var probe = {",
-          "  reached: typeof op,",
-          '  ecdsa: attempt(function () { return op("generateKeyPair", "ECDSA").publicKey; }),',
-          '  dsa: attempt(function () { return op("generateKeyPair", "DSA"); }),',
-          '  sha224: attempt(function () { return op("pbkdf2", utils.types.stringToBytes("p"), utils.types.stringToBytes("s"), 1, 128, "SHA-224"); }),',
-          "};",
-          "logger.info(JSON.stringify(probe));",
-          'action.goTo("true");',
-        ].join("\n"),
-        outcomes: ["true"],
-        given: {},
-        expect: { outcome: "true" },
-      }),
-      { timeoutMs: 5_000 },
-    );
-    expect(result.verdict.summary).toBe("");
-    const probe = JSON.parse(result.effects.logs[0]?.message ?? "{}") as Record<
-      string,
-      unknown
-    >;
-    expect(probe).toEqual({ reached: "function", ecdsa: "object", dsa: "threw", sha224: "threw" });
+  it("is not in the parent scope of a method of utils", { timeout: 30_000 }, async () => {
+    const { effects, verdict } = await runCase(runner, defineCase({
+      name: "host-ops-parent",
+      script: 'var up = utils.base64.encode.__parent__; logger.info([up === this, typeof up.hostOp].join()); action.goTo("true");',
+      outcomes: ["true"],
+      given: {},
+      expect: { outcome: "true" },
+    }), { timeoutMs: 5_000 });
+    expect(verdict.summary).toBe("");
+    expect(effects.logs[0]?.message).toBe("true,undefined");
   });
 });
 

@@ -473,6 +473,10 @@ public final class Runner {
           nativeMethods.setParentScope(scope);
           nativeMethods.setPrototype(ScriptableObject.getFunctionPrototype(scope));
           ScriptableObject.putProperty(scope, NativeMethod.FACTORY_NAME, nativeMethods);
+          ServiceGuard serviceGuard = new ServiceGuard();
+          serviceGuard.setParentScope(scope);
+          serviceGuard.setPrototype(ScriptableObject.getFunctionPrototype(scope));
+          ScriptableObject.putProperty(scope, ServiceGuard.NAME, serviceGuard);
           if (Timing.active()) {
             PhaseTimer timer = new PhaseTimer();
             timer.setParentScope(scope);
@@ -514,6 +518,7 @@ public final class Runner {
             ScriptableObject.deleteProperty(scope, QUERY_COOKIE_NONCE_NAME);
             ScriptableObject.deleteProperty(scope, PhaseTimer.NAME);
             ScriptableObject.deleteProperty(scope, NativeMethod.FACTORY_NAME);
+            ScriptableObject.deleteProperty(scope, ServiceGuard.NAME);
             ScriptableObject.deleteProperty(scope, HarnessFaults.NAME);
             if (bridge != null) ScriptableObject.deleteProperty(scope, "__rhinoLocalJourneyHost");
           }
