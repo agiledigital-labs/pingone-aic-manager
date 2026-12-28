@@ -5,7 +5,7 @@
 //! `docs/api/11-idm-endpoints.md`.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript};
+use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript, idm_config};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -58,53 +58,12 @@ fn has_inline_script(cfg: &Value) -> bool {
 }
 
 pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    // The config list returns full objects, so we can filter for script-bearing
-    // schedules without an extra fetch per item.
-    let body = crate::aic::api::get(tenant, "/openidm/config?_queryFilter=true").await?;
-    let arr = body
-        .get("result")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| Error::Api {
-            status: 0,
-            body: format!("unexpected /openidm/config list shape: {body}"),
-        })?;
-    Ok(arr
-        .iter()
-        .filter(|v| {
-            v.get("_id")
-                .and_then(|x| x.as_str())
-                .is_some_and(|id| id.starts_with(ID_PREFIX))
-                && has_inline_script(v)
-        })
-        .filter_map(|v| v.get("_id").and_then(|x| x.as_str()))
-        .map(ref_from_id)
-        .collect())
+    let ids = idm_config::list_ids(tenant, ID_PREFIX, has_inline_script).await?;
+    Ok(ids.iter().map(|id| ref_from_id(id)).collect())
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {
-    let raw = crate::aic::api::get(tenant, &format!("/openidm/config/{id}")).await?;
-    Ok(RemoteScript {
-        reference: ref_from_id(id),
-        raw_config: raw,
-    })
-}
-
-/// Only reachable from [`super::gate::write_checked`]: the `permit` is
-/// unconstructable elsewhere, and this endpoint does not parse what it
-/// stores.
-pub(super) async fn write(
-    tenant: &str,
-    _realm: &str,
-    script: &RemoteScript,
-    confirmed_prod: bool,
-    _permit: &super::gate::WritePermit,
-) -> Result<Value> {
-    let path = format!("/openidm/config/{}", script.reference.id);
-    crate::aic::api::put(tenant, &path, script.raw_config.clone(), confirmed_prod).await
-}
-
-pub async fn delete(tenant: &str, _realm: &str, id: &str, confirmed_prod: bool) -> Result<Value> {
-    crate::aic::api::delete(tenant, &format!("/openidm/config/{id}"), confirmed_prod).await
+    idm_config::fetch(tenant, ref_from_id(id)).await
 }
 
 /// Schedule scripts are plaintext at `invokeContext.script.source`.

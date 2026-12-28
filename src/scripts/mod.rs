@@ -30,6 +30,7 @@ pub mod cli;
 pub mod gate;
 pub mod gitfind;
 pub mod idm;
+mod idm_config;
 pub mod ids;
 pub mod managed_hooks;
 pub mod managed_types;
@@ -205,9 +206,8 @@ impl Kind {
     ) -> Result<serde_json::Value> {
         match self {
             Kind::Am => am::write(tenant, realm, script, confirmed_prod, permit).await,
-            Kind::IdmEndpoint => idm::write(tenant, realm, script, confirmed_prod, permit).await,
-            Kind::IdmSchedule => {
-                schedule::write(tenant, realm, script, confirmed_prod, permit).await
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                idm_config::write(tenant, script, confirmed_prod, permit).await
             }
             Kind::IdmManagedHook => {
                 managed_hooks::write(tenant, realm, script, confirmed_prod, permit).await
@@ -253,8 +253,9 @@ impl Kind {
     ) -> Result<serde_json::Value> {
         match self {
             Kind::Am => am::delete(tenant, realm, id, confirmed_prod).await,
-            Kind::IdmEndpoint => idm::delete(tenant, realm, id, confirmed_prod).await,
-            Kind::IdmSchedule => schedule::delete(tenant, realm, id, confirmed_prod).await,
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                idm_config::delete(tenant, id, confirmed_prod).await
+            }
             Kind::IdmManagedHook => managed_hooks::delete(tenant, realm, id, confirmed_prod).await,
             Kind::IdmSyncMapping => sync_mapping::delete(tenant, realm, id, confirmed_prod).await,
         }
