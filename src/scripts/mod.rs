@@ -46,6 +46,7 @@ pub mod view;
 pub mod workspace;
 
 use crate::Result;
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -401,15 +402,16 @@ pub async fn list_namespaces(
     tenant: &str,
     namespaces: Vec<Namespace>,
 ) -> Result<Vec<(Namespace, Vec<RemoteRef>)>> {
-    let lists = namespaces
+    let lists: Vec<_> = namespaces
         .iter()
-        .map(|ns| ns.kind.list(tenant, ns.realm_arg()));
-    let listed = futures::future::join_all(lists).await;
-    namespaces
-        .into_iter()
-        .zip(listed)
-        .map(|(ns, refs)| Ok((ns, refs?)))
-        .collect()
+        .map(|ns| ns.kind.list(tenant, ns.realm_arg()))
+        .collect();
+    // Ordered, so the first failure ends it without waiting for later lists.
+    let listed: Vec<Vec<RemoteRef>> = stream::iter(lists)
+        .buffered(namespaces.len().max(1))
+        .try_collect()
+        .await?;
+    Ok(namespaces.into_iter().zip(listed).collect())
 }
 
 impl Namespace {

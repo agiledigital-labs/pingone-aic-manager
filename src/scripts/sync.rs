@@ -1037,9 +1037,21 @@ async fn prepare_entry(
     reference: &RemoteRef,
 ) -> Result<PreparedPull> {
     let kind = reference.kind;
-    let local = read_local(&workspace_file_in(workspace_tree, realm, reference))?;
-    let snapshot = store.pull_snapshot_source(reference, realm)?;
+    let read_copies = |reference: &RemoteRef| -> Result<_> {
+        let path = workspace_file_in(workspace_tree, realm, reference);
+        let copies = (
+            read_local(&path)?,
+            store.pull_snapshot_source(reference, realm)?,
+        );
+        Ok((path, copies))
+    };
+    let (listed_path, mut copies) = read_copies(reference)?;
     let script = io.fetch(kind, tenant, realm, &reference.id).await?;
+    if workspace_file_in(workspace_tree, realm, &script.reference) != listed_path {
+        // Renamed since it was listed: it installs under the new name.
+        copies = read_copies(&script.reference)?.1;
+    }
+    let (local, snapshot) = copies;
     let remote_source = kind.decode_source(&script.raw_config)?;
     let protected = local
         .as_ref()
@@ -4381,7 +4393,8 @@ mod tests {
         names: Vec<String>,
         failing: Option<&'static str>,
         unscripted: Option<&'static str>,
-        after_reply: Option<Box<dyn Fn(&str) + 'a>>,
+        renamed: Option<(&'static str, &'static str)>,
+        after_reply: Option<&'a dyn Fn(&str)>,
         in_flight: Mutex<(usize, usize)>,
     }
 
@@ -4391,6 +4404,7 @@ mod tests {
                 names: (0..count).map(|n| format!("s{n:02}")).collect(),
                 failing,
                 unscripted: None,
+                renamed: None,
                 after_reply: None,
                 in_flight: Mutex::new((0, 0)),
             }
@@ -4431,7 +4445,12 @@ mod tests {
             if self.unscripted == Some(name.as_str()) {
                 script.raw_config = serde_json::json!({ "_id": script.reference.id });
             }
-            if let Some(after_reply) = &self.after_reply {
+            if let Some((from, to)) = self.renamed
+                && from == name
+            {
+                script.reference.name = to.to_string();
+            }
+            if let Some(after_reply) = self.after_reply {
                 after_reply(name);
             }
             Ok(script)
@@ -4510,16 +4529,17 @@ mod tests {
         store
             .record(&endpoint_script(&pushed, "s01", "snapshot"), "")
             .unwrap();
+        // The push lands after the tenant answered with the old version.
+        let push = |name: &str| {
+            if name == "s01" {
+                std::fs::write(&path, "pushed").unwrap();
+                store
+                    .record(&endpoint_script(&pushed, "pushed", "snapshot"), "")
+                    .unwrap();
+            }
+        };
         let io = StaggeredIo {
-            // The push lands after the tenant answered with the old version.
-            after_reply: Some(Box::new(|name| {
-                if name == "s01" {
-                    std::fs::write(&path, "pushed").unwrap();
-                    store
-                        .record(&endpoint_script(&pushed, "pushed", "snapshot"), "")
-                        .unwrap();
-                }
-            })),
+            after_reply: Some(&push),
             ..StaggeredIo::new(3, None)
         };
 
@@ -4530,7 +4550,6 @@ mod tests {
 
         assert!(error.installed.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), b"pushed");
-        drop(io);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4547,10 +4566,34 @@ mod tests {
 
         let error = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
             .await
-            .err()
-            .expect("both failed");
+            .map(|_| ())
+            .unwrap_err();
 
         assert!(matches!(error, Error::Config(_)), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_script_renamed_after_it_was_listed_installs_under_the_new_name() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let old = workspace_file_in(&workspace, "", &endpoint_ref("s00"));
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "old copy").unwrap();
+        let io = StaggeredIo {
+            renamed: Some(("s00", "new")),
+            ..StaggeredIo::new(1, None)
+        };
+
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
+            .await
+            .unwrap();
+        plan.install(false).unwrap();
+
+        let new = workspace_file_in(&workspace, "", &endpoint_ref("new"));
+        assert_eq!(std::fs::read(&new).unwrap(), b"s00");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old copy");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

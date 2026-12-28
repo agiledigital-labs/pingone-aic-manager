@@ -566,13 +566,10 @@ async fn node_owners(
     let names = api::list_trees(tenant, realm).await?;
     let reads: Vec<_> = names
         .iter()
-        .map(|name| api::read_tree(tenant, realm, name))
+        .map(|name| async move { (name, api::read_tree(tenant, realm, name).await) })
         .collect();
-    let trees: Vec<Result<Value>> = stream::iter(reads)
-        .buffered(api::READ_CONCURRENCY)
-        .collect()
-        .await;
-    for (name, tree) in names.into_iter().zip(trees) {
+    let mut trees = stream::iter(reads).buffered(api::READ_CONCURRENCY);
+    while let Some((name, tree)) = trees.next().await {
         match tree {
             Ok(tree) => {
                 for id in drift::node_ids(&serde_json::json!({ "tree": tree })) {
@@ -581,7 +578,7 @@ async fn node_owners(
             }
             Err(error) => {
                 eprintln!("warning: could not read journey {name}: {error}");
-                unread.push(name);
+                unread.push(name.clone());
             }
         }
     }
@@ -842,11 +839,14 @@ pub async fn run(cmd: JourneyCommand) -> Result<()> {
             let realm = realm_arg("journey", realm)?;
             let path = export_path(&tenant, &realm, &name)?;
             let snapshot = snapshot_path(&tenant, &realm, &name)?;
+            // Read before the tenant: a push from another terminal during the
+            // read makes a node already fetched the older version, and the
+            // installer refuses because the export is no longer these bytes.
+            let local = read_pull_file(&path, "journey export")?;
+            let snapshot_bytes = read_pull_file(&snapshot, "journey snapshot")?;
             let export = api::pull(&tenant, &realm, &name).await?;
             let node_count = export.nodes.len();
             let remote = export_value(&export)?;
-            let local = read_pull_file(&path, "journey export")?;
-            let snapshot_bytes = read_pull_file(&snapshot, "journey snapshot")?;
             let decision = pull_decision(local.as_deref(), &remote, snapshot_bytes.as_deref());
             if crate::pullguard::needs_consent(decision, force.operation())
                 && !confirm_destructive(
