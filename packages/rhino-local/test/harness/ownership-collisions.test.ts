@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCase } from "../../src/bindings/run.ts";
 import { mockPreamble, withHarvest } from "../../src/bindings/preamble.ts";
-import { normaliseEffects } from "../../src/case/verdict.ts";
+import { normaliseEffects } from "../../src/case/effects.ts";
 import { validateCase } from "../../src/case/validate.ts";
 import { readFileSync } from "node:fs";
 import { bindingsIdentityPolicyPath } from "../../src/paths.ts";

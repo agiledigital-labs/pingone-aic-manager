@@ -19,7 +19,8 @@ import type {
   Verdict,
 } from "../case/types.ts";
 import { formatValue } from "../case/util.ts";
-import { httpMatches, identityWriteMatches, judge, normaliseEffects, openidmMatches } from "../case/verdict.ts";
+import { httpMatches, identityWriteMatches, judge, openidmMatches } from "../case/verdict.ts";
+import { normaliseEffects } from "../case/effects.ts";
 
 export interface EffectsDisagreement {
   channel: EvidenceChannel;

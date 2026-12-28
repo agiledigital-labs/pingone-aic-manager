@@ -1,4 +1,4 @@
-import { normaliseEffects } from "../case/verdict.ts";
+import { normaliseEffects } from "../case/effects.ts";
 import type { CompleteRecordedEffects } from "../case/types.ts";
 
 /**

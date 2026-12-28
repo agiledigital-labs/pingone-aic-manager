@@ -1,4 +1,4 @@
-import type { IdentityWriteEffect, JsonObject, JsonValue, StandardSchema } from "./types.ts";
+import type { CallbackEffect, IdentityWriteEffect, JsonObject, JsonValue, StandardSchema } from "./types.ts";
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -211,4 +211,21 @@ export function parseIdentityWriteEffect(raw: unknown, path: string): IdentityWr
     throw new Error(`rhino-local: ${path}.values must be an array of strings`);
   }
   return { identity: raw.identity, attribute: raw.attribute, values: (raw.values as string[]).slice() };
+}
+
+export function parseCallbackEffect(raw: unknown, path: string): CallbackEffect {
+  if (!isPlainObject(raw)) {
+    throw new Error(`rhino-local: ${path} is not an object`);
+  }
+  if (typeof raw.type !== "string" || raw.type.trim() === "") {
+    throw new Error(`rhino-local: ${path}.type must be a non-empty string`);
+  }
+  const callback: CallbackEffect = { type: raw.type };
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "type") {
+      continue;
+    }
+    callback[key] = parseJsonValue(value, `${path}.${key}`);
+  }
+  return callback;
 }

@@ -1,6 +1,7 @@
 export { isPortable } from "./portable.ts";
 export { CaseValidationError, defineCase, validateCase } from "./validate.ts";
-export { judge, normaliseEffects } from "./verdict.ts";
+export { judge } from "./verdict.ts";
+export { normaliseEffects } from "./effects.ts";
 export {
   ALLOW_UNDECLARED_CHANNELS,
   CASE_KEYS,

@@ -1,7 +1,7 @@
 // Round 5: historical ownership is local carry metadata, independent of values.
 import { describe, expect, it } from "vitest";
 import { validateCase } from "../../src/case/validate.ts";
-import { normaliseEffects } from "../../src/case/verdict.ts";
+import { normaliseEffects } from "../../src/case/effects.ts";
 import { caseWith } from "../aic/helpers.ts";
 import { expectCaughtFault, runScript, runScriptWithFaults } from "./load-behaviour.ts";
 
