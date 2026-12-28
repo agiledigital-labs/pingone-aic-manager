@@ -4,6 +4,8 @@ import { casePreamble, type CasePreamble } from "../bindings/preamble.ts";
 import { bindingsJsonPath } from "../paths.ts";
 import type { Given, CallbackEffect } from "../case/types.ts";
 import type { Document } from "../idm/types.ts";
+import type { JourneyConfig } from "./config.ts";
+import type { ScriptDocument } from "./types.ts";
 
 export type ScriptState = {
   shared: Document;
@@ -323,4 +325,22 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
         : "") +
       (state.oauth ? oauthBindings(state.oauth) : ""),
   };
+}
+/** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
+function unusableLibrary(script: ScriptDocument): string | undefined {
+  if (script.language && script.language !== "JAVASCRIPT") return `script language: ${script.language}`;
+  return script.evaluatorVersion === "2.0" ? undefined : `script evaluatorVersion: ${script.evaluatorVersion}`;
+}
+/** The config's LIBRARY scripts keyed by script name: the decoded body, or why requiring it is a fault. One with no name cannot be required. */
+export function libraryBodies(config: JourneyConfig): { libraries: Record<string, string>; unusable: Record<string, string> } {
+  const libraries: Record<string, string> = Object.create(null) as Record<string, string>;
+  const unusable: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const script of Object.values(config.scripts)) {
+    if (script.context !== "LIBRARY" || typeof script.name !== "string") continue;
+    if (typeof script.script !== "string") continue;
+    const why = unusableLibrary(script);
+    if (why === undefined) libraries[script.name] = Buffer.from(script.script, "base64").toString("utf8");
+    else unusable[script.name] = why;
+  }
+  return { libraries, unusable };
 }

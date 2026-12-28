@@ -11,16 +11,18 @@ import type { IdmEmulator } from "../idm/emulator.ts";
 import { isDocument, setOwn } from "../idm/document.ts";
 import { Evidence } from "../idm/provenance.ts";
 import type { Document, Provenance } from "../idm/types.ts";
-import type { HostCall, JsonValue } from "../protocol.ts";
-import { HostCallError, type RhinoRunner } from "../runner.ts";
+import type { JsonValue } from "../protocol.ts";
+import type { RhinoRunner } from "../runner.ts";
 import type { DeviceProfile, DeviceProfiles } from "./device-nodes.ts";
-import { accessTokenClassAllowList, configProviderClassAllowList, decisionNodeClassAllowList, mayActClassAllowList, oidcClaimsClassAllowList } from "../bindings/allowlist.ts";
+import { configProviderClassAllowList, decisionNodeClassAllowList } from "../bindings/allowlist.ts";
 import { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 import { USERNAME_CALLBACKS, fromWire, toWire, type WireCallback } from "./callbacks.ts";
 import { JourneyNodes, EMULATED, type NodeResult } from "./nodes.ts";
 import { JourneyConfig } from "./config.ts";
-import { decodeJwt, liveSession, OAuth, OAUTH_SOURCE, PINNED_SOURCE, sessionEnded, type LiveSession, type OAuthScript } from "./oauth.ts";
-import { customBlocked, journeyPreamble } from "./script.ts";
+import { decodeJwt, liveSession, OAuth, PINNED_SOURCE, sessionEnded, type LiveSession } from "./oauth.ts";
+import { HostCalls } from "./host-calls.ts";
+import { OAuthScripts } from "./oauth-scripts.ts";
+import { customBlocked, journeyPreamble, libraryBodies } from "./script.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
 import {
@@ -49,17 +51,8 @@ import type {
   TreeDocument,
 } from "./types.ts";
 const SOURCE = "docs/api/25-journey-runtime.md (measurement agent, 2026-11-02)";
-/** How each context's script runs: what reads its result, and the classes it may name. */
-const OAUTH_RUN = {
-  OIDC_CLAIMS: { configHarvest: "__rhinoLocalJourneyOidcToken", allowed: oidcClaimsClassAllowList },
-  OAUTH2_ACCESS_TOKEN_MODIFICATION: { configHarvest: "__rhinoLocalJourneyAccessToken", allowed: accessTokenClassAllowList },
-  OAUTH2_MAY_ACT: { configHarvest: "__rhinoLocalJourneyMayAct", allowed: mayActClassAllowList },
-} as const;
 const RESPONSE_SOURCE =
   "docs/api/25-journey-runtime.md (Global outcome and response text; Failure URL; Redirect callback; Existing session and mustRun, 2026-12-24)";
-const IDENTITY_SOURCE = "docs/api/14-am-identity-attributes.md (idRepository in a journey, 2026-12-27)";
-const HTTP_BODY_SOURCE =
-  "docs/api/12-script-bindings-matrix.md (httpClient.send body serialization; §4 string escaping, 2026-11-04)";
 type Frame = {
   tree: string;
   node: string;
@@ -264,35 +257,17 @@ function wrappedConfig(type: string, config: NodeDocument, missing: (name: strin
   if (type === "SetStateNode" && !Object.hasOwn(out, "attributes")) out.attributes = {};
   return out as NodeDocument;
 }
-/** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */
-function unusableLibrary(script: ScriptDocument): string | undefined {
-  if (script.language && script.language !== "JAVASCRIPT") return `script language: ${script.language}`;
-  return script.evaluatorVersion === "2.0" ? undefined : `script evaluatorVersion: ${script.evaluatorVersion}`;
-}
-/** The config's LIBRARY scripts keyed by script name: the decoded body, or why requiring it is a fault. One with no name cannot be required. */
-function libraryBodies(config: JourneyConfig): { libraries: Record<string, string>; unusable: Record<string, string> } {
-  const libraries: Record<string, string> = Object.create(null) as Record<string, string>;
-  const unusable: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const script of Object.values(config.scripts)) {
-    if (script.context !== "LIBRARY" || typeof script.name !== "string") continue;
-    if (typeof script.script !== "string") continue;
-    const why = unusableLibrary(script);
-    if (why === undefined) libraries[script.name] = Buffer.from(script.script, "base64").toString("utf8");
-    else unusable[script.name] = why;
-  }
-  return { libraries, unusable };
-}
 const PLACEHOLDER = new RegExp(ESV_PLACEHOLDER.source, "g");
+/** How many times this journey has been to a declared node. */
+const visits = (state: State, id: string): number =>
+  state.declaredVisits && Object.hasOwn(state.declaredVisits, id) ? state.declaredVisits[id]! : 0;
+
 /**
  * A node's configuration with its ESV placeholders resolved from the configured ESVs. The tenant
  * wraps some fields as `{"$string": "&{esv.x}"}` / `{"$int": ...}` / `{"$bool": ...}` (docs/api/09-journeys.md): the
  * wrapper is read through, and a literal in one stays itself. A placeholder with no configured
  * value is missing behaviour: guessing one would make a field read as text it never held.
  */
-/** How many times this journey has been to a declared node. */
-const visits = (state: State, id: string): number =>
-  state.declaredVisits && Object.hasOwn(state.declaredVisits, id) ? state.declaredVisits[id]! : 0;
-
 function resolveEsv(
   config: NodeDocument,
   esv: Readonly<Record<string, string | null>>,
@@ -446,6 +421,7 @@ export class JourneyEmulator {
   /** Sessions AM holds, by token: the `sessions` fixtures and those of the journeys that succeeded. */
   private live = new Map<string, LiveSession>();
   private readonly tokens: OAuth;
+  private readonly hostCalls: HostCalls;
   private logs: JourneyLogs | undefined;
   private readonly devices: DeviceProfiles = new Map();
   /** The device profiles AM holds for a user `_id`, oldest first: a copy. */
@@ -503,15 +479,18 @@ export class JourneyEmulator {
     };
     for (const [token, properties] of Object.entries(this.options.sessions!))
       this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
+    const missing = (name: string): never => this.missing(name);
+    this.hostCalls = new HostCalls({ realm: config.realm, idm, evidence: this.evidence, missing, http: options.http, idmIds: options.idmIds });
+    const scripts = new OAuthScripts({ config, runner, evidence: this.evidence, missing, calls: this.hostCalls, libraries: this.libraries, esv: this.esv, settings: options });
     this.tokens = new OAuth({
       config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
-      missing: (name) => this.missing(name),
+      missing,
       now: () => this.nowMs(),
       origin: (request) => new URL(request.url ?? options.origin ?? DEFAULT_ORIGIN),
-      resolve: (value) => resolveEsv({ value } as unknown as NodeDocument, this.esv, (name) => this.missing(name)).value,
+      resolve: (value) => resolveEsv({ value } as unknown as NodeDocument, this.esv, missing).value,
       session: (request, token) => this.oauthSession(request, token),
       live: (token) => this.liveSession(token),
-      run: (id, script) => this.oauthScript(id, script),
+      run: (id, script) => scripts.run(id, script),
     });
     if (!Number.isSafeInteger(options.timeoutMs ?? 10000) || (options.timeoutMs ?? 10000) < 0)
       throw new TypeError("timeoutMs must be a nonnegative integer");
@@ -1297,77 +1276,6 @@ export class JourneyEmulator {
       message: "journey transition limit exceeded",
     });
   }
-  /** Runs a script an OAuth2 exchange has: what its context's reader makes of it, or undefined when it threw. */
-  private async oauthScript(id: string, { context, given, user, session, idToken }: OAuthScript): Promise<Document | undefined> {
-    const script = this.config.script(id);
-    if (!script) this.missing(`script configuration: ${id}`);
-    const name = script.name ?? id;
-    if (script.context !== undefined && script.context !== context && script.context !== `${context}_NEXT_GEN`)
-      this.missing(`the ${context} plugin running a script whose context is ${script.context}`);
-    if (script.evaluatorVersion !== "2.0")
-      this.missing(`legacy ${context} script ${name}: only next-gen scripts (evaluatorVersion 2.0) run here, so migrate it`);
-    if (script.language && script.language !== "JAVASCRIPT") this.missing(`script language: ${script.language}`);
-    if (typeof script.script !== "string" || Buffer.from(script.script, "base64").toString("base64") !== script.script)
-      this.missing("script base64 encoding");
-    const response = await this.runner.eval(
-      {
-        engine: "am",
-        hostCalls: true,
-        timeoutMs: this.options.timeoutMs ?? 10000,
-        source: Buffer.from(script.script, "base64").toString("utf8"),
-        sourceName: name,
-        configHarvest: context === "OIDC_CLAIMS" && !idToken ? "__rhinoLocalJourneyOidcUserinfo" : OAUTH_RUN[context].configHarvest,
-        classAllowList: OAUTH_RUN[context].allowed(),
-        ...journeyPreamble({
-          shared: {}, transient: {}, callbacks: [], tree: "", inner: false, mustRun: false,
-          identityResource: `managed/${this.config.realm}_user`,
-          realm: `/${this.config.realm}`,
-          scriptName: name,
-          scriptId: id,
-          ...(this.options.cookieName ? { cookieName: this.options.cookieName } : {}),
-          libraries: this.libraries.libraries,
-          unusableLibraries: this.libraries.unusable,
-          esv: { ...this.esv },
-          ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
-          oauth: { context, given, user, session: session !== undefined },
-        }),
-      },
-      { onCall: this.evidence.bind((call) => (call.method === "session" ? Promise.resolve(this.sessionCall(session, call.args)) : this.host(call))) },
-    );
-    for (const entry of response.provenance ?? []) this.evidence.add(entry.kind, entry.behavior, entry.source);
-    const fatal = responseFailure(response);
-    if (fatal) throw new EmulationFailure(fatal);
-    if (response.outcome === "compile_error") this.missing(`${context} script compilation failure`);
-    for (const line of response.logs ?? [])
-      if (!SCRIPT_LOG_LEVELS.includes(line.level)) this.missing(`script logger level: ${line.level}`);
-    if (response.outcome !== "ok") {
-      this.evidence.measured("a claims, access token or may-act script that throws is a 500 server_error, whatever it threw", OAUTH_SOURCE);
-      return undefined;
-    }
-    if (typeof response.value !== "string") this.missing("OAuth2 script harvest serialization");
-    const result = (JSON.parse(response.value) as { config?: Document | null }).config;
-    if (!result) this.missing("OAuth2 script harvest serialization");
-    return result;
-  }
-  /** The `session` binding of a script an OAuth2 exchange runs. */
-  private sessionCall(session: LiveSession | undefined, [verb, name, value]: JsonValue[]): JsonValue {
-    if (!session || typeof name !== "string") this.missing("session binding call");
-    const { properties } = session;
-    if (verb === "get") {
-      if (Object.hasOwn(properties, name)) {
-        this.evidence.measured("session.getProperty reads the journey's session properties as strings", OAUTH_SOURCE);
-        return properties[name]!;
-      }
-      if (name === "successURL" || SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
-      this.evidence.measured("session.getProperty of a property the session lacks is null", OAUTH_SOURCE);
-      return null;
-    }
-    if (typeof value !== "string") this.missing("session binding call");
-    if (name !== "AuthLevel" && SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.setProperty("${name}", …) of a property AM owns`);
-    this.evidence.measured("session.setProperty changes the session itself: later scripts and exchanges read it, AuthLevel included", OAUTH_SOURCE);
-    setOwn(properties, name, value);
-    return null;
-  }
   private async scripted(
     config: NodeDocument,
     state: State,
@@ -1487,7 +1395,7 @@ export class JourneyEmulator {
           ),
         }),
       },
-      { onCall: this.evidence.bind((call) => this.host(call)) },
+      { onCall: this.evidence.bind((call) => this.hostCalls.answer(call)) },
     );
     for (const entry of response.provenance ?? [])
       this.evidence.add(entry.kind, entry.behavior, entry.source);
@@ -2082,125 +1990,6 @@ export class JourneyEmulator {
       this.evidence.assumed("action error message persists across node and callback boundaries");
     frame.node = node.connections[outcome] ?? "";
     return undefined;
-  }
-  private checkHostValue(value: JsonValue): void {
-    try {
-      JSON.stringify(value, (_key, item: unknown) => {
-        if (typeof item === "number" && (!Number.isFinite(item) || Object.is(item, -0)))
-          this.missing("AM host non-finite or negative-zero result");
-        if (["undefined", "function", "symbol", "bigint"].includes(typeof item))
-          this.missing("AM host non-JSON result");
-        return item;
-      });
-    } catch (error) {
-      if (emulationFailure(error)) throw error;
-      throw new EmulationFailure({
-        kind: "protocol",
-        message: "AM host result is not JSON serializable",
-      });
-    }
-  }
-
-  /** `idRepository.getIdentity` reads and stores the user's record, without IDM. */
-  private async identityCall([verb, id, changes]: JsonValue[]): Promise<JsonValue> {
-    const users = `managed/${this.config.realm}_user`;
-    if (typeof id !== "string") this.missing("idRepository identity id");
-    if (verb === "read") {
-      this.evidence.measured("idRepository.getIdentity finds a user by _id only, and reads the record as it now stands", IDENTITY_SOURCE);
-      return this.idm.readIdentity(users, id);
-    }
-    if (!isDocument(changes)) this.missing("idRepository store changes");
-    this.evidence.measured("an identity's store() writes the IDM record's properties at once and moves its _rev", IDENTITY_SOURCE);
-    this.evidence.assumed("an identity's store() runs no IDM policy, hook or sync mapping: AM writes the directory entry itself");
-    await this.idm.storeIdentity(users, id, changes);
-    return null;
-  }
-
-  private async host(call: HostCall): Promise<JsonValue> {
-    if (call.method === "identity") return this.identityCall(call.args);
-    if (call.method !== "http") {
-      try {
-        // Script host calls arrive from the runner, outside the request's context.
-        const result = await this.idm.withIds(this.options.idmIds, () => this.idm.onCall(call, true));
-        this.checkHostValue(result);
-        return result;
-      } catch (error) {
-        if (error instanceof HostCallError)
-          this.evidence.assumed(
-            "AM openidm errors use a JavaException-named JS adapter with string code and JSON detail",
-          );
-        throw error;
-      }
-    }
-    const [url, options, wire] = call.args;
-    if (
-      typeof url !== "string" ||
-      !isDocument(options) ||
-      !isDocument(wire) ||
-      !Array.isArray(wire.assumed) ||
-      wire.assumed.some((reason) => typeof reason !== "string") ||
-      !(wire.body === undefined || typeof wire.body === "string")
-    )
-      this.missing("httpClient request shape");
-    if (!this.options.http) this.missing(`unmocked httpClient.send: ${url}`);
-    this.evidence.assumed(
-      "httpClient response is supplied by the test mock; get/json/text wrappers reuse AM binding shapes",
-    );
-    // Java names each way this request leaves the measured shape; only a request inside it
-    // (an object body sent as application/json, strings in the classes doc 12 §4 sampled) gets
-    // the measured label.
-    if (wire.assumed.length === 0)
-      this.evidence.measured(
-        'httpClient body text: an object body sent as Content-Type: application/json renders JS numbers as Java doubles (1 is 1.0) and undefined as null, and escapes strings and keys as measured (in printable ASCII only " and \\; other BMP raw; \\n, \\t short; other controls, astral and lone high surrogates as upper-case \\u escapes); no body key is empty',
-        HTTP_BODY_SOURCE,
-      );
-    for (const reason of wire.assumed as string[]) this.evidence.assumed(reason);
-    let response: Awaited<ReturnType<HttpMock>>;
-    try {
-      response = await this.options.http(url, options, {
-        bodyText: wire.body ?? "",
-        ...(typeof wire.contentType === "string" ? { contentType: wire.contentType } : {}),
-      });
-    } catch (error) {
-      throw new EmulationFailure(
-        emulationFailure(error) ?? {
-          kind: "internal",
-          message: `journey HTTP mock failed: ${String(error)}`,
-        },
-      );
-    }
-    if (response && "failure" in response) {
-      const { failure } = response;
-      const host = new URL(url).hostname;
-      const tail =
-        failure.kind === "refused"
-          ? "java.net.ConnectException: Connection refused (connect failed)"
-          : failure.kind === "unknown-host"
-            ? `java.net.UnknownHostException: ${host}: Name or service not known`
-            : failure.kind === "connect-timeout" &&
-                typeof failure.address === "string" &&
-                Number.isInteger(failure.port)
-              ? `java.net.ConnectException: Timeout connecting to [/${failure.address}:${failure.port}]`
-              : undefined;
-      if (tail === undefined) this.missing(`httpClient mock failure: ${url}`);
-      const result = { failure: tail };
-      this.checkHostValue(result);
-      return result;
-    }
-    if (
-      !response ||
-      !Number.isInteger(response.status) ||
-      response.status < 100 ||
-      response.status > 599
-    )
-      this.missing(`httpClient mock response: ${url}`);
-    const result = {
-      status: response.status,
-      body: response.body ?? null,
-      headers: response.headers ?? {},
-    };
-    this.checkHostValue(result);
-    return result;
   }
 }
 
