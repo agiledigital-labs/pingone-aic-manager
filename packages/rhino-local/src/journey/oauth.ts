@@ -106,6 +106,9 @@ const opaque = (): string => randomBytes(20).toString("base64url");
 /** OpenID Connect's half hash, as `at_hash`, `c_hash` and `s_hash` carry it. */
 const halfHash = (value: string): string => createHash("sha256").update(value).digest().subarray(0, 16).toString("base64url");
 const words = (value: string | undefined): string[] => [...new Set((value ?? "").split(" ").filter((word) => word !== ""))];
+/** The words of a `response_type`, as a set. A space before or between them leaves an empty one, which is no response type; those after them do not. */
+const responseTypes = (value: string | undefined): string[] => value ? [...new Set(value.replace(/ +$/, "").split(" "))] : [];
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((one) => b.includes(one));
 /** The keys as a Java HashMap of up to 12 of them lists them, which is how AM lists a request's parameters. */
 const hashOrder = (keys: readonly string[]): string[] => {
   const bucket = (key: string): number => {
@@ -240,13 +243,14 @@ export class OAuth {
     this.checkSettings(client);
     const registered = this.texts(client, "coreOAuth2ClientConfig", "redirectionUris");
     const target = given.redirect_uri ?? (registered.length === 1 ? registered[0]! : host.missing("authorize without a redirect_uri for a client that does not register exactly one"));
-    if (!registered.includes(target)) return this.page(request, ...BAD_REDIRECT);
-    const types = words(given.response_type), implicit = types.includes("token") || types.includes("id_token");
+    if (!registered.includes(target) || target.includes("#")) return this.page(request, ...BAD_REDIRECT);
+    const types = responseTypes(given.response_type), implicit = types.includes("token") || types.includes("id_token");
     const refuse = (error: string, description: string): Reply => {
       const pairs = Object.entries({ error_description: description, iss: this.issuer(request), state: given.state, error }).filter(([, value]) => value !== undefined);
-      // Not a form's encoding, which the redirect that carries a code has. Joined as text: URL would escape a quote.
+      // Not a form's encoding, which the redirect that carries a code has.
       const text = pairs.map(([key, value]) => `${key}=${encodeURIComponent(value!).replace(/%(?:2[4CF]|3[ABF]|40)/g, decodeURIComponent)}`).join("&");
-      return this.redirect(`${target}${implicit ? "#" : target.includes("?") ? "&" : "?"}${text}`);
+      const at = target.replace(/\?$/, "");
+      return this.redirect(`${at}${implicit ? "#" : at.includes("?") ? "&" : "?"}${text}`);
     };
     if (!types.length) {
       this.refusals("a GET without a response_type is refused at the redirect_uri, and a POST by a 500 server_error page, whatever its csrf");
@@ -256,7 +260,7 @@ export class OAuth {
     const allowed = this.texts(client, "coreOAuth2ClientConfig", "scopes").map((scope) => scope.split("|")[0]!);
     const asked = words(given.scope);
     const scopes = asked.length ? asked : this.texts(client, "coreOAuth2ClientConfig", "defaultScopes").map((scope) => scope.split("|")[0]!);
-    const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").includes(types.join(" "));
+    const badType = !this.texts(client, "advancedOAuth2ClientConfig", "responseTypes").some((one) => sameSet(words(one), types));
     const badScope = !scopes.length || scopes.some((scope) => !allowed.includes(scope));
     const badCsrf = request.method === "POST" && given.csrf !== session?.token, denied = request.method === "POST" && given.decision !== "allow";
     const pinned = this.pinned(client);
@@ -269,7 +273,7 @@ export class OAuth {
       this.refusals("a response type the client lacks, or AM does not know, is refused before csrf, decision and scope, in the redirect_uri's fragment when token or id_token is in it");
       return refuse("unsupported_response_type", types.every((one) => RESPONSE_TYPES.includes(one)) ? "Client does not support this response type." : "Response type is not supported.");
     }
-    if (types.join(" ") !== "code") host.missing(`authorize response_type: ${given.response_type}`);
+    if (!sameSet(types, ["code"])) host.missing(`authorize response_type: ${given.response_type}`);
     const scopeRefusal = !scopes.length ? "No scope requested and no default scope configured" : badScope ? "Unknown/invalid scope(s)" : undefined;
     let transaction: { used?: boolean } | undefined;
     if (pinned !== undefined) {
@@ -320,9 +324,9 @@ export class OAuth {
     this.codes.set(code, granted);
     if (transaction) transaction.used = true;
     this.measured("authorize answers 302 to the redirect_uri with code, iss, state and client_id, by GET or POST, as often as a session asks");
-    const url = new URL(target);
-    for (const [key, value] of Object.entries({ code, iss: this.issuer(request), state: given.state, client_id: client.id })) if (value !== undefined) url.searchParams.append(key, value);
-    return this.redirect(url.href);
+    // Joined as text: AM leaves the redirect_uri as it was registered, and URL would escape and complete it.
+    const query = new URLSearchParams({ code, iss: this.issuer(request), ...(given.state === undefined ? {} : { state: given.state }), client_id: client.id });
+    return this.redirect(`${target}${target.includes("?") ? "&" : "?"}${query.toString()}`);
   }
 
   /** The login page, with the authorize request as its goto: what a form holds is not in it. */

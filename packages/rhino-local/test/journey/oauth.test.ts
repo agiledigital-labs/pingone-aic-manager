@@ -153,6 +153,38 @@ describe("authorize", () => {
     expect(result.rawBody).toContain(`"error":${JSON.stringify(error)}`);
   });
 
+  it.each<[string, string[], RegExp | string]>([
+    ["code code", ["code"], /cb\?code=/], ["code ", ["code"], /cb\?code=/],
+    [" code", ["code"], /cb\?error_description=Response%20type%20is%20not%20supported\./], [" ", ["code"], /cb\?error_description=Response%20type%20is%20not%20supported\./],
+    ["code  id_token", ["code id_token"], /cb#error_description=Response%20type%20is%20not%20supported\./],
+    ["code id_token", ["code"], /cb#error_description=Client%20does%20not%20support/],
+    ["id_token code id_token", ["code id_token"], "authorize response_type: id_token code id_token"],
+  ])("takes response_type=%j as a set of words for a client with %j", async (response_type, responseTypes, wanted) => {
+    const { engine, session } = await setup({ advanced: { responseTypes: inherited(responseTypes) } });
+    const { status, headers } = await authorize(engine, session, { response_type });
+    if (wanted instanceof RegExp) return expect(headers?.location).toMatch(wanted);
+    expect(status).toBe(501);
+    expectEmulationFailure(wanted);
+  });
+
+  it.each<[string, string, string, string]>([
+    ["https://app.example.com", "?code=", "?error", "#error"],
+    ["https://app.example.com/cb?a=b%20c'd", "&code=", "&error", "#error"],
+    ["https://app.example.com/cb?", "&code=", "?error", "#error"],
+  ])("leaves the redirect URI %s as it is registered", async (redirect_uri, code, error, fragment) => {
+    const { engine, session } = await setup({ client: { redirectionUris: inherited([redirect_uri]) } });
+    const to = async (over: Record<string, string>) => (await authorize(engine, session, { redirect_uri, ...over })).headers!.location!;
+    const bare = redirect_uri.replace(/\?$/, "");
+    expect((await to({})).startsWith(redirect_uri + code)).toBe(true);
+    expect((await to({ scope: "nope" })).startsWith(bare + error)).toBe(true);
+    expect((await to({ response_type: "token" })).startsWith(bare + fragment)).toBe(true);
+  });
+
+  it("never matches a redirect URI with a fragment", async () => {
+    const redirect_uri = `${CB}#frag`, { engine, session } = await setup({ client: { redirectionUris: inherited([redirect_uri]) } });
+    expect((await authorize(engine, session, { redirect_uri })).rawBody).toContain('"message":"redirect_uri_mismatch"');
+  });
+
   it.each<[string, string]>([["token", "Client does not support this response type."], ["code id_token", "Client does not support this response type."], ["token zz", "Response type is not supported."]])(
     "answers response_type=%s in the fragment, encoded as an error is", async (response_type, description) => {
       const { engine, session } = await setup();

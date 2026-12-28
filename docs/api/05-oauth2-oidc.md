@@ -571,6 +571,18 @@ client, so AM knows those types. `CODE` gets the other one. With `token` or
 `id_token` among the words, known or not, the refusal is in the fragment:
 `<redirect_uri>#error_description=…&iss=…&state=…&error=…`.
 
+**The words of a `response_type` are a set** (2026-12-29). `code code` and
+`code` with a space after it give a code, and `id_token code` is as good as the
+registered `code id_token`. A space before or between the words is the
+`Response type is not supported.` refusal, as is a space alone.
+
+**The `redirect_uri` is used as it is registered**, not normalised
+(2026-12-29): `https://app.example.com` gives `https://app.example.com?code=…`,
+and `cb?a=b%20c'd` gives `cb?a=b%20c'd&code=…`. A registered `cb?` gives
+`cb?&code=…`, but `cb?error_description=…` and `cb#error_description=…` for a
+refusal. One with a fragment is the `redirect_uri_mismatch` page, registered or
+not.
+
 The values of a refusal are encoded for a URL, not as a form is: a space is `%20`,
 and `/ : ? @ , ; ! $ ' ( ) * ~` stay as they are. The redirect with a `code`
 encodes them as a form (`+`, `%2F`) (2026-12-29).
