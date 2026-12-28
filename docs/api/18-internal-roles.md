@@ -169,6 +169,36 @@ the `endpoint/mock-client-a/*` access rule, while `GET /openidm/internal/role/cl
 uses `internal/user/…` — looks anomalous, but whether it matters has **not**
 been established and it is deliberately not called a defect here.
 
+## Links from managed objects
+
+Measured on the sandbox on 2026-12-29: one-way relationships of a throwaway managed type whose
+`resourceCollection` is `internal/role`, and the stock `alpha_user.authzRoles` on throwaway users. Every object
+was deleted and re-read as 404 afterwards.
+
+A link to a role is written and read like one to a managed object (`docs/api/10-managed-objects.md`,
+"Relationships"): in a create, a `PUT`, a `PATCH`, an `onCreate` or `onUpdate` hook, an IDM script, or on the
+relationship's own route.
+
+- A role that does not exist is a 400 `The referenced object 'internal/role/<id>', does not exist`. With
+  `validate: false` the write is accepted, and unlike a link to a missing managed object, a read shows it.
+- `<f>/*` gives the role's `_id`, `name`, `description` and `condition`, and `null` for `privileges` and
+  `temporalConstraints`, even though a read of the role itself gives a list for both.
+- On `authzRoles`, `authzRoles/*` also gives `_refResourceRev`, and `authzRoles/name` gives only that.
+- `authzRoles` is not `returnByDefault`. A read with `_fields=*` leaves it out too.
+- Changing a user's `authzRoles` moves the user's `_rev` and not the role's.
+- A second link to one role is a 412: `Duplicate relationship specified in relationship collection.` from a
+  `PATCH` of the user, and `Managed object '…' has already been assigned relationship 'internal/role/<id>'.` from
+  the relationship's own route, although `authzRoles` has no `notifySelf`.
+- A query of `managed/alpha_user/<id>/authzRoles` can filter on `_ref`, `_refResourceId`,
+  `_refResourceCollection` and the role's `name`.
+- `authzRoles pr` finds the users who have a role. `authzRoles/_ref eq` and `authzRoles/_refResourceId eq` in a
+  query of `managed/alpha_user` find nobody.
+- The role's `authzMembers` lists the users linked through `authzRoles`. It stays empty for one-way links.
+- Deleting a role removes the `authzRoles` links to it. A one-way link stays, and still reads as a reference.
+
+The roles seen that nobody created: `openidm-admin`, `openidm-authorized`, `openidm-cert`, `openidm-reg`,
+`openidm-tasks-manager` and `platform-provisioning`.
+
 ## The policy that consumes these roles lives in its own file
 
 Everything about `config/access` itself — its shape, the optional `actions` key,
@@ -318,3 +348,5 @@ no accessFlags entry. Any other name is still checked against
   `actions`, `permissions`, `accessFlags`, and (on one) `filter`. Role-level
   keys remain `_id`, `_rev`, `name`, `description`, `privileges`,
   `condition` (null), `temporalConstraints` (`[]`).
+- Date: 2026-12-29 — links from managed objects, sandbox, a throwaway managed type, role and users, deleted
+  afterwards.

@@ -167,9 +167,9 @@ describe("writing links in a record", () => {
     expect(await far("a/a1", "many")).toEqual(["b/b1", "b/b2"]);
   });
   it("faults on a link to a collection the configuration does not declare", async () => {
-    expectEmulationFailure(/^idm-relationship\/write: .*internal\/role.*$/);
-    emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("u", { roles: { type: "array", items: { type: "relationship", resourceCollection: [{ path: "internal/role" }] } } })] } }), runner);
-    expect((await make("u/u1", { roles: [{ _ref: "internal/role/openidm-admin" }] })).status).toBe(501);
+    expectEmulationFailure(/^idm-relationship\/write: .*internal\/notification.*$/);
+    emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type("u", { notes: { type: "array", items: { type: "relationship", resourceCollection: [{ path: "internal/notification" }] } } })] } }), runner);
+    expect((await make("u/u1", { notes: [{ _ref: "internal/notification/n1" }] })).status).toBe(501);
   });
 });
 

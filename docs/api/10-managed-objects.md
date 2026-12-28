@@ -2285,6 +2285,9 @@ changing `PATCH` that names no relationship includes the ones that are set, and 
 empty has-many. A write that names relationships returns, of those it names, only the
 `returnByDefault` ones, and none it does not name.
 
+Links to `internal/role` (`authzRoles`, or a relationship of your own) follow the same rules. The differences are
+in `docs/api/18-internal-roles.md`, "Links from managed objects".
+
 **Selectors.** `<f>/*` gives the far record's default fields plus `_rev`, `_id` and the
 reference keys. `<f>/<name>` on a has-one gives `<name>`, `_rev` and `_id`. On the throwaway
 has-many it gave only `_rev` and `_id`. On a mapped relationship, such as the stock ones, both

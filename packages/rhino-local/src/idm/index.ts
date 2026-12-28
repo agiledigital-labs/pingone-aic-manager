@@ -6,5 +6,5 @@ export { RUNTIME_SCRIPT_FAULT, RUNTIME_SCRIPT_PATH_FAULT, RUNTIME_SCRIPT_PROVIDE
 export type { DeclaredSync, SyncEvent, SyncOutcome, SyncRun } from "./sync.ts";
 export { Evidence } from "./provenance.ts";
 export type { EndUser } from "./access.ts";
-export type { AccessRule, ConfigInput, Document, EndpointConfig, Hook, ManagedConfig, ManagedType,
+export type { AccessRule, ConfigInput, InternalRole, Document, EndpointConfig, Hook, ManagedConfig, ManagedType,
   PolicyEvaluator, PropertyConfig, Provenance, RestRequest, RestResult, Script } from "./types.ts";

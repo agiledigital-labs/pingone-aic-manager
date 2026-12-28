@@ -2358,8 +2358,24 @@ subresource routes `managed/<type>/<id>/<property>` and `…/<edge id>`, the `<p
 `notifyRelationships`, which run the notified record's `onUpdate`, `postUpdate` and `onSync`.
 A **computed property** (`queryConfig`) is stored, and is recomputed on the record's own
 writes and when a link change notifies it, so it goes stale exactly where AIC's does. A link
-to anything but a type `config/managed` declares (`internal/role`, for one) is the fault
-`idm-relationship/write`.
+to anything but a type `config/managed` declares or an internal role is the fault `idm-relationship/write`.
+
+**Internal roles** can be linked to, from `authzRoles` or a relationship of your own (doc 18, "Links from managed
+objects"). The roles every tenant has (`openidm-admin`, `openidm-authorized`, `openidm-cert`, `openidm-reg`,
+`openidm-tasks-manager`, `platform-provisioning`) are known. Pass your own as `internalRoles` of `IdmConfig`, as
+`internal/role?_queryFilter=true` lists them:
+
+```ts
+const config = new IdmConfig({
+  managed,
+  sync,
+  internalRoles: [{ _id: "service-desk", name: "Service desk" }],
+});
+```
+
+That is then the whole list, and a link to a role that isn't in it is AIC's 400. Without `internalRoles`, a link
+to a role that isn't built in is a fault. `internal/role` itself is not served: reading, querying or writing a role
+is still a fault, and so is `authzMembers`.
 
 Three things are still refused for the whole configuration, before routing: a malformed
 schema or script, a property whose `notifyRelationships` names itself, and a `default` AIC would call invalid or that no probe covered, because AIC

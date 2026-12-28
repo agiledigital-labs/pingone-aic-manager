@@ -12,6 +12,7 @@ import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn 
 import { IdmError, invalidInput, missing } from "./errors.ts";
 import { absentOrdering, type Filter, type Operator, type RuleDimension, type StringPolicy, type StringRule, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
+import { INTERNAL_ROLE, INTERNAL_ROLES, type InternalRoles, isInternalRole, ROLE_MEMBERS } from "./internal-roles.ts";
 import { type Change, changes, collectionOf, compare, computation, compute, COMPUTED, computesFrom, idOf, type Known, type Link, Links, mistyped, passedOn, reached, reference, type Relation, relation, relations, relationship, RELATIONSHIPS, wanted } from "./relationships.ts";
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { DeclaredSyncs } from "./sync.ts";
@@ -83,6 +84,7 @@ export class ManagedStore {
   private readonly newId: () => string;
   /** The type a collection's records have, or undefined for one the supplied config does not declare. */
   private readonly typeOf: (name: string) => ManagedType | undefined;
+  private readonly roles: InternalRoles;
   private readonly links: Links;
   constructor(
     records: Map<string, Document>,
@@ -94,6 +96,7 @@ export class ManagedStore {
     storage: (type: string) => StorageKind,
     linkStorage: (type: string, field: string) => LinkStorage,
     typeOf: (name: string) => ManagedType | undefined,
+    roles: InternalRoles,
     /** The `_id` of a created object that names none, and the key of an alpha_user password's encoded body. */
     newId: () => string = randomUUID,
   ) {
@@ -107,6 +110,7 @@ export class ManagedStore {
     this.storage = storage;
     this.linkStorage = linkStorage;
     this.typeOf = typeOf;
+    this.roles = roles;
     this.links = new Links(newId);
   }
 
@@ -277,7 +281,7 @@ export class ManagedStore {
 
   /** The links a record shows under a relationship. One to a record that is not there does not show. */
   private linked(record: string, one: Relation): Link[] {
-    const found = this.links.from(record, one.name).filter((link) => this.records.has(link.far));
+    const found = this.links.from(record, one.name).filter((link) => isInternalRole(link.far) || this.records.has(link.far));
     if (one.kind === "one" && found.length > 1) missing(this.evidence, `managed relationship: ${record}/${one.name}: more than one link from a has-one relationship`, "idm-relationship/read");
     return found;
   }
@@ -307,6 +311,7 @@ export class ManagedStore {
 
   /** The default fields of a record at the other end of a link, without its own relationships. */
   private far(record: string, op: Operation, mapped: boolean): Far | undefined {
+    if (isInternalRole(record)) return { fields: { ...this.role(record), privileges: null, temporalConstraints: null }, revision: mapped, undecided: new Set() };
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
@@ -316,8 +321,18 @@ export class ManagedStore {
     return { fields, revision: mapped, undecided: new Set(undecided) };
   }
 
+  /** An internal role's own fields, as a read through a link shows them. */
+  private role(record: string): Document {
+    const role = this.roles.get(record);
+    if (!role) missing(this.evidence, `managed relationship: the fields of ${record}, which no internalRoles describe`, "idm-relationship/read");
+    this.evidence.measured("a read through a link to an internal role shows its name, description and condition, and null for its privileges and temporalConstraints", INTERNAL_ROLES);
+    if (role._rev === "0") this.evidence.assumed("an internal role supplied without a _rev is at revision 0");
+    return role;
+  }
+
   /** What a computed property reads of a record its paths lead to. */
   private reachedRecord(record: string, picked: readonly string[] | undefined): Document | undefined {
+    if (isInternalRole(record)) missing(this.evidence, `property behavior queryConfig: a property computed from ${record}`);
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
@@ -340,8 +355,9 @@ export class ManagedStore {
   }
 
   private known(): Known {
-    return { evidence: this.evidence, exists: (record) => this.records.has(record),
-      modelled: (collection) => collection.startsWith("managed/") && this.typeOf(collection.slice("managed/".length)) !== undefined };
+    return { evidence: this.evidence,
+      exists: (record) => !isInternalRole(record) ? this.records.has(record) : this.roles.get(record) ? true : this.roles.complete ? false : undefined,
+      modelled: (collection) => collection === INTERNAL_ROLE || collection.startsWith("managed/") && this.typeOf(collection.slice("managed/".length)) !== undefined };
   }
 
   /** Refuses links to a record whose own side of the relationship is a has-one that already holds another. */
@@ -349,6 +365,7 @@ export class ManagedStore {
     const { reverse } = change.relation;
     if (reverse === null) return;
     for (const item of change.added) {
+      if (isInternalRole(item.far) && reverse === ROLE_MEMBERS) continue; // A has-many.
       const type = this.typeOf(collectionOf(item.far).slice("managed/".length));
       const other = type && relation(type, reverse);
       if (!other) missing(this.evidence, `managed relationship: ${change.relation.type.name}/${change.relation.name}: its reversePropertyName ${reverse} is not a relationship of ${collectionOf(item.far)}`, "idm-relationship/write");
@@ -1059,6 +1076,11 @@ export class ManagedStore {
         missing(this.evidence, `managed relationship: ${at}: a create on a has-one relationship that holds a link. AIC answers 201 and goes on reading the old link; PATCH the record instead`, "idm-relationship/route");
       }
       if (current.some((link) => link.far === item.far)) {
+        if (!by.notifySelf && isInternalRole(item.far) && this.mapped(type, name)) {
+          if (method === "PUT") missing(this.evidence, `managed relationship: ${at}: a PUT of a second link to ${item.far}`, "idm-relationship/route");
+          this.evidence.measured("a second link to one internal role is refused on a mapped relationship's own route", INTERNAL_ROLES);
+          throw new IdmError(412, `Managed object '${key}' has already been assigned relationship '${item.far}'.`, undefined, undefined, true);
+        }
         this.evidence.measured("a second link to one record is refused on the link's own route where the property has notifySelf, and made where it has not", RELATIONSHIPS);
         if (by.notifySelf && method === "PUT") throw gone(edge);
         if (by.notifySelf) throw new IdmError(412, `Managed object '${key}' has already been assigned relationship '${item.far}'.`, undefined, undefined, true);
@@ -1141,10 +1163,12 @@ export class ManagedStore {
       if (names.includes("_refResourceCollection")) this.evidence.assumed("a filter by _refResourceCollection on a generic relationship matches nothing, as one by _ref does");
       this.evidence.measured("a query of a generic relationship's links matches on _refResourceId alone", "docs/api/10-managed-objects.md (Querying a relationship collection)");
     }
-    const farType = far.length > 0 && mapped ? this.typeOf(by.targets[0]!.path.slice("managed/".length)) : undefined;
+    const toRole = far.length > 0 && mapped && by.targets[0]!.path === INTERNAL_ROLE;
+    if (toRole && names.some((name) => name !== "name")) missing(this.evidence, `a query of ${at} that filters by ${names.join(", ")} of an internal role (name was measured)`, "openidm-query-filter");
+    const farType = far.length > 0 && mapped && !toRole ? this.typeOf(by.targets[0]!.path.slice("managed/".length)) : undefined;
     if (farType) this.refusePrivateFilter(farType, filter);
     const policy = stringPolicy(farType?.name ?? at, this.evidence, (field) => farType ? this.jsonStored(farType.name, field) : false);
-    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, farType ? this.queried(link.far, this.records.get(link.far)!) :
+    const rows = this.linked(key, by).filter((link) => matchesFilter(filter, toRole ? this.role(link.far) : farType ? this.queried(link.far, this.records.get(link.far)!) :
       mapped ? reference(link) : { _refResourceId: idOf(link.far) }, policy));
     const { page, cookie } = this.page(rows, `${key}/${by.name}`, query);
     const total = query._totalPagedResultsPolicy;
