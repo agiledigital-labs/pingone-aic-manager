@@ -3,7 +3,8 @@ import { EmulationFailure, EmulationFailureJournal, emulationFailure } from "../
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { EmulationFailureInfo, HostCall, JsonValue } from "../protocol.ts";
-import { HostCallError, type RhinoRunner } from "../runner.ts";
+import { HostCallError } from "../host-error.ts";
+import type { RhinoRunner } from "../runner.ts";
 import { Access, checkPatchBody, security, Tokens, ACCESS, type EndUser } from "./access.ts";
 import { IdmConfig } from "./config.ts";
 import { validateDeclarations } from "./declarations.ts";

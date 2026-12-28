@@ -187,3 +187,11 @@ export function applyPatch(object: Document, operations: JsonValue | undefined, 
   }
   return result;
 }
+
+/** JSON as AIC writes it into a message: `{ "x": 1 }`. */
+export function spaced(value: JsonValue): string {
+  if (Array.isArray(value)) return value.length === 0 ? "[ ]" : `[ ${value.map(spaced).join(", ")} ]`;
+  if (!isDocument(value)) return JSON.stringify(value);
+  const entries = Object.entries(value).map(([name, one]) => `${JSON.stringify(name)}: ${spaced(one as JsonValue)}`);
+  return entries.length === 0 ? "{ }" : `{ ${entries.join(", ")} }`;
+}

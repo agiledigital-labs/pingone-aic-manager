@@ -4,7 +4,7 @@ import { isDocument } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
 import type { Evidence } from "../idm/provenance.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
-import { HostCallError } from "../runner.ts";
+import { HostCallError } from "../host-error.ts";
 import type { HttpMock } from "./types.ts";
 const IDENTITY_SOURCE = "docs/api/14-am-identity-attributes.md (idRepository in a journey, 2026-12-27)";
 const HTTP_BODY_SOURCE =

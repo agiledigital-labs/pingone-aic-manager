@@ -1,7 +1,7 @@
 import { EmulationFailure, responseFailure } from "../emulation.ts";
 /** CREST response and host error projection; throw policy is context-dependent. */
 import type { JobResponse, JsonValue } from "../protocol.ts";
-import { HostCallError } from "../runner.ts";
+import { HostCallError } from "../host-error.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document } from "./types.ts";
 
