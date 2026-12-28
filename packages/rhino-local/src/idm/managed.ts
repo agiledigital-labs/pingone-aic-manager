@@ -1328,6 +1328,7 @@ export class ManagedStore {
         if (!mapped && !positive(filter) || sorted.includes(field)) missing(this.evidence, `a query of ${type.name} whose filter negates or sorts by the relationship ${name}`, "openidm-query-filter");
         if (mapped) {
           this.evidence.measured("of a relationship config/repo.ds maps, pr matches the records that have a link, from either end; any other filter on it matches none, and its negation all", "docs/api/10-managed-objects.md (Querying by a relationship, 2026-12-29)");
+          if (type.name !== "alpha_user") this.evidence.assumed(`a filter on a relationship of ${type.name} answers as one on a relationship of alpha_user does`);
           linked.set(name, relation(type, name)!);
         } else this.evidence.measured("a filter on a relationship property of the queried type matches nothing", "docs/api/10-managed-objects.md (Querying a relationship collection, 2026-10-31)");
       }

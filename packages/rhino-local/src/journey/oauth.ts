@@ -283,6 +283,8 @@ export class OAuth {
         if (badScope && (badCsrf || denied || given.TxId !== undefined)) host.evidence.assumed("a pinned client's bad scope is refused before its journey is done whatever its csrf, decision and TxId");
         return scopeRefusal !== undefined ? refuse("invalid_scope", scopeRefusal) : this.unfinished(request, given, client.id, pinned);
       }
+      host.evidence.assumed("a transaction can be finished however long ago it began");
+      if (given.acr_values !== undefined) host.evidence.assumed("acr_values does not change the acr that a pinned client's id token has");
       // AM leaves the transaction to finish another time when it refuses.
       if (!badCsrf && !denied && badScope) host.evidence.assumed("a bad scope leaves a finished journey's transaction unused, as a refused csrf and decision do");
     } else {
@@ -566,6 +568,7 @@ export class OAuth {
     const mine = this.override(client, name), realm = this.realm(`coreOAuth2Config.${name}`) ?? "";
     const own = mine !== undefined && mine !== "PROVIDER";
     if (own && NONE.includes(mine as string) && !NONE.includes(realm as string)) this.host.missing(`a client whose ${name} is empty where the realm has one`);
+    if (!own && !NONE.includes(realm as string)) this.host.evidence.assumed(`the realm's ${name} runs for a client without one of its own, as a client's own does`);
     const script = own ? mine : realm;
     if (typeof script !== "string") this.host.missing(`${name}: ${JSON.stringify(script)}`);
     return NONE.includes(script) ? undefined : script;
@@ -581,7 +584,8 @@ export class OAuth {
     const pinned = this.pinned(client) !== undefined;
     if (pinned) host.evidence.measured("the id token of a client with a treeName has the first of its defaultAcrValues as acr, or no acr", PINNED_SOURCE);
     else host.evidence.assumed("the acr of an id token is \"0\", as after a journey that left the authentication level at 0");
-    const acr = pinned ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues")[0] : "0";
+    const acr = pinned ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues")[0] : "0", mapping = this.realm("advancedOIDCConfig.loaMapping");
+    if (pinned && acr !== undefined && (!isDocument(mapping) || Object.hasOwn(mapping, acr))) host.evidence.assumed("the first of a pinned client's defaultAcrValues is the acr when the realm's loaMapping has it too");
     return {
       at_hash: halfHash(access), auditTrackingId: trackingId(), iss: this.issuer(request), tokenName: "id_token", ...(code.nonce === undefined ? {} : { nonce: code.nonce }), sid: session.sid,
       aud: client.id, c_hash: halfHash(codeText), ...(acr === undefined ? {} : { acr }), "org.forgerock.openidconnect.ops": session.ops, ...(code.state === undefined ? {} : { s_hash: halfHash(code.state) }), azp: client.id,

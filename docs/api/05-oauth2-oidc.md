@@ -428,7 +428,9 @@ Realm `alpha`, a throwaway client, user and journeys, deleted afterwards.
   login page with `authIndexType=service&authIndexValue=[Empty]`, with a session
   or without one, and gives no code.
 
-Not measured: a key mapped to a journey, and an `acr_values` that is a key.
+Not measured: a key mapped to a journey, and an `acr_values` that is a key. Of a
+client with a `treeName`: the id token's `acr` when `acr_values` was sent or when
+its first default is a key, and how long its transaction can still be finished.
 
 ### Terraform
 

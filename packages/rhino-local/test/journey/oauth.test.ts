@@ -668,7 +668,8 @@ describe("may-act scripts", () => {
 
   it("runs the realm's, and the id token's only with the openid scope", async () => {
     const config = { oauthProvider: { coreOAuth2Config: { accessTokenMayActScript: "access", oidcMayActScript: "id" }, pluginsConfig: {} } };
-    const { status, accessToken, idToken } = await exchange({ config, scripts: { access: may(`token.setMayAct({ sub: "a" });`), id: may(`throw new Error("ran");`) } }, ["extra"]);
+    const { status, accessToken, idToken, provenance } = await exchange({ config, scripts: { access: may(`token.setMayAct({ sub: "a" });`), id: may(`throw new Error("ran");`) } }, ["extra"]);
+    expect(provenance).toContainEqual({ kind: "assumed", behavior: "the realm's accessTokenMayActScript runs for a client without one of its own, as a client's own does" });
     expect({ status, may_act: accessToken?.may_act, idToken }).toEqual({ status: 200, may_act: { sub: "a" }, idToken: undefined });
   });
 
@@ -736,8 +737,10 @@ describe("default ACR values", () => {
 
   it.each<[string[], string | undefined]>([[["login", "gold"], "login"], [[], undefined]])("gives a pinned client's id token the first of %j as its acr", async (defaults, acr) => {
     const { engine, session } = await setup(given(defaults, "t"));
-    const { status, idToken } = await engine.exchangeSession(session, { clientId: "app", scopes });
+    const { status, idToken, provenance } = await engine.exchangeSession(session, { clientId: "app", scopes });
     expect({ status, acr: idToken?.acr, has: "acr" in idToken! }).toEqual({ status: 200, acr, has: acr !== undefined });
+    // Its loaMapping has login, which was not measured with a treeName.
+    expect(JSON.stringify(provenance).includes("when the realm's loaMapping has it too")).toBe(acr === "login");
   });
 });
 
@@ -786,6 +789,16 @@ describe("a client with a journey of its own", () => {
     const again = await get(session, query);
     expect(again).toMatchObject({ at: LOGIN, params: { authIndexType: "composite_advice" } });
     expect(again.params.authIndexValue).not.toBe(params.authIndexValue);
+  });
+
+  it("says that the age of a transaction and what acr_values does to its acr are assumed", async () => {
+    const { approve, get, back } = await pinned();
+    const said = async (more: Record<string, string>) => {
+      const { params } = await get(undefined, { client_id: "app", response_type: "code", redirect_uri: CB, scope: "openid", ...more });
+      const done = await get(await approve(params), back(params));
+      return done.provenance.filter((entry) => entry.kind === "assumed" && /however long ago|^acr_values/.test(entry.behavior)).length;
+    };
+    expect([await said({}), await said({ acr_values: "silver" })]).toEqual([1, 2]);
   });
 
   const post = (engine: JourneyEmulator, session: string | undefined, query: Record<string, string>, form: Record<string, string>) =>

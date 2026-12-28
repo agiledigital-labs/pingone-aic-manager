@@ -149,6 +149,13 @@ describe("a query of users by their links", () => {
     const { status, body } = await call("GET", "alpha_user", undefined, { _queryFilter, _sortKeys: "userName" });
     expect([status, (body.result as Document[] | undefined)?.map((one) => one.userName)]).toEqual([200, found]);
   });
+  it.each([["alpha_user", "manager pr", false], ["alpha_role", "members pr", true]])("on %s is assumed when no such query was measured", async (type, _queryFilter, assumed) => {
+    const member = { ...toUser("roles"), notifySelf: true }, roles = { type: "array", returnByDefault: false, items: { ...toUser("members"), resourceCollection: [{ path: "managed/alpha_role", label: "Role" }] } };
+    emu = new IdmEmulator(config({ managed: { objects: [{ ...user, schema: { properties: { ...user.schema.properties, roles } } },
+      { name: "alpha_role", schema: { properties: { name: S, members: { type: "array", returnByDefault: false, items: member } } } }] as unknown as ManagedType[] } }), runner);
+    const { status, provenance } = await emu.request({ method: "GET", path: `managed/${type}`, query: { _queryFilter } });
+    expect([status, provenance.some((entry) => entry.kind === "assumed" && entry.behavior.startsWith("a filter on a relationship of"))]).toEqual([200, assumed]);
+  });
   it("no longer finds a record whose link was removed, from either end", async () => {
     await patch(USER, "replace", "/authzRoles", []);
     await call("DELETE", OTHER);
