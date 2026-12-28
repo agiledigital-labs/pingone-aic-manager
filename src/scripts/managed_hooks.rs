@@ -22,7 +22,7 @@
 //!   cannot read or write — they are skipped, never converted or dropped.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, RemoteRef, RemoteScript};
+use super::{Kind, RemoteRef, RemoteScript, Wanted};
 use crate::managed::api::is_inline_hook;
 use crate::{Error, Result};
 use serde_json::Value;
@@ -90,10 +90,22 @@ fn hook_slot<'a>(doc: &'a mut Value, object: &str, hook: &str) -> Result<&'a mut
     })
 }
 
-pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    let doc = fetch_managed_doc(tenant).await?;
+pub async fn list(tenant: &str) -> Result<Vec<RemoteRef>> {
+    refs_from_doc(&fetch_managed_doc(tenant).await?)
+}
+
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    let mut doc = fetch_managed_doc(tenant).await?;
+    refs_from_doc(&doc)?
+        .iter()
+        .filter(|reference| wanted(reference))
+        .map(|reference| script_in(&mut doc, &reference.name))
+        .collect()
+}
+
+fn refs_from_doc(doc: &Value) -> Result<Vec<RemoteRef>> {
     let mut out = Vec::new();
-    for obj in objects_of(&doc)? {
+    for obj in objects_of(doc)? {
         let Some(obj_name) = obj.get("name").and_then(Value::as_str) else {
             continue;
         };
@@ -110,14 +122,20 @@ pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
     // The wire document order is object-definition order; sort for stable
     // list/picker output.
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    // A name twice in the document reaches the same slot both times.
+    out.dedup_by(|a, b| a.name == b.name);
     Ok(out)
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {
     let name = name_from_id(id);
+    parse_name(name)?;
+    script_in(&mut fetch_managed_doc(tenant).await?, name)
+}
+
+fn script_in(doc: &mut Value, name: &str) -> Result<RemoteScript> {
     let (object, hook) = parse_name(name)?;
-    let mut doc = fetch_managed_doc(tenant).await?;
-    let slot = hook_slot(&mut doc, object, hook)?;
+    let slot = hook_slot(doc, object, hook)?;
     if !is_inline_hook(slot) {
         return Err(Error::Config(format!(
             "hook '{name}' is not an inline-source hook (file-backed hooks are read-only)"

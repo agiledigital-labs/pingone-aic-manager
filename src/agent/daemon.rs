@@ -872,29 +872,36 @@ async fn build_client_from_cache(
         .cloned()
         .ok_or_else(|| Error::Config(format!("unknown tenant: {tenant}")))?;
     let client = Arc::new(AicClient::new(tcfg, jwk));
-    publish(
+    Ok(publish(
         &mut *state.write().await,
         tenant,
-        &client,
+        client,
         generation,
         &bytes,
-    );
-    Ok(client)
+    ))
 }
 
 /// Cache `client` only if nothing it was built from has been invalidated
 /// since: the generation it captured with its JWK, and the config bytes it
 /// parsed. Otherwise it serves the one request that built it and is dropped.
+///
+/// Returns the client to use. Requests that arrive together each build one, and
+/// all but the first take the first's, so they share its token and connections.
 fn publish(
     s: &mut AgentState,
     tenant: &str,
-    client: &Arc<AicClient>,
+    client: Arc<AicClient>,
     generation: u64,
     config: &[u8],
-) {
+) -> Arc<AicClient> {
     if s.generation == generation && s.config_stamp.as_deref() == Some(config) {
-        s.clients.insert(tenant.to_string(), client.clone());
+        return s
+            .clients
+            .entry(tenant.to_string())
+            .or_insert(client)
+            .clone();
     }
+    client
 }
 
 /// Used by the foreground subcommand to print where the agent is running.
@@ -1184,6 +1191,24 @@ mod tests {
     /// token requests the new scope. The control is the test below: nothing
     /// changed, and the same client is reused.
     #[tokio::test]
+    async fn requests_that_arrive_together_share_one_client() {
+        let project = test_project();
+        save_config(&project, &["sandbox"]);
+        project
+            .paths
+            .save_keys_plain(br#"{"sandbox":{"cached":"jwk"}}"#)
+            .unwrap();
+        let state = state(&project);
+        set_vault(state.clone(), Vault::Plain { cache: None }).await;
+
+        // Neither saw the other's client before building its own.
+        let first = build_client("sandbox", state.clone()).await.unwrap();
+        let second = build_client("sandbox", state.clone()).await.unwrap();
+
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[tokio::test]
     async fn a_config_edit_rebuilds_clients() {
         let project = test_project();
         save_config(&project, &["sandbox"]);
@@ -1376,12 +1401,12 @@ mod tests {
         let mut s = state.write().await;
         let captured = s.generation;
         s.invalidate_clients();
-        publish(&mut s, "sandbox", &client, captured, &bytes);
+        publish(&mut s, "sandbox", client.clone(), captured, &bytes);
         assert!(!s.clients.contains_key("sandbox"));
 
         // Control: the current generation and stamp do cache.
         let current = s.generation;
-        publish(&mut s, "sandbox", &client, current, &bytes);
+        publish(&mut s, "sandbox", client.clone(), current, &bytes);
         assert!(s.clients.contains_key("sandbox"));
     }
 

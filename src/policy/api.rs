@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::aic::api::ApiCall;
 use crate::{Error, Result};
+use url::form_urlencoded::Serializer;
 
 /// Policies and policy sets. Resource types and the type catalogs answer on
 /// the default `resource=1.0` and must not send this.
@@ -58,6 +59,42 @@ fn validate_name(kind: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// AM answers 400 with no body for any policy or policy-set path holding one of
+/// these, encoded or not. A query on `name` finds the same object.
+fn path_refused(name: &str) -> bool {
+    name.contains(['(', ')', '\'', '%', '*', '!'])
+}
+
+fn name_query_path(collection: &str, name: &str) -> String {
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+    let query = Serializer::new(String::new())
+        .append_pair("_queryFilter", &format!("name eq \"{quoted}\""))
+        .finish();
+    format!("{collection}?{query}")
+}
+
+/// The one object called exactly `name`: the query itself ignores letter case.
+fn named(body: &Value, what: &str, name: &str) -> Result<Value> {
+    results(body, what)?
+        .into_iter()
+        .find(|item| item.get("name").and_then(Value::as_str) == Some(name))
+        .ok_or_else(|| Error::Api {
+            status: 404,
+            body: format!("{what} {name:?} does not exist"),
+        })
+}
+
+async fn read_named(tenant: &str, collection: &str, what: &str, name: &str) -> Result<Value> {
+    validate_name(what, name)?;
+    if path_refused(name) {
+        let path = name_query_path(collection, name);
+        let body = crate::aic::api::get_versioned(tenant, &path, ENTITLEMENT_VERSION).await?;
+        return named(&body, what, name);
+    }
+    let path = format!("{collection}/{name}");
+    crate::aic::api::get_versioned(tenant, &path, ENTITLEMENT_VERSION).await
+}
+
 fn results(body: &Value, what: &str) -> Result<Vec<Value>> {
     body.get("result")
         .and_then(Value::as_array)
@@ -92,9 +129,7 @@ pub async fn list_policies(tenant: &str, realm: &str) -> Result<Vec<Value>> {
 }
 
 pub async fn read_policy(tenant: &str, realm: &str, name: &str) -> Result<Value> {
-    validate_name("policy", name)?;
-    let path = format!("{}/{name}", policies_path(realm));
-    crate::aic::api::get_versioned(tenant, &path, ENTITLEMENT_VERSION).await
+    read_named(tenant, &policies_path(realm), "policy", name).await
 }
 
 pub async fn create_policy(tenant: &str, realm: &str, body: Value, prod: bool) -> Result<Value> {
@@ -131,9 +166,7 @@ pub async fn list_sets(tenant: &str, realm: &str) -> Result<Vec<Value>> {
 }
 
 pub async fn read_set(tenant: &str, realm: &str, name: &str) -> Result<Value> {
-    validate_name("policy set", name)?;
-    let path = format!("{}/{name}", sets_path(realm));
-    crate::aic::api::get_versioned(tenant, &path, ENTITLEMENT_VERSION).await
+    read_named(tenant, &sets_path(realm), "policy set", name).await
 }
 
 pub async fn create_set(tenant: &str, realm: &str, body: Value, prod: bool) -> Result<Value> {
@@ -368,6 +401,28 @@ mod tests {
         assert!(validate_name("policy", "CapTokenDemo_OrdersRead").is_ok());
         // Dots are legal and the demo relies on them.
         assert!(validate_name("policy", "CapTokenDemoScope_orders.read").is_ok());
+    }
+
+    #[test]
+    fn a_name_am_refuses_in_a_path_is_read_by_a_query_for_exactly_that_name() {
+        for name in ["Orders (read)", "it's", "50%", "a*", "a!"] {
+            assert!(path_refused(name), "{name}");
+        }
+        for name in ["Orders read", "orders.read", "a:b", "a&b", "a[b", "a\"b"] {
+            assert!(!path_refused(name), "{name}");
+        }
+        assert_eq!(
+            name_query_path("/policies", "A (\"b\")"),
+            "/policies?_queryFilter=name+eq+%22A+%28%5C%22b%5C%22%29%22"
+        );
+
+        let body = json!({"result": [{"name": "ORDERS (READ)"}, {"name": "Orders (read)"}]});
+        assert_eq!(
+            named(&body, "policy", "Orders (read)").unwrap()["name"],
+            "Orders (read)"
+        );
+        let absent = named(&body, "policy", "orders (read)").unwrap_err();
+        assert!(is_not_found(&absent));
     }
 
     #[test]

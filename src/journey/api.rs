@@ -5,6 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf, is_separator};
 
+use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -614,6 +615,9 @@ pub(crate) fn journey_refs(tree: &Value, nodes: &Map<String, Value>) -> Result<V
     }
 }
 
+/// How many trees or nodes one command reads from the tenant at once.
+pub(crate) const READ_CONCURRENCY: usize = 8;
+
 /// The tree and every node it lists that exists, or an error naming each node
 /// that could not be read. A page's children count as listed: they are read
 /// after the page that names them, and recursively. The result is then held
@@ -630,39 +634,51 @@ pub(crate) fn journey_refs(tree: &Value, nodes: &Map<String, Value>) -> Result<V
 /// absent, and is left out: that is what lets `journey push --force` re-create
 /// it from a local export. Every node of every journey in alpha and bravo (960)
 /// read 200 the same day, so neither case is routine.
-async fn assemble_export_with<F, Fut>(tree: Value, mut fetch_node: F) -> Result<JourneyExport>
+async fn assemble_export_with<F, Fut>(
+    tree: Value,
+    concurrency: usize,
+    mut fetch_node: F,
+) -> Result<JourneyExport>
 where
     F: FnMut(String, String) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    let mut queue: VecDeque<(String, String)> = node_refs(&tree)?.into();
-    let mut seen: HashSet<String> = queue.iter().map(|(id, _)| id.clone()).collect();
+    // One level at a time: the tree's own nodes, then their pages' children.
+    let mut level: Vec<(String, String)> = node_refs(&tree)?;
+    let mut seen: HashSet<String> = level.iter().map(|(id, _)| id.clone()).collect();
     let mut nodes = Map::new();
     let mut unread = Vec::new();
-    while let Some((id, node_type)) = queue.pop_front() {
-        match fetch_node(node_type.clone(), id.clone()).await {
-            // A success whose body is not a config — `null` (an empty body
-            // decodes to it) or any non-object — is not an answer about the
-            // node either, so it is unread like a failure, never exported.
-            Ok(node) if !node.is_object() => unread.push(format!(
-                "{node_type}/{id} (came back as {}, not a config)",
-                shape(Some(&node))
-            )),
-            Ok(node) => {
-                match page_children(&id, &node_type, &node) {
-                    Ok(children) => {
-                        for child in children {
-                            if seen.insert(child.id.clone()) {
-                                queue.push_back((child.id, child.node_type));
+    while !level.is_empty() {
+        let reads: Vec<_> = level
+            .iter()
+            .map(|(id, node_type)| fetch_node(node_type.clone(), id.clone()))
+            .collect();
+        let read: Vec<Result<Value>> = stream::iter(reads).buffered(concurrency).collect().await;
+        for ((id, node_type), outcome) in std::mem::take(&mut level).into_iter().zip(read) {
+            match outcome {
+                // A success whose body is not a config — `null` (an empty body
+                // decodes to it) or any non-object — is not an answer about the
+                // node either, so it is unread like a failure, never exported.
+                Ok(node) if !node.is_object() => unread.push(format!(
+                    "{node_type}/{id} (came back as {}, not a config)",
+                    shape(Some(&node))
+                )),
+                Ok(node) => {
+                    match page_children(&id, &node_type, &node) {
+                        Ok(children) => {
+                            for child in children {
+                                if seen.insert(child.id.clone()) {
+                                    level.push((child.id, child.node_type));
+                                }
                             }
                         }
+                        Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
                     }
-                    Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
+                    nodes.insert(id, node);
                 }
-                nodes.insert(id, node);
+                Err(Error::Api { status: 404, .. }) => {}
+                Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
             }
-            Err(Error::Api { status: 404, .. }) => {}
-            Err(error) => unread.push(format!("{node_type}/{id} ({error})")),
         }
     }
     if !unread.is_empty() {
@@ -679,7 +695,7 @@ where
 
 pub async fn pull(tenant: &str, realm: &str, name: &str) -> Result<JourneyExport> {
     let tree = read_tree(tenant, realm, name).await?;
-    assemble_export_with(tree, |node_type, node_id| async move {
+    assemble_export_with(tree, READ_CONCURRENCY, |node_type, node_id| async move {
         read_node(tenant, realm, &node_type, &node_id).await
     })
     .await
@@ -724,7 +740,9 @@ where
 {
     let local_refs = journey_refs(&local.tree, &local.nodes)?;
     let remote = match read_tree().await {
-        Ok(tree) => Some(assemble_export_with(tree, &mut fetch_node).await?),
+        // One at a time: a node's reply must not wait on a slower one, or an
+        // edit made meanwhile would pass the drift check and be overwritten.
+        Ok(tree) => Some(assemble_export_with(tree, 1, &mut fetch_node).await?),
         Err(Error::Api { status: 404, .. }) => None,
         Err(error) => return Err(error),
     };
@@ -1274,14 +1292,15 @@ mod tests {
             ),
         ]);
 
-        let export = assemble_export_with(tree.clone(), move |node_type, node_id| {
-            let result = stub
-                .remove(&(node_type, node_id))
-                .ok_or_else(|| Error::Config("unexpected node request".into()));
-            async move { result }
-        })
-        .await
-        .unwrap();
+        let export =
+            assemble_export_with(tree.clone(), READ_CONCURRENCY, move |node_type, node_id| {
+                let result = stub
+                    .remove(&(node_type, node_id))
+                    .ok_or_else(|| Error::Config("unexpected node request".into()));
+                async move { result }
+            })
+            .await
+            .unwrap();
 
         assert_eq!(export.tree, tree);
         assert_eq!(export.nodes.len(), 2);
@@ -1315,14 +1334,16 @@ mod tests {
             }
         };
 
-        let error = assemble_export_with(tree.clone(), fetch(true))
+        let error = assemble_export_with(tree.clone(), READ_CONCURRENCY, fetch(true))
             .await
             .expect_err("an unread node is not an absent one")
             .to_string();
         assert!(error.contains("OddBuiltInNode/busy"), "{error}");
         assert!(!error.contains("gone"), "{error}");
 
-        let export = assemble_export_with(tree, fetch(false)).await.unwrap();
+        let export = assemble_export_with(tree, READ_CONCURRENCY, fetch(false))
+            .await
+            .unwrap();
         let mut ids: Vec<&String> = export.nodes.keys().collect();
         ids.sort();
         assert_eq!(
@@ -1360,7 +1381,9 @@ mod tests {
                 }
             }
         };
-        let export = assemble_export_with(page_tree(), fetch).await.unwrap();
+        let export = assemble_export_with(page_tree(), READ_CONCURRENCY, fetch)
+            .await
+            .unwrap();
         let mut ids: Vec<&String> = export.nodes.keys().collect();
         ids.sort();
         assert_eq!(ids, ["page", "script", "user", "zafter"]);
@@ -1369,7 +1392,7 @@ mod tests {
         // map the tree alone names.
         let tree = json!({"nodes": {"a": {"nodeType": "SetSuccessUrlNode"}}});
         let mut requests = Vec::new();
-        let export = assemble_export_with(tree, |node_type, id| {
+        let export = assemble_export_with(tree, READ_CONCURRENCY, |node_type, id| {
             requests.push((node_type, id.clone()));
             async move { Ok(json!({"_id": id})) }
         })
@@ -1380,6 +1403,67 @@ mod tests {
             requests,
             [("SetSuccessUrlNode".to_string(), "a".to_string())]
         );
+    }
+
+    /// Counts how many reads of a node are waiting at once.
+    #[derive(Default)]
+    struct Overlap {
+        waiting: std::cell::Cell<usize>,
+        peak: std::cell::Cell<usize>,
+    }
+
+    impl Overlap {
+        async fn read(&self, id: String) -> Result<Value> {
+            self.waiting.set(self.waiting.get() + 1);
+            self.peak.set(self.peak.get().max(self.waiting.get()));
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            self.waiting.set(self.waiting.get() - 1);
+            Ok(json!({"_id": id}))
+        }
+    }
+
+    fn wide_tree(count: usize) -> Value {
+        let nodes: Map<String, Value> = (0..count)
+            .map(|n| (format!("n{n:02}"), json!({"nodeType": "SetSuccessUrlNode"})))
+            .collect();
+        json!({"_id": "t", "nodes": nodes})
+    }
+
+    #[tokio::test]
+    async fn an_export_reads_nodes_together_up_to_the_limit() {
+        let count = READ_CONCURRENCY * 2 + 1;
+        let overlap = Overlap::default();
+
+        let export =
+            assemble_export_with(wide_tree(count), READ_CONCURRENCY, |_, id| overlap.read(id))
+                .await
+                .unwrap();
+
+        assert_eq!(overlap.peak.get(), READ_CONCURRENCY);
+        assert_eq!(export.nodes.len(), count);
+        // Each reply is stored under the node that was asked for.
+        for (id, config) in &export.nodes {
+            assert_eq!(config["_id"], json!(id));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_reads_the_tenants_nodes_one_at_a_time() {
+        let overlap = Overlap::default();
+        let local = JourneyExport {
+            tree: wide_tree(0),
+            nodes: Map::new(),
+        };
+
+        push_preflight_with(
+            &local,
+            || async { Ok(wide_tree(5)) },
+            |_, id| overlap.read(id),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(overlap.peak.get(), 1);
     }
 
     #[tokio::test]
@@ -1400,13 +1484,13 @@ mod tests {
                 }
             }
         };
-        let error = assemble_export_with(page_tree(), fetch(true))
+        let error = assemble_export_with(page_tree(), READ_CONCURRENCY, fetch(true))
             .await
             .expect_err("an unread child is not an absent one")
             .to_string();
         assert!(error.contains("ScriptedDecisionNode/script"), "{error}");
         assert!(!error.contains("user"), "{error}");
-        let export = assemble_export_with(page_tree(), fetch(false))
+        let export = assemble_export_with(page_tree(), READ_CONCURRENCY, fetch(false))
             .await
             .unwrap();
         assert!(!export.nodes.contains_key("user"));
@@ -1424,7 +1508,7 @@ mod tests {
                 other => Ok(json!({"_id": other})),
             }
         };
-        let error = assemble_export_with(page_tree(), fetch)
+        let error = assemble_export_with(page_tree(), READ_CONCURRENCY, fetch)
             .await
             .expect_err("a page without `nodes` is an incomplete read")
             .to_string();
@@ -1450,7 +1534,7 @@ mod tests {
                 }
             }
         };
-        let error = assemble_export_with(page_tree(), fetch)
+        let error = assemble_export_with(page_tree(), READ_CONCURRENCY, fetch)
             .await
             .expect_err("pull refuses")
             .to_string();

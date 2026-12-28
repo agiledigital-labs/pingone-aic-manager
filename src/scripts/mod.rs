@@ -30,6 +30,7 @@ pub mod cli;
 pub mod gate;
 pub mod gitfind;
 pub mod idm;
+mod idm_config;
 pub mod ids;
 pub mod managed_hooks;
 pub mod managed_types;
@@ -45,6 +46,7 @@ pub mod view;
 pub mod workspace;
 
 use crate::Result;
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -70,6 +72,10 @@ pub(crate) fn refuse_chosen_id(opts: &NewScriptOpts) -> Result<()> {
         None => Ok(()),
     }
 }
+
+/// Which scripts a whole listing should return. One that is not wanted is never
+/// resolved, so a broken slot fails only the command that asked for it.
+type Wanted<'a> = dyn Fn(&RemoteRef) -> bool + Sync + 'a;
 
 /// The script-like resource families we sync. The single dispatch point for
 /// all AM-vs-IDM differences.
@@ -170,12 +176,31 @@ impl Kind {
     // ----- async I/O (delegates to the per-kind module) ------------------
 
     pub async fn list(self, tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
+        let scripts = match self {
+            Kind::Am => return am::list(tenant, realm).await,
+            Kind::IdmManagedHook => return managed_hooks::list(tenant).await,
+            Kind::IdmSyncMapping => return sync_mapping::list(tenant).await,
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                self.list_whole(tenant, realm, &|_| true).await?
+            }
+        };
+        Ok(scripts.into_iter().map(|script| script.reference).collect())
+    }
+
+    /// The `wanted` scripts of this kind with their configs. No kind needs a second
+    /// request for the bodies: each listing already carries them.
+    pub async fn list_whole(
+        self,
+        tenant: &str,
+        realm: &str,
+        wanted: &Wanted<'_>,
+    ) -> Result<Vec<RemoteScript>> {
         match self {
-            Kind::Am => am::list(tenant, realm).await,
-            Kind::IdmEndpoint => idm::list(tenant, realm).await,
-            Kind::IdmSchedule => schedule::list(tenant, realm).await,
-            Kind::IdmManagedHook => managed_hooks::list(tenant, realm).await,
-            Kind::IdmSyncMapping => sync_mapping::list(tenant, realm).await,
+            Kind::Am => am::list_whole(tenant, realm, wanted).await,
+            Kind::IdmEndpoint => idm::list_whole(tenant, wanted).await,
+            Kind::IdmSchedule => schedule::list_whole(tenant, wanted).await,
+            Kind::IdmManagedHook => managed_hooks::list_whole(tenant, wanted).await,
+            Kind::IdmSyncMapping => sync_mapping::list_whole(tenant, wanted).await,
         }
     }
 
@@ -205,9 +230,8 @@ impl Kind {
     ) -> Result<serde_json::Value> {
         match self {
             Kind::Am => am::write(tenant, realm, script, confirmed_prod, permit).await,
-            Kind::IdmEndpoint => idm::write(tenant, realm, script, confirmed_prod, permit).await,
-            Kind::IdmSchedule => {
-                schedule::write(tenant, realm, script, confirmed_prod, permit).await
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                idm_config::write(tenant, script, confirmed_prod, permit).await
             }
             Kind::IdmManagedHook => {
                 managed_hooks::write(tenant, realm, script, confirmed_prod, permit).await
@@ -253,8 +277,9 @@ impl Kind {
     ) -> Result<serde_json::Value> {
         match self {
             Kind::Am => am::delete(tenant, realm, id, confirmed_prod).await,
-            Kind::IdmEndpoint => idm::delete(tenant, realm, id, confirmed_prod).await,
-            Kind::IdmSchedule => schedule::delete(tenant, realm, id, confirmed_prod).await,
+            Kind::IdmEndpoint | Kind::IdmSchedule => {
+                idm_config::delete(tenant, id, confirmed_prod).await
+            }
             Kind::IdmManagedHook => managed_hooks::delete(tenant, realm, id, confirmed_prod).await,
             Kind::IdmSyncMapping => sync_mapping::delete(tenant, realm, id, confirmed_prod).await,
         }
@@ -392,6 +417,24 @@ pub struct Namespace {
     pub kind: Kind,
     /// `Some(realm)` for AM; `None` for tenant-global IDM kinds.
     pub realm: Option<String>,
+}
+
+/// List each namespace, all at once. The lists, and which failure is reported,
+/// follow the order given.
+pub async fn list_namespaces(
+    tenant: &str,
+    namespaces: Vec<Namespace>,
+) -> Result<Vec<(Namespace, Vec<RemoteRef>)>> {
+    let lists: Vec<_> = namespaces
+        .iter()
+        .map(|ns| ns.kind.list(tenant, ns.realm_arg()))
+        .collect();
+    // Ordered, so the first failure ends it without waiting for later lists.
+    let listed: Vec<Vec<RemoteRef>> = stream::iter(lists)
+        .buffered(namespaces.len().max(1))
+        .try_collect()
+        .await?;
+    Ok(namespaces.into_iter().zip(listed).collect())
 }
 
 impl Namespace {

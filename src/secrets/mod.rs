@@ -8,8 +8,8 @@
 //! - [`view`] renders the secrets half of the ESV dashboard.
 //! - [`cli`] implements `aic esv secret` commands.
 //!
-//! The shared-poll seam is deliberate: [`crate::esv::ops::apply_refresh`]
-//! forwards the secret payload to [`ops::apply_refresh`]. Secret values are
+//! The shared-poll seam is deliberate: [`crate::esv::ops::refresh_tenant`] reads
+//! both halves and sends the secrets to [`ops::apply_refresh`]. Secret values are
 //! write-only, so successful writes are reconciled by refetching metadata
 //! rather than caching plaintext.
 //!

@@ -5,7 +5,7 @@
 //! [`crate::policy::api`]'s problem, so everything here goes through
 //! `upsert_*`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -309,22 +309,24 @@ fn validate_file_name(kind: Kind, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn object_path(kind: Kind, tenant: &str, realm: &str, name: &str) -> Result<PathBuf> {
-    validate_file_name(kind, name)?;
-    Ok(ProjectConfig::workspace_tree(tenant)
+fn object_dir(kind: Kind, tenant: &str, realm: &str) -> PathBuf {
+    ProjectConfig::workspace_tree(tenant)
         .join("policy")
         .join(realm)
         .join(kind.dir())
-        .join(format!("{name}.json")))
+}
+
+const SNAPSHOT_DIR: &str = ".snapshots";
+
+fn object_path(kind: Kind, tenant: &str, realm: &str, name: &str) -> Result<PathBuf> {
+    validate_file_name(kind, name)?;
+    Ok(object_dir(kind, tenant, realm).join(format!("{name}.json")))
 }
 
 fn snapshot_path(kind: Kind, tenant: &str, realm: &str, name: &str) -> Result<PathBuf> {
     validate_file_name(kind, name)?;
-    Ok(ProjectConfig::workspace_tree(tenant)
-        .join("policy")
-        .join(realm)
-        .join(kind.dir())
-        .join(".snapshots")
+    Ok(object_dir(kind, tenant, realm)
+        .join(SNAPSHOT_DIR)
         .join(format!("{name}.json")))
 }
 
@@ -381,12 +383,62 @@ fn read_pull_file(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// The workspace files and snapshots as they were **before** the tenant was
+/// asked. A push from another terminal while the reply is on its way makes the
+/// reply the older version; judged against files read afterwards, it would look
+/// like an update to an unedited file and roll that push back. Judged against
+/// these, the installer's recheck sees the file has changed, and refuses.
+#[derive(Default)]
+struct LocalCopies(HashMap<PathBuf, Result<Vec<u8>>>);
+
+impl LocalCopies {
+    fn of(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self(
+            paths
+                .into_iter()
+                .filter_map(|path| {
+                    let bytes = read_pull_file(&path).transpose()?;
+                    Some((path, bytes))
+                })
+                .collect(),
+        )
+    }
+
+    /// Every object file and snapshot under `dir`.
+    fn in_dir(dir: &Path) -> Result<Self> {
+        let mut paths = Vec::new();
+        for dir in [dir, &dir.join(SNAPSHOT_DIR)] {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(Error::Config(format!("read {}: {error}", dir.display())));
+                }
+            };
+            for entry in entries {
+                let path = entry?.path();
+                // A named pipe would block the read, so regular files only.
+                if path.extension().is_some_and(|ext| ext == "json") && path.is_file() {
+                    paths.push(path);
+                }
+            }
+        }
+        Ok(Self::of(paths))
+    }
+
+    /// What `path` held, `None` if there was no such file.
+    fn take(&mut self, path: &Path) -> Result<Option<Vec<u8>>> {
+        self.0.remove(path).transpose()
+    }
+}
+
 struct PullEntry {
     name: String,
     content: Value,
     path: PathBuf,
     snapshot: PathBuf,
     local: Option<Vec<u8>>,
+    snapshot_bytes: Option<Vec<u8>>,
     decision: PullDecision,
 }
 
@@ -396,9 +448,10 @@ fn prepare_pull_entry(
     content: Value,
     path: PathBuf,
     snapshot: PathBuf,
+    copies: &mut LocalCopies,
 ) -> Result<PullEntry> {
-    let local = read_pull_file(&path)?;
-    let snapshot_bytes = read_pull_file(&snapshot)?;
+    let local = copies.take(&path)?;
+    let snapshot_bytes = copies.take(&snapshot)?;
     let decision = pull_decision(
         kind,
         &name,
@@ -412,6 +465,7 @@ fn prepare_pull_entry(
         path,
         snapshot,
         local,
+        snapshot_bytes,
         decision,
     })
 }
@@ -452,7 +506,8 @@ fn install_pull_entry(
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
     let local = read_pull_file(&entry.path)?;
-    if local != entry.local {
+    // The snapshot too: a push advances it and leaves the file as it was.
+    if local != entry.local || read_pull_file(&entry.snapshot)? != entry.snapshot_bytes {
         return Err(Error::Config(format!(
             "{} {} changed during pull preflight; it was not installed",
             kind.label(),
@@ -472,11 +527,29 @@ fn install_pull_entry(
         }
         _ => None,
     };
-    if entry.decision != PullDecision::Unchanged {
-        write_json(&entry.path, &entry.content)?;
+    let replaces = entry.decision != PullDecision::Unchanged;
+    let write = || {
+        if replaces {
+            write_json(&entry.path, &entry.content)?;
+        }
+        write_json(&entry.snapshot, &entry.content)
+    };
+    match write() {
+        Ok(()) => Ok(backup),
+        Err(error) if replaces => Err(Error::Config(format!(
+            "{error}\n{} {} was not finished: its file may already be replaced{}",
+            kind.label(),
+            entry.name,
+            kept_at(backup.as_deref())
+        ))),
+        Err(error) => Err(error),
     }
-    write_json(&entry.snapshot, &entry.content)?;
-    Ok(backup)
+}
+
+fn kept_at(backup: Option<&Path>) -> String {
+    backup.map_or_else(String::new, |backup| {
+        format!(" (previous file kept at {})", backup.display())
+    })
 }
 
 fn install_pull_entries(
@@ -487,6 +560,23 @@ fn install_pull_entries(
     skip_backup: bool,
 ) -> Result<Vec<(String, Option<PathBuf>)>> {
     install_pull_entries_with(kind, realm, entries, backup_dir, skip_backup, |_, _| {})
+}
+
+/// `error`, with what the batch had already replaced before it stopped.
+fn stopped_partway(kind: Kind, installed: &[(String, Option<PathBuf>)], error: Error) -> Error {
+    if installed.is_empty() {
+        return error;
+    }
+    let landed = installed
+        .iter()
+        .map(|(name, backup)| format!("{name}{}", kept_at(backup.as_deref())))
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    Error::Config(format!(
+        "{error}\nalready pulled before that, {} {}(s):\n  {landed}",
+        installed.len(),
+        kind.label()
+    ))
 }
 
 fn install_pull_entries_with(
@@ -500,7 +590,8 @@ fn install_pull_entries_with(
     let mut installed = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         before_entry(index, entry);
-        let backup = install_pull_entry(kind, realm, entry, backup_dir, skip_backup)?;
+        let backup = install_pull_entry(kind, realm, entry, backup_dir, skip_backup)
+            .map_err(|error| stopped_partway(kind, &installed, error))?;
         installed.push((entry.name.clone(), backup));
     }
     Ok(installed)
@@ -663,21 +754,33 @@ async fn pull(
     let tenant = tenant_for(tenant_arg)?;
     let realm = realm_arg("policy", realm_arg_value)?;
 
-    let names = match (name, all) {
+    // A listing carries each object whole, so `--all` reads nothing again.
+    let (mut copies, objects) = match (name, all) {
         (Some(_), true) => {
             return Err(Error::Config(format!(
                 "pass a {} name or --all, not both",
                 kind.label()
             )));
         }
-        (Some(name), false) => vec![name],
-        (None, true) => list_objects(kind, &tenant, &realm)
-            .await?
-            .iter()
-            .filter(|value| in_set(kind, value, set_filter.as_deref()))
-            .map(|value| object_name(kind, value))
-            .filter(|name| !name.is_empty())
-            .collect(),
+        (Some(name), false) => {
+            let copies = LocalCopies::of([
+                object_path(kind, &tenant, &realm, &name)?,
+                snapshot_path(kind, &tenant, &realm, &name)?,
+            ]);
+            let object = read_object(kind, &tenant, &realm, &name).await?;
+            (copies, vec![(name, object)])
+        }
+        (None, true) => {
+            let copies = LocalCopies::in_dir(&object_dir(kind, &tenant, &realm))?;
+            let objects = list_objects(kind, &tenant, &realm)
+                .await?
+                .into_iter()
+                .filter(|value| in_set(kind, value, set_filter.as_deref()))
+                .map(|value| (object_name(kind, &value), value))
+                .filter(|(name, _)| !name.is_empty())
+                .collect::<Vec<_>>();
+            (copies, objects)
+        }
         (None, false) => {
             return Err(Error::Config(format!(
                 "name a {} to pull, or pass --all",
@@ -686,23 +789,23 @@ async fn pull(
         }
     };
 
-    if names.is_empty() {
+    if objects.is_empty() {
         println!("no {}s to pull from {tenant}/{realm}", kind.label());
         return Ok(());
     }
 
-    let mut entries = Vec::with_capacity(names.len());
-    for name in &names {
-        let remote = read_object(kind, &tenant, &realm, name).await?;
+    let mut entries = Vec::with_capacity(objects.len());
+    for (name, remote) in objects {
+        let path = object_path(kind, &tenant, &realm, &name)?;
+        let snapshot = snapshot_path(kind, &tenant, &realm, &name)?;
         let content = spec::content(&remote);
-        let path = object_path(kind, &tenant, &realm, name)?;
-        let snapshot = snapshot_path(kind, &tenant, &realm, name)?;
         entries.push(prepare_pull_entry(
             kind,
-            name.clone(),
+            name,
             content,
             path,
             snapshot,
+            &mut copies,
         )?);
     }
 
@@ -740,9 +843,10 @@ async fn pull(
     }
     println!(
         "pulled {} {}(s) -> {}",
-        names.len(),
+        entries.len(),
         kind.label(),
-        object_path(kind, &tenant, &realm, &names[0])?
+        entries[0]
+            .path
             .parent()
             .map(|parent| parent.display().to_string())
             .unwrap_or_default()
@@ -1444,6 +1548,7 @@ mod tests {
             path: dir.join(format!("{name}.json")),
             snapshot: dir.join(format!("{name}.snapshot.json")),
             local: Some(format!("original {name}").into_bytes()),
+            snapshot_bytes: None,
             decision,
         }
     }
@@ -1512,6 +1617,7 @@ mod tests {
                 path,
                 snapshot,
                 local: Some(original.to_vec()),
+                snapshot_bytes: None,
                 decision: PullDecision::Protected,
             };
             std::fs::create_dir_all(entry.path.parent().unwrap()).unwrap();
@@ -1549,8 +1655,9 @@ mod tests {
                     Kind::Policy,
                     name.into(),
                     json!({"name": name, "value": remote}),
-                    path,
-                    snapshot_path,
+                    path.clone(),
+                    snapshot_path.clone(),
+                    &mut LocalCopies::of([path, snapshot_path]),
                 )
                 .unwrap(),
             );
@@ -1579,6 +1686,99 @@ mod tests {
     }
 
     #[test]
+    fn a_push_that_lands_while_the_listing_is_on_its_way_is_not_rolled_back() {
+        let dir = std::env::temp_dir().join(format!("policy-pull-late-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Orders.json");
+        let snapshot = dir.join(SNAPSHOT_DIR).join("Orders.json");
+        let version = |value: &str| json!({"name": "Orders", "value": value});
+        write_json(&path, &version("A")).unwrap();
+        write_json(&snapshot, &version("A")).unwrap();
+        let mut copies = LocalCopies::in_dir(&dir).unwrap();
+        // The tenant answers A; then B is pushed, before the answer is judged.
+        write_json(&path, &version("B")).unwrap();
+        write_json(&snapshot, &version("B")).unwrap();
+
+        let entry = prepare_pull_entry(
+            Kind::Policy,
+            "Orders".into(),
+            version("A"),
+            path.clone(),
+            snapshot.clone(),
+            &mut copies,
+        )
+        .unwrap();
+        let error = install_pull_entry(Kind::Policy, "alpha", &entry, &dir.join("backups"), false)
+            .unwrap_err();
+
+        assert!(error.to_string().contains("changed during pull preflight"));
+        assert_eq!(read_json(&path).unwrap().unwrap(), version("B"));
+        assert_eq!(read_json(&snapshot).unwrap().unwrap(), version("B"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_push_of_an_edit_that_was_already_there_stops_even_a_forced_install() {
+        let dir = std::env::temp_dir().join(format!("policy-pull-late-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Orders.json");
+        let snapshot = dir.join(SNAPSHOT_DIR).join("Orders.json");
+        let version = |value: &str| json!({"name": "Orders", "value": value});
+        write_json(&path, &version("B")).unwrap();
+        write_json(&snapshot, &version("A")).unwrap();
+        let mut copies = LocalCopies::in_dir(&dir).unwrap();
+        // The tenant answers A; then B is pushed, which only moves the snapshot.
+        write_json(&snapshot, &version("B")).unwrap();
+
+        let entry = prepare_pull_entry(
+            Kind::Policy,
+            "Orders".into(),
+            version("A"),
+            path.clone(),
+            snapshot.clone(),
+            &mut copies,
+        )
+        .unwrap();
+        assert_eq!(entry.decision, PullDecision::Protected);
+        install_pull_entry(Kind::Policy, "alpha", &entry, &dir.join("backups"), false).unwrap_err();
+
+        assert_eq!(read_json(&path).unwrap().unwrap(), version("B"));
+        assert_eq!(read_json(&snapshot).unwrap().unwrap(), version("B"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_written_still_names_the_replaced_file_and_its_backup() {
+        let dir = std::env::temp_dir().join(format!("policy-pull-snap-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Two.json");
+        let snapshot = dir.join(SNAPSHOT_DIR).join("Two.json");
+        write_json(&path, &json!({"name": "Two", "value": "old"})).unwrap();
+        // A link to nowhere: no snapshot to read, and none can be written.
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join(SNAPSHOT_DIR)).unwrap();
+        let entry = prepare_pull_entry(
+            Kind::Policy,
+            "Two".into(),
+            json!({"name": "Two", "value": "remote"}),
+            path,
+            snapshot,
+            &mut LocalCopies::in_dir(&dir).unwrap(),
+        )
+        .unwrap();
+
+        let error = install_pull_entry(Kind::Policy, "alpha", &entry, &dir.join("backups"), false)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(
+            read_json(&entry.path).unwrap().unwrap()["value"],
+            json!("remote")
+        );
+        assert!(
+            error.contains("policy Two was not finished: its file may already be replaced (previous file kept at "),
+            "{error}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn policy_bulk_install_rechecks_each_entry_immediately_before_use() {
         let dir = std::env::temp_dir().join(format!("policy-pull-race-{}", uuid::Uuid::new_v4()));
         let mut entries = Vec::new();
@@ -1593,8 +1793,9 @@ mod tests {
                     Kind::Policy,
                     name.into(),
                     json!({"name": name, "value": "remote"}),
-                    path,
-                    snapshot,
+                    path.clone(),
+                    snapshot.clone(),
+                    &mut LocalCopies::of([path, snapshot]),
                 )
                 .unwrap(),
             );
@@ -1619,6 +1820,11 @@ mod tests {
             error
                 .to_string()
                 .contains("policy Two changed during pull preflight")
+        );
+        assert!(
+            error.to_string().contains(
+                "already pulled before that, 1 policy(s):\n  One (previous file kept at "
+            )
         );
         assert_eq!(
             read_json(&entries[0].path).unwrap().unwrap()["value"],

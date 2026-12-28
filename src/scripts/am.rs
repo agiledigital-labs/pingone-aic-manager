@@ -4,7 +4,7 @@
 //! routing. See `docs/api/04-scripts.md`.
 
 use super::syntax::{self, SyntaxCheck};
-use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript};
+use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript, Wanted};
 use crate::{Error, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -375,6 +375,23 @@ pub async fn list(tenant: &str, realm: &str) -> Result<Vec<RemoteRef>> {
         // Only syncable scripts become refs — Groovy and product-internal ones
         // are dropped.
         is_syncable(raw).then(|| ref_from_config(raw))
+    })
+    .await
+}
+
+/// [`list`], with every script whole: a listed script is the same document its
+/// own `GET` returns (measured 2026-12-29).
+pub async fn list_whole(
+    tenant: &str,
+    realm: &str,
+    wanted: &Wanted<'_>,
+) -> Result<Vec<RemoteScript>> {
+    list_paged(tenant, realm, None, |raw| {
+        let reference = ref_from_config(raw);
+        (is_syncable(raw) && wanted(&reference)).then(|| RemoteScript {
+            reference,
+            raw_config: raw.clone(),
+        })
     })
     .await
 }

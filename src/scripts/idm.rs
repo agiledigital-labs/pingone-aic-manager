@@ -4,7 +4,7 @@
 //! name-derived-from-`_id`. See `docs/api/11-idm-endpoints.md`.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript};
+use super::{Kind, NewScriptOpts, RemoteRef, RemoteScript, Wanted, idm_config};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -50,54 +50,20 @@ fn has_inline_source(cfg: &Value) -> bool {
     }
 }
 
-pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    // IDM config is tenant-global and unfiltered; the list returns full objects,
-    // so we keep only `endpoint/` ids that carry an inline script source.
-    let body = crate::aic::api::get(tenant, "/openidm/config?_queryFilter=true").await?;
-    let arr = body
-        .get("result")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| Error::Api {
-            status: 0,
-            body: format!("unexpected /openidm/config list shape: {body}"),
-        })?;
-    Ok(arr
-        .iter()
-        .filter(|v| {
-            v.get("_id")
-                .and_then(|x| x.as_str())
-                .is_some_and(|id| id.starts_with(ID_PREFIX))
-                && has_inline_source(v)
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    let configs = idm_config::list_whole(tenant, ID_PREFIX, has_inline_source).await?;
+    Ok(configs
+        .into_iter()
+        .map(|(id, raw_config)| RemoteScript {
+            reference: ref_from_id(&id),
+            raw_config,
         })
-        .filter_map(|v| v.get("_id").and_then(|x| x.as_str()))
-        .map(ref_from_id)
+        .filter(|script| wanted(&script.reference))
         .collect())
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {
-    let raw = crate::aic::api::get(tenant, &format!("/openidm/config/{id}")).await?;
-    Ok(RemoteScript {
-        reference: ref_from_id(id),
-        raw_config: raw,
-    })
-}
-
-/// Only reachable from [`super::gate::write_checked`]: the `permit` is
-/// unconstructable elsewhere, and this endpoint does not parse what it
-/// stores.
-pub(super) async fn write(
-    tenant: &str,
-    _realm: &str,
-    script: &RemoteScript,
-    confirmed_prod: bool,
-    _permit: &super::gate::WritePermit,
-) -> Result<Value> {
-    let path = format!("/openidm/config/{}", script.reference.id);
-    crate::aic::api::put(tenant, &path, script.raw_config.clone(), confirmed_prod).await
-}
-
-pub async fn delete(tenant: &str, _realm: &str, id: &str, confirmed_prod: bool) -> Result<Value> {
-    crate::aic::api::delete(tenant, &format!("/openidm/config/{id}"), confirmed_prod).await
+    idm_config::fetch(tenant, ref_from_id(id)).await
 }
 
 /// IDM `source` is plaintext. Scripted endpoints may nest it as

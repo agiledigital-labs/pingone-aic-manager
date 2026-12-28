@@ -24,7 +24,7 @@
 //!   API cannot read or write, so they are skipped and treated as read-only.
 
 use super::syntax::SyntaxCheck;
-use super::{Kind, RemoteRef, RemoteScript};
+use super::{Kind, RemoteRef, RemoteScript, Wanted};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -317,19 +317,36 @@ fn refs_from_doc(doc: &Value) -> Result<Vec<RemoteRef>> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    // A name twice in the document reaches the same slot both times.
+    out.dedup_by(|a, b| a.name == b.name);
     Ok(out)
 }
 
-pub async fn list(tenant: &str, _realm: &str) -> Result<Vec<RemoteRef>> {
-    let doc = get_sync_doc(tenant).await?;
-    refs_from_doc(&doc)
+pub async fn list(tenant: &str) -> Result<Vec<RemoteRef>> {
+    refs_from_doc(&get_sync_doc(tenant).await?)
+}
+
+pub async fn list_whole(tenant: &str, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    scripts_in(&mut get_sync_doc(tenant).await?, wanted)
+}
+
+fn scripts_in(doc: &mut Value, wanted: &Wanted<'_>) -> Result<Vec<RemoteScript>> {
+    refs_from_doc(doc)?
+        .iter()
+        .filter(|reference| wanted(reference))
+        .map(|reference| script_in(doc, &reference.name))
+        .collect()
 }
 
 pub async fn fetch(tenant: &str, _realm: &str, id: &str) -> Result<RemoteScript> {
     let name = name_from_id(id);
+    parse_name(name)?;
+    script_in(&mut get_sync_doc(tenant).await?, name)
+}
+
+fn script_in(doc: &mut Value, name: &str) -> Result<RemoteScript> {
     let parsed = parse_name(name)?;
-    let mut doc = get_sync_doc(tenant).await?;
-    let slot = slot_value_mut(&mut doc, &parsed)?;
+    let slot = slot_value_mut(doc, &parsed)?;
     if !is_inline_script(slot) {
         return Err(read_only_error(&parsed));
     }
@@ -559,6 +576,21 @@ mod tests {
         ));
         assert!(!is_inline_script(&json!({"source": "x"})));
         assert!(!is_inline_script(&json!("text")));
+    }
+
+    #[test]
+    fn a_slot_that_cannot_be_read_fails_only_when_it_is_wanted() {
+        // The second `email` is listed, but a lookup finds the first.
+        let mut doc = serde_json::json!({"mappings": [
+            {"name": "map", "onCreate": {"type": "text/javascript", "source": "1"}},
+            {"name": "other", "properties": [
+                {"target": "email", "transform": {"type": "text/javascript", "file": "x.js"}},
+                {"target": "email", "transform": {"type": "text/javascript", "source": "2"}},
+            ]},
+        ]});
+        let wanted = scripts_in(&mut doc, &|r| r.name == "map.onCreate").unwrap();
+        assert_eq!(wanted.len(), 1);
+        scripts_in(&mut doc, &|_| true).unwrap_err();
     }
 
     #[test]

@@ -9,8 +9,9 @@
 //! - [`view`] renders the variables half of the ESV dashboard.
 //! - [`cli`] implements `aic esv` variable commands.
 //!
-//! ESV variables and secrets deliberately share one poll: [`ops::apply_refresh`]
-//! forwards the secret payload to [`crate::secrets::ops::apply_refresh`].
+//! ESV variables and secrets deliberately share one poll. The secrets answer
+//! first and are applied by [`crate::secrets::ops::apply_refresh`] on their own;
+//! [`ops::apply_refresh`] applies the rest and decides the apply state.
 //!
 //! API ground truth: `docs/api/03-esvs.md`. Variables have no `_rev`; writes
 //! use content comparison against the last observed body for conflict checks,

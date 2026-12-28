@@ -58,11 +58,18 @@ pub fn refresh(app: &mut App, force: bool) {
     refresh_tenant(app, &name, force);
 }
 
-/// Like [`refresh`] but for a specific tenant by name — used by async
-/// completion handlers so a result that lands after the user switched
-/// tenants still refreshes the tenant it actually mutated, not whichever
-/// one happens to be active now.
-pub fn refresh_tenant(app: &mut App, name: &str, force: bool) {
+/// Refresh after a write to `tenant`, by name: the result can land after the
+/// user switched tenants. A poll already in flight may have read before the
+/// write, so it cannot stand in for this one; another starts when it ends.
+pub fn refresh_after_write(app: &mut App, tenant: &str) {
+    if app.esv.refreshing.contains(tenant) {
+        app.esv.refresh_again.insert(tenant.to_string());
+    } else {
+        refresh_tenant(app, tenant, true);
+    }
+}
+
+fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     if !app.is_unlocked() {
         return;
     }
@@ -85,18 +92,31 @@ pub fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     let tx = app.events.tx.clone();
     let tenant_name = name.clone();
     tokio::spawn(async move {
-        let (variables, pending_variables, secrets, pending_secrets, startup) = tokio::join!(
+        // The variable list takes AIC around 60 ms per variable, so the
+        // secrets are shown without waiting for it.
+        let secrets = async {
+            let (secrets, pending) = tokio::join!(
+                crate::esv::api::list_secrets(&tenant_name),
+                crate::esv::api::list_pending_secrets(&tenant_name),
+            );
+            let pending_secrets_read = pending.is_ok();
+            let _ = tx.send(AppEvent::Esv(Event::SecretsListed {
+                tenant: tenant_name.clone(),
+                secrets: secrets.map_err(|e| e.to_string()),
+                pending: pending.map_err(|e| e.to_string()),
+            }));
+            pending_secrets_read
+        };
+        let (pending_secrets_read, variables, pending_variables, startup) = tokio::join!(
+            secrets,
             crate::esv::api::list_variables(&tenant_name),
             crate::esv::api::list_pending_variables(&tenant_name),
-            crate::esv::api::list_secrets(&tenant_name),
-            crate::esv::api::list_pending_secrets(&tenant_name),
             crate::esv::api::startup_status(&tenant_name),
         );
         let outcome = RefreshOutcome {
             variables: variables.map_err(|e| e.to_string()),
             pending_variables: pending_variables.map_err(|e| e.to_string()),
-            secrets: secrets.map_err(|e| e.to_string()),
-            pending_secrets: pending_secrets.map_err(|e| e.to_string()),
+            pending_secrets_read,
             startup: startup.map_err(|e| e.to_string()),
         };
         let _ = tx.send(AppEvent::Esv(Event::Listed {
@@ -240,6 +260,7 @@ pub fn apply_restart_result(
 pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
     let is_active = app.active_tenant().is_some_and(|t| t.name == tenant);
     app.esv.refreshing.remove(&tenant);
+    let superseded = app.esv.refresh_again.remove(&tenant);
     let pending_for_merge = outcome
         .pending_variables
         .as_ref()
@@ -327,12 +348,6 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
         }
     };
 
-    // Hand the secret half of the poll to the secrets screen. Whether the
-    // pending-secret fetch succeeded gates "authoritative" below, since the
-    // pending count now folds in secrets.
-    let secret_pending_refreshed = outcome.pending_secrets.is_ok();
-    crate::secrets::ops::apply_refresh(app, &tenant, &outcome.secrets, &outcome.pending_secrets);
-
     match outcome.startup {
         Ok(StartupStatus::Restarting) => {
             set_apply_state(
@@ -342,7 +357,10 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
             );
         }
         Ok(StartupStatus::Ready)
-            if variables_refreshed && pending_refreshed && secret_pending_refreshed =>
+            if variables_refreshed
+                && pending_refreshed
+                && outcome.pending_secrets_read
+                && !superseded =>
         {
             set_apply_state(
                 app,
@@ -353,11 +371,15 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
         Ok(StartupStatus::Ready) => {
             // Startup alone can prove "restarting", but it cannot prove
             // "no changes" without a fresh variable list. Keep the cached
-            // apply state until both tenant reads have succeeded together.
+            // apply state until both tenant reads have succeeded together,
+            // and none of them may predate a write.
         }
         Err(e) => {
             tracing::warn!("ESV startup-status refresh failed for {tenant}: {e}");
         }
+    }
+    if superseded {
+        refresh_tenant(app, &tenant, true);
     }
 }
 
@@ -1128,12 +1150,12 @@ pub fn apply_undo_result(
                     if let Some(LoadState::Loaded(items)) = app.secret.list.data.get_mut(&tenant) {
                         items.retain(|v| id_of(v) != id);
                     }
-                    refresh(app, true);
+                    refresh_after_write(app, &tenant);
                 }
                 UndoApplied::SecretDescriptionSet => {
                     // The description lives only on the server object; re-poll
                     // to pull the reverted value back into the cache.
-                    refresh(app, true);
+                    refresh_after_write(app, &tenant);
                 }
             }
             refresh_apply_state_from_cache(app, &tenant);

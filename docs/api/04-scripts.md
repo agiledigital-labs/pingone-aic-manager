@@ -28,6 +28,13 @@ send `Accept-API-Version: protocol=2.0,resource=1.0`.
 | Delete   | `DELETE` | `/am/json{realm-path}/scripts/{id}`                     | **200** + echoes nothing useful; permanent. **404** if already gone. Default scripts **403** (see Quirks).                                                                                                                   |
 | Validate | `POST`   | `/am/json{realm-path}/scripts/?_action=validate`        | Syntax-checks a script **without storing it**. Always **200**; the body says pass or fail. Note the trailing slash before `?`. See "Syntax validation" below.                                                                |
 
+**A listed script is the whole document**, `script` body included, so a bulk
+read needs one request, not one per script. On 2026-12-29 every listed script
+equalled its own `GET` (129 in `alpha`, 292 in `bravo`), except two per realm
+whose single read is **403**: AM's own `ForgeRock Internal: …` scripts, which
+`aic` leaves out. `GET /openidm/config?_queryFilter=true` is the same for
+endpoints and schedules: all 32 equalled their single reads.
+
 ## Creating scripts
 
 Verified live 2026-07-30 (sandbox, realm `alpha`, throwaway `test_aic*` scripts,
@@ -674,6 +681,9 @@ write/read-back comparison — which is what `packages/rhino-local/` needs it fo
 
 ## Verified against
 
+- Date: 2026-12-29 — read-only: each realm's script listing, and
+  `/openidm/config`, compared field by field with a single `GET` of every
+  listed item.
 - Date: 2026-09-14 — script size and `description` round trip, realm `alpha`,
   throwaway scripts created and deleted per arm. Sizes were binary-searched on
   create and update with a decode-and-compare after every accepted write; the

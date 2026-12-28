@@ -52,6 +52,18 @@ sets need `Accept-API-Version: protocol=1.0,resource=2.0`; resource types,
 | Subject-type schemas   | `GET`    | `…/subjecttypes?_queryFilter=true`                | JSON Schema per subject type. **Authoritative catalog source.**            |
 | Condition-type schemas | `GET`    | `…/conditiontypes?_queryFilter=true`              | Ditto for conditions.                                                      |
 
+### Names a path cannot carry
+
+AM answers **400 with an empty body** for a policy or policy-set path whose name
+holds any of `( ) ' % * !`, percent-encoded or not. Spaces, `:`, `&`, `[` and
+`"` are fine. `?_queryFilter=name eq "<name>"` finds such an object, but it
+ignores letter case, so check the returned `name`. `PUT` and `DELETE` on such a
+name are not measured.
+
+A listing returns each object whole. Every policy and policy set read both ways
+was identical, and a resource type differed only by `_rev`, which the listing
+leaves out. So a bulk read needs one request.
+
 ### The create asymmetry — read this before writing a client
 
 Three sibling collections, three different create contracts:
@@ -421,6 +433,11 @@ and strip its identity fields.
   `GET ?_queryFilter=true` on `subjecttypes` and `conditiontypes`;
   `POST ?_action=evaluate` with no subject, `claims`, `ssoToken`, a valid `jwt`
   and a malformed `jwt`; `POST ?_action=evaluateTree`.
+- **Names in a path, and listing against single read**: 2026-12-29, reads only,
+  `alpha` and `bravo`. 86 objects listed; the 84 that a path can name were also
+  read singly. The refused characters were probed with names that do not exist:
+  a 404 naming the policy means the path was accepted. `+` and `,` gave a 500 on
+  `policies` and a 404 on `applications`, unexplained.
 - **Wildcard semantics** measured 2026-08-25 with a throwaway `ZZProbeGlob`
   resource type, `ZZProbeGlobSet` policy set and an `AuthenticatedUsers` policy,
   19 resources across 6 patterns. All three probe objects were deleted after.

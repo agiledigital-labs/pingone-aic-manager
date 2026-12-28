@@ -191,7 +191,10 @@ fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     // Metadata block, then the description rendered as an (unfocused) input
     // field so the preview matches the variables preview, then the write-only
     // note.
-    let lines = meta_lines(&secret);
+    let can_apply = app
+        .active_tenant()
+        .is_some_and(|t| crate::esv::state::can_request_restart(app, &t.name));
+    let lines = meta_lines(&secret, can_apply);
     let meta_h = lines.len() as u16;
     let rows = Layout::vertical([
         Constraint::Length(meta_h), // metadata
@@ -229,8 +232,9 @@ fn meta_label(k: &str) -> Span<'static> {
 }
 
 /// The read-only metadata rows (ID … Loaded, plus a pending note) shown in both
-/// the static detail view and the interactive panel.
-fn meta_lines(secret: &serde_json::Value) -> Vec<Line<'static>> {
+/// the static detail view and the interactive panel. `can_apply` is whether the
+/// `^S` key applies changes now; it does not while the first poll is running.
+fn meta_lines(secret: &serde_json::Value, can_apply: bool) -> Vec<Line<'static>> {
     let id = id_of(secret).to_string();
     let encoding = secret::encoding_of(secret).to_string();
     let use_ph = secret::use_in_placeholders(secret);
@@ -281,7 +285,11 @@ fn meta_lines(secret: &serde_json::Value) -> Vec<Line<'static>> {
     ];
     if pending {
         lines.push(Line::from(Span::styled(
-            "pending — apply with ^S",
+            if can_apply {
+                "pending — apply with ^S"
+            } else {
+                "pending — not applied yet"
+            },
             Style::default().fg(Color::Yellow),
         )));
     }
@@ -300,7 +308,11 @@ fn draw_secret_panel(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let meta = secret::secret_in_cache(app, &tenant, &id);
-    let lines = meta.as_ref().map(meta_lines).unwrap_or_default();
+    // In this panel ^S saves the description, so it is never named as apply.
+    let lines = meta
+        .as_ref()
+        .map(|secret| meta_lines(secret, false))
+        .unwrap_or_default();
     let meta_h = lines.len() as u16;
     let desc_focused = app.secret.detail_focus == secret::DetailFocus::Description;
 
@@ -609,5 +621,26 @@ fn label_style(focused: bool) -> Style {
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::DarkGray)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_pending_secret_names_the_apply_key_only_while_it_works() {
+        let secret = json!({
+            "_id": "esv-secret", "useInPlaceholders": true,
+            "activeVersion": "2", "loadedVersion": "1",
+        });
+        for (can_apply, expected) in [
+            (true, "pending — apply with ^S"),
+            (false, "pending — not applied yet"),
+        ] {
+            let lines = meta_lines(&secret, can_apply);
+            assert_eq!(lines.last().unwrap().to_string(), expected);
+        }
     }
 }

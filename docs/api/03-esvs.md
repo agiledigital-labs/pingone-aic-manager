@@ -190,6 +190,14 @@ variables in the 2026-08-17 recheck) in one page (`pagedResultsCookie` empty).
 Treat `_pageSize` as a request, not a client-side result cap, and follow the
 cookie when it is present.
 
+**The variable list is slow, and nothing in the query makes it faster.** With
+155 variables it took 9 to 25 s over eight reads on 2026-12-29, roughly 60 to
+160 ms per variable. `_pageSize=10`, `_pagedResultsOffset=10` and `_fields=_id`
+each returned all 155 variables with every field, in the same range of times.
+`?_onlyPending=true` answered in 0.4 s (none pending), and the list of 124
+secrets in 0.25 s. So read the list once, and don't make anything else wait for
+it.
+
 ## Examples
 
 ```bash
@@ -264,6 +272,9 @@ of an existing variable is not permitted"}`. **However**, a `DELETE` followed
 
 ## Verified against
 
+- 2026-12-29, sandbox: `GET /environment/variables`, plain and with
+  `_pageSize=10`, `_pageSize=10&_pagedResultsOffset=10` and `_fields=_id` → 200
+  with all 155 variables each time; `?_onlyPending=true` → 200, none.
 - 2026-10-28, sandbox: `POST /environment/startup?_action=restart` twice, with
   `GET /environment/startup` and the two `?_onlyPending=true` lists polled
   every 5–10 s until `ready` (timeline above).
