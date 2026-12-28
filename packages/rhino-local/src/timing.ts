@@ -22,7 +22,7 @@
  *   `libraryCompileMs`/`libraryLoaderExecMs`/`libraryLoads`,
  *   `subjectCompileMs`/`subjectExecMs`, `harvestMs`, `hostWaitMs`/`hostCalls`,
  *   `cacheHits`/`cacheMisses` (compiled-script cache; `subjectCacheHits`/
- *   `subjectCacheMisses` for the subject alone). Exec phases include any
+ *   `subjectCacheMisses` for the subject alone, `preamble…` for the preamble). Exec phases include any
  *   library module bodies and host-call waits that ran inside them. A phase
  *   that started is recorded even when it threw or timed out; one that did
  *   not happen is absent. Module bodies and the harvest are bracketed by the
