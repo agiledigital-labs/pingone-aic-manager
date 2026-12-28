@@ -2335,11 +2335,15 @@ async fn status_with(
     // deployed?", so its remote digest is worth one GET even when there is
     // nothing local to classify against. A broad listing skips it.
     let always_digest = matches!(filter, StatusFilter::Exact { .. });
-    let rows: Vec<_> = manifest
+    let chosen: Vec<_> = manifest
         .iter()
         .filter(selected_kind)
         .filter(|entry| selected(entry))
-        .map(|entry| status_entry(store, workspace_tree, io, tenant, entry, always_digest))
+        .collect();
+    let remote = RemoteReads::prepare(io, tenant, &chosen).await?;
+    let rows: Vec<_> = chosen
+        .into_iter()
+        .map(|entry| status_entry(store, workspace_tree, &remote, entry, always_digest))
         .collect();
     let out: Vec<StatusEntry> = stream::iter(rows)
         .buffered(FETCH_CONCURRENCY)
@@ -2358,13 +2362,57 @@ async fn status_with(
     })
 }
 
+/// The tenant's copies of the scripts a status covers. A listing carries every
+/// script of its kind whole, so it stands in for reading many one at a time.
+struct RemoteReads<'a, Io> {
+    io: &'a Io,
+    tenant: &'a str,
+    listed: HashMap<(Kind, String, String), RemoteScript>,
+}
+
+impl<'a, Io: SyncIo> RemoteReads<'a, Io> {
+    async fn prepare(io: &'a Io, tenant: &'a str, chosen: &[&SyncedScript]) -> Result<Self> {
+        let mut counts: HashMap<(Kind, &str), usize> = HashMap::new();
+        for entry in chosen {
+            let realm = entry.realm.as_deref().unwrap_or_default();
+            *counts.entry((entry.reference.kind, realm)).or_default() += 1;
+        }
+        // Up to this many are read at once, which a listing does not beat.
+        let listings = counts
+            .into_iter()
+            .filter(|(_, count)| *count > FETCH_CONCURRENCY)
+            .map(|((kind, realm), _)| async move {
+                let scripts = io.list_whole(kind, tenant, realm).await?;
+                Ok::<_, Error>(scripts.into_iter().map(move |script| {
+                    let id = script.reference.id.clone();
+                    ((kind, realm.to_owned(), id), script)
+                }))
+            });
+        let listed = futures::future::try_join_all(listings).await?;
+        Ok(Self {
+            io,
+            tenant,
+            listed: listed.into_iter().flatten().collect(),
+        })
+    }
+
+    /// A script the listing left out is read by itself, so a deleted one still
+    /// answers with the tenant's own 404.
+    async fn read(&self, r: &RemoteRef, realm: &str) -> Result<RemoteScript> {
+        let key = (r.kind, realm.to_owned(), r.id.clone());
+        match self.listed.get(&key) {
+            Some(script) => Ok(script.clone()),
+            None => self.io.fetch(r.kind, self.tenant, realm, &r.id).await,
+        }
+    }
+}
+
 /// One synced script's row. `always_digest` reads the tenant even when there is
 /// nothing local to classify its source against.
 async fn status_entry(
     store: &SnapshotStore,
     workspace_tree: &Path,
-    io: &impl SyncIo,
-    tenant: &str,
+    remote: &RemoteReads<'_, impl SyncIo>,
     entry: &SyncedScript,
     always_digest: bool,
 ) -> Result<StatusEntry> {
@@ -2385,8 +2433,8 @@ async fn status_entry(
         if !always_digest {
             return Ok(None);
         }
-        match io
-            .fetch(r.kind, tenant, realm, &r.id)
+        match remote
+            .read(r, realm)
             .await
             .and_then(|remote| r.kind.decode_source(&remote.raw_config))
         {
@@ -2412,16 +2460,13 @@ async fn status_entry(
         return Ok(row(ScriptState::LocalMissing, None, remote.as_deref()));
     };
     let mut modified = None;
-    let remote_src = io
-        .fetch(r.kind, tenant, realm, &r.id)
-        .await
-        .and_then(|remote| {
-            if r.kind.has_authorship() {
-                modified =
-                    Some(super::authorship::Authorship::from_config(&remote.raw_config).modified);
-            }
-            r.kind.decode_source(&remote.raw_config)
-        });
+    let remote_src = remote.read(r, realm).await.and_then(|remote| {
+        if r.kind.has_authorship() {
+            modified =
+                Some(super::authorship::Authorship::from_config(&remote.raw_config).modified);
+        }
+        r.kind.decode_source(&remote.raw_config)
+    });
     let remote_bytes = remote_src.as_ref().ok().cloned();
     let state = classify_status(&snapshot_src, &local_src, remote_src)?;
     Ok(StatusEntry {
@@ -2442,15 +2487,18 @@ async fn untracked_status(
 ) -> Result<Untracked> {
     let realm_arg = realm.unwrap_or_default();
     let found = io
-        .list(kind, tenant, realm_arg)
+        .list_whole(kind, tenant, realm_arg)
         .await?
         .into_iter()
-        .find(|r| r.name == name);
+        .find(|script| script.reference.name == name);
     let (remote_sha256, local_sha256) = match found {
-        Some(r) => {
-            let remote = io.fetch(kind, tenant, realm_arg, &r.id).await?;
+        Some(remote) => {
             let source = kind.decode_source(&remote.raw_config)?;
-            let local = read_local(&workspace_file_in(workspace_tree, realm_arg, &r))?;
+            let local = read_local(&workspace_file_in(
+                workspace_tree,
+                realm_arg,
+                &remote.reference,
+            ))?;
             (Some(sha256_hex(&source)), local.as_deref().map(sha256_hex))
         }
         None => (None, None),
@@ -3558,7 +3606,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_status_of_a_name_the_tenant_lacks_says_so_without_fetching() {
+    async fn exact_status_of_a_name_the_tenant_lacks_says_so() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let other = endpoint_ref("other");
@@ -3573,7 +3621,6 @@ mod tests {
             .unwrap();
         let untracked = status.untracked.unwrap();
         assert_eq!(untracked.remote_sha256, None);
-        assert_eq!(io.pending_fetch_count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4546,7 +4593,10 @@ mod tests {
                 .names
                 .iter()
                 .position(|name| endpoint_ref(name).id == id)
-                .expect("a listed script");
+                .ok_or_else(|| Error::Api {
+                    status: 404,
+                    body: id.to_owned(),
+                })?;
             {
                 let mut counts = self.in_flight.lock().unwrap();
                 counts.0 += 1;
@@ -4594,11 +4644,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_reads_overlap_up_to_the_limit_and_keep_the_listed_order() {
+    async fn status_of_many_scripts_uses_the_listing_and_reads_a_missing_one_itself() {
         let dir = tmp();
         let store = store_at(&dir.join(".aic-sync"));
         let workspace = dir.join("workspace");
-        let count = FETCH_CONCURRENCY * 2 + 1;
+        let count = FETCH_CONCURRENCY + 2;
 
         let io = StaggeredIo::new(count, None);
         let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
@@ -4610,24 +4660,49 @@ mod tests {
             .map(|entry| entry.script.reference.name.clone())
             .collect();
         assert_eq!(planned, io.names);
-
         plan.install(false).unwrap();
 
-        let io = StaggeredIo::new(count, None);
+        // The last one has been deleted from the tenant since.
+        let io = StaggeredIo::new(count - 1, None);
         let result = status_with(&store, &workspace, &io, "sandbox", None, StatusFilter::All)
             .await
             .unwrap();
-        let rows: Vec<_> = result
+        let states: Vec<_> = result
             .entries
             .iter()
             .map(|entry| (entry.name.clone(), entry.state.clone()))
             .collect();
-        let expected: Vec<_> = io
-            .names
+        let expected: Vec<_> = planned
             .iter()
-            .map(|name| (name.clone(), ScriptState::InSync))
+            .map(|name| {
+                let state = if io.names.contains(name) {
+                    ScriptState::InSync
+                } else {
+                    ScriptState::RemoteMissing
+                };
+                (name.clone(), state)
+            })
             .collect();
-        assert_eq!(rows, expected);
+        assert_eq!(states, expected);
+        assert_eq!(io.peak(), 1, "the listing answered, one at a time");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_of_a_few_scripts_reads_them_together() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let io = StaggeredIo::new(FETCH_CONCURRENCY, None);
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![every_endpoint()])
+            .await
+            .unwrap();
+        plan.install(false).unwrap();
+
+        let io = StaggeredIo::new(FETCH_CONCURRENCY, None);
+        status_with(&store, &workspace, &io, "sandbox", None, StatusFilter::All)
+            .await
+            .unwrap();
         assert_eq!(io.peak(), FETCH_CONCURRENCY);
         std::fs::remove_dir_all(dir).unwrap();
     }
