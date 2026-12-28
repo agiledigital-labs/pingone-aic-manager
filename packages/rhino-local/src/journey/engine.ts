@@ -5,7 +5,6 @@ import {
   EmulationFailure,
   EmulationFailureJournal,
   emulationFailure,
-  responseFailure,
 } from "../emulation.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
 import { isDocument, setOwn } from "../idm/document.ts";
@@ -22,9 +21,10 @@ import { JourneyConfig } from "./config.ts";
 import { decodeJwt, liveSession, OAuth, PINNED_SOURCE, sessionEnded, type LiveSession } from "./oauth.ts";
 import { HostCalls } from "./host-calls.ts";
 import { OAuthScripts } from "./oauth-scripts.ts";
-import { customBlocked, journeyPreamble, libraryBodies } from "./script.ts";
+import { customBlocked } from "./script.ts";
+import { ScriptRunner } from "./script-runner.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
-import { DEFAULT_ORIGIN, JourneyLogs, SCRIPT_LOG_LEVELS, type JourneyLogOptions, type RequestLog } from "./emit.ts";
+import { DEFAULT_ORIGIN, JourneyLogs, type JourneyLogOptions, type RequestLog } from "./emit.ts";
 import {
   EXTRA_OUTCOMES,
   STANDABLE,
@@ -415,7 +415,7 @@ export class JourneyEmulator {
   private key = randomBytes(32);
   private snapshots = new Map<string, State>();
   /** LIBRARY scripts by name: `require(name)` resolves a library by its script name. */
-  private readonly libraries: ReturnType<typeof libraryBodies>;
+  private readonly scripts: ScriptRunner;
   /** Cookies whose session a completed journey replaced; AM no longer knows them. */
   private ended = new Set<string>();
   /** Sessions AM holds, by token: the `sessions` fixtures and those of the journeys that succeeded. */
@@ -437,7 +437,6 @@ export class JourneyEmulator {
     this.config = config;
     this.runner = runner;
     this.idm = idm;
-    this.libraries = libraryBodies(config);
     this.declared = declaredOutcomes(options.declaredOutcomes);
     this.esv = esvByFullName(options.esv);
     const nowNs = options.now;
@@ -481,7 +480,8 @@ export class JourneyEmulator {
       this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
     const missing = (name: string): never => this.missing(name);
     this.hostCalls = new HostCalls({ realm: config.realm, idm, evidence: this.evidence, missing, http: options.http, idmIds: options.idmIds });
-    const scripts = new OAuthScripts({ config, runner, evidence: this.evidence, missing, calls: this.hostCalls, libraries: this.libraries, esv: this.esv, settings: this.options });
+    this.scripts = new ScriptRunner({ config, runner, evidence: this.evidence, missing, esv: this.esv, settings: this.options });
+    const scripts = new OAuthScripts({ config, scripts: this.scripts, evidence: this.evidence, missing, calls: this.hostCalls });
     this.tokens = new OAuth({
       config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
       missing,
@@ -1309,13 +1309,7 @@ export class JourneyEmulator {
       this.missing(`a ScriptedDecisionNode running a script whose context is ${script.context}`);
     if (script.evaluatorVersion !== "2.0")
       this.missing(`script evaluatorVersion: ${script.evaluatorVersion}`);
-    if (script.language && script.language !== "JAVASCRIPT")
-      this.missing(`script language: ${script.language}`);
-    if (
-      typeof script.script !== "string" ||
-      Buffer.from(script.script, "base64").toString("base64") !== script.script
-    )
-      this.missing("script base64 encoding");
+    const source = this.scripts.source(script);
     this.evidence.assumed(
       "AM binding facsimiles reuse rhino-local's measured overlay; Java collection wrappers remain local approximations",
     );
@@ -1335,13 +1329,10 @@ export class JourneyEmulator {
     this.measured(
       "action withErrorMessage works in either call order; withLockoutMessage has no visible failure-message effect",
     );
-    const response = await this.runner.eval(
-      {
-        engine: "am",
-        hostCalls: true,
-        timeoutMs: this.options.timeoutMs ?? 10000,
-        source: Buffer.from(script.script, "base64").toString("utf8"),
-        sourceName: script.name ?? config.script ?? "script",
+    const scriptId = config.script ?? "script", scriptName = script.name ?? scriptId;
+    const response = await this.scripts.run({
+      id: scriptId, name: scriptName, source, uncompiled: "journey script compilation failure",
+      job: {
         // A custom node's script runs unmodified in its own scope (java/CustomNodeScope.java).
         ...(custom
           ? {
@@ -1353,60 +1344,32 @@ export class JourneyEmulator {
           : {}),
         ...(provider ? { configHarvest: "__rhinoLocalJourneyConfigProvider" } : {}),
         classAllowList: provider ? configProviderClassAllowList() : decisionNodeClassAllowList(),
-        ...journeyPreamble({
-          shared: state.shared,
-          transient: frame.transient,
-          callbacks: submitted,
-          tree: frame.tree,
-          inner,
-          mustRun: currentTree.mustRun === true,
-          identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
-          realm: `/${this.config.realm}`,
-          scriptName: script.name ?? config.script ?? "script",
-          scriptId: config.script ?? "script",
-          ...(state.existingSession ? { existingSession: state.existingSession } : {}),
-          ...(this.options.cookieName
-            ? {
-                cookieName: this.options.cookieName,
-                sessionCookie: {
-                  name: this.options.cookieName,
-                  value: request.cookies?.[this.options.cookieName] ?? "",
-                },
-              }
-            : {}),
-          ...(state.session?.properties ? { priorSessionProperties: state.session.properties } : {}),
-          javaMaps: {
-            shared: Boolean(state.javaMap),
-            transient: Boolean(frame.javaMap),
-          },
-          libraries: this.libraries.libraries,
-          unusableLibraries: this.libraries.unusable,
-          esv: { ...this.esv },
-          ...(this.options.esvUndeclared ? { esvUndeclared: this.options.esvUndeclared } : {}),
-          ...(synthetic ? { customNode: true } : {}),
-          ...(provider ? { configProvider: { resumed: submitted.length > 0 } } : {}),
-          ...(request.headers ? { headers: { ...request.headers } } : {}),
-          ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
-          parameters: Object.fromEntries(
-            Object.entries(request.query).map(([key, value]) => [
-              key,
-              typeof value === "string" ? [value] : [...value],
-            ]),
-          ),
-        }),
       },
-      { onCall: this.evidence.bind((call) => this.hostCalls.answer(call)) },
-    );
-    for (const entry of response.provenance ?? [])
-      this.evidence.add(entry.kind, entry.behavior, entry.source);
-    const fatal = responseFailure(response);
-    if (fatal) throw new EmulationFailure(fatal);
-    if (response.outcome === "compile_error") this.missing("journey script compilation failure");
-    const scriptName = script.name ?? config.script ?? "script";
-    for (const line of response.logs ?? [])
-      if (!SCRIPT_LOG_LEVELS.includes(line.level))
-        this.missing(`script logger level: ${line.level}`);
-    log?.scriptLines(response.logs ?? [], String(config.script ?? "script"), scriptName);
+      state: {
+        shared: state.shared,
+        transient: frame.transient,
+        callbacks: submitted,
+        tree: frame.tree,
+        inner,
+        mustRun: currentTree.mustRun === true,
+        identityResource: currentTree.identityResource ?? `managed/${this.config.realm}_user`,
+        ...(state.existingSession ? { existingSession: state.existingSession } : {}),
+        ...(this.options.cookieName
+          ? { sessionCookie: { name: this.options.cookieName, value: request.cookies?.[this.options.cookieName] ?? "" } }
+          : {}),
+        ...(state.session?.properties ? { priorSessionProperties: state.session.properties } : {}),
+        javaMaps: { shared: Boolean(state.javaMap), transient: Boolean(frame.javaMap) },
+        ...(synthetic ? { customNode: true } : {}),
+        ...(provider ? { configProvider: { resumed: submitted.length > 0 } } : {}),
+        ...(request.headers ? { headers: { ...request.headers } } : {}),
+        ...(request.cookies ? { cookies: { ...request.cookies } } : {}),
+        parameters: Object.fromEntries(
+          Object.entries(request.query).map(([key, value]) => [key, typeof value === "string" ? [value] : [...value]]),
+        ),
+      },
+      onCall: (call) => this.hostCalls.answer(call),
+    });
+    log?.scriptLines(response.logs ?? [], scriptId, scriptName);
     if (provider) {
       if (typeof response.value !== "string") this.missing("configuration provider harvest serialization");
       const result = JSON.parse(response.value) as Harvest;

@@ -1,16 +1,13 @@
 /** Runs the scripts an OAuth2 exchange has: claims, access token modification and may-act. */
 import { accessTokenClassAllowList, mayActClassAllowList, oidcClaimsClassAllowList } from "../bindings/allowlist.ts";
-import { EmulationFailure, responseFailure } from "../emulation.ts";
 import { setOwn } from "../idm/document.ts";
 import type { Evidence } from "../idm/provenance.ts";
 import type { Document } from "../idm/types.ts";
 import type { JsonValue } from "../protocol.ts";
-import type { RhinoRunner } from "../runner.ts";
 import type { JourneyConfig } from "./config.ts";
-import { SCRIPT_LOG_LEVELS } from "./emit.ts";
 import type { HostCalls } from "./host-calls.ts";
 import { OAUTH_SOURCE, type LiveSession, type OAuthScript } from "./oauth.ts";
-import { journeyPreamble, type libraryBodies } from "./script.ts";
+import type { ScriptRunner } from "./script-runner.ts";
 import { SYSTEM_SESSION_PROPERTIES } from "./shared.ts";
 
 /** How each context's script runs: what reads its result, and the classes it may name. */
@@ -22,32 +19,23 @@ const OAUTH_RUN = {
 
 export type OAuthScriptsOptions = {
   config: JourneyConfig;
-  runner: RhinoRunner;
+  scripts: ScriptRunner;
   evidence: Evidence;
   missing: (name: string) => never;
   calls: HostCalls;
-  libraries: ReturnType<typeof libraryBodies>;
-  esv: Readonly<Record<string, string | null>>;
-  settings: { readonly timeoutMs?: number; readonly cookieName?: string; readonly esvUndeclared?: "error" | "absent" };
 };
 export class OAuthScripts {
   private readonly config: JourneyConfig;
-  private readonly runner: RhinoRunner;
+  private readonly scripts: ScriptRunner;
   private readonly evidence: Evidence;
   private readonly missing: (name: string) => never;
   private readonly calls: HostCalls;
-  private readonly libraries: ReturnType<typeof libraryBodies>;
-  private readonly esv: Readonly<Record<string, string | null>>;
-  private readonly settings: OAuthScriptsOptions["settings"];
-  constructor({ config, runner, evidence, missing, calls, libraries, esv, settings }: OAuthScriptsOptions) {
+  constructor({ config, scripts, evidence, missing, calls }: OAuthScriptsOptions) {
     this.config = config;
-    this.runner = runner;
+    this.scripts = scripts;
     this.evidence = evidence;
     this.missing = missing;
     this.calls = calls;
-    this.libraries = libraries;
-    this.esv = esv;
-    this.settings = settings;
   }
 
   /** Runs a script an OAuth2 exchange has: what its context's reader makes of it, or undefined when it threw. */
@@ -59,40 +47,19 @@ export class OAuthScripts {
       this.missing(`the ${context} plugin running a script whose context is ${script.context}`);
     if (script.evaluatorVersion !== "2.0")
       this.missing(`legacy ${context} script ${name}: only next-gen scripts (evaluatorVersion 2.0) run here, so migrate it`);
-    if (script.language && script.language !== "JAVASCRIPT") this.missing(`script language: ${script.language}`);
-    if (typeof script.script !== "string" || Buffer.from(script.script, "base64").toString("base64") !== script.script)
-      this.missing("script base64 encoding");
-    const response = await this.runner.eval(
-      {
-        engine: "am",
-        hostCalls: true,
-        timeoutMs: this.settings.timeoutMs ?? 10000,
-        source: Buffer.from(script.script, "base64").toString("utf8"),
-        sourceName: name,
+    const response = await this.scripts.run({
+      id, name, source: this.scripts.source(script), uncompiled: `${context} script compilation failure`,
+      job: {
         configHarvest: context === "OIDC_CLAIMS" && !idToken ? "__rhinoLocalJourneyOidcUserinfo" : OAUTH_RUN[context].configHarvest,
         classAllowList: OAUTH_RUN[context].allowed(),
-        ...journeyPreamble({
-          shared: {}, transient: {}, callbacks: [], tree: "", inner: false, mustRun: false,
-          identityResource: `managed/${this.config.realm}_user`,
-          realm: `/${this.config.realm}`,
-          scriptName: name,
-          scriptId: id,
-          ...(this.settings.cookieName ? { cookieName: this.settings.cookieName } : {}),
-          libraries: this.libraries.libraries,
-          unusableLibraries: this.libraries.unusable,
-          esv: { ...this.esv },
-          ...(this.settings.esvUndeclared ? { esvUndeclared: this.settings.esvUndeclared } : {}),
-          oauth: { context, given, user, session: session !== undefined },
-        }),
       },
-      { onCall: this.evidence.bind((call) => (call.method === "session" ? Promise.resolve(this.sessionCall(session, call.args)) : this.calls.answer(call))) },
-    );
-    for (const entry of response.provenance ?? []) this.evidence.add(entry.kind, entry.behavior, entry.source);
-    const fatal = responseFailure(response);
-    if (fatal) throw new EmulationFailure(fatal);
-    if (response.outcome === "compile_error") this.missing(`${context} script compilation failure`);
-    for (const line of response.logs ?? [])
-      if (!SCRIPT_LOG_LEVELS.includes(line.level)) this.missing(`script logger level: ${line.level}`);
+      state: {
+        shared: {}, transient: {}, callbacks: [], tree: "", inner: false, mustRun: false,
+        identityResource: `managed/${this.config.realm}_user`,
+        oauth: { context, given, user, session: session !== undefined },
+      },
+      onCall: (call) => (call.method === "session" ? Promise.resolve(this.sessionCall(session, call.args)) : this.calls.answer(call)),
+    });
     if (response.outcome !== "ok") {
       this.evidence.measured("a claims, access token or may-act script that throws is a 500 server_error, whatever it threw", OAUTH_SOURCE);
       return undefined;
