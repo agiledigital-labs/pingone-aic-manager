@@ -2009,6 +2009,17 @@ fn write_workspace_supporting_files_in(
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // Writing through a link would replace whatever it points to, which
+        // may be a script with unsynced edits.
+        if std::fs::symlink_metadata(&p).is_ok_and(|found| found.is_symlink()) {
+            if std::fs::read(&p).is_ok_and(|found| found == contents.as_bytes()) {
+                continue;
+            }
+            return Err(Error::Config(format!(
+                "{} is a link, and this pull would write through it; replace it with a file",
+                p.display()
+            )));
+        }
         std::fs::write(p, contents)?;
     }
     Ok(())
@@ -4983,6 +4994,43 @@ mod tests {
 
         assert!(error.contains("was replaced"), "{error}");
         assert!(error.contains("previous file kept at"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_does_not_write_a_supporting_file_through_a_link() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let remote = script(am_ref("A"), serde_json::json!({"script": "bmV3"}));
+        let (rel, _) = remote
+            .reference
+            .kind
+            .extra_files(&remote.reference, "alpha")
+            .into_iter()
+            .next()
+            .unwrap();
+        let link = workspace.join(rel);
+        let other = dir.join("edited.cjs");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(&other, "edited").unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+
+        let error = install_remote(
+            &store,
+            &workspace,
+            "alpha",
+            &remote,
+            b"new",
+            LocalExpectation::Any,
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("is a link"), "{error}");
+        assert_eq!(std::fs::read(&other).unwrap(), b"edited");
+        assert!(!workspace_file_in(&workspace, "alpha", &remote.reference).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

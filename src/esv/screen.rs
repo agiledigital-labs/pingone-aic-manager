@@ -406,12 +406,13 @@ mod tests {
         for applied in [
             UndoApplied::Upsert {
                 id: "esv-variable".into(),
-                body: json!({ "_id": "esv-variable" }),
+                body: json!({ "_id": "esv-variable", "description": "restored" }),
             },
             UndoApplied::SecretRemoved {
                 id: "esv-secret".into(),
             },
         ] {
+            let restored = matches!(applied, UndoApplied::Upsert { .. });
             let mut app = app();
             app.settings = Some(crate::config::Settings {
                 encrypt_keys: false,
@@ -433,6 +434,10 @@ mod tests {
             apply_event(&mut app, listed(true));
 
             assert!(app.esv.refreshing.contains(TENANT));
+            let Some(LoadState::Loaded(variables)) = app.esv.list.data.get(TENANT) else {
+                panic!("the poll was not applied");
+            };
+            assert_eq!(variables[0].get("description").is_some(), restored);
         }
     }
 
@@ -450,5 +455,28 @@ mod tests {
             );
             assert_eq!(app.secret.version_selected, expected, "{id}");
         }
+    }
+
+    #[tokio::test]
+    async fn undoing_a_secret_polls_when_nothing_is_polling() {
+        let mut app = app();
+        app.settings = Some(crate::config::Settings {
+            encrypt_keys: false,
+            ..Default::default()
+        });
+
+        ops::apply_undo_result(
+            &mut app,
+            UndoId::new(),
+            TENANT.into(),
+            Ok(UndoOutcome {
+                description: "a secret".into(),
+                applied: UndoApplied::SecretRemoved {
+                    id: "esv-secret".into(),
+                },
+            }),
+        );
+
+        assert!(app.esv.refreshing.contains(TENANT));
     }
 }

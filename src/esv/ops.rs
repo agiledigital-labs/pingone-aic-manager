@@ -294,8 +294,19 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
                 if t != &tenant {
                     continue;
                 }
-                if !vs.iter().any(|v| id_of(v) == recent_id) {
-                    vs.push(body.clone());
+                match vs.iter_mut().find(|v| id_of(v) == recent_id) {
+                    // This poll may have read the value before the write.
+                    Some(polled)
+                        if superseded
+                            && !app
+                                .esv
+                                .failed_writes
+                                .contains(&(t.clone(), recent_id.clone())) =>
+                    {
+                        *polled = body.clone();
+                    }
+                    Some(_) => {}
+                    None => vs.push(body.clone()),
                 }
             }
             for pending in &pending_for_merge {
