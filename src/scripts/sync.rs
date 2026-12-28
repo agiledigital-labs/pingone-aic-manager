@@ -18,6 +18,7 @@ use super::{Kind, RemoteRef, RemoteScript};
 use crate::cli::force::ForceFlags;
 use crate::config::ProjectConfig;
 use crate::{Error, Result};
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -227,18 +228,7 @@ impl PullPlan {
         self.entries
             .iter()
             .filter(|entry| entry.protected)
-            .map(|entry| {
-                super::full_name(
-                    entry.script.reference.kind,
-                    entry
-                        .script
-                        .reference
-                        .kind
-                        .realm_scoped()
-                        .then_some(entry.realm.as_str()),
-                    &entry.script.reference.name,
-                )
-            })
+            .map(pull_entry_name)
             .collect()
     }
 
@@ -791,6 +781,28 @@ impl SyncIo for LiveSyncIo {
     }
 }
 
+/// How many scripts one command reads from the tenant at once.
+const FETCH_CONCURRENCY: usize = 8;
+
+/// Fetch every script in `refs`, in that order. The first failure in order is
+/// the error, and the caller has installed nothing by then.
+async fn fetch_all(
+    io: &impl SyncIo,
+    kind: Kind,
+    tenant: &str,
+    realm: &str,
+    refs: &[RemoteRef],
+) -> Result<Vec<RemoteScript>> {
+    let fetches: Vec<_> = refs
+        .iter()
+        .map(|r| io.fetch(kind, tenant, realm, &r.id))
+        .collect();
+    stream::iter(fetches)
+        .buffered(FETCH_CONCURRENCY)
+        .try_collect()
+        .await
+}
+
 async fn confirm_write(
     io: &impl SyncIo,
     kind: Kind,
@@ -891,8 +903,8 @@ pub async fn pull_candidates(tenant: &str) -> Result<Vec<Candidate>> {
         })
         .collect();
     let mut out = Vec::new();
-    for ns in super::Namespace::all() {
-        for r in ns.kind.list(tenant, ns.realm_arg()).await? {
+    for (ns, refs) in super::list_namespaces(tenant, super::Namespace::all()).await? {
+        for r in refs {
             let key = (ns.kind, ns.realm.clone(), r.name.clone());
             let local = match by_key.get(&key) {
                 Some(e) => local_state_for(&store, tenant, &e.reference, ns.realm_arg())?,
@@ -1009,10 +1021,7 @@ async fn prepare_pull_with(
                 target.kind.as_str()
             )));
         }
-        for reference in refs {
-            let script = io
-                .fetch(target.kind, tenant, &target.realm, &reference.id)
-                .await?;
+        for script in fetch_all(io, target.kind, tenant, &target.realm, &refs).await? {
             let remote_source = target.kind.decode_source(&script.raw_config)?;
             let local = read_local(&workspace_file_in(
                 workspace_tree,
@@ -1088,8 +1097,7 @@ async fn pull_with(
     }
 
     let mut outcomes = Vec::new();
-    for r in &refs {
-        let script = context.io.fetch(kind, context.tenant, realm, &r.id).await?;
+    for script in fetch_all(context.io, kind, context.tenant, realm, &refs).await? {
         let remote_src = kind.decode_source(&script.raw_config)?;
         let status = install_remote(
             context.store,
@@ -2204,10 +2212,9 @@ async fn status_with(
     let selected_kind =
         |entry: &&SyncedScript| only.is_none_or(|kind| entry.reference.kind == kind);
     let total = manifest.iter().filter(selected_kind).count();
-    let mut out = Vec::new();
-    for entry in manifest {
+    let selected = |entry: &SyncedScript| {
         let r = &entry.reference;
-        let selected = match filter {
+        match filter {
             StatusFilter::All => true,
             StatusFilter::Term(term) => {
                 super::matches_term(term, r.kind, entry.realm.as_deref(), &r.name)
@@ -2215,76 +2222,22 @@ async fn status_with(
             StatusFilter::Exact { kind, realm, name } => {
                 r.kind == kind && entry.realm.as_deref() == realm && r.name == name
             }
-        };
-        if only.is_some_and(|kind| r.kind != kind) || !selected {
-            continue;
         }
-        let realm = entry.realm.as_deref().unwrap_or_default();
-        let row = |state, local: Option<&[u8]>, remote: Option<&[u8]>| StatusEntry {
-            name: r.name.clone(),
-            kind: r.kind,
-            realm: entry.realm.clone(),
-            state,
-            local_sha256: local.map(sha256_hex),
-            remote_sha256: remote.map(sha256_hex),
-            modified: None,
-        };
-        // An exact ref is a question about one script, often "is my build
-        // deployed?", so its remote digest is worth one GET even when there is
-        // nothing local to classify against. A broad listing skips it. A 404
-        // is an answer (no digest); any other failure is the command's error,
-        // not an absent digest that reads as "not deployed".
-        let remote_digest_only = || async {
-            if !matches!(filter, StatusFilter::Exact { .. }) {
-                return Ok(None);
-            }
-            match io
-                .fetch(r.kind, tenant, realm, &r.id)
-                .await
-                .and_then(|remote| r.kind.decode_source(&remote.raw_config))
-            {
-                Ok(source) => Ok(Some(source)),
-                Err(error) if is_remote_missing(&error) => Ok(None),
-                Err(error) => Err(error),
-            }
-        };
-        let Some(snapshot_cfg) = store.load_config(r, realm)? else {
-            let local = read_local(&workspace_file_in(workspace_tree, realm, r))?;
-            let remote = remote_digest_only().await?;
-            out.push(row(
-                ScriptState::SnapshotMissing,
-                local.as_deref(),
-                remote.as_deref(),
-            ));
-            continue;
-        };
-        let snapshot_src = r.kind.decode_source(&snapshot_cfg)?;
-
-        let dest = workspace_file_in(workspace_tree, realm, r);
-        let Some(local_src) = read_local(&dest)? else {
-            let remote = remote_digest_only().await?;
-            out.push(row(ScriptState::LocalMissing, None, remote.as_deref()));
-            continue;
-        };
-        let mut modified = None;
-        let remote_src = io
-            .fetch(r.kind, tenant, realm, &r.id)
-            .await
-            .and_then(|remote| {
-                if r.kind.has_authorship() {
-                    modified = Some(
-                        super::authorship::Authorship::from_config(&remote.raw_config).modified,
-                    );
-                }
-                r.kind.decode_source(&remote.raw_config)
-            });
-        let remote_bytes = remote_src.as_ref().ok().cloned();
-        let state = classify_status(&snapshot_src, &local_src, remote_src)?;
-        out.push(StatusEntry {
-            modified,
-            ..row(state, Some(&local_src), remote_bytes.as_deref())
-        });
-    }
+    };
+    // An exact ref is a question about one script, often "is my build
+    // deployed?", so its remote digest is worth one GET even when there is
+    // nothing local to classify against. A broad listing skips it.
+    let always_digest = matches!(filter, StatusFilter::Exact { .. });
+    let rows: Vec<_> = manifest
+        .iter()
+        .filter(selected_kind)
+        .filter(|entry| selected(entry))
+        .map(|entry| status_entry(store, workspace_tree, io, tenant, entry, always_digest))
+        .collect();
+    let out: Vec<StatusEntry> = stream::iter(rows)
+        .buffered(FETCH_CONCURRENCY)
+        .try_collect()
+        .await?;
     let untracked = match filter {
         StatusFilter::Exact { kind, realm, name } if out.is_empty() => {
             Some(untracked_status(workspace_tree, io, tenant, kind, realm, name).await?)
@@ -2295,6 +2248,78 @@ async fn status_with(
         total,
         entries: out,
         untracked,
+    })
+}
+
+/// One synced script's row. `always_digest` reads the tenant even when there is
+/// nothing local to classify its source against.
+async fn status_entry(
+    store: &SnapshotStore,
+    workspace_tree: &Path,
+    io: &impl SyncIo,
+    tenant: &str,
+    entry: &SyncedScript,
+    always_digest: bool,
+) -> Result<StatusEntry> {
+    let r = &entry.reference;
+    let realm = entry.realm.as_deref().unwrap_or_default();
+    let row = |state, local: Option<&[u8]>, remote: Option<&[u8]>| StatusEntry {
+        name: r.name.clone(),
+        kind: r.kind,
+        realm: entry.realm.clone(),
+        state,
+        local_sha256: local.map(sha256_hex),
+        remote_sha256: remote.map(sha256_hex),
+        modified: None,
+    };
+    // A 404 is an answer (no digest); any other failure is the command's
+    // error, not an absent digest that reads as "not deployed".
+    let remote_digest_only = || async {
+        if !always_digest {
+            return Ok(None);
+        }
+        match io
+            .fetch(r.kind, tenant, realm, &r.id)
+            .await
+            .and_then(|remote| r.kind.decode_source(&remote.raw_config))
+        {
+            Ok(source) => Ok(Some(source)),
+            Err(error) if is_remote_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let Some(snapshot_cfg) = store.load_config(r, realm)? else {
+        let local = read_local(&workspace_file_in(workspace_tree, realm, r))?;
+        let remote = remote_digest_only().await?;
+        return Ok(row(
+            ScriptState::SnapshotMissing,
+            local.as_deref(),
+            remote.as_deref(),
+        ));
+    };
+    let snapshot_src = r.kind.decode_source(&snapshot_cfg)?;
+
+    let dest = workspace_file_in(workspace_tree, realm, r);
+    let Some(local_src) = read_local(&dest)? else {
+        let remote = remote_digest_only().await?;
+        return Ok(row(ScriptState::LocalMissing, None, remote.as_deref()));
+    };
+    let mut modified = None;
+    let remote_src = io
+        .fetch(r.kind, tenant, realm, &r.id)
+        .await
+        .and_then(|remote| {
+            if r.kind.has_authorship() {
+                modified =
+                    Some(super::authorship::Authorship::from_config(&remote.raw_config).modified);
+            }
+            r.kind.decode_source(&remote.raw_config)
+        });
+    let remote_bytes = remote_src.as_ref().ok().cloned();
+    let state = classify_status(&snapshot_src, &local_src, remote_src)?;
+    Ok(StatusEntry {
+        modified,
+        ..row(state, Some(&local_src), remote_bytes.as_deref())
     })
 }
 
@@ -4343,6 +4368,153 @@ mod tests {
                 .unwrap(),
             b"old"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A tenant whose replies arrive out of order: script `n` of `count` answers
+    /// after `count - n` ticks. `failing` answers with a 500 instead.
+    struct StaggeredIo {
+        names: Vec<String>,
+        failing: Option<&'static str>,
+        in_flight: Mutex<(usize, usize)>,
+    }
+
+    impl StaggeredIo {
+        fn new(count: usize, failing: Option<&'static str>) -> Self {
+            Self {
+                names: (0..count).map(|n| format!("s{n:02}")).collect(),
+                failing,
+                in_flight: Mutex::new((0, 0)),
+            }
+        }
+
+        fn peak(&self) -> usize {
+            self.in_flight.lock().unwrap().1
+        }
+    }
+
+    impl SyncIo for StaggeredIo {
+        async fn list(&self, _: Kind, _: &str, _: &str) -> Result<Vec<RemoteRef>> {
+            Ok(self.names.iter().map(|name| endpoint_ref(name)).collect())
+        }
+
+        async fn fetch(&self, _: Kind, _: &str, _: &str, id: &str) -> Result<RemoteScript> {
+            let index = self
+                .names
+                .iter()
+                .position(|name| endpoint_ref(name).id == id)
+                .expect("a listed script");
+            {
+                let mut counts = self.in_flight.lock().unwrap();
+                counts.0 += 1;
+                counts.1 = counts.1.max(counts.0);
+            }
+            let ticks = (self.names.len() - index) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(ticks)).await;
+            self.in_flight.lock().unwrap().0 -= 1;
+            let name = &self.names[index];
+            if self.failing == Some(name.as_str()) {
+                return Err(Error::Api {
+                    status: 500,
+                    body: name.clone(),
+                });
+            }
+            Ok(endpoint_script(&endpoint_ref(name), name, "remote"))
+        }
+
+        async fn write_checked(
+            &self,
+            _: Kind,
+            _: &str,
+            _: &str,
+            _: &RemoteScript,
+            _: bool,
+            _: SyntaxGate,
+        ) -> Result<Gated> {
+            unreachable!("a read-only test")
+        }
+    }
+
+    fn staggered_context<'a>(
+        store: &'a SnapshotStore,
+        workspace: &'a Path,
+        io: &'a StaggeredIo,
+    ) -> SyncContext<'a, StaggeredIo> {
+        SyncContext {
+            store,
+            workspace_tree: workspace,
+            io,
+            tenant: "sandbox",
+        }
+    }
+
+    #[tokio::test]
+    async fn bulk_reads_overlap_up_to_the_limit_and_keep_the_listed_order() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let count = FETCH_CONCURRENCY * 2 + 1;
+
+        let io = StaggeredIo::new(count, None);
+        let target = PullTarget {
+            realm: String::new(),
+            kind: Kind::IdmEndpoint,
+            selector: Selector::All,
+        };
+        let plan = prepare_pull_with(&store, &workspace, &io, "sandbox", vec![target])
+            .await
+            .unwrap();
+        let planned: Vec<_> = plan
+            .entries
+            .iter()
+            .map(|entry| entry.script.reference.name.clone())
+            .collect();
+        assert_eq!(planned, io.names);
+        assert_eq!(io.peak(), FETCH_CONCURRENCY);
+
+        let io = StaggeredIo::new(count, None);
+        let context = staggered_context(&store, &workspace, &io);
+        let pulled = pull_with(&context, "", Kind::IdmEndpoint, &Selector::All, false)
+            .await
+            .unwrap();
+        let pulled: Vec<_> = pulled.into_iter().map(|outcome| outcome.name).collect();
+        assert_eq!(pulled, io.names);
+        assert_eq!(io.peak(), FETCH_CONCURRENCY);
+
+        let io = StaggeredIo::new(count, None);
+        let result = status_with(&store, &workspace, &io, "sandbox", None, StatusFilter::All)
+            .await
+            .unwrap();
+        let rows: Vec<_> = result
+            .entries
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.state.clone()))
+            .collect();
+        let expected: Vec<_> = io
+            .names
+            .iter()
+            .map(|name| (name.clone(), ScriptState::InSync))
+            .collect();
+        assert_eq!(rows, expected);
+        assert_eq!(io.peak(), FETCH_CONCURRENCY);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_in_a_bulk_pull_installs_nothing() {
+        let dir = tmp();
+        let store = store_at(&dir.join(".aic-sync"));
+        let workspace = dir.join("workspace");
+        let io = StaggeredIo::new(3, Some("s02"));
+        let context = staggered_context(&store, &workspace, &io);
+
+        let error = pull_with(&context, "", Kind::IdmEndpoint, &Selector::All, false)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Api { status: 500, .. }), "{error}");
+        assert!(store.load_manifest().unwrap().is_empty());
+        assert!(!workspace_file_in(&workspace, "", &endpoint_ref("s00")).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

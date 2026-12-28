@@ -394,6 +394,18 @@ pub struct Namespace {
     pub realm: Option<String>,
 }
 
+/// List each namespace, all at once, and return them in the order given.
+pub async fn list_namespaces(
+    tenant: &str,
+    namespaces: Vec<Namespace>,
+) -> Result<Vec<(Namespace, Vec<RemoteRef>)>> {
+    let lists = namespaces
+        .iter()
+        .map(|ns| ns.kind.list(tenant, ns.realm_arg()));
+    let listed = futures::future::try_join_all(lists).await?;
+    Ok(namespaces.into_iter().zip(listed).collect())
+}
+
 impl Namespace {
     /// Parse a prefix (`alpha`/`bravo`/`endpoint`/`schedule`/`managed`/`sync`).
     pub fn parse(prefix: &str) -> Option<Namespace> {

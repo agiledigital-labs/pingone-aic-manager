@@ -669,8 +669,11 @@ pub(crate) async fn run_with_runtime(
         } => {
             let t = tenant_for(tenant)?;
             let mut listing = Vec::new();
-            for job in parse_ref(reference)? {
-                for sref in job.ns.kind.list(&t, job.ns.realm_arg()).await? {
+            let jobs = parse_ref(reference)?;
+            let namespaces = jobs.iter().map(|job| job.ns.clone()).collect();
+            let listed_refs = script::list_namespaces(&t, namespaces).await?;
+            for (job, (_, refs)) in jobs.into_iter().zip(listed_refs) {
+                for sref in refs {
                     // A specific-name ref filters the listing to that script.
                     if let script::sync::Selector::Name(ref n) = job.selector
                         && sref.name != *n
