@@ -62,10 +62,19 @@ pub fn refresh(app: &mut App, force: bool) {
 /// user switched tenants. A poll already in flight may have read before the
 /// write, so it cannot stand in for this one; another starts when it ends.
 pub fn refresh_after_write(app: &mut App, tenant: &str) {
-    if app.esv.refreshing.contains(tenant) {
+    if app.esv.refreshing.contains_key(tenant) {
         app.esv.refresh_again.insert(tenant.to_string());
     } else {
         refresh_tenant(app, tenant, true);
+    }
+}
+
+/// Poll again after a variable write that landed during a poll, which may have
+/// read the old value. With no poll running the cache is already right, and a
+/// new poll could still answer with the old value.
+fn repeat_running_poll(app: &mut App, tenant: &str) {
+    if app.esv.refreshing.contains_key(tenant) {
+        app.esv.refresh_again.insert(tenant.to_string());
     }
 }
 
@@ -74,7 +83,7 @@ fn refresh_tenant(app: &mut App, name: &str, force: bool) {
         return;
     }
     let name = name.to_string();
-    if app.esv.refreshing.contains(&name) {
+    if app.esv.refreshing.contains_key(&name) {
         return;
     }
     if !force && app.esv.list.data.contains_key(&name) {
@@ -86,7 +95,7 @@ fn refresh_tenant(app: &mut App, name: &str, force: bool) {
     if !app.esv.list.data.contains_key(&name) {
         app.esv.list.data.insert(name.clone(), LoadState::Loading);
     }
-    app.esv.refreshing.insert(name.clone());
+    app.esv.refreshing.insert(name.clone(), Instant::now());
     app.esv.last_poll = Instant::now();
 
     let tx = app.events.tx.clone();
@@ -259,7 +268,7 @@ pub fn apply_restart_result(
 /// Apply a completed ESV list event to the tab.
 pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
     let is_active = app.active_tenant().is_some_and(|t| t.name == tenant);
-    app.esv.refreshing.remove(&tenant);
+    let poll_started = app.esv.refreshing.remove(&tenant);
     let superseded = app.esv.refresh_again.remove(&tenant);
     let pending_for_merge = outcome
         .pending_variables
@@ -281,12 +290,24 @@ pub fn apply_refresh(app: &mut App, tenant: String, outcome: RefreshOutcome) {
             app.esv
                 .recent_deletes
                 .retain(|_, tomb| tomb.deleted_at.elapsed() < DELETE_TOMBSTONE_TTL);
-            for ((t, recent_id), (_, body)) in app.esv.recent_writes.iter() {
+            for ((t, recent_id), (saved_at, body)) in app.esv.recent_writes.iter() {
                 if t != &tenant {
                     continue;
                 }
-                if !vs.iter().any(|v| id_of(v) == recent_id) {
-                    vs.push(body.clone());
+                match vs.iter_mut().find(|v| id_of(v) == recent_id) {
+                    // This poll may have read the value before the write.
+                    Some(polled)
+                        if superseded
+                            && poll_started.is_some_and(|started| *saved_at >= started)
+                            && !app
+                                .esv
+                                .failed_writes
+                                .contains(&(t.clone(), recent_id.clone())) =>
+                    {
+                        *polled = body.clone();
+                    }
+                    Some(_) => {}
+                    None => vs.push(body.clone()),
                 }
             }
             for pending in &pending_for_merge {
@@ -1019,6 +1040,7 @@ pub fn apply_save_result(
         .remove(&(tenant.clone(), id.clone()));
     match result {
         Ok(SaveOutcome { body, created }) => {
+            repeat_running_poll(app, &tenant);
             if let Some(LoadState::Loaded(items)) = app.esv.list.data.get_mut(&tenant)
                 && let Some(slot) = items.iter_mut().find(|v| id_of(v) == id)
             {
@@ -1066,6 +1088,7 @@ pub fn apply_delete_result(
 
     match result {
         Ok(DeleteOutcome) => {
+            repeat_running_poll(app, &tenant);
             app.esv.recent_writes.remove(&(tenant.clone(), id.clone()));
             app.esv.failed_writes.remove(&(tenant.clone(), id.clone()));
             refresh_apply_state_from_cache(app, &tenant);
@@ -1107,6 +1130,7 @@ pub fn apply_undo_result(
                     format!("Undo applied but log update failed: {e}"),
                 );
             }
+            repeat_running_poll(app, &tenant);
             match applied {
                 UndoApplied::Upsert { id, body } => {
                     if let Some(LoadState::Loaded(items)) = app.esv.list.data.get_mut(&tenant) {

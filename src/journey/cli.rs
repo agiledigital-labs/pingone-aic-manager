@@ -430,12 +430,14 @@ fn read_pull_file(path: &Path, label: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_pull(
     tenant: &str,
     realm: &str,
     name: &str,
     export: &api::JourneyExport,
     local: Option<&[u8]>,
+    snapshot_bytes: Option<&[u8]>,
     decision: PullDecision,
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
@@ -450,6 +452,7 @@ fn install_pull(
         name,
         export,
         local,
+        snapshot_bytes,
         decision,
         skip_backup,
     )
@@ -464,11 +467,14 @@ fn install_pull_at(
     name: &str,
     export: &api::JourneyExport,
     preflight_local: Option<&[u8]>,
+    preflight_snapshot: Option<&[u8]>,
     decision: PullDecision,
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
     let local = read_pull_file(path, "journey export")?;
-    if local.as_deref() != preflight_local {
+    // A push of an export that was already there moves only the snapshot.
+    let synced = read_pull_file(snapshot, "journey snapshot")?;
+    if local.as_deref() != preflight_local || synced.as_deref() != preflight_snapshot {
         return Err(Error::Config(format!(
             "journey {name:?} export changed during pull preflight; nothing was installed"
         )));
@@ -865,6 +871,7 @@ pub async fn run(cmd: JourneyCommand) -> Result<()> {
                 &name,
                 &export,
                 local.as_deref(),
+                snapshot_bytes.as_deref(),
                 decision,
                 force.backup(),
             )?;
@@ -1395,6 +1402,7 @@ mod tests {
             "Login",
             &remote,
             Some(original),
+            std::fs::read(&snapshot).ok().as_deref(),
             PullDecision::Protected,
             false,
         )
@@ -1410,6 +1418,39 @@ mod tests {
             &serde_json::from_slice::<Value>(&std::fs::read(&snapshot).unwrap()).unwrap(),
             &remote_value
         ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push of an export left as it was moves only the snapshot.
+    #[test]
+    fn journey_pull_refuses_a_push_made_after_preflight() {
+        let dir = std::env::temp_dir().join(format!("journey-pull-push-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("export.json");
+        let snapshot = dir.join("snapshot.json");
+        let backups = dir.join("backups");
+        write_bytes(&path, b"local").unwrap();
+        write_bytes(&snapshot, b"pushed").unwrap();
+        let remote =
+            parse_export_value(json!({"tree": {"name": "Remote"}, "nodes": {}}), "test").unwrap();
+
+        let error = install_pull_at(
+            &path,
+            &snapshot,
+            &backups,
+            "alpha",
+            "Login",
+            &remote,
+            Some(b"local"),
+            Some(b"before the push"),
+            PullDecision::Protected,
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("changed during pull preflight"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"local");
+        assert_eq!(std::fs::read(&snapshot).unwrap(), b"pushed");
+        assert!(!backups.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1435,6 +1476,7 @@ mod tests {
             "Login",
             &remote,
             Some(preflight),
+            std::fs::read(&snapshot).ok().as_deref(),
             PullDecision::Install,
             false,
         )
@@ -1466,6 +1508,7 @@ mod tests {
                 "Login",
                 &remote,
                 Some(b"old local"),
+                std::fs::read(&snapshot).ok().as_deref(),
                 PullDecision::Install,
                 false,
             )
@@ -1515,6 +1558,7 @@ mod tests {
                 "Login",
                 &remote,
                 Some(original),
+                std::fs::read(&snapshot).ok().as_deref(),
                 PullDecision::Protected,
                 force.backup(),
             )

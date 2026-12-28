@@ -303,8 +303,9 @@ mod tests {
     use super::*;
     use crate::app::View;
     use crate::esv::api::StartupStatus;
-    use crate::esv::state::ApplyState;
+    use crate::esv::state::{ApplyState, UndoApplied};
     use serde_json::json;
+    use std::time::Instant;
 
     const TENANT: &str = "sandbox";
 
@@ -374,21 +375,21 @@ mod tests {
             encrypt_keys: false,
             ..Default::default()
         });
-        app.esv.refreshing.insert(TENANT.into());
+        app.esv.refreshing.insert(TENANT.into(), Instant::now());
 
         ops::refresh_after_write(&mut app, TENANT);
         apply_event(&mut app, secrets_listed(Ok(vec![])));
         apply_event(&mut app, listed(true));
 
         assert_eq!(app.esv.apply_states.get(TENANT), None);
-        assert!(app.esv.refreshing.contains(TENANT));
+        assert!(app.esv.refreshing.contains_key(TENANT));
 
         apply_event(&mut app, listed(true));
         assert_eq!(
             app.esv.apply_states.get(TENANT).copied(),
             Some(ApplyState::NoChanges)
         );
-        assert!(!app.esv.refreshing.contains(TENANT));
+        assert!(!app.esv.refreshing.contains_key(TENANT));
     }
 
     #[test]
@@ -399,5 +400,92 @@ mod tests {
         apply_event(&mut app, secrets_listed(Ok(vec![])));
 
         assert_eq!(app.secret.list.selected, 12);
+    }
+
+    #[tokio::test]
+    async fn an_undo_during_a_poll_starts_another_poll() {
+        for applied in [
+            UndoApplied::Upsert {
+                id: "esv-variable".into(),
+                body: json!({ "_id": "esv-variable", "description": "restored" }),
+            },
+            UndoApplied::SecretRemoved {
+                id: "esv-secret".into(),
+            },
+        ] {
+            let restored = matches!(applied, UndoApplied::Upsert { .. });
+            let mut app = app();
+            app.settings = Some(crate::config::Settings {
+                encrypt_keys: false,
+                ..Default::default()
+            });
+            // Saved before this poll, so what the poll reads is newer.
+            app.esv.recent_writes.insert(
+                (TENANT.into(), "esv-variable".into()),
+                (
+                    Instant::now(),
+                    json!({ "_id": "esv-variable", "description": "older" }),
+                ),
+            );
+            app.esv.refreshing.insert(TENANT.into(), Instant::now());
+
+            apply_event(
+                &mut app,
+                Event::UndoResult {
+                    undo_id: UndoId::new(),
+                    tenant: TENANT.into(),
+                    result: Ok(UndoOutcome {
+                        description: "a change".into(),
+                        applied,
+                    }),
+                },
+            );
+            apply_event(&mut app, listed(true));
+
+            assert!(app.esv.refreshing.contains_key(TENANT));
+            let Some(LoadState::Loaded(variables)) = app.esv.list.data.get(TENANT) else {
+                panic!("the poll was not applied");
+            };
+            assert_eq!(variables[0].get("description").is_some(), restored);
+        }
+    }
+
+    #[test]
+    fn a_late_versions_reply_leaves_another_secrets_cursor_alone() {
+        let mut app = App::for_test(vec![], View::Esvs);
+        app.secret.version_target = Some((TENANT.into(), "esv-open".into()));
+        app.secret.version_selected = 2;
+        for (id, expected) in [("esv-closed", 2), ("esv-open", 0)] {
+            crate::secrets::ops::apply_versions_listed(
+                &mut app,
+                TENANT.into(),
+                id.into(),
+                Ok(vec![json!({ "version": "1" })]),
+            );
+            assert_eq!(app.secret.version_selected, expected, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn undoing_a_secret_polls_when_nothing_is_polling() {
+        let mut app = app();
+        app.settings = Some(crate::config::Settings {
+            encrypt_keys: false,
+            ..Default::default()
+        });
+
+        ops::apply_undo_result(
+            &mut app,
+            UndoId::new(),
+            TENANT.into(),
+            Ok(UndoOutcome {
+                description: "a secret".into(),
+                applied: UndoApplied::SecretRemoved {
+                    id: "esv-secret".into(),
+                },
+            }),
+        );
+
+        assert!(app.esv.refreshing.contains_key(TENANT));
     }
 }

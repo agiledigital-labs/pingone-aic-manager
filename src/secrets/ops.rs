@@ -452,17 +452,20 @@ pub fn apply_versions_listed(
     id: String,
     result: std::result::Result<Vec<serde_json::Value>, String>,
 ) {
+    let key = (tenant, id);
     let state = match result {
         Ok(vs) => {
             let n = vs.len();
-            if app.secret.version_selected >= n {
+            // The cursor belongs to the open panel, which may be another secret's.
+            if app.secret.version_target.as_ref() == Some(&key) && app.secret.version_selected >= n
+            {
                 app.secret.version_selected = n.saturating_sub(1);
             }
             LoadState::Loaded(vs)
         }
         Err(e) => LoadState::Failed(e),
     };
-    app.secret.versions.insert((tenant, id), state);
+    app.secret.versions.insert(key, state);
 }
 
 pub fn apply_op_result(
