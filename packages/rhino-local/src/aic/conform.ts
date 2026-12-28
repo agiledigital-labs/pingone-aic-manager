@@ -14,7 +14,8 @@ import {
   type EffectsDisagreement,
   type ObservationGap,
 } from "./diff.ts";
-import { judge, normaliseEffects } from "../case/verdict.ts";
+import { judge } from "../case/verdict.ts";
+import { normaliseEffects } from "../case/effects.ts";
 import { managedSeedMatches, type ManagedFixture } from "./managed.ts";
 import { oneShotSubjectId, oneShotSubjectName } from "./emit-journey.ts";
 import { discoverTenantCookieName, runAicChain, runAicLane, type AicReply } from "./run.ts";

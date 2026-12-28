@@ -17,7 +17,6 @@ import {
 import type {
   AllowUndeclared,
   AllowUndeclaredChannel,
-  CallbackEffect,
   CallbackExpect,
   Case,
   CaseInit,
@@ -77,7 +76,7 @@ import {
   parseTokenRequestSeed,
   scopeSet,
 } from "./context.ts";
-import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseJsonObject, parseJsonValue, unknownKeyError } from "./util.ts";
+import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseCallbackEffect, parseJsonObject, parseJsonValue, unknownKeyError } from "./util.ts";
 
 const GIVEN_BINDING_SEED_SET: ReadonlySet<string> = new Set(GIVEN_BINDING_SEEDS);
 const OPENIDM_METHOD_SET: ReadonlySet<string> = new Set(OPENIDM_METHODS);
@@ -311,7 +310,7 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
     given.callbacks = parseArray(
       raw.callbacks,
       `${path}.callbacks`,
-      parseCallback
+      parseCallbackEffect
     );
   }
   if (raw.managed !== undefined) {
@@ -716,23 +715,6 @@ function parseLogExpect(raw: unknown, path: string): LogExpect {
   }
   assignTimes(expect, raw.times, `${path}.times`);
   return expect;
-}
-
-function parseCallback(raw: unknown, path: string): CallbackEffect {
-  if (!isPlainObject(raw)) {
-    throw new Error(`rhino-local: ${path} is not an object`);
-  }
-  if (typeof raw.type !== "string" || raw.type.trim() === "") {
-    throw new Error(`rhino-local: ${path}.type must be a non-empty string`);
-  }
-  const callback: CallbackEffect = { type: raw.type };
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === "type") {
-      continue;
-    }
-    callback[key] = parseJsonValue(value, `${path}.${key}`);
-  }
-  return callback;
 }
 
 function parseCallbackExpect(raw: unknown, path: string): CallbackExpect {

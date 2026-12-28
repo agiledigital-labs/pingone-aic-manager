@@ -35,6 +35,7 @@ type Setup = Settings & { claims?: string; atm?: string; journey?: string; optio
 async function setup({ claims, atm, journey = "", options = {}, config = {}, scripts = {}, ...settings }: Setup = {}) {
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [user] }, access }), runner);
   expect(await idm.request({ method: "PUT", path: `managed/alpha_user/${ID}`, headers: { "If-None-Match": "*" }, body: { userName: "zed", givenName: "Zed", city: "Cit" } })).toMatchObject({ status: 201 });
+  const passed: JourneyOptions = { cookieName: "sso", oauthSecrets: { app: "s3cret" }, ...options };
   const engine = new JourneyEmulator(new JourneyConfig({
     realm: "alpha",
     trees: { t: { entryNodeId: "n", nodes: { n: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } } } } },
@@ -47,14 +48,20 @@ async function setup({ claims, atm, journey = "", options = {}, config = {}, scr
       oidcClaimsPluginType: "SCRIPTED", oidcClaimsScript: claims === undefined ? "[Empty]" : "claims",
       accessTokenModificationPluginType: "SCRIPTED", accessTokenModificationScript: atm === undefined ? "[Empty]" : "atm" } },
     ...config,
-  }), runner, idm, { cookieName: "sso", oauthSecrets: { app: "s3cret" }, ...options });
-  return { idm, engine, session: await login(engine) };
+  }), runner, idm, passed);
+  return { idm, engine, passed, session: await login(engine) };
 }
 async function login(engine: JourneyEmulator): Promise<string> {
   const result = await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "service", authIndexValue: "t" }, body: {} });
   expect(result).toMatchObject({ status: 200 });
   return (result.body as { tokenId: string }).tokenId;
 }
+it("runs its scripts with the options it was made with, whatever their object is changed to later", async () => {
+  const { engine, passed, session } = await setup({ claims: `({ values: { esv: systemEnv.getProperty("esv.late") } });` });
+  passed.esvUndeclared = "absent";
+  expect(await engine.exchangeSession(session, { clientId: "app", scopes: ["openid"] })).toMatchObject({ status: 501 });
+  expectEmulationFailure(/^.*esv\.late.*$/s);
+});
 const AT = "/am/oauth2/realms/root/realms/alpha";
 const without = (form: Record<string, string | undefined>) => Object.fromEntries(Object.entries(form).filter((entry): entry is [string, string] => entry[1] !== undefined));
 async function authorize(engine: JourneyEmulator, session: string | undefined, over: Record<string, string | undefined> = {}) {
