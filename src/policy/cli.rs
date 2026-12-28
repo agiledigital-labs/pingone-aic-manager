@@ -417,10 +417,8 @@ impl LocalCopies {
             };
             for entry in entries {
                 let path = entry?.path();
-                if path
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-                {
+                // A named pipe would block the read, so regular files only.
+                if path.extension().is_some_and(|ext| ext == "json") && path.is_file() {
                     paths.push(path);
                 }
             }
@@ -440,6 +438,7 @@ struct PullEntry {
     path: PathBuf,
     snapshot: PathBuf,
     local: Option<Vec<u8>>,
+    snapshot_bytes: Option<Vec<u8>>,
     decision: PullDecision,
 }
 
@@ -466,6 +465,7 @@ fn prepare_pull_entry(
         path,
         snapshot,
         local,
+        snapshot_bytes,
         decision,
     })
 }
@@ -506,7 +506,8 @@ fn install_pull_entry(
     skip_backup: bool,
 ) -> Result<Option<PathBuf>> {
     let local = read_pull_file(&entry.path)?;
-    if local != entry.local {
+    // The snapshot too: a push advances it and leaves the file as it was.
+    if local != entry.local || read_pull_file(&entry.snapshot)? != entry.snapshot_bytes {
         return Err(Error::Config(format!(
             "{} {} changed during pull preflight; it was not installed",
             kind.label(),
@@ -1547,6 +1548,7 @@ mod tests {
             path: dir.join(format!("{name}.json")),
             snapshot: dir.join(format!("{name}.snapshot.json")),
             local: Some(format!("original {name}").into_bytes()),
+            snapshot_bytes: None,
             decision,
         }
     }
@@ -1615,6 +1617,7 @@ mod tests {
                 path,
                 snapshot,
                 local: Some(original.to_vec()),
+                snapshot_bytes: None,
                 decision: PullDecision::Protected,
             };
             std::fs::create_dir_all(entry.path.parent().unwrap()).unwrap();
@@ -1714,22 +1717,54 @@ mod tests {
     }
 
     #[test]
+    fn a_push_of_an_edit_that_was_already_there_stops_even_a_forced_install() {
+        let dir = std::env::temp_dir().join(format!("policy-pull-late-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Orders.json");
+        let snapshot = dir.join(SNAPSHOT_DIR).join("Orders.json");
+        let version = |value: &str| json!({"name": "Orders", "value": value});
+        write_json(&path, &version("B")).unwrap();
+        write_json(&snapshot, &version("A")).unwrap();
+        let mut copies = LocalCopies::in_dir(&dir).unwrap();
+        // The tenant answers A; then B is pushed, which only moves the snapshot.
+        write_json(&snapshot, &version("B")).unwrap();
+
+        let entry = prepare_pull_entry(
+            Kind::Policy,
+            "Orders".into(),
+            version("A"),
+            path.clone(),
+            snapshot.clone(),
+            &mut copies,
+        )
+        .unwrap();
+        assert_eq!(entry.decision, PullDecision::Protected);
+        install_pull_entry(Kind::Policy, "alpha", &entry, &dir.join("backups"), false).unwrap_err();
+
+        assert_eq!(read_json(&path).unwrap().unwrap(), version("B"));
+        assert_eq!(read_json(&snapshot).unwrap().unwrap(), version("B"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_snapshot_that_cannot_be_written_still_names_the_replaced_file_and_its_backup() {
         let dir = std::env::temp_dir().join(format!("policy-pull-snap-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("Two.json");
+        let snapshot = dir.join(SNAPSHOT_DIR).join("Two.json");
         let old = json!({"name": "Two", "value": "old"});
-        let entry = PullEntry {
-            name: "Two".into(),
-            content: json!({"name": "Two", "value": "remote"}),
-            path: dir.join("Two.json"),
-            // A directory stands where the snapshot goes, so writing it fails.
-            snapshot: dir.join("blocked"),
-            local: Some({
-                write_json(&dir.join("Two.json"), &old).unwrap();
-                std::fs::read(dir.join("Two.json")).unwrap()
-            }),
-            decision: PullDecision::Install,
-        };
-        std::fs::create_dir(&entry.snapshot).unwrap();
+        write_json(&path, &old).unwrap();
+        write_json(&snapshot, &old).unwrap();
+        let mut read_only = std::fs::metadata(&snapshot).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&snapshot, read_only).unwrap();
+        let entry = prepare_pull_entry(
+            Kind::Policy,
+            "Two".into(),
+            json!({"name": "Two", "value": "remote"}),
+            path,
+            snapshot,
+            &mut LocalCopies::in_dir(&dir).unwrap(),
+        )
+        .unwrap();
 
         let error = install_pull_entry(Kind::Policy, "alpha", &entry, &dir.join("backups"), false)
             .unwrap_err()
