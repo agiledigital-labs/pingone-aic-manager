@@ -591,7 +591,7 @@ harness now reproduces the AIC bug instead of hiding it.
 ## Long-lived runner
 
 `Runner.java` is the long-lived process, launched by the TypeScript client in
-`packages/rhino-local/src/runner.ts`. The language corpus is also evaluated
+`packages/rhino-local/src/jvm-process.ts` for `src/runner.ts`. The language corpus is also evaluated
 through that client by Vitest.
 
 Line-delimited JSON on stdin; one JSON response per job on stdout. Runner

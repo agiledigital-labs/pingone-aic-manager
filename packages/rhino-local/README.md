@@ -1844,8 +1844,10 @@ once per file without it.
 
 ## JVM runner client
 
-`src/runner.ts` launches Java 25 from `AIC_SCRIPT_TESTER_JAVA_HOME` or `JAVA_HOME`
-(`shell.nix` provides `temurin-bin-25`) and speaks line-delimited JSON.
+`src/runner.ts` chooses the JVMs a caller gets, and `src/jvm-process.ts` launches
+each one and speaks line-delimited JSON to it. Java 25 comes from
+`AIC_SCRIPT_TESTER_JAVA_HOME` or `JAVA_HOME` (`shell.nix` provides
+`temurin-bin-25`).
 `AIC_SCRIPT_TESTER_JVM` selects `host` (default), `container`, or `both`; the latter
 lanes require Docker and the reference JVM image. The cache defaults to
 `~/.cache/aic-script-tester`; `AIC_SCRIPT_TESTER_CACHE` overrides it. Correlate by job `id`

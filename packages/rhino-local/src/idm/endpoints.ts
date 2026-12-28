@@ -2,7 +2,8 @@
 import type { JsonValue } from "../protocol.ts";
 import { fields, isDocument, own } from "./document.ts";
 import { IdmError, missing } from "./errors.ts";
-import { header, integer, revision, type Operation, type Reply } from "./managed.ts";
+import { header, revision, type Operation, type Reply } from "./managed.ts";
+import { integer } from "./query-rules.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Scripts } from "./scripts.ts";
 import type { Document, EndpointConfig, Script } from "./types.ts";
