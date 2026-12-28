@@ -875,6 +875,21 @@ processed because the provided content is not a valid JSON patch.`
 - An `undefined` item in a patch of `/aliasList` throws an encoding error.
 - An `undefined` query parameter throws `InternalError: /_pageSize: Expecting a value`.
 
+### `openidm.action` content and params (verified 2026-12-29)
+
+Next-gen decision node, `openidm.action(resource, action, content, params, fields)`
+against a throwaway endpoint that echoed its request:
+
+- An `undefined` anywhere in the content, at the top, in a nested object or in an
+  array, is sent as `null` and its key is kept, as for `create` and `update`.
+  `NaN` is sent as the string `"NaN"`.
+- A param that is `undefined` or `null` is left out. A param holding an object
+  throws `The value '{z=null}' for additional parameter 'p' is not of expected
+type String`.
+- `undefined` as the whole content, params or fields argument is an
+  `InternalError: Can't find method …IdmIntegrationServiceScriptWrapper.action(…)`.
+  `null` content is accepted, and so is leaving the trailing arguments out.
+
 ### `openidm.query` fields argument (verified 2026-12-27)
 
 On AM next-gen, `openidm.query(resource, params, fields)` accepts an array. The rows hold those

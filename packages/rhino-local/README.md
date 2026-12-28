@@ -3214,8 +3214,9 @@ exceptions (`docs/api/12`, 2026-11-04): `undefined` anywhere in an
 and a top-level `undefined` field of `openidm.create` content is sent as `null`,
 so a schema `default` does not land and a `NOT_NULL` policy refuses it.
 Nested `undefined` in
-`openidm` content goes out as `null` too (2026-12-27); an array element inside a patch's `value` and
-a query parameter that is `undefined` stay missing. The HTTP mock receives the body as parsed
+`openidm` content goes out as `null` too, `openidm.action` content included (2026-12-27 and 2026-12-29),
+and an `openidm.action` parameter that is `undefined` or `null` is left out; an array element inside a
+patch's `value` and any other parameter that is `undefined` stay missing. The HTTP mock receives the body as parsed
 JSON and, as its third argument, `{ bodyText }`: the text AIC would send, where
 every JS number is a Java double (`1` is `1.0`), a boxed `java.lang.Integer` or
 `Long` is written as is, and no `body` key is `""`. Strings and keys are

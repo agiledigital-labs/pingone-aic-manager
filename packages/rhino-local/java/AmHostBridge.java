@@ -214,6 +214,9 @@ final class AmHostBridge extends BaseFunction {
       "docs/api/12-script-bindings-matrix.md (openidm write content with an undefined value,"
           + " 2026-12-27)";
 
+  private static final String ACTION_SOURCE =
+      "docs/api/12-script-bindings-matrix.md (openidm.action content and params, 2026-12-29)";
+
   /** True when the parsed headers carry exactly the Content-Type every measurement sent. */
   private static boolean jsonContentType(Object headers) {
     if (!(headers instanceof Map)) return false;
@@ -302,7 +305,7 @@ final class AmHostBridge extends BaseFunction {
     /**
      * nullUnder: undefined at or below this path is written as null (measured for HTTP bodies).
      * contentAt: undefined strictly below this path is written as null (measured for
-     * openidm.create, update and patch content). wire: numbers are rendered as AIC's httpClient
+     * openidm.create, update, patch and action content). wire: numbers are rendered as AIC's httpClient
      * writes them.
      */
     Encoder(Context cx, String where, String nullUnder, String contentAt, boolean patch, boolean wire) {
@@ -655,7 +658,8 @@ final class AmHostBridge extends BaseFunction {
       calls.note("measured", "httpClient.send body undefined is sent as null", BODY_SOURCE);
     }
     if (encoder.contentNulled) {
-      calls.note("measured", label + " content holding undefined is sent as null", CONTENT_SOURCE);
+      calls.note("measured", label + " content holding undefined is sent as null",
+          "openidm.action".equals(label) ? ACTION_SOURCE : CONTENT_SOURCE);
     }
     return Json.parse(encoder.text());
   }
@@ -704,10 +708,40 @@ final class AmHostBridge extends BaseFunction {
             "Can't find method org.forgerock.openam.integration.idm.scripting"
                 + ".IdmIntegrationServiceScriptWrapper.query(string,object,string).");
       }
-      // docs/api/12: undefined anywhere inside write content is sent as null, so a schema default
-      // does not land.
-      boolean writes = "create".equals(method) || "update".equals(method) || "patch".equals(method);
-      return invoke(cx, method, encode(cx, "openidm." + method, args, null, writes ? "[2]" : null));
+      // docs/api/12: undefined anywhere inside the content is sent as null, so a schema default
+      // does not land. The content is the third argument of all four.
+      boolean content = "create".equals(method) || "update".equals(method)
+          || "patch".equals(method) || "action".equals(method);
+      Object[] sent = "action".equals(method) ? withoutEmptyParameters(cx, scope, args) : args;
+      return invoke(cx, method, encode(cx, "openidm." + method, sent, null, content ? "[2]" : null));
+    }
+
+    /** openidm.action's params (its fourth argument) without the ones that are undefined or null. */
+    private Object[] withoutEmptyParameters(Context cx, Scriptable scope, Object[] args) {
+      if (args.length < 4 || !(args[3] instanceof NativeObject)) return args;
+      NativeObject params = (NativeObject) args[3];
+      Scriptable kept = null;
+      for (Object id : params.getIds()) {
+        if (!(id instanceof String)) continue;
+        Object value = params.get((String) id, params);
+        if (value != null && !Undefined.isUndefined(value)) continue;
+        if (kept == null) kept = plainCopy(cx, scope, params);
+        kept.delete((String) id);
+      }
+      if (kept == null) return args;
+      calls.note("measured", "an openidm.action parameter that is undefined or null is left out", ACTION_SOURCE);
+      Object[] sent = args.clone();
+      sent[3] = kept;
+      return sent;
+    }
+
+    private Scriptable plainCopy(Context cx, Scriptable scope, NativeObject from) {
+      Scriptable copy = cx.newObject(scope);
+      for (Object id : from.getIds()) {
+        if (id instanceof String) copy.put((String) id, copy, from.get((String) id, from));
+        else copy.put(((Number) id).intValue(), copy, from.get(((Number) id).intValue(), from));
+      }
+      return copy;
     }
   }
 
