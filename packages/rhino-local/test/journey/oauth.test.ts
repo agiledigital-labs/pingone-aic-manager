@@ -133,6 +133,7 @@ describe("authorize", () => {
     ["no decision", { decision: undefined }, "access_denied", "Resource Owner did not authorize the request"],
     ["a denial", { decision: "deny" }, "access_denied", "Resource Owner did not authorize the request"],
     ["another response type", { response_type: "token" }, "unsupported_response_type", "Client does not support this response type."],
+    ["an unknown response type, whatever else is wrong", { response_type: "code zz", csrf: "zz", decision: "deny", scope: "nope" }, "unsupported_response_type", "Response type is not supported."],
   ])("sends %s back to the redirect URI", async (_, over, error, error_description) => {
     const { engine, session } = await setup();
     const result = await authorize(engine, session, over);
@@ -141,8 +142,8 @@ describe("authorize", () => {
   });
 
   it.each<[string, Record<string, string | undefined>, object]>([
-    ["an unknown client", { client_id: "nobody" }, { description: "Client authentication failed", message: "invalid_client" }],
-    ["an unregistered redirect URI", { redirect_uri: "https://other.example.com/" }, { description: "The redirection URI provided does not match a pre-registered value.", message: "redirect_uri_mismatch" }],
+    ["an unknown client", { client_id: "nobody", csrf: "zz" }, { description: "Client authentication failed", message: "invalid_client" }],
+    ["an unregistered redirect URI", { redirect_uri: "https://other.example.com/", csrf: "zz" }, { description: "The redirection URI provided does not match a pre-registered value.", message: "redirect_uri_mismatch" }],
     ["no csrf", { csrf: undefined }, { message: "bad_request" }],
     ["another csrf", { csrf: "zz" }, { message: "bad_request" }],
   ])("shows an error page for %s", async (_, over, error) => {
@@ -150,6 +151,13 @@ describe("authorize", () => {
     const result = await authorize(engine, session, over);
     expect(result).toMatchObject({ status: 400, headers: { "content-type": expect.stringContaining("text/html") as string } });
     expect(result.rawBody).toContain(`"error":${JSON.stringify(error)}`);
+  });
+
+  it("fails without a response_type", async () => {
+    const { engine, session } = await setup();
+    const result = await authorize(engine, session, { response_type: undefined, csrf: "zz" });
+    expect(result.status).toBe(500);
+    expect(result.rawBody).toContain(`"error":${JSON.stringify({ description: "Missing parameter, 'response_type'", message: "server_error" })}`);
   });
 
   it("wants the csrf before it looks at the scope", async () => {
@@ -348,6 +356,9 @@ describe("access_token", () => {
     expect(await exchange({ code_challenge: S256, code_challenge_method: "S256" }, verifier)).toMatchObject({ status: 200 });
     expect(await exchange({ code_challenge: verifier }, verifier)).toMatchObject({ status: 200 });
     expect(await exchange({ code_challenge: S256, code_challenge_method: "S256" }, "w".repeat(43))).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: REFUSED } });
+    expect(await exchange({ code_challenge: verifier, code_challenge_method: "zz" }, verifier)).toMatchObject({ status: 400, body: { error: "invalid_request", error_description: "Invalid code challenge method specified." } });
+    expect(await exchange({ code_challenge_method: "S256" })).toMatchObject({ status: 200 });
+    expect(await exchange({}, verifier)).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: REFUSED } });
     expect(await exchange({ code_challenge: verifier })).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: "code_verifier parameter required" } });
   });
 
@@ -682,8 +693,8 @@ describe("default ACR values", () => {
 describe("a client with a journey of its own", () => {
   const LOGIN = "https://tenant.example.com:443/am/UI/Login";
   const other = { entryNodeId: "o", nodes: { o: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } } } };
-  const pinned = async () => {
-    const made = await setup({ advanced: { treeName: inherited("p") }, scripts: { p: script(`
+  const pinned = async (advanced: Record<string, unknown> = {}) => {
+    const made = await setup({ advanced: { treeName: inherited("p"), ...advanced }, scripts: { p: script(`
         if (callbacks.isEmpty()) callbacksBuilder.textInputCallback("Code");
         else if (callbacks.getTextInputCallbacks().get(0) === "fail") throw new Error("no");
         else { nodeState.putShared("username", "zed"); action.goTo("true").putSessionProperty("type", String(requestParameters.get("authIndexType").get(0))); }`) },
@@ -742,7 +753,18 @@ describe("a client with a journey of its own", () => {
       expect(await post(engine, own, asked, form)).toMatchObject({ status: 400, rawBody: expect.stringContaining('"message":"bad_request"') as string });
     for (const asked of [query, bad]) expect(to(await post(engine, own, asked, { decision: "deny", csrf: own }))).toMatchObject({ at: CB, error: "access_denied" });
     expect(to(await post(engine, own, bad, { decision: "allow", csrf: own }))).toMatchObject({ at: CB, error: "invalid_scope" });
+    for (const early of [{ client_id: "nobody" }, { redirect_uri: "https://other.example.com/" }])
+      expect(await post(engine, own, { ...query, ...early }, { decision: "allow", csrf: own })).toMatchObject({ status: 400 });
+    expect(to(await post(engine, own, { ...query, response_type: "token" }, { decision: "allow", csrf: own }))).toMatchObject({ error: "unsupported_response_type" });
     expect(await get(own, query)).toMatchObject({ at: CB, params: { code: expect.any(String) as string } });
+  });
+
+  it("leaves the approval to another request when it cannot answer one", async () => {
+    const { engine, approve, start, get, back } = await pinned({ isConsentImplied: inherited(false) });
+    const { params } = await start(), query = back(params), own = await approve(params);
+    expectEmulationFailure(/^the consent page.*$/s);
+    expect((await get(own, query)).status).toBe(501);
+    expect(to(await post(engine, own, query, { decision: "allow", csrf: own }))).toMatchObject(CODE);
   });
 
   it("reads its TxId from the query, and grants the scope that finishes it", async () => {

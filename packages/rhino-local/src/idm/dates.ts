@@ -9,11 +9,13 @@ export const DATES = "docs/api/10-managed-objects.md (Date attributes in a filte
 const COMPACT = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\.\d+)?(?:(Z)|([+-]\d{2})(\d{2}))$/;
 const PARTS = /^(\d{4})(-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?(?:\.(\d+))?(?:Z|([+-]\d{2})(?::(\d{2}))?)$/;
 
-export function storeDates(type: ManagedType, object: Document, evidence: Evidence): void {
+/** `stored` is the record an update replaces. */
+export function storeDates(type: ManagedType, object: Document, evidence: Evidence, stored?: Document): void {
   for (const [name, value] of Object.entries(object)) {
     if (typeof value !== "string" || fieldRule(type.name, name) !== "instant") continue;
     const text = value.replace(COMPACT, (_all, year, month, day, hour, minute, second, fraction = "", z = "", sign = "", rest = "") =>
       `${year}-${month}-${day}T${hour}:${minute}:${second}${fraction}${z || `${sign}:${rest}`}`).toUpperCase();
+    evidence.assumed("policy and the hooks before the store see a date as it was written, and the store then refuses or converts it");
     if (notInstant(text)) {
       evidence.measured("a user date attribute refuses what is not an ISO 8601 date and time with a zone", DATES);
       throw new IdmError(400, `The request cannot be processed because an error occurred while encoding the values for the field '/${name}': 'Could not parse the JSON value '${value}' as an ISO 8601 date and time'`,
@@ -26,5 +28,9 @@ export function storeDates(type: ManagedType, object: Document, evidence: Eviden
     const ms = `${fraction}000`.slice(0, 3);
     const zone = /^[+-]00$/.test(hours) && minutes === "00" ? "Z" : `${hours}:${minutes}`;
     object[name] = `${year === "0000" ? "0001" : year}${rest}${seconds}${ms === "000" ? "" : `.${ms}`}${zone}`;
+    if (stored && value !== stored[name] && object[name] === stored[name]) {
+      evidence.measured("a date written in another spelling of what is stored leaves _rev as it was", DATES);
+      evidence.assumed("an update that only spells a stored date another way runs its hooks and the sync");
+    }
   }
 }

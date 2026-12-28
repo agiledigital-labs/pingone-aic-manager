@@ -1008,8 +1008,9 @@ var __rhinoLocalCrestFilter = (function () {
   // Filter-level: the leaves AIC answers before reading a record. A literal a
   // measured rule refuses is AIC's 400 (`illegal`); any other literal on a
   // ruled field that the lane cannot decide is `unknown`, so an empty
-  // collection cannot pass where AIC would throw. Unknown wins over illegal,
-  // because which leaf AIC names first is unmeasured.
+  // collection cannot pass where AIC would throw. Of two
+  // illegal ones AIC names the first written. Unknown wins over illegal: what AIC
+  // does with that leaf decides which of the two it would name.
   function assertions(ast, lane) {
     var found = null;
     var illegal = null;

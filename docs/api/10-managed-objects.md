@@ -2824,6 +2824,11 @@ The 400 is `The request cannot be processed because an error occurred while
 encoding the values for the field '/frIndexedDate2': 'Could not parse the JSON
 value '…' as an ISO 8601 date and time'`.
 
+A PATCH that writes the stored date in another of these spellings leaves `_rev`
+as it was. The same instant with another offset is a new value, and moves it. Not
+measured: whether such a write runs the update hooks and the sync, and which
+spelling the policy and the hooks see.
+
 **Negating a comparison on an absent value** (verified 2026-12-29). On a user
 type `!(…)` treats an ordering differently from the other operators when the
 record has no value for the property:
@@ -2857,8 +2862,13 @@ measured for a string, a number, a nested string and an undeclared property, wit
 | `manager/_ref eq …`, `manager/_refResourceId eq …`, `authzRoles/_ref pr`, `authzRoles/_refResourceId pr` | nobody, 200                               |
 | `authzRoles/name pr`, `authzRoles eq …`, `gt …`, `sw …`                                                  | nobody, 200                               |
 | `!(manager/_refResourceId eq …)`, `!(authzRoles/_ref eq …)`                                              | everybody                                 |
+| `!(authzRoles gt …)`, `!(manager gt …)`, `!(authzRoles eq …)`                                            | everybody, with a link or without         |
+| `authzRoles pr and authzRoles eq true`                                                                   | nobody                                    |
+| `authzRoles pr or authzRoles gt …`                                                                       | the user with the link                    |
 
-To find users by whom they link to, query the relationship from the other end.
+So a comparison on a relationship is always false, and the rule above for negating
+an ordering on an absent value does not apply to it. To find users by whom they
+link to, query the relationship from the other end.
 
 **An explicitly written `[]` is not present.** a wrote `[]` to
 `frIndexedMultivalued1` and `frUnindexedMultivalued1` and PATCHed `roles` to

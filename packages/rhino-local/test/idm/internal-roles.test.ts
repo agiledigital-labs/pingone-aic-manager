@@ -143,7 +143,9 @@ describe("a query of users by their links", () => {
   });
   it.each<[string, string[]]>([["authzRoles pr", ["u1"]], ["!(authzRoles pr)", ["u2"]], ["manager pr", ["u1"]], ["reports pr", ["u2"]],
     ["!(reports pr)", ["u1"]], ['authzRoles/_ref eq "internal/role/desk"', []], ['authzRoles/_refResourceId eq "desk"', []], ["authzRoles/_ref pr", []],
-    ['authzRoles eq "desk"', []], ['!(manager/_refResourceId eq "x")', ["u1", "u2"]]])("%s", async (_queryFilter, found) => {
+    ['authzRoles eq "desk"', []], ['!(manager/_refResourceId eq "x")', ["u1", "u2"]],
+    ['authzRoles pr and authzRoles eq true', []], ['authzRoles pr and authzRoles eq "desk"', []], ['authzRoles pr or authzRoles gt "desk"', ["u1"]],
+    ['!(authzRoles gt "desk")', ["u1", "u2"]], ['!(manager gt "desk")', ["u1", "u2"]], ['!(authzRoles pr and authzRoles gt "desk")', ["u1", "u2"]]])("%s", async (_queryFilter, found) => {
     const { status, body } = await call("GET", "alpha_user", undefined, { _queryFilter, _sortKeys: "userName" });
     expect([status, (body.result as Document[] | undefined)?.map((one) => one.userName)]).toEqual([200, found]);
   });
@@ -170,10 +172,10 @@ describe("a write whose answer cannot be given", () => {
     expect((await call("PATCH", ONE, [{ operation: "replace", field: "/loose", value: role("nope") }, { operation: "replace", field: "/name", value: "y" }], fields)).status).toBe(501);
     expect(await get(ONE, "name,loose")).toMatchObject({ name: "x", loose: role("desk") });
   });
-  it("makes no link", async () => {
+  it.each(["authzMembers", "*,authzMembers", "authzMembers/*", "/authzMembers/_id"])("makes no link for _fields=%s", async (_fields) => {
     await make(USER, { userName: "u1" });
     expectEmulationFailure(/^idm-relationship\/read: .* authzMembers of a linked record$/);
-    expect((await call("POST", `${USER}/authzRoles`, role("desk"), { _action: "create", _fields: "authzMembers" })).status).toBe(501);
+    expect((await call("POST", `${USER}/authzRoles`, role("desk"), { _action: "create", _fields })).status).toBe(501);
     expect(await get(USER, "authzRoles")).toMatchObject({ authzRoles: [] });
   });
 });

@@ -254,10 +254,17 @@ export class ManagedStore {
     return view;
   }
 
-  /** `row` with each relationship that holds a link present, which is all a filter can ask of one. */
-  private withLinks(key: string, row: Document, relationships: readonly Relation[]): Document {
-    const held = relationships.filter((one) => this.linked(key, one).length > 0);
-    return held.length === 0 ? row : { ...row, ...Object.fromEntries(held.map((one) => [one.name, true])) };
+  /** `filter` for one record, with each leaf on one of `relationships` settled: whether it holds a link for a `pr`, false for the rest. */
+  private settleLinks(filter: Filter, key: string, relationships: ReadonlyMap<string, Relation>): Filter {
+    switch (filter.kind) {
+      case "and": case "or": return { ...filter, left: this.settleLinks(filter.left, key, relationships), right: this.settleLinks(filter.right, key, relationships) };
+      case "not": return { ...filter, inner: this.settleLinks(filter.inner, key, relationships) };
+      case "pr": case "cmp": {
+        const [name = "", ...rest] = pointerParts(filter.field), by = relationships.get(name);
+        return by ? { kind: filter.kind === "pr" && rest.length === 0 && this.linked(key, by).length > 0 ? "true" : "false" } : filter;
+      }
+      default: return filter;
+    }
   }
 
   readIdentity(key: string): Document | null {
@@ -775,8 +782,8 @@ export class ManagedStore {
     const plan = this.planned(type, key, object, {});
     const sent = namedRelations(type, Object.keys(object));
     this.dropLinks(type, object);
-    this.encodePassword(type, object);
     storeDates(type, object, this.evidence);
+    this.encodePassword(type, object);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: "0" }, injected);
     const selectors = fields(op.request.query?._fields);
@@ -919,8 +926,8 @@ export class ManagedStore {
     if (!patching) for (const [name, value] of Object.entries(this.keptValues(type, object, stored, op))) setOwn(object, name, value as JsonValue);
     const held = namedRelations(type, Object.keys(object));
     this.dropLinks(type, object, stored);
+    storeDates(type, object, this.evidence, stored);
     this.encodePassword(type, object, oldObject);
-    storeDates(type, object, this.evidence);
     const injected = new Set<string>();
     const record = this.materialize(type, { ...object, _id: id, _rev: stored._rev ?? "0" }, injected);
     const shown: Shown = { named: named.length > 0, changedByPatch: patching };
@@ -1168,9 +1175,9 @@ export class ManagedStore {
     const far = selectors.length > 0 ? this.far(record, op, true) : undefined;
     if (!far) return undefined;
     this.evidence.measured("_fields on a link's own route adds _refResourceRev and the linked record's fields that it names", RELATIONSHIPS);
-    const picked: Document = {};
+    const picked: Document = {}, undecided = selectors.map((one) => pointerParts(one)[0]!).find((name) => far.undecided.has(name));
+    if (undecided !== undefined) missing(this.evidence, `_fields naming the virtual property or relationship ${undecided} of a linked record`, "idm-relationship/read");
     for (const name of selectors.includes("*") ? Object.keys(far.fields) : selectors.map((one) => one.replace(/^\//, ""))) {
-      if (far.undecided.has(name)) missing(this.evidence, `_fields naming the virtual property or relationship ${name} of a linked record`, "idm-relationship/read");
       if (name !== "_id" && name !== "_rev" && Object.hasOwn(far.fields, name)) setOwn(picked, name, far.fields[name] as JsonValue);
     }
     return { _refResourceRev: far.fields._rev ?? null, ...picked };
@@ -1312,16 +1319,16 @@ export class ManagedStore {
     this.refusePrivateFilter(type, filter);
     const sorted = fields(query._sortKeys).map((key) => key.replace(/^[+-]/, ""));
     const reached: string[] = [];
-    const linked: Relation[] = [];
+    const linked = new Map<string, Relation>();
     for (const field of [...filterFields(filter), ...sorted]) {
       const name = pointerParts(field)[0] ?? "";
       const config = Object.hasOwn(type.schema.properties, name) ? type.schema.properties[name]! : undefined;
       if (relationship(config)) {
         const mapped = this.mapped(type, name);
         if (!mapped && !positive(filter) || sorted.includes(field)) missing(this.evidence, `a query of ${type.name} whose filter negates or sorts by the relationship ${name}`, "openidm-query-filter");
-        if (mapped && presence(filter, field)) {
-          this.evidence.measured("pr on a relationship config/repo.ds maps, from either end, matches the records that have a link", "docs/api/10-managed-objects.md (Querying by a relationship, 2026-12-29)");
-          linked.push(relation(type, name)!);
+        if (mapped) {
+          this.evidence.measured("of a relationship config/repo.ds maps, pr matches the records that have a link, from either end; any other filter on it matches none, and its negation all", "docs/api/10-managed-objects.md (Querying by a relationship, 2026-12-29)");
+          linked.set(name, relation(type, name)!);
         } else this.evidence.measured("a filter on a relationship property of the queried type matches nothing", "docs/api/10-managed-objects.md (Querying a relationship collection, 2026-10-31)");
       }
       if (config && computed(type, config) && type.name === "alpha_user" && comparesEqual(filter, field) && !sorted.includes(field)) {
@@ -1343,7 +1350,7 @@ export class ManagedStore {
       throw new IdmError(400, `The request cannot be processed because it contained an illegal filter assertion value '${illegal.value}' for field '${illegal.field}'`,
         undefined, undefined, true);
     }
-    let rows = [...this.records.entries()].filter(([key, row]) => key.startsWith(`managed/${type.name}/`) && matchesFilter(filter, this.withLinks(key, listedIds(this.queried(key, row), reached), linked), policy)).map(([, row]) => structuredClone(row));
+    let rows = [...this.records.entries()].filter(([key, row]) => key.startsWith(`managed/${type.name}/`) && matchesFilter(linked.size > 0 ? this.settleLinks(filter, key, linked) : filter, listedIds(this.queried(key, row), reached), policy)).map(([, row]) => structuredClone(row));
     if (query._sortKeys !== undefined) {
       this.evidence.measured("nested query sort keys", "docs/api/10-managed-objects.md");
       this.evidence.assumed("sort nulls first and break ties by insertion order");
@@ -1395,16 +1402,6 @@ function positive(filter: Filter): boolean {
     case "and": case "or": return positive(filter.left) && positive(filter.right);
     case "not": return false;
     default: return true;
-  }
-}
-
-/** Whether the filter asks for the presence of `field` itself, a whole property. */
-function presence(filter: Filter, field: string): boolean {
-  switch (filter.kind) {
-    case "and": case "or": return presence(filter.left, field) || presence(filter.right, field);
-    case "not": return presence(filter.inner, field);
-    case "pr": return filter.field === field && pointerParts(field).length === 1;
-    default: return false;
   }
 }
 

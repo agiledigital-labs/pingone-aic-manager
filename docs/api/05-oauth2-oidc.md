@@ -555,11 +555,27 @@ of those fields exist on the id token, whose `aud` is the client id as a string.
 | no session, or one that ended            | 302 to `https://<host>:443/am/UI/Login?realm=/alpha&goto=<the authorize URL>`                            |
 | a `redirect_uri` that is not registered  | 400 HTML, `redirect_uri_mismatch`, `The redirection URI provided does not match a pre-registered value.` |
 | an unknown client                        | 400 HTML, `invalid_client`, `Client authentication failed`                                               |
+| `response_type=zz`, `code zz` or `none`  | redirect, `unsupported_response_type`, `Response type is not supported.`                                 |
+| no `response_type`, or an empty one      | **500** HTML, `server_error`, `Missing parameter, 'response_type'`                                       |
 | no `csrf`, or a wrong one (a POST)       | 400 HTML, `bad_request`, no description                                                                  |
 
-With several wrong at once (2026-12-29): a missing or wrong `csrf` comes before
-`deny`, and `deny` before a bad scope. No session comes before a bad scope
+With several wrong at once (2026-12-29) the order is: an unknown client, a bad
+`redirect_uri`, a bad `response_type`, a missing or wrong `csrf`, `deny`, a bad
+scope. A client with a pinned journey keeps its approval through each of them.
+Not measured: an unknown client with a bad `redirect_uri` or `response_type`, and
+those two together. No session comes before a bad scope
 (2026-12-27).
+
+`token`, `id_token`, `code token` and `device_code` get the message about the
+client, so AM knows those types. `CODE` gets the other one.
+
+`authorize` does not look at `code_challenge_method`: with `zz`, `s256` or
+`PLAIN` it gives a code all the same. The exchange then answers 400
+`invalid_request`, `Invalid code challenge method specified.`, or without a
+`code_verifier` the usual `code_verifier parameter required`. A
+`code_challenge_method` without a `code_challenge` is as good as neither: the
+exchange works without a verifier, and with one is 400 `invalid_grant`, `The
+provided access grant is invalid, expired, or revoked.` (all 2026-12-29).
 
 A redirect carries `error_description`, `iss`, `state`, `error`. The HTML is
 titled `OAuth2 Error Page` and holds the error in a `pageData` script variable.
