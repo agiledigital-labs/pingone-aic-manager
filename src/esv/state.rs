@@ -392,9 +392,9 @@ pub struct State {
     /// Shared per-tenant list mechanics: cached data, pending ids, the search
     /// query, and cursor/scroll. See [`TenantListState`].
     pub list: TenantListState,
-    /// Tenants whose ESV refetch is currently in flight — guards against
-    /// duplicate spawns when the user re-enters the tab or the poll fires.
-    /// Tenants being polled, and when each poll started.
+    /// Tenants whose ESV refetch is currently in flight, and when it started —
+    /// guards against duplicate spawns when the user re-enters the tab or the
+    /// poll fires.
     pub refreshing: HashMap<String, Instant>,
     /// Tenants written to while a poll was in flight. That poll may have read
     /// before the write, so another follows it.
