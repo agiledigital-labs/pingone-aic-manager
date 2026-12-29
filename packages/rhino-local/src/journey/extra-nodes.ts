@@ -14,6 +14,7 @@ import {
   lookupIdentities,
 } from "./shared.ts";
 import { mintCookie, readCookie } from "./cookie.ts";
+import { savedCookie, validateCustomCookie } from "./custom-cookie.ts";
 import type { CallbackEffect } from "../case/types.ts";
 import { checkWrite } from "../idm/capabilities.ts";
 import { validateDeclarations } from "../idm/declarations.ts";
@@ -32,6 +33,7 @@ export const EXTRA_OUTCOMES: Readonly<Record<string, readonly string[]>> = Objec
   DataStoreDecisionNode: ["true", "false"],
   SetSessionPropertiesNode: ["outcome"],
   SetPersistentCookieNode: ["outcome"],
+  SetCustomCookieNode: ["outcome"],
   OneTimePasswordGeneratorNode: ["outcome"],
   RetryLimitDecisionNode: ["Retry", "Reject"],
   AcceptTermsAndConditionsNode: ["outcome"],
@@ -146,6 +148,7 @@ export function validateExtraNode(type: string, node: NodeDocument): void {
         "400 Data validation failed for the attribute, Retry Limit. Reason: The value must be greater than zero",
       );
   }
+  if (type === "SetCustomCookieNode") validateCustomCookie(node);
   if (type === "SetFailureUrlNode" && node.failureUrl === "")
     throw new RangeError("400 Values for Failure URL is required.");
   if (type === "SetSessionPropertiesNode") {
@@ -1001,6 +1004,8 @@ export class ExtraNodes {
         return this.sessionProperties(config);
       case "SetPersistentCookieNode":
         return this.persistentCookie(config, shared);
+      case "SetCustomCookieNode":
+        return { outcome: "outcome", callbacks: [], cookie: savedCookie(config, this.ctx) };
       case "OneTimePasswordGeneratorNode":
         return this.otp(config, shared);
       case "RetryLimitDecisionNode":

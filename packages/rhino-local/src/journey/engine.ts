@@ -25,6 +25,7 @@ import { customBlocked } from "./script.ts";
 import { ScriptRunner } from "./script-runner.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, type JourneyLogOptions, type RequestLog } from "./emit.ts";
+import { providedCookie } from "./custom-cookie.ts";
 import {
   EXTRA_OUTCOMES,
   STANDABLE,
@@ -47,6 +48,7 @@ import type {
   PasswordPolicy,
   AttributePolicy,
   SessionDelta,
+  SetCookie,
   TermsAndConditions,
   TreeDocument,
 } from "./types.ts";
@@ -543,7 +545,7 @@ export class JourneyEmulator {
     const log = this.logs?.begin(request, this.config.realm);
     return this.answered(`authenticate ${tree}`, () => {
       log?.attempt();
-      return this.authenticate(request, log);
+      return this.withCookies(request, log);
     }, (status) => log?.outcome(status, tree));
   }
   /** A call of one of the realm's OAuth2 endpoints: `authorize`, `access_token` or `userinfo`. It leaves no log record. */
@@ -864,15 +866,17 @@ export class JourneyEmulator {
         "a throw or an undeclared outcome in an inner tree's script fails the whole journey with 401 Login failure",
       );
   }
-  private tree(name: string): TreeDocument {
+  private tree(name: string, inner = false): TreeDocument {
     const tree = this.config.tree(name);
     if (!tree) this.missing(`inner tree configuration: ${name}`);
     // `staticNodes` is the editor's layout and has no runtime meaning; `mustRun` matters only to a
     // request that carries a session (see `authenticate`).
     if (tree.mustRun !== undefined && typeof tree.mustRun !== "boolean")
       this.missing("tree mustRun that is not a boolean");
-    for (const flag of ["noSession", "transactionalOnly"])
-      if (tree[flag]) this.missing(`tree ${flag}`);
+    if (tree.noSession !== undefined && typeof tree.noSession !== "boolean")
+      this.missing("tree noSession that is not a boolean");
+    if (inner && tree.noSession) this.missing("an inner tree with noSession");
+    if (tree.transactionalOnly) this.missing("tree transactionalOnly");
     for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
     if (!this.enabled(tree)) this.missing("disabled inner tree behavior");
@@ -889,8 +893,18 @@ export class JourneyEmulator {
     if (typeof value !== "boolean" || typeof enabled === "string") this.missing("tree enabled that is not a boolean");
     return value;
   }
+  /** Runs the request and puts the cookies its nodes set on whatever response it ends with, ahead of the session's. */
+  private async withCookies(
+    request: AuthenticateRequest,
+    log?: RequestLog,
+  ): Promise<Omit<AuthenticateResult, "provenance">> {
+    const cookies: SetCookie[] = [];
+    const result = await this.authenticate(request, cookies, log);
+    return cookies.length ? { ...result, cookies: [...cookies, ...(result.cookies ?? [])] } : result;
+  }
   private async authenticate(
     request: AuthenticateRequest,
+    cookies: SetCookie[],
     log?: RequestLog,
   ): Promise<Omit<AuthenticateResult, "provenance">> {
     if (
@@ -980,6 +994,8 @@ export class JourneyEmulator {
         this.measured("callbacks without authId start a fresh journey and reach its first node");
       }
     }
+    if (tree.noSession && (state.existingSession || state.transaction !== undefined))
+      this.missing("a journey with noSession under a session or for a transaction");
     if (log && this.logs) {
       state.tracking ??= this.logs.nextId();
       log.tracking = state.tracking;
@@ -1132,8 +1148,19 @@ export class JourneyEmulator {
           String(username),
           userId,
         );
-        const tokenId = randomUUID();
+        const successUrl = Object.hasOwn(state.shared, "successUrl")
+          ? (state.shared.successUrl as JsonValue)
+          : "/enduser/?realm=/alpha";
         const session = state.session;
+        if (tree.noSession) {
+          if (session) this.missing("session properties or a persistent cookie in a journey with noSession");
+          this.evidence.measured(
+            "a journey with noSession succeeds without a tokenId, and needs a shared username as any other",
+            "docs/api/25-journey-runtime.md (A journey with noSession, 2026-12-29)",
+          );
+          return { status: 200, body: { successUrl, realm: "/alpha" } };
+        }
+        const tokenId = randomUUID();
         if (state.transaction !== undefined && !this.tokens.approve(state.transaction, tokenId)) {
           this.measuredTransaction("of two journeys run for one transaction, the second to succeed is a 500, Unable to approve transaction");
           return this.error(500, "Unable to approve transaction");
@@ -1149,9 +1176,7 @@ export class JourneyEmulator {
           status: 200,
           body: {
             tokenId,
-            successUrl: Object.hasOwn(state.shared, "successUrl")
-              ? (state.shared.successUrl as JsonValue)
-              : "/enduser/?realm=/alpha",
+            successUrl,
             realm: "/alpha",
           },
           ...(session
@@ -1186,7 +1211,7 @@ export class JourneyEmulator {
       if (!config) this.missing(`node configuration: ${node.nodeType}/${frame.node}`);
       if (node.nodeType === "InnerTreeEvaluatorNode") {
         if (typeof config.tree !== "string") this.missing("inner tree target configuration");
-        const innerTree = this.tree(config.tree);
+        const innerTree = this.tree(config.tree, true);
         this.measured(
           "inner trees share shared state and use isolated transient state; journey names follow the executing tree; callbacks inside an inner tree resume there, and inner trees nest",
         );
@@ -1208,6 +1233,7 @@ export class JourneyEmulator {
         request,
         log,
       );
+      if (result.cookie) cookies.push(result.cookie);
       if (result.abort) return result.abort;
       if (result.callbacks.length) {
         this.measured(
@@ -1619,6 +1645,13 @@ export class JourneyEmulator {
       `a ConfigProviderNode runs its script on every request that reaches it and then the node it wraps, with the script's config; a throw, a config that is not a map and a required value missing or unreadable take ${CONFIGURATION_FAILED}, and what the script wrote to state stays`,
       CONFIG_PROVIDER_SOURCE,
     );
+    if (built !== null && type === "SetCustomCookieNode" && !Object.hasOwn(this.declared, id)) {
+      if (ESV_PLACEHOLDER.test(JSON.stringify(built))) this.missing("an ESV placeholder in a ConfigProviderNode script's config");
+      const cookie = providedCookie(built, { evidence: this.evidence, missing: (name) => this.missing(name), now: () => this.nowMs() });
+      if (cookie === "unreadable") return { outcome: CONFIGURATION_FAILED, callbacks: [] };
+      if (cookie === "nameless") return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+      return { outcome: "outcome", callbacks: [], cookie };
+    }
     const wrapped = built === null ? null : wrappedConfig(type, built, (name) => this.missing(name));
     if (wrapped === null) return { outcome: CONFIGURATION_FAILED, callbacks: [] };
     const declared = Object.hasOwn(this.declared, id);

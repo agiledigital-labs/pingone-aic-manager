@@ -14,6 +14,7 @@ import type {
   NodeDocument,
   PasswordPolicy,
   SessionDelta,
+  SetCookie,
 } from "./types.ts";
 export const EMULATED = [
   "ScriptedDecisionNode",
@@ -31,6 +32,8 @@ export const EMULATED = [
 export type NodeResult = {
   /** Effects on the session AM creates when the journey succeeds. */
   session?: SessionDelta;
+  /** Set on this request's response, whatever it turns out to be. */
+  cookie?: SetCookie;
   outcome: string | null;
   callbacks: CallbackEffect[];
   /** The outcome is the test's own, so the state declared beside it is written too. */

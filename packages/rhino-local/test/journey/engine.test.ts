@@ -550,7 +550,7 @@ it("existingSession is undefined without a cookie and a flat caller-supplied map
   });
   expect(dump(result.body)).toEqual({ kind: "object", user: "invented", unknown: "undefined" });
 });
-it.each(["noSession", "transactionalOnly", "maximumSessionTime"])(
+it.each(["transactionalOnly", "maximumSessionTime"])(
   "unmeasured tree %s is missing",
   async (flag) => {
     expectEmulationFailure(`tree ${flag}`);

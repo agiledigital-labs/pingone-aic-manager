@@ -3146,6 +3146,9 @@ properties and nothing else. `store()` of one JSON object of such keys replaces 
 clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empty-list values, JSON
 that is not an object) fails the test, because the record cannot show it.
 
+**`noSession`** on the journey gives a success with no `tokenId` (doc 25, "A journey with noSession").
+On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault.
+
 **`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
 `nodeType` node with the `config` the script set (doc 25, "Configuration Provider"). A script that throws or sets
 no usable map gives `CONFIGURATION_FAILED`. The script runs even when the node's outcome is
@@ -3227,7 +3230,7 @@ state, isolate their transient state and restore outer transient state. Callback
 inside an inner tree resume there and inner trees nest; a Page inside an inner
 tree works like any Page, with its own header/description/stage (doc 25). A throw in
 an inner tree's script fails the whole journey with 401, and is missing under an
-evaluator with `displayErrorOutcome`. Unsupported bindings, `noSession`, unsupported tree
+evaluator with `displayErrorOutcome`. Unsupported bindings, unsupported tree
 flags and unmocked HTTP are fatal missing behavior, even if script catches or
 `finally` tries to hide the failure. So is every `rhino-local:` diagnostic the
 binding runtime raises for behaviour it does not model (an argument count whose
@@ -3418,6 +3421,12 @@ maxSessionTime?}` (minutes) and `cookies` (the persistent cookie, `Secure`
   Request cookies need no `cookieName` option: they reach the nodes, and only
   one whose value is a configured `sessions` key is refused for want of a name. The emulator does **not**
   mint a session cookie or build `existingSession` from a newly issued tokenId.
+- `SetCustomCookieNode`, alone or in a `ConfigProviderNode`: the cookie is in the result's `cookies`
+  and a `Set-Cookie` header from `journeyHttp`, on whatever response the request ends with, a
+  failed login and a journey with `noSession` included. `Secure` is always set, as AM does whatever
+  `useSecureCookie` says. In a provider's `config`, `sameSite` is required and must be in upper case
+  (doc 25, "Set Custom Cookie"). Faults: a control character or one outside Latin-1; a quote, tab or
+  outer space in the name, path or domain; a list or map as a provider's `value`.
 - `OneTimePasswordGeneratorNode` writes shared `oneTimePassword` (digit string,
   leading zeros kept) and `oneTimePasswordTimestamp` (epoch seconds); lengths
   above 8 abort 401 as measured.

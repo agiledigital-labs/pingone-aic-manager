@@ -56,8 +56,9 @@ export function journeyHttp(
           "set-cookie",
           [
             `${cookie.name}=${cookie.value}`,
-            `Expires=${cookie.expires}`,
-            `Path=${cookie.path}`,
+            ...(cookie.expires === undefined ? [] : [`Expires=${cookie.expires}`]),
+            ...(cookie.maxAge === undefined ? [] : [`Max-Age=${cookie.maxAge}`]),
+            ...(cookie.path === undefined ? [] : [`Path=${cookie.path}`]),
             ...(cookie.domain === undefined ? [] : [`Domain=${cookie.domain}`]),
             ...(cookie.secure ? ["Secure"] : []),
             ...(cookie.httpOnly ? ["HttpOnly"] : []),
