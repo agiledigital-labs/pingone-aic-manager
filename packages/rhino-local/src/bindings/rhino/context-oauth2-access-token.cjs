@@ -198,10 +198,46 @@ function __rhinoLocalAtTokenState(seed) {
     nonce: seed.nonce,
     authLevel: seed.authLevel,
     claims: seed.claims,
-    act: null,
-    mayAct: null,
+    act: seed.act,
+    mayAct: seed.mayAct,
     permissions: null,
   };
+}
+
+// getField of a claim of AM's own, on the token of a code exchange or a
+// refresh, whose claims the journey emulator knows (measured 2026-12-29).
+// `held` is {values, scope}: the claims by name, and the class of the set
+// that getField("scope") hands over, which the class shutter refuses.
+function __rhinoLocalAtHeld(held, name) {
+  var slots = { nonce: "nonce", auth_level: "authLevel", act: "act", may_act: "mayAct", permissions: "permissions", claims: "claims" };
+  var own = Object.prototype.hasOwnProperty;
+  var slot = own.call(slots, name) ? slots[name] : null;
+  if (name === "scope") {
+    throw __rhinoLocalShutterError(held.scope);
+  }
+  if (slot !== null) {
+    if (JSON.stringify(__rhinoLocalAt.state[slot]) !== JSON.stringify(__rhinoLocalAt.initial[slot])) {
+      throw __rhinoLocalCtxUnmeasured("accessToken.getField(" + JSON.stringify(name) + ")", "after it was set");
+    }
+    return __rhinoLocalClone(__rhinoLocalAt.state[slot]);
+  }
+  if (own.call(held.values, name)) {
+    return held.values[name];
+  }
+  // A removed aud reads null (measured 2026-11-14).
+  if (name !== "aud" && __rhinoLocalAtReserved.indexOf(name) !== -1) {
+    throw __rhinoLocalCtxUnmeasured("accessToken.getField(" + JSON.stringify(name) + ")", "a claim AM sets itself");
+  }
+  return null;
+}
+
+// getCustomFields() as text. A claim carried over from the refresh token was
+// JSON, whose numbers Java holds as doubles; expires_in is an Integer.
+function __rhinoLocalAtRenderFields(fields, carried) {
+  return "{ " + Object.keys(fields).map(function (name) {
+    return JSON.stringify(name) + ": " + (carried.indexOf(name) === -1
+      ? __rhinoLocalCtxRenderValue(fields[name]) : __rhinoLocalJavaMapString(fields[name]));
+  }).join(", ") + " }";
 }
 
 function __rhinoLocalAtBuildToken(seed) {
@@ -314,7 +350,8 @@ function __rhinoLocalAtBuildToken(seed) {
     if (typeof name !== "string") {
       throw __rhinoLocalCtxUnmeasured("accessToken.getField(" + __rhinoLocalArgShape(arguments) + ")");
     }
-    var value = Object.prototype.hasOwnProperty.call(state().fields, name) ? __rhinoLocalClone(state().fields[name]) : null;
+    var value = Object.prototype.hasOwnProperty.call(state().fields, name) ? __rhinoLocalClone(state().fields[name])
+      : seed.held === null ? null : __rhinoLocalAtHeld(seed.held, name);
     // Measured 2026-12-27: getField reads the token's own claim (600), where
     // getCustomFields shows the seconds left (599).
     return name === "expires_in" && typeof value === "number" ? value + 1 : value;
@@ -326,7 +363,7 @@ function __rhinoLocalAtBuildToken(seed) {
     return __rhinoLocalCtxMap("accessToken.getCustomFields()", Object.keys(fields), function () {
       throw __rhinoLocalCtxUnmeasured("accessToken.getCustomFields()", "entry values");
     }, untouched ? function () {
-      return __rhinoLocalCtxRenderMap(fields);
+      return __rhinoLocalAtRenderFields(fields, seed.carried);
     } : null);
   });
   m("setNonce", 1, function (value) {
@@ -391,10 +428,15 @@ function __rhinoLocalAtBuildToken(seed) {
   ["getAct", "getMayAct", "getPermissions", "getConfirmationKey"].forEach(function (name) {
     var key = name === "getAct" ? "act" : name === "getMayAct" ? "mayAct" : name === "getPermissions" ? "permissions" : null;
     m(name, 0, function () {
-      if (key !== null && state()[key] !== null) {
+      var value = key === null ? null : state()[key];
+      if (value === null) {
+        return null;
+      }
+      if (JSON.stringify(value) !== JSON.stringify(__rhinoLocalAt.initial[key])) {
         throw __rhinoLocalCtxUnmeasured("accessToken." + name + "()", "after it was set");
       }
-      return null;
+      // Carried over from the refresh token (measured 2026-12-29): a Java map.
+      return __rhinoLocalAsJavaMap(__rhinoLocalClone(value));
     });
   });
   m("getResourceOwner", 0, function () {
@@ -445,6 +487,10 @@ function __rhinoLocalAtDefaults(given) {
     nonce: at.nonce !== undefined ? at.nonce : null,
     authLevel: at.authLevel !== undefined ? at.authLevel : null,
     claims: at.claims !== undefined ? at.claims : null,
+    act: at.act !== undefined ? __rhinoLocalCtxCopy(at.act) : null,
+    mayAct: at.mayAct !== undefined ? __rhinoLocalCtxCopy(at.mayAct) : null,
+    held: at.held !== undefined ? at.held : null,
+    carried: at.carried !== undefined ? at.carried : [],
     tokenId: at.tokenId !== undefined ? at.tokenId : "rhino-local-token-id",
     auditTrackingId: at.auditTrackingId !== undefined ? at.auditTrackingId : "rhino-local-audit-tracking-id",
     authGrantId: at.authGrantId !== undefined ? at.authGrantId : "rhino-local-auth-grant-id",

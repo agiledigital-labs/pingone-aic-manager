@@ -463,7 +463,8 @@ afterwards.
   is the 200 consent page, those two parameters or not. All four combinations of
   the two settings were tried.
 - `POST …/access_token` gives `access_token`, `scope` (space-joined, in the
-  request's order), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
+  order of a Java `HashSet` and not the request's: `openid zz1` comes back as
+  `zz1 openid`, in the tokens and in what scripts read too), `id_token`, `token_type: "Bearer"`, `expires_in: 3599` and
   `nonce` when one was sent. Without the `openid` scope there is no `id_token`
   and the claims script does not run.
 - `/am/oauth2/alpha/access_token` works as well as the long path.
@@ -558,8 +559,9 @@ Next-gen scripts, set on the client with `providerOverridesEnabled`. A client
 - The order is: access token modification, `accessTokenMayActScript`,
   `oidcMayActScript`, claims. Each sees the session properties the ones before
   it set. Neither may-act script runs at userinfo.
-- `accessTokenMayActScript` stamps the access token only, and runs without the
-  `openid` scope. `oidcMayActScript` stamps the id token only, and needs that
+- `accessTokenMayActScript` stamps the access token, and the refresh token when
+  there is one ([below](#refresh-tokens-verified-2026-12-29)), and runs without
+  the `openid` scope. `oidcMayActScript` stamps the id token only, and needs that
   scope.
 - **The access token script's `setMayAct` and `setAct` stay** unless
   `accessTokenMayActScript` sets the same one. `setMayAct(null)` there makes the
@@ -578,11 +580,104 @@ Next-gen scripts, set on the client with `providerOverridesEnabled`. A client
 | access | each claim in "The tokens" by name, whatever the modification script `setField`, and its `may_act` and `act`                                                                                           | `scope` (`java.util.LinkedHashSet`), `cts` (`org.forgerock.am.cts.api.tokens.TokenType`) |
 | id     | `sub`, `subname`, `aud`, `exp`, `iat`, `auth_time`, `acr`, `realm`, `iss`, `tokenName`, `tokenType`, `auditTrackingId`, `at_hash`, `c_hash`, `s_hash`, `sid`, `azp`, `org.forgerock.openidconnect.ops` | none                                                                                     |
 
-Any other name is null. `nonce`, when one was sent, was not read. A field the
+Any other name is null. `nonce` gives the access token's; the id token's was not
+read. A field the
 modification script `setField` on the access token reads back whatever its type:
 string, number, boolean, object, array, or an `aud` with several values. An
 object read this way is the token's own, so changing it changes the claim. None
 of those fields exist on the id token, whose `aud` is the client id as a string.
+
+### Refresh tokens (verified 2026-12-29)
+
+Throwaway confidential and public clients with the `refresh_token` grant,
+stateless tokens, and the realm's `refreshTokenGracePeriod` at 0.
+
+**The refresh token** is an RS256 JWT with, in order: `sub`, `cts`,
+`auth_level`, `auditTrackingId`, `subname`, `iss`, `tokenName` `refresh_token`,
+`token_type`, `authGrantId`, `client_id`, `sid`, `aud`, `acr`, `nbf`, `ops`,
+`grant_type`, `scope`, `auth_time`, `realm`, `exp`, `iat`, `expires_in`, `jti`.
+`sid` and `ops` are there only with the `openid` scope, and are the id token's
+`sid` and `org.forgerock.openidconnect.ops`.
+
+- A code exchange gives one when the client has the grant, unless
+  `issueRefreshToken` is off. A refresh gives a new one, with a full lifetime of
+  its own, unless `issueRefreshTokenOnRefreshedToken` is off: the old one can
+  then be used again.
+- The client's `refreshTokenLifetime` wins over the realm's (604800). On the
+  client, 0 is the realm's and `-1` gives an `expires_in` of 251603667001.
+- **It works once.** A second use is refused and revokes nothing. The access
+  token from before a refresh stays valid.
+- **Exchanging the authorization code a second time revokes every access and
+  refresh token of the grant**, those that refreshing gave included.
+- It outlives the session: a refresh after logout is a 200. A user who is
+  inactive or deleted is refused.
+- `scope` may ask for fewer of the scopes first given, in any order and with
+  duplicates; empty is all of them. The new refresh token keeps them all.
+  Without `openid` there is no id token. The client's own scopes are not looked
+  at again.
+- Other parameters are ignored, and are in `requestParams`.
+
+The body is a code exchange's without `nonce`. The access token has the first
+one's `authGrantId` and `auth_time`, `grant_type` `refresh_token` and no
+`nonce`. The id token has the first one's `sid`, `ops`, `acr` and `auth_time`,
+and no `nonce`, `c_hash` or `s_hash`.
+
+Refusals, checked in this order. None of them uses the token up.
+
+| Case                                                                            | Answer                                                                                                        |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| no `refresh_token`, or an empty one                                             | 400 `invalid_request`, `Missing parameter, 'refresh_token'`                                                   |
+| an unknown client, a wrong secret or none                                       | 400 `invalid_client`, `Client authentication failed`                                                          |
+| a client without the grant, lost since or never had                             | 400 `unauthorized_client`, `The client is not authorized to request an authorization code using this method.` |
+| text that is not one, another client's, used, expired, revoked, or no such user | 400 `invalid_grant`, `grant is invalid`                                                                       |
+| a scope it was not given                                                        | 400 `invalid_scope`, `Unknown/invalid scope(s)`                                                               |
+
+**The scripts run again, without `session`**, which is unbound in the access
+token, may-act and claims scripts even while the session lives. `identity`
+works. In the access token script:
+
+- `getGrantType()` is `refresh_token`, `getNonce()` null and `getAudience()`
+  `[<client id>]`. `getField("scope")` throws for `java.util.HashSet`, where a code
+  exchange throws for `java.util.LinkedHashSet`. `getScope()` has the scopes
+  asked for.
+- `setScope` changes the access token's `scope`, and what the claims script and
+  userinfo see. The body's `scope`, whether there is an id token, and the new
+  refresh token do not follow.
+- A throw is the usual 500, and the refresh token can be used again.
+
+What a script sets, and where it goes:
+
+| Set by                                             | Access token | Its refresh token | Later refreshes                       |
+| -------------------------------------------------- | ------------ | ----------------- | ------------------------------------- |
+| `setAct`, `setMayAct`, `setAuthLevel`              | yes          | yes               | yes, and the script reads them        |
+| `accessTokenMayActScript` (one run for both)       | yes          | yes               | yes, even if it does not set it again |
+| `setClaims`                                        | yes          | yes               | no                                    |
+| `setPermissions`, `setNonce`, `setField("aud", …)` | yes          | no                | no                                    |
+| `setExpiryTime`                                    | yes          | no                | no                                    |
+| `setField` of another name                         | yes          | see below         | see below                             |
+
+On a refresh `accessTokenMayActScript` reads a carried `may_act` from
+`getMayAct()` and `getField`; `oidcMayActScript` starts from null each time.
+
+### Persistent claims (verified 2026-12-29)
+
+The provider's `advancedOAuth2Config.persistentClaims`, a list of claim names,
+unset (`{}`) or `[]` by default. **A claim it names, set by the access token
+script, survives a refresh. One it does not name is dropped.**
+
+- At the code exchange only the refresh token differs: it has the listed claims
+  that the script set, after `jti`. Objects, lists and numbers keep their shape.
+- On a refresh each is in the new access token **before the script runs**, so
+  `getField(name)` and `getCustomFields()` read it, and in the new refresh token
+  after it. The script's `setField` replaces it in both, and
+  `setField(name, null)` clears it from both for good. Numbers print as doubles
+  (`7.0`). A narrower `scope` keeps the claims. The id token never has them.
+- A refresh token made before the list was set carries nothing, but what the
+  script sets on that refresh is carried from then on. After the list is
+  emptied, a claim an earlier refresh token holds is neither read nor carried.
+- **A claim of AM's own can be listed, and changes nothing**: `scope`, `aud`,
+  `nonce`, `auth_level`, `grant_type`, `permissions` and `claims` were tried.
+- A list with an empty string in it is stored as `[]`.
 
 ### Refusals at `authorize`
 
@@ -690,6 +785,10 @@ know, or none, is 401 `invalid_token` at userinfo.
 
 ## Verified against
 
+- 2026-12-29, realm `alpha`: refresh tokens and `persistentClaims`, by
+  `authorize`, `access_token` and `userinfo` requests with throwaway clients,
+  scripts, a journey and users. The realm's `persistentClaims` was changed for
+  the runs and put back; its other settings were not. The rest was then deleted.
 - 2026-12-29, realm `alpha`: `overrideableOIDCClaims`, on throwaway clients with
   an empty, a partial and a full list, 74 script results each exchanged under an
   empty and a full list, overrides on and off. The realm's own list was not

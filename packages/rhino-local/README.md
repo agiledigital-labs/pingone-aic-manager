@@ -3190,6 +3190,24 @@ user is checked by reading `idm` afterwards. `readExportedJourneys` reads the cl
 (`realm-config/agents/OAuth2Client/`) and the provider (`services/oauth-oidc.json`); otherwise pass
 `oauthClients` and `oauthProvider` to `JourneyConfig`, each document as the tenant stores it.
 
+**Refreshing the tokens.** A client whose `grantTypes` has `refresh_token` also gets a refresh token.
+`journey.refreshTokens(refreshToken, { clientId, scopes })` exchanges it as the application would, and gives
+the same reply as `exchangeSession`; `scopes` is for asking for fewer. The scripts run again, without
+`session`. The realm's `persistentClaims` decides which claims of the access token script are still there
+(doc 05, "Refresh tokens" and "Persistent claims").
+
+```ts
+const first = await journey.exchangeSession(tokenId, {
+  clientId: "my-app",
+  scopes: ["openid"],
+});
+const { refresh_token } = first.body as { refresh_token: string };
+const { accessToken } = await journey.refreshTokens(refresh_token, {
+  clientId: "my-app",
+});
+expect(accessToken).toMatchObject({ my_kept_claim: "gold" });
+```
+
 For a test of the endpoints themselves, `journey.requestOAuth({ method, path, form, cookies })` takes
 `authorize`, `access_token` and `userinfo` and gives the status, `headers` (`location`) and body.
 `authorize` needs `cookieName`. `journeyHttp` serves the same paths. Refusals, PKCE, code reuse and the expiry
@@ -3212,7 +3230,7 @@ writes a script's `5` as `5.0` in the id token's JSON and the emulator as `5`, w
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
-grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
+grant or response type, a refresh token used twice where the realm has a `refreshTokenGracePeriod`, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
 opaque tokens, a client or realm setting whose effect is not modelled (a scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the

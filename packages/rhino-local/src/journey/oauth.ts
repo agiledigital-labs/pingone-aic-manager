@@ -1,11 +1,11 @@
 /**
  * AM's OAuth2 endpoints for a journey's session: `authorize`, `access_token` and `userinfo` of the
- * authorization code grant, with the realm's or the client's next-gen claims, access-token and may-act
- * scripts.
+ * authorization code and refresh token grants, with the realm's or the client's next-gen claims,
+ * access-token and may-act scripts.
  *
- * Measured 2026-12-27 with a throwaway client (docs/api/05-oauth2-oidc.md, "Authorization code from a
- * journey session"). Another grant, response type or endpoint is a fault, and so is a setting whose
- * effect was not seen.
+ * Measured from 2026-12-27 with throwaway clients (docs/api/05-oauth2-oidc.md, "Authorization code from a
+ * journey session" and "Refresh tokens"). Another grant, response type or endpoint is a fault, and so is a
+ * setting whose effect was not seen.
  */
 import { createHash, generateKeyPairSync, randomBytes, randomInt, randomUUID, sign, type KeyObject } from "node:crypto";
 import { isDocument } from "../idm/document.ts";
@@ -23,6 +23,8 @@ const REFUSALS_SOURCE = "docs/api/05-oauth2-oidc.md (Refusals at authorize, 2026
 const ACR_SOURCE = "docs/api/05-oauth2-oidc.md (Default ACR values, 2026-12-29)";
 const OVERRIDE_SOURCE = "docs/api/05-oauth2-oidc.md (Claims a script may override, 2026-12-29)";
 const MAY_ACT_SOURCE = "docs/api/05-oauth2-oidc.md (May-act scripts on a code exchange, 2026-12-29)";
+const REFRESH_SOURCE = "docs/api/05-oauth2-oidc.md (Refresh tokens, 2026-12-29)";
+const PERSISTENT_SOURCE = "docs/api/05-oauth2-oidc.md (Persistent claims, 2026-12-29)";
 /** Any `/oauth2/` path is this file's to answer or refuse. */
 export const OAUTH_PATH = /(?:^|\/)oauth2\//;
 const ROUTE = /^(?:\/am)?\/?oauth2\/(?:realms\/root\/realms\/)?([^/]+)\/(authorize|access_token|userinfo)$/;
@@ -95,10 +97,41 @@ type Code = {
   readonly state: string | undefined;
   readonly challenge: { readonly value: string; readonly method: string } | undefined;
   readonly expires: number;
-  /** The access token it was exchanged for, or that an exchange of it failed. */
-  spent?: { token: string } | "failed";
+  /** The `authGrantId` of the tokens it was exchanged for, or that an exchange of it failed. */
+  spent?: { grant: string } | "failed";
 };
-type Grant = { readonly client: string; readonly session: string; readonly user: string; readonly scopes: readonly string[]; readonly expires: number; revoked?: boolean };
+/** An access token. */
+type Grant = { readonly id: string; readonly client: string; readonly session: string; readonly user: string; readonly scopes: readonly string[]; readonly expires: number; revoked?: boolean };
+/** What a code or a refresh token gives its tokens. */
+type Source = {
+  readonly grantType: "authorization_code" | "refresh_token";
+  readonly user: string;
+  /** The scopes of these tokens, which a refresh may have asked fewer of. */
+  readonly scopes: readonly string[];
+  readonly authGrantId: string;
+  /** Epoch seconds of the login. */
+  readonly authTime: number;
+  readonly authLevel: number;
+  readonly sid: string;
+  readonly ops: string;
+  /** The session's token, whether or not it has ended. */
+  readonly session: string;
+  /** What only a code has: a refresh has no session, though it may still be alive. */
+  readonly code?: { readonly text: string; readonly nonce: string | undefined; readonly state: string | undefined; readonly live: LiveSession };
+  /** What only a refresh token has. */
+  readonly held?: Refresh;
+};
+type Refresh = Omit<Source, "grantType" | "code" | "held"> & {
+  readonly client: string;
+  readonly acr: string | undefined;
+  readonly act: JsonValue;
+  readonly mayAct: JsonValue;
+  /** The realm's persistentClaims that the access token had. */
+  readonly claims: Document;
+  readonly expires: number;
+  /** Used for a new one, or revoked with its grant. */
+  spent?: "used" | "revoked";
+};
 type Client = { readonly id: string; readonly doc: Document };
 
 const base64url = (value: string | Buffer): string => Buffer.from(value).toString("base64url");
@@ -139,11 +172,15 @@ const PROVIDER_DEFAULTS: Readonly<Record<string, JsonValue>> = {
   "coreOAuth2Config.codeLifetime": 120,
   "coreOAuth2Config.statelessTokensEnabled": true,
   "coreOAuth2Config.issueRefreshToken": true,
+  "coreOAuth2Config.issueRefreshTokenOnRefreshedToken": true,
+  "coreOAuth2Config.refreshTokenLifetime": 604_800,
+  "coreOAuth2Config.refreshTokenGracePeriod": 0,
   "coreOIDCConfig.jwtTokenLifetime": 3600,
   "consent.clientsCanSkipConsent": true,
   "advancedOAuth2Config.codeVerifierEnforced": "false",
   "advancedOAuth2Config.tokenSigningAlgorithm": "RS256",
   "advancedOAuth2Config.tokenEncryptionEnabled": false,
+  "advancedOAuth2Config.persistentClaims": [],
   "advancedOIDCConfig.alwaysAddClaimsToToken": true,
 };
 /**
@@ -167,7 +204,6 @@ const PROVIDER_SETTINGS: readonly (readonly [string, string | undefined, readonl
   ["coreOAuth2Config.macaroonTokensEnabled", undefined, NOT],
   ["consent.enableRemoteConsent", "enableRemoteConsent", NOT],
   ["advancedOAuth2Config.requirePushedAuthorizationRequests", undefined, NOT],
-  ["advancedOAuth2Config.persistentClaims", undefined, NO_ITEMS],
   ["advancedOAuth2Config.includeSubnameInTokenClaims", undefined, [true]],
   ["advancedOAuth2Config.includeClientIdClaimInStatelessTokens", undefined, [true]],
   ["advancedOIDCConfig.amrMappings", undefined, NO_ITEMS],
@@ -187,6 +223,14 @@ const RESPONSE_TYPES = ["code", "token", "id_token", "device_code"];
 const BAD_GRANT = ["invalid_grant", "The provided access grant is invalid, expired, or revoked."] as const;
 /** What a claims script makes of an id token (context-oidc-claims.cjs, `__rhinoLocalOidcIdToken`). */
 type IdTokenClaims = { claims: Document; without: string[]; refusal: { error: string; description: string } | null; orderAssumed: boolean };
+/** The refresh token grant words it differently. */
+const BAD_REFRESH = ["invalid_grant", "grant is invalid"] as const;
+/** The lifetime that a client's refreshTokenLifetime of -1 gives. */
+const UNLIMITED = 251_603_667_001;
+/** Names of AM's own claims that change nothing in persistentClaims, as tried; and the rest of them. */
+const STANDARD_CLAIMS = ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"];
+const OTHER_CLAIMS = ["sub", "subname", "cts", "auditTrackingId", "iss", "tokenName", "token_type", "authGrantId", "client_id", "nbf", "auth_time", "realm", "exp", "iat", "expires_in", "jti", "act",
+  "may_act", "cnf", "acr", "sid", "ops"];
 const BAD_CLIENT = ["invalid_client", "Client authentication failed"] as const;
 const BAD_REDIRECT = ["redirect_uri_mismatch", "The redirection URI provided does not match a pre-registered value."] as const;
 
@@ -194,11 +238,13 @@ export class OAuth {
   private readonly host: OAuthHost;
   private codes = new Map<string, Code>();
   private grants = new Map<string, Grant>();
+  private refreshes = new Map<string, Refresh>();
   private readonly transactions = new Transactions();
   constructor(host: OAuthHost) { this.host = host; }
   inherit(parent: OAuth): void {
     this.codes = structuredClone(parent.codes);
     this.grants = structuredClone(parent.grants);
+    this.refreshes = structuredClone(parent.refreshes);
     this.transactions.inherit(parent.transactions);
   }
 
@@ -320,7 +366,7 @@ export class OAuth {
       host.missing("authorize without a code_challenge where the realm's codeVerifierEnforced is not \"false\"");
     const code = opaque();
     const granted: Code = {
-      client: client.id, session: session.token, user: this.user(session.live), scopes, redirectUri: given.redirect_uri, nonce: given.nonce, state: given.state,
+      client: client.id, session: session.token, user: this.user(session.live), scopes: this.ordered(scopes), redirectUri: given.redirect_uri, nonce: given.nonce, state: given.state,
       challenge: given.code_challenge === undefined ? undefined : { value: given.code_challenge, method },
       expires: host.now() + this.seconds(client, "authorizationCodeLifetime", "coreOAuth2Config.codeLifetime") * 1000,
     };
@@ -404,6 +450,8 @@ export class OAuth {
 
   private async exchange(request: OAuthRequest): Promise<Reply> {
     const host: OAuthHost = this.host;
+    const form = new URLSearchParams(request.form ? Object.entries(request.form) : request.rawBody ?? "");
+    if (request.method === "POST" && form.get("grant_type") === "refresh_token") return this.refresh(request, this.parameters(request, undefined, "access_token"));
     const given = this.parameters(request, TOKEN_PARAMETERS, "access_token");
     this.measured("each refusal of a code exchange with one thing wrong: status, error and error_description");
     if (given.grant_type === undefined) return this.refusal("invalid_request", "Grant type is not set");
@@ -418,12 +466,9 @@ export class OAuth {
     if (!code) return this.refusal(...BAD_GRANT);
     if (code.spent === "failed") host.missing("a second exchange of a code whose first exchange was refused");
     if (code.spent) {
-      this.measured("exchanging a code again is refused and revokes the access token it gave");
+      host.evidence.measured("exchanging a code again is refused and revokes the access and refresh tokens it gave, and those that refreshing gave", REFRESH_SOURCE);
       this.oneOf([true, host.now() >= code.expires]);
-      const { token } = code.spent;
-      const grant = this.grants.get(token);
-      if (grant) grant.revoked = true;
-      host.idm.refuseToken(token, "revoked");
+      this.revoke(code.spent.grant);
       return this.refusal(...BAD_GRANT);
     }
     code.spent = "failed";
@@ -452,37 +497,98 @@ export class OAuth {
       return this.failure("Invalid session ID.Session not found. This likely means it has expired and been removed.");
     }
     session.used = host.now();
-    return this.issue(request, given, client, given.code, code, session);
+    if (!host.idm.readIdentity(this.users(), code.user)) host.missing("a code exchange for a user who is no longer in the IDM records");
+    const authLevel = Number(session.properties.AuthLevel ?? 0);
+    if (!Number.isInteger(authLevel)) host.missing(`the auth_level of a session whose AuthLevel is ${session.properties.AuthLevel}`);
+    const authGrantId = opaque();
+    const reply = await this.issue(request, given, client, { grantType: "authorization_code", user: code.user, scopes: code.scopes, authGrantId, authTime: session.authTime, authLevel,
+      sid: session.sid, ops: session.ops, session: code.session, code: { text: given.code, nonce: code.nonce, state: code.state, live: session } });
+    if (reply.status === 200) code.spent = { grant: authGrantId };
+    return reply;
   }
 
-  private async issue(request: OAuthRequest, given: Readonly<Record<string, string>>, client: Client, codeText: string, code: Code, session: LiveSession): Promise<Reply> {
+  /** The refresh token grant. AM reads no other parameter, and says nothing of one. */
+  private async refresh(request: OAuthRequest, given: Readonly<Record<string, string>>): Promise<Reply> {
+    const host: OAuthHost = this.host, { evidence } = host;
+    evidence.measured("each refusal of a refresh, in this order: no refresh_token, the client, its grantTypes, the token, the scope", REFRESH_SOURCE);
+    const text = given.refresh_token;
+    if (text === undefined) return this.refusal("invalid_request", "Missing parameter, 'refresh_token'");
+    const client = this.authenticated(request, given);
+    if ("status" in client) return client;
+    if (!this.texts(client, "advancedOAuth2ClientConfig", "grantTypes").includes("refresh_token"))
+      return this.refusal("unauthorized_client", "The client is not authorized to request an authorization code using this method.");
+    const grants = this.realm("advancedOAuth2Config.grantTypes");
+    if (Array.isArray(grants) && !grants.includes("refresh_token")) host.missing("a refresh in a realm whose grantTypes lack refresh_token");
+    const held = this.refreshes.get(text);
+    if (!held || held.client !== client.id || held.spent === "revoked" || host.now() >= held.expires) return this.refusal(...BAD_REFRESH);
+    if (held.spent) {
+      if (this.provider("coreOAuth2Config.refreshTokenGracePeriod") !== 0) host.missing("a refresh token used again where the realm's refreshTokenGracePeriod is not 0");
+      evidence.measured("a refresh token works once, and using it again revokes nothing", REFRESH_SOURCE);
+      return this.refusal(...BAD_REFRESH);
+    }
+    const asked = words(given.scope), badScope = asked.some((scope) => !held.scopes.includes(scope));
+    const user = host.idm.readIdentity(this.users(), held.user), status = user?.accountStatus ?? "active";
+    if (status !== "active" && status !== "inactive") evidence.assumed("a user whose accountStatus is neither active nor inactive cannot refresh");
+    if (!user || status !== "active") {
+      evidence.measured("a refresh for a user who is inactive or gone is refused", REFRESH_SOURCE);
+      this.oneOf([true, badScope]);
+      return this.refusal(...BAD_REFRESH);
+    }
+    if (badScope) return this.refusal("invalid_scope", "Unknown/invalid scope(s)");
+    evidence.measured("a refresh may ask for fewer of the scopes the token was given, whatever the client's are now; the next refresh token keeps them all", REFRESH_SOURCE);
+    const { user: owner, authGrantId, authTime, authLevel, sid, ops, session } = held;
+    const reply = await this.issue(request, given, client, { grantType: "refresh_token", user: owner, scopes: asked.length ? this.ordered(asked) : held.scopes, authGrantId, authTime, authLevel, sid, ops, session, held });
+    if (reply.status !== 200) evidence.assumed("a refresh that any script fails leaves its refresh token to use again, as the access token script does");
+    else if (Object.hasOwn(reply.body as Document, "refresh_token")) held.spent ??= "used";
+    return reply;
+  }
+
+  /** Ends every token of one authorization. */
+  private revoke(grant: string): void {
+    for (const [token, access] of this.grants) if (access.id === grant) {
+      access.revoked = true;
+      this.host.idm.refuseToken(token, "revoked");
+    }
+    for (const refresh of this.refreshes.values()) if (refresh.authGrantId === grant) refresh.spent = "revoked";
+  }
+  /** Scopes in the order AM lists them. */
+  private ordered(scopes: readonly string[]): string[] {
+    if (scopes.length > 12) this.host.evidence.assumed("the order AM lists more than 12 scopes in");
+    this.host.evidence.measured("AM lists the scopes of a request in the order of a Java HashSet, not the request's", REFRESH_SOURCE);
+    return hashOrder(scopes);
+  }
+
+  private async issue(request: OAuthRequest, given: Readonly<Record<string, string>>, client: Client, from: Source): Promise<Reply> {
     const host: OAuthHost = this.host, realm = `/${host.config.realm}`;
     const nowMs = host.now(), iat = Math.floor(nowMs / 1000);
-    if (!host.idm.readIdentity(this.users(), code.user)) host.missing("a code exchange for a user who is no longer in the IDM records");
+    const { grantType, user, authTime, code, held } = from, session = code?.live, nonceGiven = code?.nonce ?? null;
     if (this.provider("coreOAuth2Config.statelessTokensEnabled", client, "statelessTokensEnabled") !== true) host.missing("statelessTokensEnabled false: AM's opaque access tokens");
     if (this.provider("advancedOAuth2Config.tokenSigningAlgorithm") !== "RS256") host.missing("an access token signing algorithm that is not RS256");
     if (this.provider("advancedOAuth2Config.tokenEncryptionEnabled", client, "tokenEncryptionEnabled") !== false) host.missing("encrypted access tokens");
     const lifetime = this.seconds(client, "accessTokenLifetime", "coreOAuth2Config.accessTokenLifetime");
     const base = {
-      realm, scopes: [...code.scopes],
+      realm, scopes: [...from.scopes],
       client: this.clientSeed(client),
       request: { params: Object.fromEntries(hashOrder(Object.keys(given)).filter((key) => key !== "client_secret").map((key) => [key, [given[key]!]])), headers: this.headers(request), uri: this.rooted(request) },
     };
     if (given.code_verifier !== undefined) host.evidence.assumed("where code_verifier is in the order of a script's requestParams");
-    const authLevel = Number(session.properties.AuthLevel ?? 0);
-    if (!Number.isInteger(authLevel)) host.missing(`the auth_level of a session whose AuthLevel is ${session.properties.AuthLevel}`);
-    const ids = { auditTrackingId: trackingId(), authGrantId: opaque(), jti: opaque() };
+    const ids = { auditTrackingId: trackingId(), authGrantId: from.authGrantId, jti: opaque() };
     const expiryTime = nowMs + lifetime * 1000;
-    let token: Document = { scope: [...code.scopes], expiryTime, nonce: code.nonce ?? null, authLevel, claims: null, act: null, mayAct: null, permissions: null, responseFields: {},
-      fields: { aud: client.id } };
+    const kept = held ? this.persistent(held.claims) : {}, delegation = { act: held?.act ?? null, mayAct: held?.mayAct ?? null };
+    let token: Document = { scope: [...from.scopes], expiryTime, nonce: nonceGiven, authLevel: from.authLevel, claims: null, ...delegation, permissions: null, responseFields: {},
+      fields: { ...kept, aud: client.id } };
+    const scopeClass = held ? "java.util.HashSet" : "java.util.LinkedHashSet";
     const modification = this.plugin(client, "accessTokenModification");
     this.measured("the access token script runs first, then the claims script, which sees the session properties and attributes the first one set");
     if (modification !== undefined) {
-      host.evidence.assumed("accessToken.getNonce(), getAuthLevel() and getAuthTimeSeconds() of this grant are the token's own");
+      host.evidence.measured("what the access token script reads of a code exchange's token and of a refreshed one, which has no nonce and no session binding", REFRESH_SOURCE);
+      const shown: Document = { subname: user, ...kept, expires_in: lifetime - 1 };
       const result = await host.run(modification, {
-        context: "OAUTH2_ACCESS_TOKEN_MODIFICATION", user: code.user, session,
-        given: { ...base, accessToken: { clientId: client.id, resourceOwnerId: code.user, grantType: "authorization_code", realm, scope: [...code.scopes], authTimeSeconds: session.authTime,
-          fields: { subname: code.user, expires_in: lifetime - 1 }, expiryTime, nonce: code.nonce ?? null, authLevel, tokenId: ids.jti, auditTrackingId: ids.auditTrackingId, authGrantId: ids.authGrantId } },
+        context: "OAUTH2_ACCESS_TOKEN_MODIFICATION", user, session,
+        given: { ...base, accessToken: { clientId: client.id, resourceOwnerId: user, grantType, realm, scope: [...from.scopes], authTimeSeconds: authTime,
+          fields: Object.fromEntries(hashOrder(Object.keys(shown)).map((name) => [name, shown[name]!])), carried: Object.keys(kept),
+          held: { values: { grant_type: grantType, sub: user }, scope: scopeClass },
+          expiryTime, nonce: nonceGiven, authLevel: from.authLevel, ...delegation, tokenId: ids.jti, auditTrackingId: ids.auditTrackingId, authGrantId: ids.authGrantId } },
       });
       if (!result) return this.failure("Error running access token modification plugin");
       if (typeof result.refusal === "string") return this.failure(result.refusal);
@@ -490,43 +596,49 @@ export class OAuth {
     }
     const scope = token.scope as string[];
     if (!scope.length) host.missing("an access token whose script left it no scope");
-    if (scope.join(" ") !== code.scopes.join(" "))
-      host.evidence.assumed("a script's setScope decides the token's scope, the body's, what the claims script sees and whether there is an id token");
+    if (scope.join(" ") !== from.scopes.join(" ")) {
+      if (held) host.evidence.measured("on a refresh a script's setScope changes the access token's scope and what the claims script sees, not the body's scope or whether there is an id token", REFRESH_SOURCE);
+      else host.evidence.assumed("a script's setScope decides the token's scope, the body's, what the claims script sees and whether there is an id token");
+    }
+    // What the client is told it has, and is given an id token by.
+    const answered = held ? from.scopes : scope;
     const { expires_in: _shown, subname: _subname, ...fields } = token.fields as Document;
     const exp = Math.floor(Number(token.expiryTime) / 1000);
     const extras = Object.fromEntries(([["act", "act"], ["may_act", "mayAct"], ["permissions", "permissions"], ["claims", "claims"]] as const)
       .filter(([, key]) => token[key] !== null).map(([claim, key]) => [claim, token[key]!]));
-    if (Object.keys(extras).length) host.evidence.assumed("setAct, setMayAct, setPermissions and setClaims write claims of those names");
+    if (Object.keys(extras).length) host.evidence.measured("setAct, setMayAct, setPermissions and setClaims write claims of those names", REFRESH_SOURCE);
     const nonce = token.nonce as string | null;
     this.measured("the claims of a stateless access token and of an id token; the body's expires_in is one less than the token's");
     const claimed: Document = {
-      sub: code.user, cts: "OAUTH2_STATELESS_GRANT", auth_level: token.authLevel as number, auditTrackingId: ids.auditTrackingId, subname: code.user, iss: this.issuer(request),
+      sub: user, cts: "OAUTH2_STATELESS_GRANT", auth_level: token.authLevel as number, auditTrackingId: ids.auditTrackingId, subname: user, iss: this.issuer(request),
       tokenName: "access_token", token_type: "Bearer", authGrantId: ids.authGrantId, ...(nonce === null ? {} : { nonce }), client_id: client.id, nbf: iat,
-      grant_type: "authorization_code", scope, auth_time: session.authTime, realm, exp, iat, expires_in: lifetime, jti: ids.jti, ...extras, ...fields,
+      grant_type: grantType, scope, auth_time: authTime, realm, exp, iat, expires_in: lifetime, jti: ids.jti, ...extras, ...fields,
     };
     const accessMayAct = this.mayActScript(client, "accessTokenMayActScript");
     if (accessMayAct !== undefined) {
       host.evidence.measured("accessTokenMayActScript runs after the access token script, and can replace the may_act and act that one set", MAY_ACT_SOURCE);
-      const stamped = await this.mayAct(accessMayAct, code.user, session, { ...base, scopes: [...scope], mayAct: token.mayAct as JsonValue, act: token.act as JsonValue }, claimed,
-        ["nonce", "permissions", "claims"]);
+      const stamped = await this.mayAct(accessMayAct, user, session, { ...base, scopes: [...scope], mayAct: token.mayAct as JsonValue, act: token.act as JsonValue }, claimed,
+        ["permissions", "claims"], scopeClass);
       if ("refusal" in stamped) return stamped.refusal;
       Object.assign(claimed, stamped.claims);
     }
     const access = jwt(claimed);
-    const refresh = this.refreshToken(client);
+    const issuesRefresh = this.issuesRefresh(client, held !== undefined), openid = answered.includes("openid");
+    const acr = held ? held.acr : openid || issuesRefresh ? this.acr(client) : undefined;
+    if (held && openid && this.pinned(client) !== undefined) host.evidence.assumed("the id token of a pinned client's refresh has the acr of its first");
     let idToken: string | undefined;
-    if (scope.includes("openid")) {
+    if (openid) {
       const idMayAct = this.mayActScript(client, "oidcMayActScript");
-      const own = this.idClaims(request, client, code, codeText, session, access, iat);
+      const own = this.idClaims(request, client, from, acr, access, iat);
       let stamped: Document = {};
       if (idMayAct !== undefined) {
         host.evidence.measured("oidcMayActScript runs next, before the claims script, and its may_act and act are the id token's, over the claims script's", MAY_ACT_SOURCE);
-        const result = await this.mayAct(idMayAct, code.user, session, { ...base, scopes: [] }, { sub: code.user, subname: code.user, ...own }, ["nonce"]);
+        const result = await this.mayAct(idMayAct, user, session, { ...base, scopes: [] }, { sub: user, subname: user, ...own }, ["nonce"], scopeClass);
         if ("refusal" in result) return result.refusal;
         stamped = result.claims;
       }
-      const given = { ...base, scopes: [...scope], oidc: { sub: code.user, own: Object.keys(own), overrideable: this.overrideable(client) } };
-      const claims = await this.claims(client, given, code.user, scope, session);
+      const given = { ...base, scopes: [...scope], oidc: { sub: user, own: Object.keys(own), overrideable: this.overrideable(client) } };
+      const claims = await this.claims(client, given, user, scope, session, true);
       if (!claims) return this.failure("Error running OIDC claims plugin");
       const { claims: theirs, without, refusal, orderAssumed } = claims as IdTokenClaims;
       if (refusal) {
@@ -537,13 +649,13 @@ export class OAuth {
       idToken = jwt({ ...Object.fromEntries(Object.entries(own).filter(([name]) => !without.includes(name))), ...theirs, ...stamped });
       host.idm.refuseToken(idToken, "idToken");
     } else this.measured("without the openid scope there is no id token, and the claims script does not run");
-    this.grants.set(access, { client: client.id, session: code.session, user: code.user, scopes: scope, expires: exp * 1000 });
-    host.idm.endUserToken({ user: code.user, realm: host.config.realm, scopes: scope, expired: () => host.now() >= exp * 1000 }, access);
-    code.spent = { token: access };
+    const refresh = issuesRefresh ? this.refreshToken(request, client, from, { claimed, fields, answered, acr, iat }) : undefined;
+    this.grants.set(access, { id: from.authGrantId, client: client.id, session: from.session, user, scopes: scope, expires: exp * 1000 });
+    host.idm.endUserToken({ user, realm: host.config.realm, scopes: scope, expired: () => host.now() >= exp * 1000 }, access);
     return { status: 200, body: {
-      access_token: access, ...(refresh === undefined ? {} : { refresh_token: refresh }), scope: scope.join(" "), ...(idToken === undefined ? {} : { id_token: idToken }), token_type: "Bearer",
+      access_token: access, ...(refresh === undefined ? {} : { refresh_token: refresh }), scope: answered.join(" "), ...(idToken === undefined ? {} : { id_token: idToken }), token_type: "Bearer",
       // A moment has passed since the token was made: 3599 for 3600.
-      expires_in: Math.floor((Number(token.expiryTime) - nowMs - 1) / 1000), ...(code.nonce === undefined ? {} : { nonce: code.nonce }), ...(token.responseFields as Document),
+      expires_in: Math.floor((Number(token.expiryTime) - nowMs - 1) / 1000), ...(nonceGiven === null ? {} : { nonce: nonceGiven }), ...(token.responseFields as Document),
     } };
   }
 
@@ -551,9 +663,9 @@ export class OAuth {
    * Runs a may-act script on the token whose claims are `held`, and returns the claims it stamps, or the
    * refusal. `unseen` are the names whose getField was not measured where the token has them.
    */
-  private async mayAct(script: string, user: string, session: LiveSession, given: Document, held: Document, unseen: readonly string[]): Promise<{ claims: Document } | { refusal: Reply }> {
+  private async mayAct(script: string, user: string, session: LiveSession | undefined, given: Document, held: Document, unseen: readonly string[], scopeClass: string): Promise<{ claims: Document } | { refusal: Reply }> {
     const { evidence, run } = this.host;
-    const refused: Document = { scope: "java.util.LinkedHashSet", cts: "org.forgerock.am.cts.api.tokens.TokenType" };
+    const refused: Document = { scope: scopeClass, cts: "org.forgerock.am.cts.api.tokens.TokenType" };
     const names = Object.keys(held).filter((name) => !["may_act", "act"].includes(name));
     const unknown = names.filter((name) => !Object.hasOwn(refused, name) && unseen.includes(name));
     const result = await run(script, { context: "OAUTH2_MAY_ACT", user, session, given: { ...given, held: {
@@ -584,22 +696,27 @@ export class OAuth {
   }
 
   /** AM's own claims of an id token, `sub` and `subname` apart. */
-  private idClaims(request: OAuthRequest, client: Client, code: Code, codeText: string, session: LiveSession, access: string, iat: number): Document {
+  private idClaims(request: OAuthRequest, client: Client, from: Source, acr: string | undefined, access: string, iat: number): Document {
     const host: OAuthHost = this.host;
     const algorithm = this.value(client, "signEncOAuth2ClientConfig", "idTokenSignedResponseAlg");
     if (algorithm !== undefined && algorithm !== "RS256") host.missing(`idTokenSignedResponseAlg: ${String(algorithm)}`);
     if (this.value(client, "signEncOAuth2ClientConfig", "idTokenEncryptionEnabled") === true) host.missing("an encrypted id token");
     if (this.provider("advancedOIDCConfig.alwaysAddClaimsToToken", client, "alwaysAddClaimsToToken") !== true) host.missing("alwaysAddClaimsToToken false: which claims the id token then has");
-    const pinned = this.pinned(client) !== undefined;
-    if (pinned) host.evidence.measured("the id token of a client with a treeName has the first of its defaultAcrValues as acr, or no acr", PINNED_SOURCE);
-    else host.evidence.assumed("the acr of an id token is \"0\", as after a journey that left the authentication level at 0");
-    const acr = pinned ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues")[0] : "0", mapping = this.realm("advancedOIDCConfig.loaMapping");
-    if (pinned && acr !== undefined && (!isDocument(mapping) || Object.hasOwn(mapping, acr))) host.evidence.assumed("the first of a pinned client's defaultAcrValues is the acr when the realm's loaMapping has it too");
+    const { code } = from;
     return {
-      at_hash: halfHash(access), auditTrackingId: trackingId(), iss: this.issuer(request), tokenName: "id_token", ...(code.nonce === undefined ? {} : { nonce: code.nonce }), sid: session.sid,
-      aud: client.id, c_hash: halfHash(codeText), ...(acr === undefined ? {} : { acr }), "org.forgerock.openidconnect.ops": session.ops, ...(code.state === undefined ? {} : { s_hash: halfHash(code.state) }), azp: client.id,
-      auth_time: session.authTime, realm: `/${host.config.realm}`, exp: iat + this.seconds(client, "jwtTokenLifetime", "coreOIDCConfig.jwtTokenLifetime", "coreOpenIDClientConfig"), tokenType: "JWTToken", iat,
+      at_hash: halfHash(access), auditTrackingId: trackingId(), iss: this.issuer(request), tokenName: "id_token", ...(code?.nonce === undefined ? {} : { nonce: code.nonce }), sid: from.sid,
+      aud: client.id, ...(code ? { c_hash: halfHash(code.text) } : {}), ...(acr === undefined ? {} : { acr }), "org.forgerock.openidconnect.ops": from.ops, ...(code?.state === undefined ? {} : { s_hash: halfHash(code.state) }), azp: client.id,
+      auth_time: from.authTime, realm: `/${host.config.realm}`, exp: iat + this.seconds(client, "jwtTokenLifetime", "coreOIDCConfig.jwtTokenLifetime", "coreOpenIDClientConfig"), tokenType: "JWTToken", iat,
     };
+  }
+  /** The acr of an authorization's id and refresh tokens. */
+  private acr(client: Client): string | undefined {
+    const { evidence } = this.host, pinned = this.pinned(client) !== undefined;
+    if (pinned) evidence.measured("the id token of a client with a treeName has the first of its defaultAcrValues as acr, or no acr", PINNED_SOURCE);
+    else evidence.assumed("the acr of an id token is \"0\", as after a journey that left the authentication level at 0");
+    const acr = pinned ? this.texts(client, "coreOpenIDClientConfig", "defaultAcrValues")[0] : "0", mapping = this.realm("advancedOIDCConfig.loaMapping");
+    if (pinned && acr !== undefined && (!isDocument(mapping) || Object.hasOwn(mapping, acr))) evidence.assumed("the first of a pinned client's defaultAcrValues is the acr when the realm's loaMapping has it too");
+    return acr;
   }
 
   /** The claims of AM's own that a claims script may replace: the client's list where its overrides are on, else the realm's. */
@@ -612,18 +729,18 @@ export class OAuth {
     return names as string[];
   }
 
-  /** What the claims script gives the id token (`IdTokenClaims`), or userinfo, where there is no session; undefined when it threw. */
-  private async claims(client: Client, given: Document, user: string, scopes: readonly string[], session: LiveSession | undefined): Promise<Document | undefined> {
+  /** What the claims script gives the id token (`IdTokenClaims`), or userinfo; undefined when it threw. */
+  private async claims(client: Client, given: Document, user: string, scopes: readonly string[], session: LiveSession | undefined, idToken: boolean): Promise<Document | undefined> {
     const script = this.plugin(client, "oidcClaims");
     if (script !== undefined) {
-      const result = await this.host.run(script, { context: "OIDC_CLAIMS", user, session, given, idToken: session !== undefined });
-      if (result?.returned === "none" && !session) this.host.evidence.assumed("userinfo when the claims script returns no values is {}");
-      return result && (session ? result.token : result.userinfo) as Document;
+      const result = await this.host.run(script, { context: "OIDC_CLAIMS", user, session, given, idToken });
+      if (result?.returned === "none" && !idToken) this.host.evidence.assumed("userinfo when the claims script returns no values is {}");
+      return result && (idToken ? result.token : result.userinfo) as Document;
     }
     const profile = scopes.find((scope) => PROFILE_SCOPES.includes(scope));
     if (profile !== undefined) this.host.missing(`the claims of scope ${profile} without a claims script: configure oidcClaimsScript`);
     const none = { sub: user, subname: user };
-    return session ? { claims: none, without: [], refusal: null, orderAssumed: false } : none;
+    return idToken ? { claims: none, without: [], refusal: null, orderAssumed: false } : none;
   }
 
   // --- userinfo ---
@@ -643,12 +760,12 @@ export class OAuth {
     const client = this.client(grant.client)!;
     const format = this.value(client, "signEncOAuth2ClientConfig", "userinfoResponseFormat");
     if (format !== undefined && format !== "JSON") host.missing(`userinfoResponseFormat: ${String(format)}`);
-    if (!host.live(grant.session)) host.evidence.assumed("userinfo still answers after the session the token came from has ended");
+    if (!host.live(grant.session)) host.evidence.measured("userinfo still answers after the session the token came from has ended", REFRESH_SOURCE);
     this.measured("userinfo runs the claims script again, with no session and no request parameters, and sends the values it returns, nulls included");
     const claims = await this.claims(client, {
       realm: `/${host.config.realm}`, scopes: [...grant.scopes], oidc: { sub: grant.user }, client: this.clientSeed(client),
       request: { params: {}, headers: this.headers(request), uri: this.rooted(request) },
-    }, grant.user, grant.scopes, undefined);
+    }, grant.user, grant.scopes, undefined, false);
     if (!claims) host.missing("userinfo when the claims script throws");
     return { status: 200, body: claims };
   }
@@ -749,11 +866,42 @@ export class OAuth {
     return { clientId: client.id, redirectUris: this.texts(client, "coreOAuth2ClientConfig", "redirectionUris"), customProperties: {} };
   }
 
-  private refreshToken(client: Client): string | undefined {
-    if (!this.texts(client, "advancedOAuth2ClientConfig", "grantTypes").includes("refresh_token")) return undefined;
-    if (this.provider("coreOAuth2Config.issueRefreshToken", client, "issueRefreshToken") !== true) return undefined;
-    this.host.evidence.assumed("a client with the refresh_token grant gets a refresh token; this one is opaque text, and nothing takes it");
-    return opaque();
+  /** Whether a code exchange, or a refresh, gives a refresh token. */
+  private issuesRefresh(client: Client, refreshed: boolean): boolean {
+    const name = refreshed ? "issueRefreshTokenOnRefreshedToken" : "issueRefreshToken";
+    this.host.evidence.measured("a client with the refresh_token grant gets a refresh token, unless its or the realm's issueRefreshToken is off, or issueRefreshTokenOnRefreshedToken for a refresh, which leaves the old one to use again", REFRESH_SOURCE);
+    return this.texts(client, "advancedOAuth2ClientConfig", "grantTypes").includes("refresh_token") && this.provider(`coreOAuth2Config.${name}`, client, name) === true;
+  }
+  /** Makes the refresh token of an access token whose claims are `claimed`, of which `fields` are a script's or carried. */
+  private refreshToken(request: OAuthRequest, client: Client, from: Source, { claimed, fields, answered, acr, iat }:
+    { claimed: Document; fields: Document; answered: readonly string[]; acr: string | undefined; iat: number }): string {
+    const { evidence } = this.host, { user, authGrantId, authTime, sid, ops, session } = from;
+    const lifetime = this.value(client, "coreOAuth2ClientConfig", "refreshTokenLifetime") === -1 ? UNLIMITED : this.seconds(client, "refreshTokenLifetime", "coreOAuth2Config.refreshTokenLifetime");
+    const { aud: _aud, ...theirs } = fields;
+    const claims = this.persistent(theirs), scopes = from.held?.scopes ?? answered;
+    if (Object.entries(claims).some(([name, value]) => JSON.stringify(value) !== JSON.stringify(claimed[name])))
+      evidence.assumed("a change that a may-act script makes to a claim persistentClaims names is not in the refresh token");
+    evidence.measured("the claims of a refresh token, which has its access token's act, may_act, claims and auth_level, but not its aud, nonce, permissions or expiry", REFRESH_SOURCE);
+    const openid = scopes.includes("openid"), authLevel = claimed.auth_level as number, act = claimed.act ?? null, mayAct = claimed.may_act ?? null;
+    const text = jwt({
+      sub: user, cts: "OAUTH2_STATELESS_GRANT", auth_level: authLevel, auditTrackingId: trackingId(), subname: user, iss: this.issuer(request), tokenName: "refresh_token", token_type: "Bearer",
+      authGrantId, client_id: client.id, ...(openid ? { sid } : {}), aud: client.id, ...(acr === undefined ? {} : { acr }), nbf: iat, ...(openid ? { ops } : {}), grant_type: from.grantType, scope: [...scopes],
+      auth_time: authTime, realm: `/${this.host.config.realm}`, exp: iat + lifetime, iat, expires_in: lifetime, jti: opaque(),
+      ...(act === null ? {} : { act }), ...(mayAct === null ? {} : { may_act: mayAct }), ...(claimed.claims === undefined ? {} : { claims: claimed.claims }), ...claims,
+    });
+    this.refreshes.set(text, { client: client.id, user, scopes: [...scopes], authGrantId, authTime, authLevel, sid, ops, session, acr, act, mayAct, claims, expires: (iat + lifetime) * 1000 });
+    return text;
+  }
+  /** Those of `claims` that the realm's persistentClaims has a refresh token carry. */
+  private persistent(claims: Document): Document {
+    const { evidence } = this.host, found = this.realm("advancedOAuth2Config.persistentClaims");
+    if (found === undefined && !Object.keys(claims).length) return {};
+    const listed = found ?? this.provider("advancedOAuth2Config.persistentClaims"), names = isDocument(listed) && !Object.keys(listed).length ? [] : listed;
+    if (!Array.isArray(names) || names.some((name) => typeof name !== "string" || name === "")) this.host.missing("the realm's persistentClaims that is not a list of claim names");
+    if (names.length) evidence.measured("a claim that a script set and the realm's persistentClaims names is in the refresh token, and in the access tokens refreshed with it before their script runs; one it does not name is dropped", PERSISTENT_SOURCE);
+    if (names.some((name) => STANDARD_CLAIMS.includes(name as string))) evidence.measured("a claim of AM's own in persistentClaims changes nothing", PERSISTENT_SOURCE);
+    if (names.some((name) => OTHER_CLAIMS.includes(name as string))) evidence.assumed("every claim of AM's own in persistentClaims changes nothing, as those that were tried do");
+    return Object.fromEntries(Object.entries(claims).filter(([name]) => names.includes(name)));
   }
 
   private authenticated(request: OAuthRequest, given: Readonly<Record<string, string>>): Client | Reply {
@@ -770,7 +918,7 @@ export class OAuth {
     if (!client) return this.refusal(...BAD_CLIENT);
     if (this.value(client, "coreOAuth2ClientConfig", "clientType") === "Public") {
       if (basic !== undefined || given.client_secret !== undefined) host.missing("a secret from a public client");
-      host.evidence.assumed("a public client exchanges a code with its client_id alone");
+      host.evidence.measured("a public client exchanges a code, and refreshes, with its client_id alone", REFRESH_SOURCE);
       return client;
     }
     const method = this.value(client, "advancedOAuth2ClientConfig", "tokenEndpointAuthMethod");
@@ -799,8 +947,8 @@ export class OAuth {
     if (!session.fixture) session.properties.UserId ??= ids[0]!;
     return ids[0]!;
   }
-  /** The form or query, each parameter once. A parameter nothing here reads is a fault: AM may well read it. */
-  private parameters(request: OAuthRequest, known: readonly string[], endpoint: string): Record<string, string> {
+  /** The form or query, each parameter once. One that is not `known` is a fault, since AM may well read it, except where nothing else is read. */
+  private parameters(request: OAuthRequest, known: readonly string[] | undefined, endpoint: string): Record<string, string> {
     const host: OAuthHost = this.host;
     const pairs: [string, string][] = [];
     const authorize = endpoint === "authorize";
@@ -822,11 +970,11 @@ export class OAuth {
     }
     const out: Record<string, string> = {}, seen = new Set<string>();
     for (const [key, value] of pairs) {
-      if (!known.includes(key)) host.missing(`OAuth2 ${endpoint} parameter: ${key}`);
+      if (known && !known.includes(key)) host.missing(`OAuth2 ${endpoint} parameter: ${key}`);
       if (seen.has(key)) host.missing(`OAuth2 ${endpoint} parameter sent twice: ${key}`);
       seen.add(key);
       if (value === "") {
-        if (key !== "scope" && !(authorize && key === "response_type")) host.missing(`OAuth2 ${endpoint} parameter with no value: ${key}`);
+        if (key !== "scope" && !(authorize && key === "response_type") && !(!known && key === "refresh_token")) host.missing(`OAuth2 ${endpoint} parameter with no value: ${key}`);
         continue;
       }
       out[key] = value;

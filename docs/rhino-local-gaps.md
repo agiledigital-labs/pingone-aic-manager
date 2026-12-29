@@ -1211,8 +1211,9 @@ What it approximates or leaves out:
 
 - **Two entry points.** `testCase` runs the access-token may-act script on a
   `client_credentials` grant. The journey emulator's code exchange runs both
-  may-act scripts (docs/api/05, "May-act scripts on a code exchange"). Refresh
-  and token-exchange requests were not measured.
+  may-act scripts (docs/api/05, "May-act scripts on a code exchange"), and so
+  does its refresh ("Refresh tokens"). Token-exchange requests were not
+  measured.
 - **`for...in` over `token`.** AIC lists the Java bean members;
   the emulator does not. The conformance test drops `tokenMembers`.
 - **`cookieName`'s value** on next-gen. The capture records `typeof`
