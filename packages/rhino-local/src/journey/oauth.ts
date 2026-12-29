@@ -544,10 +544,6 @@ export class OAuth {
     await undefined;
     const reply = await this.issue(request, given, client, { ...held, grantType: "refresh_token", scopes: asked.length ? this.ordered(asked) : held.scopes, held });
     if (reply.status !== 200) evidence.assumed("a refresh that any script fails leaves its refresh token to use again, as the access token script does");
-    if (this.refreshes.get(text)?.spent === "revoked") {
-      evidence.assumed("a refresh under way when its grant is revoked gives tokens that are revoked too");
-      this.revoke(held.authGrantId);
-    }
     return reply;
   }
 
@@ -666,7 +662,10 @@ export class OAuth {
     const refresh = issuesRefresh ? this.refreshToken(request, client, from, { claimed, fields, answered, acr, iat }) : undefined;
     this.grants.set(access, { id: from.authGrantId, client: client.id, session: from.session, user, scopes: scope, expires: exp * 1000 });
     host.idm.endUserToken({ user, realm: host.config.realm, scopes: scope, expired: () => host.now() >= exp * 1000 }, access);
-    if (held && refresh !== undefined) held.spent ??= "used";
+    if (held?.spent === "revoked") {
+      host.evidence.assumed("a refresh under way when its grant is revoked gives tokens that are revoked too");
+      this.revoke(from.authGrantId);
+    } else if (held && refresh !== undefined) held.spent = "used";
     return { status: 200, body: {
       access_token: access, ...(refresh === undefined ? {} : { refresh_token: refresh }), scope: answered.join(" "), ...(idToken === undefined ? {} : { id_token: idToken }), token_type: "Bearer",
       // A moment has passed since the token was made: 3599 for 3600.

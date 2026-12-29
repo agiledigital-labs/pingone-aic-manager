@@ -89,13 +89,14 @@ const INVALID_PATCH = "The request could not be processed because the provided c
  * an IDM script's call). So the refusal also answers for an absent record, a stale revision, and a
  * type the capability gate faults, which is where the measured has-one relationship case lives.
  */
-export function refuseInvalidPatch(operations: JsonValue | undefined, evidence: Evidence): void {
+export function refuseInvalidPatch(operations: JsonValue | undefined, evidence: Evidence, script: boolean): void {
   if (!Array.isArray(operations)) return;
   for (const op of operations) {
     if (!isDocument(op)) continue;
     // The other names of RFC 6902 and CREST, and another case, may be refused in words of their own.
     if (typeof op.operation === "string" && !PATCH_NAMES.includes(op.operation.toLowerCase())) {
-      evidence.measured("a PATCH operation of an unknown name is refused 400 as an invalid JSON patch, whose cause names it", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
+      if (!script) evidence.assumed("a PATCH operation of an unknown name is refused over REST as it is from a script");
+      else evidence.measured("a PATCH operation of an unknown name is refused 400 as an invalid JSON patch, whose cause names it", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
       const type = "java.lang.IllegalArgumentException", message = `Invalid patch operation type ${op.operation}`;
       throw new IdmError(400, INVALID_PATCH).causedBy({ class: type, message, text: `${type}: ${message}`, cause: null });
     }

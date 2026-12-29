@@ -1225,6 +1225,17 @@ describe("refresh tokens", () => {
     }
   });
 
+  it("leaves no fork a token of a refresh that a replay of the code overtook", async () => {
+    const { engine, code, body } = await first({}, ["extra"]);
+    const forks: JourneyEmulator[] = [];
+    let done = false;
+    const late = refresh(engine, body.refresh_token).finally(() => { done = true; }), replay = token(engine, code);
+    while (!done) { forks.push(engine.fork()); await undefined; }
+    const { status, body: given } = await late;
+    expect([status, (await replay).status]).toEqual([200, 400]);
+    for (const fork of [engine, ...forks]) expect(await refresh(fork, given.refresh_token)).toMatchObject(gone);
+  });
+
   it("lists scopes in AM's order, whatever the request's", async () => {
     const { engine, body } = await first({ client: { scopes: inherited(["openid", "zz1"]) } }, ["openid", "zz1"]);
     expect(body.scope).toBe("zz1 openid");

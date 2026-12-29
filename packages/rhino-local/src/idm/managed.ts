@@ -149,7 +149,7 @@ export class ManagedStore {
     if (request.method === "POST" && id === undefined && action !== undefined && action !== "create") return this.action(type, id, op);
     if (request.method === "PUT" && header(request, "If-Match") !== undefined && header(request, "If-None-Match") !== undefined)
       missing(this.evidence, "a managed PUT with both If-Match and If-None-Match");
-    if (request.method === "PATCH" && id !== undefined) refuseInvalidPatch(request.body, this.evidence);
+    if (request.method === "PATCH" && id !== undefined) refuseInvalidPatch(request.body, this.evidence, op.internal);
     if (id !== undefined && (["GET", "PATCH", "DELETE"].includes(request.method) ||
         (request.method === "PUT" && revision(request) !== undefined))) {
       const existing = this.stored(type, id);
