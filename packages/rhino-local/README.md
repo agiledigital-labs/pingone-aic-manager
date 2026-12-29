@@ -533,7 +533,7 @@ AIC refuses a store — several values on a single-valued attribute, `[]` on
 `sn`, a non-integer, an ISO date — the script gets AM's own `JavaException`
 (`…IdentityUpdateException: … ldap errorcode=65` or `21`) and nothing in that
 `store()` is applied, so a script's error handling can be tested. Inputs AIC
-was not measured with (a signed integer, a date before 1583)
+was not measured with (a signed integer, a date before 1583 other than `00010101000000Z`)
 throw a `rhino-local:` refusal instead. `cn` is refused: AM keeps it outside
 the IDM managed record, which the local lane does not model.
 
@@ -3147,7 +3147,8 @@ clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empt
 that is not an object) fails the test, because the record cannot show it.
 
 **`noSession`** on the journey gives a success with no `tokenId` (doc 25, "A journey with noSession").
-On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault.
+On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault. With `logSink`, its
+log having no `AM-SESSION-CREATED` is assumed.
 
 **`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
 `nodeType` node with the `config` the script set (doc 25, "Configuration Provider"). A script that throws or sets
@@ -3200,8 +3201,9 @@ client's transaction accepts"). A client's `defaultAcrValues` need the realm's
 
 A claims script replaces one of AM's own id token claims only when `overrideableOIDCClaims` names it:
 the client's list where `providerOverridesEnabled` is on, otherwise the realm's (doc 05, "Claims a
-script may override"). A value of the wrong type for `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or `jti`
-fails the exchange, as AM does.
+script may override"). A replacement of the wrong type for `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or `jti`
+fails the exchange, as AM does; where AM keeps its own value, the script's type does not matter. AM
+writes a script's `5` as `5.0` in the id token's JSON and the emulator as `5`, which decode alike.
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
@@ -3426,7 +3428,7 @@ maxSessionTime?}` (minutes) and `cookies` (the persistent cookie, `Secure`
   failed login and a journey with `noSession` included. `Secure` is always set, as AM does whatever
   `useSecureCookie` says. In a provider's `config`, `sameSite` is required and must be in upper case
   (doc 25, "Set Custom Cookie"). Faults: a control character or one outside Latin-1; a quote, tab or
-  outer space in the name, path or domain; a list or map as a provider's `value`.
+  outer space in the name, path or domain; most lists as a provider's `value`.
 - `OneTimePasswordGeneratorNode` writes shared `oneTimePassword` (digit string,
   leading zeros kept) and `oneTimePasswordTimestamp` (epoch seconds); lengths
   above 8 abort 401 as measured.

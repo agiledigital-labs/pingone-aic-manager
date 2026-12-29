@@ -339,7 +339,7 @@ describe("access_token", () => {
     });
 
     it("takes a claim AM does not write, or did not write in this token, whatever the list", async () => {
-      expect((await exchange(`{ amr: ["pwd"], jti: "j", nbf: 5.9, sid: "s", nonce: "x", s_hash: "x" }`, [], true, {})).claims).toMatchObject({ amr: ["pwd"], jti: "j", nbf: 5, sid: "s", nonce: "x", s_hash: "x" });
+      expect((await exchange(`{ amr: ["pwd"], jti: "j", nbf: 5.9, sid: "s", nonce: "x", s_hash: "x", constructor: "c" }`, [], true, {})).claims).toMatchObject({ amr: ["pwd"], jti: "j", nbf: 5, sid: "s", nonce: "x", s_hash: "x", constructor: "c" });
     });
 
     it("keeps AM's own claim over a null, and leaves aud out for an empty list", async () => {
@@ -366,6 +366,16 @@ describe("access_token", () => {
       [`{ sub: "", jti: 5 }`, [], empty],
     ])("refuses %s", async (values, list, expected) => {
       expect(await exchange(values, list)).toMatchObject(expected);
+    });
+
+    it("says which order of two refusals is assumed", async () => {
+      const assumed = async (values: string) => {
+        const { engine, session } = await setup({ claims: `({ values: ${values} });`, overrides: { providerOverridesEnabled: true, overrideableOIDCClaims: ALL } });
+        const { params } = await authorize(engine, session);
+        return JSON.stringify((await token(engine, params.code)).provenance).includes("RFC 7519's order");
+      };
+      expect(await assumed(`{ iss: 5, exp: "x" }`)).toBe(false);
+      expect(await assumed(`{ iss: 5, sub: "" }`)).toBe(true);
     });
 
     it("keeps AM's own claim over a value of the wrong type for one the list does not name", async () => {

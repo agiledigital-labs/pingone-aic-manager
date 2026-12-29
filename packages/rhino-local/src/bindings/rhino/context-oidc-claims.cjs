@@ -37,12 +37,12 @@ var __rhinoLocalOidcUnbound = [
 // 2026-12-27 and 2026-12-29, docs/api/05-oauth2-oidc.md). An exchange in the
 // journey emulator says which ones its token has; a case has these.
 var __rhinoLocalOidcOwn = [
-  "aud", "azp", "realm", "iss", "exp", "iat", "auth_time", "acr", "tokenName", "tokenType", "auditTrackingId",
+  "aud", "azp", "realm", "iss", "exp", "iat", "auth_time", "tokenName", "tokenType", "auditTrackingId",
 ];
 
 // The ones AM writes for some requests only, so whether a script's value is
 // taken depends on a request a case does not describe.
-var __rhinoLocalOidcSometimesOwn = ["nonce", "at_hash", "c_hash", "s_hash", "org.forgerock.openidconnect.ops"];
+var __rhinoLocalOidcSometimesOwn = ["acr", "nonce", "at_hash", "c_hash", "s_hash", "org.forgerock.openidconnect.ops"];
 
 // The claims AM gives a Java type, in the order it converts them. Measured:
 // sub before aud and jti, iss before exp and iat, exp before iat, nbf before
@@ -378,8 +378,8 @@ function __rhinoLocalOidcIdToken(values) {
   var seed = __rhinoLocalOidc.seed.oidc;
   var has = Object.prototype.hasOwnProperty;
   var own = seed.own !== undefined ? seed.own : __rhinoLocalOidcOwn;
-  var result = { claims: {}, without: [], refusal: null };
-  var typed = {};
+  var result = { claims: {}, without: [], refusal: null, refused: [] };
+  var typed = __rhinoLocalOidcTyped.map(function (one) { return one[0]; });
   var i;
   var put = function (k, v) {
     Object.defineProperty(result.claims, k, { value: v, enumerable: true, configurable: true, writable: true });
@@ -400,17 +400,18 @@ function __rhinoLocalOidcIdToken(values) {
     }
     return own.indexOf(k) === -1;
   };
+  var refuse = function (k, error, description) {
+    result.refused.push(k);
+    result.refusal = result.refusal || { error: error, description: description };
+  };
   var convert = function (k, type) {
     var v = values[k];
     var parts = k === "aud" && Array.isArray(v) ? v : [v];
     var wrong = parts.filter(function (x) { return typeof x !== (type === "Date" ? "number" : "string"); });
     if (k === "sub" && v === "") {
-      result.refusal = { error: "invalid_client", description: "Subject Identifier must not be null." };
+      refuse(k, "invalid_client", "Subject Identifier must not be null.");
     } else if (wrong.length > 0) {
-      result.refusal = {
-        error: "server_error",
-        description: "Value is not of the required type. Required, " + type + ", actual, " + __rhinoLocalOidcJavaClass(wrong[0]),
-      };
+      refuse(k, "server_error", "Value is not of the required type. Required, " + type + ", actual, " + __rhinoLocalOidcJavaClass(wrong[0]));
     } else if (parts.length === 0) {
       result.without.push(k);
     } else if (type === "Date") {
@@ -419,8 +420,8 @@ function __rhinoLocalOidcIdToken(values) {
       put(k, parts.length === 1 ? parts[0] : v);
     }
   };
-  for (i = 0; i < __rhinoLocalOidcTyped.length && result.refusal === null; i += 1) {
-    typed[__rhinoLocalOidcTyped[i][0]] = true;
+  // The first claim refused is what AM reports; `refused` has them all, for the order's evidence.
+  for (i = 0; i < __rhinoLocalOidcTyped.length; i += 1) {
     if (taken(__rhinoLocalOidcTyped[i][0])) {
       convert(__rhinoLocalOidcTyped[i][0], __rhinoLocalOidcTyped[i][1]);
     }
@@ -436,7 +437,7 @@ function __rhinoLocalOidcIdToken(values) {
     put("subname", values.subname);
   }
   Object.keys(values).forEach(function (k) {
-    if (k !== "subname" && !typed[k] && taken(k)) {
+    if (k !== "subname" && typed.indexOf(k) === -1 && taken(k)) {
       put(k, values[k]);
     }
   });

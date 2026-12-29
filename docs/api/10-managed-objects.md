@@ -159,7 +159,7 @@ way but is not a hard multi-master mutex.
 
 Exact duplicate-create error, as caught in an IDM script (verified 2026-06-10):
 a Rhino-wrapped Java exception — `e.name === "JavaException"`,
-`e.javaException.getClass().getName() === "org.forgerock.json.resource.PreconditionFailedException"`,
+`e.javaException.getClass().getName() == "org.forgerock.json.resource.PreconditionFailedException"`,
 `e.message` starts
 `org.forgerock.json.resource.PreconditionFailedException: Entry Already Exists: The entry 'uid=<id>,ou=alpha_lock,ou=managed,dc=openidm,dc=example,dc=com' …`,
 and **`e.code` is undefined** (there is no numeric code property — match on the

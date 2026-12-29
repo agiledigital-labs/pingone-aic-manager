@@ -25,7 +25,7 @@ import { customBlocked } from "./script.ts";
 import { ScriptRunner } from "./script-runner.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, type JourneyLogOptions, type RequestLog } from "./emit.ts";
-import { providedCookie } from "./custom-cookie.ts";
+import { providedCookie, readableCookie } from "./custom-cookie.ts";
 import {
   EXTRA_OUTCOMES,
   STANDABLE,
@@ -247,6 +247,7 @@ const WRAPPED_NUMBERS: Readonly<Record<string, readonly string[]>> = { ModifyAut
 /** The configuration AM makes of a provider script's `config` for a node type; null when it cannot. */
 function wrappedConfig(type: string, config: NodeDocument, missing: (name: string) => never): NodeDocument | null {
   if (ESV_PLACEHOLDER.test(JSON.stringify(config))) missing("an ESV placeholder in a ConfigProviderNode script's config");
+  if (type === "SetCustomCookieNode") return readableCookie(config) ? config : null;
   const out: Record<string, unknown> = { ...config };
   for (const key of WRAPPED_NUMBERS[type] ?? []) {
     const value = out[key];
@@ -732,6 +733,7 @@ export class JourneyEmulator {
     this.evidence.assumed(
       "existingSession is the caller-supplied complete cookie session snapshot",
     );
+    if (tree.noSession) this.missing("a journey with noSession under a session");
     const reply = state.transaction === undefined ? this.alreadyAuthenticated(name, tree, session, request, state, resumed) : undefined;
     if (!reply) this.sessionUser(session, state);
     return reply;
@@ -994,6 +996,7 @@ export class JourneyEmulator {
         this.measured("callbacks without authId start a fresh journey and reach its first node");
       }
     }
+    // An answer may come without the session its first request had.
     if (tree.noSession && (state.existingSession || state.transaction !== undefined))
       this.missing("a journey with noSession under a session or for a transaction");
     if (log && this.logs) {
@@ -1142,18 +1145,22 @@ export class JourneyEmulator {
             "the new session keeps the properties of the one it replaces and names both journeys in Service, as on the tenant, but `session` lists only what this journey put and the new token is no session fixture",
           );
         }
+        const session = state.session;
+        if (tree.noSession) {
+          if (session) this.missing("session properties or a persistent cookie in a journey with noSession");
+          if (log) this.evidence.assumed("the log of a journey with noSession has no AM-SESSION-CREATED, and is otherwise that of any success");
+        }
         log?.treeSucceeded(
           rootTree,
           state.shared.authLevel,
           String(username),
           userId,
+          tree.noSession !== true,
         );
         const successUrl = Object.hasOwn(state.shared, "successUrl")
           ? (state.shared.successUrl as JsonValue)
           : "/enduser/?realm=/alpha";
-        const session = state.session;
         if (tree.noSession) {
-          if (session) this.missing("session properties or a persistent cookie in a journey with noSession");
           this.evidence.measured(
             "a journey with noSession succeeds without a tokenId, and needs a shared username as any other",
             "docs/api/25-journey-runtime.md (A journey with noSession, 2026-12-29)",
@@ -1645,17 +1652,14 @@ export class JourneyEmulator {
       `a ConfigProviderNode runs its script on every request that reaches it and then the node it wraps, with the script's config; a throw, a config that is not a map and a required value missing or unreadable take ${CONFIGURATION_FAILED}, and what the script wrote to state stays`,
       CONFIG_PROVIDER_SOURCE,
     );
-    if (built !== null && type === "SetCustomCookieNode" && !Object.hasOwn(this.declared, id)) {
-      if (ESV_PLACEHOLDER.test(JSON.stringify(built))) this.missing("an ESV placeholder in a ConfigProviderNode script's config");
-      const cookie = providedCookie(built, { evidence: this.evidence, missing: (name) => this.missing(name), now: () => this.nowMs() });
-      if (cookie === "unreadable") return { outcome: CONFIGURATION_FAILED, callbacks: [] };
-      if (cookie === "nameless") return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
-      return { outcome: "outcome", callbacks: [], cookie };
-    }
     const wrapped = built === null ? null : wrappedConfig(type, built, (name) => this.missing(name));
     if (wrapped === null) return { outcome: CONFIGURATION_FAILED, callbacks: [] };
     const declared = Object.hasOwn(this.declared, id);
     if (!declared) {
+      if (type === "SetCustomCookieNode") {
+        const cookie = providedCookie(wrapped, { evidence: this.evidence, missing: (name) => this.missing(name), now: () => this.nowMs() });
+        return cookie ? { outcome: "outcome", callbacks: [], cookie } : { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+      }
       if (type === "ChoiceCollectorNode") {
         this.evidence.measured("a ConfigProviderNode wrapping a ChoiceCollectorNode, whose choices AM does not list as outcomes, fails the login", CONFIG_PROVIDER_SOURCE);
         return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };

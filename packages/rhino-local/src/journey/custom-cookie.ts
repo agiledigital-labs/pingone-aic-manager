@@ -66,22 +66,18 @@ export function savedCookie(node: NodeDocument, ctx: Context): SetCookie {
   );
 }
 
-/**
- * The cookie of a Configuration Provider's `config`. `unreadable` when AM cannot make the node's
- * configuration of it (CONFIGURATION_FAILED), `nameless` when it can and then fails the login.
- */
-export function providedCookie(
-  config: NodeDocument,
-  ctx: Context,
-): SetCookie | "unreadable" | "nameless" {
+const wholeText = (value: unknown): boolean => typeof value === "string" && /^[+-]?\d+$/.test(value);
+/** Whether AM can make the node's configuration of a Configuration Provider's `config`: CONFIGURATION_FAILED if not. */
+export const readableCookie = ({ sameSite, maxAge }: NodeDocument): boolean =>
+  SAME_SITE.includes(sameSite) && (maxAge === undefined || maxAge === null || typeof maxAge === "number" || wholeText(maxAge));
+
+/** The cookie of a Configuration Provider's readable `config`, or null when it has no name, which fails the login. */
+export function providedCookie(config: NodeDocument, ctx: Context): SetCookie | null {
   ctx.evidence.measured(
     "a Set Custom Cookie node built by a script needs sameSite as STRICT, LAX or NONE and a maxAge that is null, a number or whole-number text; it reads numbers as doubles, and a missing name fails the login",
     SOURCE,
   );
-  const { maxAge, sameSite, useHttpOnlyCookie } = config;
-  if (typeof sameSite !== "string" || !SAME_SITE.includes(sameSite)) return "unreadable";
-  const seconds = typeof maxAge === "string" && /^[+-]?\d+$/.test(maxAge) ? Number(maxAge) : (maxAge ?? undefined);
-  if (seconds !== undefined && typeof seconds !== "number") return "unreadable";
+  const { maxAge, useHttpOnlyCookie } = config;
   const text = (key: string): string | undefined => {
     const value = config[key];
     if (value === undefined || value === null) return undefined;
@@ -93,19 +89,22 @@ export function providedCookie(
       return Number.isInteger(value) ? `${value}.0` : String(value);
     }
     if (key === "value" && typeof value === "boolean") return String(value);
+    if (key === "value" && isDocument(value)) return "[object Object]";
+    // Measured on ["a"]. What another list gives is not known.
+    if (key === "value" && Array.isArray(value) && value.length === 1 && typeof value[0] === "string") return "";
     return ctx.missing(`a ConfigProviderNode script's SetCustomCookieNode ${key} of this type`);
   };
   const name = text("name");
-  if (!name) return "nameless";
+  if (!name) return null;
   return sent(
     {
       name,
       value: text("value") ?? "",
-      maxAge: seconds === undefined ? undefined : Math.trunc(seconds),
+      maxAge: maxAge === undefined || maxAge === null ? undefined : Math.trunc(Number(maxAge)),
       path: text("path"),
       domain: text("domain"),
       httpOnly: useHttpOnlyCookie === true || String(useHttpOnlyCookie).toLowerCase() === "true",
-      sameSite,
+      sameSite: config.sameSite as string,
     },
     ctx,
   );

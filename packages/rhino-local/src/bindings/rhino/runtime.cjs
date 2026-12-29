@@ -4387,6 +4387,9 @@ function __rhinoLocalIdentityDate(text) {
   }
   var utc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5] || 0), Number(match[6] || 0));
   var written = match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + (match[5] || "00") + ":" + (match[6] || "00");
+  if (text === "00010101000000Z") {
+    return { value: "0000-12-30T00:00:00Z" }; // Measured: the calendar before 1582 is Julian.
+  }
   if (Number(match[1]) < 1583) {
     return { unmeasured: "a year before the Gregorian calendar" };
   }
@@ -4416,11 +4419,14 @@ function __rhinoLocalIdentityDate(text) {
 function __rhinoLocalIdentityRender(syntax, value, name) {
   if (syntax === "date") {
     var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-][0-9]{2}:[0-9]{2})$/.exec(String(value));
-    if (!match) {
+    var clock = match && match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] || "00");
+    var instant = match && new Date(clock + "Z");
+    // IDM holds no date that does not exist, 30 February say.
+    if (!match || isNaN(instant.getTime()) || instant.toISOString().slice(0, 19) !== clock) {
       throw __rhinoLocalFault("identity-date-rendering", 
         "rhino-local: idRepository.getIdentity().getAttributeValues: how AM renders the IDM date " +
           JSON.stringify(String(value)) + " of " + JSON.stringify(String(name)) +
-          " is unmeasured; seed it as YYYY-MM-DDTHH:MM:SS with an optional fraction of up to three digits, then Z or an offset such as +10:00"
+          " is unmeasured; seed it as a real date, YYYY-MM-DDTHH:MM:SS with an optional fraction of up to three digits, then Z or an offset such as +10:00"
       );
     }
     var fraction = ((match[7] || "") + "000").slice(0, 3);

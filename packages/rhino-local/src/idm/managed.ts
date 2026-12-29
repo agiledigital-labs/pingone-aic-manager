@@ -69,6 +69,8 @@ type Touched = { readonly by: Relation; readonly link: Link };
 type Shown = { readonly named: boolean; readonly changedByPatch: boolean };
 
 /** Where the errors of a missing, taken or changed record were measured. */
+/** The realm types every tenant has, whose records are directory identities. */
+const REALM_KINDS = ["user", "role", "organization", "assignment", "application", "group"];
 const CONFLICTS = "docs/api/10-managed-objects.md (Errors of a missing, taken or changed record, 2026-12-29)";
 
 export class ManagedStore {
@@ -191,7 +193,8 @@ export class ManagedStore {
   /** The name of the record's directory entry, which the errors of a missing, taken or changed record give. */
   private entry(type: ManagedType, id: string): string {
     const [, realm, kind] = /^(alpha|bravo)_(.+)$/.exec(type.name) ?? [];
-    if (!realm || !kind) return `uid=${id},ou=${type.name},ou=managed,dc=openidm,dc=example,dc=com`;
+    // A tenant's own type is named the same with a realm's prefix (alpha_lock, measured).
+    if (!realm || !kind || !REALM_KINDS.includes(kind)) return `uid=${id},ou=${type.name},ou=managed,dc=openidm,dc=example,dc=com`;
     if (!["user", "role", "organization"].includes(kind)) this.evidence.assumed(`the directory entry of ${type.name} is named as a role's is`);
     return `${kind === "user" ? "fr-idm-uuid" : "uid"}=${id},ou=${kind},o=${realm},o=root,ou=identities`;
   }

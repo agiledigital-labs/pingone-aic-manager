@@ -260,7 +260,7 @@ describe("idRepository", () => {
   // docs/api/14 (2026-12-29): what a script stores, and what IDM then shows. AM reads the text back as it was written.
   const STORED_DATES: [string, string][] = [
     ["20261001120000.123Z", "2026-10-01T12:00:00.123Z"], ["20261001120000.1Z", "2026-10-01T12:00:00.100Z"], ["20261001120000.000Z", "2026-10-01T12:00:00Z"],
-    ["20261001120000,5Z", "2026-10-01T12:00:00.500Z"], ["20261001120000.123456Z", "2026-10-01T12:00:00.123Z"], ["20261001120000.9999Z", "2026-10-01T12:00:01Z"],
+    ["20261001120000,5Z", "2026-10-01T12:00:00.500Z"], ["20261001120000.123456Z", "2026-10-01T12:00:00.123Z"], ["20261001120000.9999Z", "2026-10-01T12:00:01Z"], ["00010101000000Z", "0000-12-30T00:00:00Z"],
     ["202610011200Z", "2026-10-01T12:00:00Z"], ["2026100112Z", "2026-10-01T12:00:00Z"], ["2026100112.5Z", "2026-10-01T12:30:00Z"], ["202610011200.5Z", "2026-10-01T12:00:30Z"],
     ["20261001120000+1000", "2026-10-01T12:00:00+10:00"], ["20261001120000-0330", "2026-10-01T12:00:00-03:30"], ["20261001120000+10", "2026-10-01T12:00:00+10:00"],
     ["20261001120000.5+1000", "2026-10-01T12:00:00.500+10:00"], ["20261001120000z", "2026-10-01T12:00:00Z"], ["99991231235959Z", "9999-12-31T23:59:59Z"],
@@ -293,6 +293,11 @@ describe("idRepository", () => {
       { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } }
     );
     expect(effects.sharedState.final.read).toBe(text);
+  });
+
+  it("refuses to show a seeded date that does not exist", () => {
+    expect(() => runScript('idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1");',
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1", frIndexedDate1: "2026-02-30T12:00:00.5Z" }] } })).toThrow(/seed it as a real date/);
   });
 
   it("carries the text of a stored date to the next step", () => {
@@ -362,7 +367,7 @@ describe("idRepository", () => {
     ["an attribute with no measurement", 'identity.setAttribute("fr-idm-kbaInfo", ["Bob"]);', /how AM stores "fr-idm-kbaInfo" in IDM is unmeasured.*identityAttributes: \{ "fr-idm-kbaInfo": \{ field: "<IDM property>", cardinality: "single" \| "multi" \} \}/],
     ["cn, which AM keeps outside IDM", 'identity.setAttribute("cn", ["Bob"]);', /AM stores "cn" outside the IDM managed record/],
     ["a negative integer", 'identity.setAttribute("fr-attr-int1", ["-5"]);', /"-5" \(a signed, zero-padded or out-of-range integer\)/],
-    ["a date before 1583", 'identity.setAttribute("fr-attr-date1", ["00010101000000Z"]);', /a year before the Gregorian calendar/],
+    ["a date before 1583", 'identity.setAttribute("fr-attr-date1", ["15821231000000Z"]);', /a year before the Gregorian calendar/],
     ["a date with a zero offset", 'identity.setAttribute("fr-attr-date1", ["20261001120000+0000"]);', /a zero or out-of-range offset/],
     ["two DS rules broken at once", 'identity.setAttribute("fr-attr-int1", ["x", "y"]);', /two DS rules at once \(ldap errorcodes 65 and 21\)/],
   ])("refuses %s", (_name, call, message) => {

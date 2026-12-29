@@ -52,12 +52,12 @@ export class IdmError extends Error {
     if (rawBody !== undefined) this.rawBody = rawBody;
   }
 
-  /** A 404 or 412 with no detail carries a Java null, measured 2026-11-08 and 2026-12-29 (`String(getDetail())` is "null"); other statuses keep `{}`. */
+  /** A 404 or 412 with no detail carries a Java null, measured 2026-11-08 and 2026-12-29 (`String(getDetail())` is "null"); other statuses, and a class of its own, keep `{}`. */
   host(): HostCallError {
     return new HostCallError({
       class: this.javaClass ?? `org.forgerock.json.resource.${classes[this.status] ?? "ResourceException"}`,
       message: this.message, code: this.status, reason: String(this.body.reason),
-      detail: this.body.detail ?? (this.status === 404 || this.status === 412 ? null : {}),
+      detail: this.body.detail ?? (!this.javaClass && (this.status === 404 || this.status === 412) ? null : {}),
     });
   }
 }

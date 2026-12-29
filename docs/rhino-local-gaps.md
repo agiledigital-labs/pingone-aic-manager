@@ -1005,13 +1005,15 @@ result scripts (eighteen engine runs). What it approximates or leaves out:
   the script's claims, under the measured subject rule, with nulls dropped. AM's
   own claims (`aud`, `azp`, `realm`, `tokenName`, `tokenType`, `iss`, `exp`, …)
   are left out, and so is a value returned for one: a case runs with
-  `overrideableOIDCClaims` empty. A value for `nonce`, `at_hash`, `c_hash`,
+  `overrideableOIDCClaims` empty. A value for `acr`, `nonce`, `at_hash`, `c_hash`,
   `s_hash` or `org.forgerock.openidconnect.ops` faults, because which side wins
   depends on whether the request made AM write it. `JourneyEmulator` knows the
   request, so it applies a client's list and faults none of them.
 - **Which of several wrong types AM reports** was measured for some pairs of
   claims; the rest of the order is assumed to be RFC 7519's
   (`iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`).
+- **A script's whole number is `5` in the id token's JSON**, where AM writes
+  `5.0`. They decode alike.
 - **A realm's own `overrideableOIDCClaims`** is assumed to work as a client's:
   it was not changed on the sandbox.
 - **`requestedClaims` and `requestedTypedClaims` are always empty.** The

@@ -4,6 +4,7 @@ import { SUCCESS_NODE_ID as SUCCESS } from "../../src/aic/constants.ts";
 import { expectEmulationFailure } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
 import { JourneyConfig, JourneyEmulator, journeyHttp, type JourneyOptions } from "../../src/journey/index.ts";
+import type { LogRecord } from "../../src/logs/record.ts";
 import type { JsonValue } from "../../src/protocol.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 
@@ -63,11 +64,11 @@ function journey({ cookies, then = "outcome='next'", username = "alice", tree = 
   });
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner);
   const http = journeyHttp(new JourneyEmulator(config, runner, idm, { now: () => BigInt(NOW) * 1_000_000n, ...options }));
-  return async (body: JsonValue = {}) => {
+  return async (body: JsonValue = {}, cookie?: string) => {
     const reply = await http({
       method: "POST",
       url: "https://tenant.example.com/am/json/realms/root/realms/alpha/authenticate?authIndexType=service&authIndexValue=t",
-      headerLines: [["content-type", "application/json"]],
+      headerLines: [["content-type", "application/json"], ...(cookie ? [["cookie", cookie]] : [])],
       body: JSON.stringify(body),
     } as Parameters<typeof http>[0]);
     return { status: reply.status, body: reply.body && JSON.parse(reply.body), cookies: reply.headers.filter(([name]) => name === "set-cookie").map(([, value]) => value) };
@@ -140,6 +141,21 @@ describe("a journey with noSession", () => {
     expect(await journey({ cookies: [NODE], tree: { noSession: true }, username: null })()).toEqual({
       status: 500, body: "", cookies: ["zzc=v1; Secure; SameSite=lax"] });
   });
+  it("logs no created session", async () => {
+    const events: unknown[] = [];
+    const options = { logSink: { emit: (record: LogRecord) => events.push((record.payload as { eventName?: string }).eventName) } };
+    await journey({ cookies: [NODE], options })();
+    expect(events).toContain("AM-SESSION-CREATED");
+    events.length = 0;
+    await journey({ cookies: [NODE], tree: { noSession: true }, options })();
+    expect(events).toContain("AM-TREE-LOGIN-COMPLETED");
+    expect(events).not.toContain("AM-SESSION-CREATED");
+  });
+  it.each(["t", "other"])("fails loudly under a session journey %s made", async (Service) => {
+    expectEmulationFailure(/^.*noSession under a session.*$/s);
+    const send = journey({ cookies: [NODE], tree: { noSession: true }, options: { cookieName: "sess", sessions: { s1: { UserToken: "u", UserId: "u", Service } } } });
+    expect(await send({}, "sess=s1")).toMatchObject({ status: 501 });
+  });
   it("fails loudly as an inner tree", async () => {
     expectEmulationFailure(/^.*an inner tree with noSession.*$/s);
     expect(await journey({ cookies: [NODE], inner: { noSession: true } })()).toMatchObject({ status: 501 });
@@ -164,6 +180,8 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
     ["name:'zzc',value:5,sameSite:'LAX'", "zzc=5.0; Secure; SameSite=lax"],
     ["name:'zzc',value:true,sameSite:'LAX'", "zzc=true; Secure; SameSite=lax"],
     ["name:'zz;c',value:'v',sameSite:'LAX'", 'zz=""; Secure; SameSite=lax'],
+    ["name:'zzc',value:{a:1},sameSite:'LAX'", "zzc=[object Object]; Secure; SameSite=lax"],
+    ["name:'zzc',value:['a'],sameSite:'LAX'", 'zzc=""; Secure; SameSite=lax'],
   ])("config={%s}", async (config, expected) => {
     const { status, body, cookies } = await one(`config={${config}};`);
     expect(status).toBe(200);
@@ -172,7 +190,12 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
   it.each(["value:'v'", "name:'',value:'v'", "name:null,value:'v'"])("fails the login without a name: %s", async (config) => {
     expect(await one(`config={${config},sameSite:'LAX'};`)).toMatchObject({ status: 401, body: { message: "Login failure" }, cookies: [] });
   });
-  it.each(["name:5,value:'v'", "name:'c',value:['a']", "name:'c',value:{a:1}", "name:'c',value:1e9"])("fails loudly on %s", async (config) => {
+  it("fails before a declared outcome stands in for the node", async () => {
+    const options = { declaredOutcomes: { c0: { outcome: "outcome" } } };
+    expect((await journey({ cookies: ["config={name:'c',value:'v'};"], options })()).body.successUrl).toBe(FAILED);
+    expect(await journey({ cookies: ["config={name:'c',value:'v',sameSite:'LAX'};"], options })()).toMatchObject({ status: 200, body: { successUrl: "/enduser/?realm=/alpha" }, cookies: [] });
+  });
+  it.each(["name:5,value:'v'", "name:'c',value:['a','b']", "name:'c',value:[1]", "name:'c',value:1e9"])("fails loudly on %s", async (config) => {
     expectEmulationFailure(/^.*a ConfigProviderNode script's.*$/s);
     expect(await one(`config={${config},sameSite:'LAX'};`)).toMatchObject({ status: 501, cookies: [] });
   });

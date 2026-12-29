@@ -161,6 +161,12 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     expect(seen[rows.length]).toBe("InternalError: Can't find method java.lang.Object.getClass(number).");
   });
 
+  it("names a tenant's own realm-prefixed type in the directory as a custom one", async () => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...pol, name: "alpha_lock" }] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `var m; openidm.create('managed/alpha_lock', 'one', {}); try { openidm.create('managed/alpha_lock', 'one', {}); } catch (e) { m = String(e.message); } m;` }, { onCall: emu.onCall });
+    expect(response.value).toContain("'uid=one,ou=alpha_lock,ou=managed,dc=openidm,dc=example,dc=com'");
+  });
+
   // docs/api/10 (2026-12-29). The message is the script's; REST sends it HTML-escaped.
   it("gives each conflict of a record the class and message the tenant gave it", async () => {
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...pol, schema: { required: [], properties: { code: { type: "string" } } } }] } }), runner);
