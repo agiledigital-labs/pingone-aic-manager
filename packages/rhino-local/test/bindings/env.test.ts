@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { carryGiven } from "../../src/harness/step.ts";
 import { loadBehaviour, runScript } from "./load-behaviour.ts";
 
 describe("systemEnv", () => {
@@ -295,7 +296,7 @@ describe("idRepository", () => {
     expect(effects.sharedState.final.read).toBe(text);
   });
 
-  it.each(["2026-02-30T12:00:00.5Z", "2026-10-01T12:00:00+00:75", "2026-10-01T12:00:00+15:00"])("refuses to show the seeded date %s, which IDM is not known to hold", (frIndexedDate1) => {
+  it.each(["2026-02-30T12:00:00.5Z", "2026-10-01T12:00:00+00:75", "2026-10-01T12:00:00+15:00", "2026-10-01T12:00:00+14:30", "2026-10-01T12:00:00+00:00", "1500-10-01T12:00:00Z"])("refuses to show the seeded date %s, which IDM is not known to hold", (frIndexedDate1) => {
     expect(() => runScript('idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1");',
       { managed: { "managed/alpha_user": [{ _id: "uuid-1", frIndexedDate1 }] } })).toThrow(/seed it as a real date/);
   });
@@ -311,6 +312,19 @@ describe("idRepository", () => {
       { managed: store.managedStore!, identityDates: store.identityDates! }
     );
     expect(next.sharedState.final.read).toBe("2026100112.5Z");
+  });
+
+  it("forgets the text of a stored date a later step removed", () => {
+    const seed = { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } };
+    const identity = 'var identity = idRepository.getIdentity("uuid-1");';
+    const stored = carryGiven(seed, runScript(`${identity} identity.setAttribute("fr-attr-date1", ["2026100112.5Z"]); identity.store();`, seed), []);
+    expect(stored.identityDates).toBeDefined();
+    const removed = carryGiven(stored, runScript([
+      `${identity} identity.setAttribute("fr-attr-date1", []); identity.store();`,
+      'openidm.patch("managed/alpha_user/uuid-1", null, [{ operation: "replace", field: "/frUnindexedDate1", value: "2026-10-01T12:30:00Z" }]);',
+    ].join("\n"), stored), []);
+    const { sharedState } = runScript(`${identity} nodeState.putShared("read", identity.getAttributeValues("fr-attr-date1").toArray()[0]);`, removed);
+    expect(sharedState.final.read).toBe("20261001123000Z");
   });
 
   it("reads a date back in the GeneralizedTime the script wrote, and an integer as a string", () => {

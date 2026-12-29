@@ -111,6 +111,13 @@ describe("idRepository in a journey script", () => {
     expect(await value(read, idm)).toEqual(["20261001123000Z"]);
     expect(await value(read, fork)).toEqual(["2026100112.5Z"]);
   });
+  it("keeps the year-one date through an IDM patch of another property", async () => {
+    const idm = await quiet();
+    expect(await value("(function(){id.setAttribute('fr-attr-idate1',['00010101000000Z']);id.store();return 1;})()", idm)).toBe(1);
+    await idm.request({ method: "PATCH", path: `managed/alpha_user/${ID}`, body: [{ operation: "replace", field: "/givenName", value: "Other" }] });
+    expect(await stored(idm)).toMatchObject({ givenName: "Other", frIndexedDate1: "0000-12-30T00:00:00Z" });
+    expect(await value("get('fr-attr-idate1')", idm)).toEqual(["00010101000000Z"]);
+  });
   it("an identity already held shows what openidm wrote since", async () => {
     expect(await value(`(function(){openidm.patch('managed/alpha_user/${ID}',null,[{operation:'replace',field:'/givenName',value:'ByIdm'}]);return get('givenName');})()`,
       await quiet())).toEqual(["ByIdm"]);

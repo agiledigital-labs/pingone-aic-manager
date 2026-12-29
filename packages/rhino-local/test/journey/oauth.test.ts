@@ -342,6 +342,15 @@ describe("access_token", () => {
       expect((await exchange(`{ amr: ["pwd"], jti: "j", nbf: 5.9, sid: "s", nonce: "x", s_hash: "x", constructor: "c" }`, [], true, {})).claims).toMatchObject({ amr: ["pwd"], jti: "j", nbf: 5, sid: "s", nonce: "x", s_hash: "x", constructor: "c" });
     });
 
+    it("leaves the response's nonce and userinfo as they were", async () => {
+      const { engine, session } = await setup({ claims: `({ values: { nonce: "x", aud: ["one"], nbf: 5.9 } });`, overrides: { providerOverridesEnabled: true, overrideableOIDCClaims: ["nonce", "aud"] } });
+      const { params } = await authorize(engine, session, { nonce: "n1" });
+      const body = (await token(engine, params.code)).body as Record<string, string>;
+      expect(claimsOf(body.id_token)).toMatchObject({ nonce: "x", aud: "one", nbf: 5 });
+      expect(body.nonce).toBe("n1");
+      expect((await userinfo(engine, body.access_token)).body).toMatchObject({ nonce: "x", aud: ["one"], nbf: 5.9 });
+    });
+
     it("keeps AM's own claim over a null, and leaves aud out for an empty list", async () => {
       const { claims } = await exchange(`{ iss: null, sid: null, sub: null, subname: "p", exp: null, aud: [], jti: null }`, ALL);
       expect(claims).toMatchObject({ iss: `https://tenant.example.com:443${AT}`, sub: ID, subname: ID, sid: expect.any(String) as string, exp: expect.any(Number) as number });

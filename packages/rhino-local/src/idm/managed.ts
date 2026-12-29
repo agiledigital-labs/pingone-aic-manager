@@ -167,7 +167,8 @@ export class ManagedStore {
     }
     if (id === undefined) missing(this.evidence, `managed collection method ${request.method}`);
     if (request.method === "PUT") {
-      if (revision(request) !== undefined) return this.update(type, id, op, false);
+      // A create-only PUT stays one, whatever `_rev` its content holds.
+      if (revision(request) !== undefined && header(request, "If-None-Match") !== "*") return this.update(type, id, op, false);
       const prepared = await this.prepare(type, id, op, null, "create");
       if (this.records.has(this.key(type, id))) {
         if (header(request, "If-None-Match") === "*") throw this.exists(type, id);
@@ -312,7 +313,7 @@ export class ManagedStore {
   identityDates(key: string): IdentityDates { return structuredClone(this.dates.get(key) ?? {}); }
 
   /** AM writes the directory entry itself: no policy, hook or sync mapping sees it. */
-  storeIdentity(type: ManagedType, id: string, changes: Document, dates: IdentityDates): void {
+  storeIdentity(type: ManagedType, id: string, changes: Document, dates: IdentityDates = {}): void {
     const key = `managed/${type.name}/${id}`;
     const row = this.stored(type, id);
     const { userName } = changes;

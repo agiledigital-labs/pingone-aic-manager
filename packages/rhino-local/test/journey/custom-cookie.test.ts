@@ -156,6 +156,15 @@ describe("a journey with noSession", () => {
     const send = journey({ cookies: [NODE], tree: { noSession: true }, options: { cookieName: "sess", sessions: { s1: { UserToken: "u", UserId: "u", Service } } } });
     expect(await send({}, "sess=s1")).toMatchObject({ status: 501 });
   });
+  it.each<[string, string, object]>([
+    ["asks for input", "if(callbacks.isEmpty())callbacksBuilder.nameCallback('n');else outcome='next'", { status: 200, body: { authId: expect.any(String) } }],
+    ["fails", "action.goTo('nowhere')", { status: 401 }],
+  ])("%s as any other, unless it has session properties", async (_name, then, expected) => {
+    expect(await journey({ cookies: [NODE], tree: { noSession: true }, then })()).toMatchObject(expected);
+    expectEmulationFailure(/^.*session properties or a persistent cookie in a journey with noSession.*$/s);
+    const put = `if(callbacks.isEmpty())action.goTo('next').putSessionProperty('p','v');${then}`;
+    expect(await journey({ cookies: [NODE], tree: { noSession: true }, then: put })()).toMatchObject({ status: 501 });
+  });
   it("fails loudly as an inner tree", async () => {
     expectEmulationFailure(/^.*an inner tree with noSession.*$/s);
     expect(await journey({ cookies: [NODE], inner: { noSession: true } })()).toMatchObject({ status: 501 });
@@ -195,7 +204,7 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
     expect((await journey({ cookies: ["config={name:'c',value:'v'};"], options })()).body.successUrl).toBe(FAILED);
     expect(await journey({ cookies: ["config={name:'c',value:'v',sameSite:'LAX'};"], options })()).toMatchObject({ status: 200, body: { successUrl: "/enduser/?realm=/alpha" }, cookies: [] });
   });
-  it.each(["name:5,value:'v'", "name:'c',value:['a','b']", "name:'c',value:[1]", "name:'c',value:1e9", "name:'c',useHttpOnlyCookie:['true']", "name:'c',useHttpOnlyCookie:'TRUE'"])("fails loudly on %s", async (config) => {
+  it.each(["name:5,value:'v'", "name:'c',value:['a','b']", "name:'c',value:[1]", "name:'c',value:1e9", "name:'c',useHttpOnlyCookie:['true']", "name:'c',useHttpOnlyCookie:'TRUE'", "name:'c',maxAge:[60]", "name:'c',maxAge:{}"])("fails loudly on %s", async (config) => {
     expectEmulationFailure(/^.*a ConfigProviderNode script's.*$/s);
     expect(await one(`config={${config},sameSite:'LAX'};`)).toMatchObject({ status: 501, cookies: [] });
   });

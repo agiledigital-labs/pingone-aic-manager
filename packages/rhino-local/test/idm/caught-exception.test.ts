@@ -86,6 +86,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["a member of its package", "String(e.javaException.getClass().getPackage())"],
     ["Object.keys of the class", "Object.keys(e.javaException.getClass())"],
     ["JSON.stringify of the class", "JSON.stringify(e.javaException['class'])"],
+    ["the class above a class no probe read", "e.javaException.getClass().getSuperclass()"],
     ["the class above ResourceException", "e.javaException.getClass().getSuperclass().getSuperclass()"],
   ])("%s faults idm-exception/unmeasured", async (_name, read) => {
     expectHarnessFault("idm-exception/unmeasured");
@@ -178,6 +179,8 @@ describe("a caught emulated CREST error matches the captured observation", () =>
       caught(function () { openidm.update(R + 'one', '0', { code: 'c' }); });
       caught(function () { openidm.update(R + 'one', '0', { code: 'b' }); });
       caught(function () { openidm.create('managed/zzemu_pol', 'one', {}); });
+      caught(function () { openidm.create('managed/zzemu_pol', 'one', { _rev: '0', code: 'b' }); });
+      caught(function () { openidm.create('managed/zzemu_pol', 'one', { _rev: '1', code: 'c' }); });
       caught(function () { openidm['delete'](R + 'gone', '0'); });
       caught(function () { openidm.patch(R + 'gone', '0', []); });
       out;` }, { onCall: emu.onCall });
@@ -185,12 +188,22 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     const dn = (id: string) => `uid=${id},ou=zzemu_pol,ou=managed,dc=openidm,dc=example,dc=com`;
     const stale = ["PreconditionFailedException", 412, "The resource could not be accessed because the expected version '0' does not match the current version '1'", "null"];
     const gone = ["NotFoundException", 404, `No Such Entry: The search base entry '${dn("gone")}' does not exist`, "null"];
+    const taken = ["PreconditionFailedException", 412, `Entry Already Exists: The entry '${dn("one")}' cannot be added because an entry with that name already exists`, "null"];
     expect(response.value).toEqual([
       ["PreconditionFailedException", 412, `Assertion Failed: Entry ${dn("one")} cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry`, "null"],
       stale, stale, "ok",
-      ["PreconditionFailedException", 412, `Entry Already Exists: The entry '${dn("one")}' cannot be added because an entry with that name already exists`, "null"],
-      gone, gone,
+      taken, taken, taken, gone, gone,
     ]);
+  });
+
+  it("keeps the null detail of a failure a hook did not catch", async () => {
+    const hooked: ManagedType = { ...pol, name: "zzemu_hook", onCreate: { type: "text/javascript", source: "openidm.create('managed/zzemu_pol', 'one', {});" } as never };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol, hooked] } }), runner);
+    expect((await emu.request({ method: "PUT", path: "managed/zzemu_pol/one", headers: { "If-None-Match": "*" }, body: {} })).status).toBe(201);
+    const response = await runner.eval({ engine: "idm", source: `var r; try { openidm.create('managed/zzemu_hook', null, {}); } catch (e) {
+      r = [e.javaException.getDetail() === null, e.javaException.getCode(), String(e.javaException.getClass().getSimpleName())]; } r;` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    expect(response.value).toEqual([true, 412, "PreconditionFailedException"]);
   });
 
   it("lets one of several deletes at once win, and tells the others the record is gone", async () => {

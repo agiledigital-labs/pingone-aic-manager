@@ -2073,10 +2073,11 @@ class you named, with `javaException.getCode()`, `getReason()` and
 `getDetail()`, including in joined shell `spawn` threads. `getClass()`
 answers as the tenant's does for what was measured of it (`getName()`,
 `getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
-docs/api/24). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
+docs/api/24; the superclass only of `NotFoundException` and
+`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
 CREST's one-line JsonValue form, and a `null` detail is a Java null; any other
-member of `javaException` (read, tested with `in`, or enumerated; `in` is `true`
-for the members above), and a detail spelling no probe captured (an empty
+member of `javaException` that is read, or an enumeration of them (`in` answers
+`true` for a member that exists and `false` for one that does not), and a detail spelling no probe captured (an empty
 object or array, a string needing an escape), faults
 `idm-exception/unmeasured`, because the exception is not the CREST class it names. Ordinary handler errors
 are internal emulation failures; use an explicit CREST HostCallError for a
@@ -3147,7 +3148,7 @@ clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empt
 that is not an object) fails the test, because the record cannot show it.
 
 **`noSession`** on the journey gives a success with no `tokenId` (doc 25, "A journey with noSession").
-On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault. With `logSink`, its
+On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault. That it asks for input and fails as any other journey is assumed, and with `logSink`, its
 log having no `AM-SESSION-CREATED` is assumed.
 
 **`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
@@ -3202,7 +3203,8 @@ client's transaction accepts"). A client's `defaultAcrValues` need the realm's
 A claims script replaces one of AM's own id token claims only when `overrideableOIDCClaims` names it:
 the client's list where `providerOverridesEnabled` is on, otherwise the realm's (doc 05, "Claims a
 script may override"). A replacement of the wrong type for `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or `jti`
-fails the exchange, as AM does; where AM keeps its own value, the script's type does not matter. AM
+fails the exchange, as AM does. Two are taken whatever the list says: a `sub` that is text, which
+brings the script's `subname` or none, and `sid`. Where AM keeps its own value, the script's type does not matter. AM
 writes a script's `5` as `5.0` in the id token's JSON and the emulator as `5`, which decode alike.
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on

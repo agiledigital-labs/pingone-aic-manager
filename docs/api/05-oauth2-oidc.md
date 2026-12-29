@@ -499,8 +499,8 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 - `org.forgerock.openidconnect.ops` is the same in every id token of one session.
 - **AM's own values win in the id token** over the claims script's, unless
   `overrideableOIDCClaims` names the claim: see
-  [below](#claims-a-script-may-override-verified-2026-12-29). A returned `sub`
-  replaces AM's and drops `subname`. Any other name is added, nulls dropped.
+  [below](#claims-a-script-may-override-verified-2026-12-29). A returned text
+  `sub` replaces AM's, with the returned `subname` or none. Any other name is added, nulls dropped.
 - **A token script can change most of the access token's own claims.**
   `setField` of `sub`, `scope` or `exp` replaces it: the body's `scope` and
   `expires_in` follow, a scope without `openid` gives no id token, and a past

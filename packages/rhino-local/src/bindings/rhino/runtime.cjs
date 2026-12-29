@@ -4399,7 +4399,7 @@ function __rhinoLocalIdentityDate(text) {
   var zone = "Z";
   if (match[9]) {
     zone = match[9] + match[10] + ":" + (match[11] || "00");
-    if (zone.slice(1) === "00:00" || Number(match[10]) > 14 || Number(match[11] || 0) > 59) {
+    if (zone.slice(1) === "00:00" || Number(match[10]) * 60 + Number(match[11] || 0) > 840 || Number(match[11] || 0) > 59) {
       return { unmeasured: "a zero or out-of-range offset" };
     }
   }
@@ -4418,15 +4418,15 @@ function __rhinoLocalIdentityDate(text) {
 // AM shows for a date IDM wrote; one a script stored reads back as written.
 function __rhinoLocalIdentityRender(syntax, value, name) {
   if (syntax === "date") {
-    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])$/.exec(String(value));
+    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-](?!00:00)(?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))$/.exec(String(value));
     var clock = match && match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] || "00");
     var instant = match && new Date(clock + "Z");
     // IDM holds no date that does not exist, 30 February say.
-    if (!match || isNaN(instant.getTime()) || instant.toISOString().slice(0, 19) !== clock) {
+    if (!match || Number(match[1]) < 1583 || isNaN(instant.getTime()) || instant.toISOString().slice(0, 19) !== clock) {
       throw __rhinoLocalFault("identity-date-rendering", 
         "rhino-local: idRepository.getIdentity().getAttributeValues: how AM renders the IDM date " +
           JSON.stringify(String(value)) + " of " + JSON.stringify(String(name)) +
-          " is unmeasured; seed it as a real date, YYYY-MM-DDTHH:MM:SS with an optional fraction of up to three digits, then Z or an offset such as +10:00"
+          " is unmeasured; seed it as a real date from 1583 on, YYYY-MM-DDTHH:MM:SS with an optional fraction of up to three digits, then Z or an offset such as +10:00"
       );
     }
     var fraction = ((match[7] || "") + "000").slice(0, 3);

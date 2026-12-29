@@ -599,8 +599,8 @@ wherever both ran.
   `org.forgerock.json.resource.ForbiddenException`, and
   `String(e.javaException.getDetail())` is CREST's **one-line** JsonValue
   form, `{ "result": false, "failedPolicyRequirements": [ { "policyRequirements": [ { "policyRequirement": "NOT_NULL" } ], "property": "zready" } ] }`
-  (probe-pol and probe-def, 2026-11-08). The rhino-local IDM emulator reproduces those reads, and faults a member no
-  probe read as `idm-exception/unmeasured`, in `name in e.javaException` too.
+  (probe-pol and probe-def, 2026-11-08). The rhino-local IDM emulator reproduces those reads, and faults the read of a
+  member no probe read as `idm-exception/unmeasured`; `name in e.javaException` only says whether it exists.
   `Object.keys`, `for…in` and `JSON.stringify` fault, since no probe listed AIC's
   members. `Object.getOwnPropertyNames` is Rhino's `TypeError` for any Java
   object, before the object is asked (assumed the same on AIC's Rhino; not

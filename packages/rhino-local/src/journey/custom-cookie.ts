@@ -68,8 +68,10 @@ export function savedCookie(node: NodeDocument, ctx: Context): SetCookie {
 
 const wholeText = (value: unknown): boolean => typeof value === "string" && /^[+-]?\d+$/.test(value);
 /** Whether AM can make the node's configuration of a Configuration Provider's `config`: CONFIGURATION_FAILED if not. */
-export const readableCookie = ({ sameSite, maxAge }: NodeDocument): boolean =>
-  SAME_SITE.includes(sameSite) && (maxAge === undefined || maxAge === null || typeof maxAge === "number" || wholeText(maxAge));
+export const readableCookie = ({ sameSite, maxAge }: NodeDocument, missing: (name: string) => never): boolean =>
+  [sameSite, maxAge].some((value) => typeof value === "object" && value !== null)
+    ? missing("a ConfigProviderNode script's SetCustomCookieNode sameSite or maxAge that is a list or a map")
+    : SAME_SITE.includes(sameSite) && (maxAge === undefined || maxAge === null || typeof maxAge === "number" || wholeText(maxAge));
 
 /** The cookie of a Configuration Provider's readable `config`, or null when it has no name, which fails the login. */
 export function providedCookie(config: NodeDocument, ctx: Context): SetCookie | null {

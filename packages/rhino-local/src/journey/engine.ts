@@ -236,6 +236,7 @@ export function listOutcomes(
   if (dynamic) return dynamic;
   return Object.hasOwn(OUTCOMES, type) ? OUTCOMES[type] : undefined;
 }
+const NO_SESSION_OTHERWISE = "a journey with noSession asks for input and fails as any other";
 /** The outcome a ConfigProviderNode adds to those of the node it wraps. */
 const CONFIGURATION_FAILED = "CONFIGURATION_FAILED";
 const CONFIG_PROVIDER_SOURCE = "docs/api/25-journey-runtime.md (Configuration Provider, 2026-12-27)";
@@ -247,7 +248,7 @@ const WRAPPED_NUMBERS: Readonly<Record<string, readonly string[]>> = { ModifyAut
 /** The configuration AM makes of a provider script's `config` for a node type; null when it cannot. */
 function wrappedConfig(type: string, config: NodeDocument, missing: (name: string) => never): NodeDocument | null {
   if (ESV_PLACEHOLDER.test(JSON.stringify(config))) missing("an ESV placeholder in a ConfigProviderNode script's config");
-  if (type === "SetCustomCookieNode") return readableCookie(config) ? config : null;
+  if (type === "SetCustomCookieNode") return readableCookie(config, missing) ? config : null;
   const out: Record<string, unknown> = { ...config };
   for (const key of WRAPPED_NUMBERS[type] ?? []) {
     const value = out[key];
@@ -1091,6 +1092,7 @@ export class JourneyEmulator {
           "failure is 401 with action error message; success without a shared username, or with a null or blank one, returns empty 500, under a session too",
         );
         if (!success) {
+          if (tree.noSession) this.evidence.assumed(NO_SESSION_OTHERWISE);
           log?.treeFailed(rootTree, state.shared.authLevel);
           return this.failed(state);
         }
@@ -1147,7 +1149,6 @@ export class JourneyEmulator {
         }
         const session = state.session;
         if (tree.noSession) {
-          if (session) this.missing("session properties or a persistent cookie in a journey with noSession");
           if (log) this.evidence.assumed("the log of a journey with noSession has no AM-SESSION-CREATED, and is otherwise that of any success");
         }
         log?.treeSucceeded(
@@ -1241,6 +1242,10 @@ export class JourneyEmulator {
         log,
       );
       if (result.cookie) cookies.push(result.cookie);
+      if (tree.noSession) {
+        if (state.session) this.missing("session properties or a persistent cookie in a journey with noSession");
+        if (result.abort || result.callbacks.length || result.outcome === null) this.evidence.assumed(NO_SESSION_OTHERWISE);
+      }
       if (result.abort) return result.abort;
       if (result.callbacks.length) {
         this.measured(

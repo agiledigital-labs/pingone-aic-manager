@@ -145,7 +145,7 @@ export class IdmEmulator {
   identityDates(resource: string, id: string): IdentityDates { return this.managed.identityDates(`${resource}/${id}`); }
 
   /** What an AM identity's `store()` leaves in the record: each property's new value, null for a removed one. */
-  async storeIdentity(resource: string, id: string, changes: Document, dates: IdentityDates): Promise<void> {
+  async storeIdentity(resource: string, id: string, changes: Document, dates: IdentityDates = {}): Promise<void> {
     await this.evidence.run(async () => {
       const type = this.config.managedType(resource.replace(/^managed\//, ""));
       if (!type) missing(this.evidence, `managed type: ${resource}`);

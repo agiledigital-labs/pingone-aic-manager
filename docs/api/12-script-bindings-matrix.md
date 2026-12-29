@@ -2282,7 +2282,8 @@ The result is the script's **completion value** (its last expression), not a
 - **Id token**: AM's own claims plus the values, with nulls dropped.
 - **AM's own claims win** over a returned `acr`, `aud`, `iss`, `exp`, `realm`,
   `auth_time` or `azp` in the id token; userinfo still sends the script's
-  (verified 2026-12-27).
+  (verified 2026-12-27). `overrideableOIDCClaims` can let the script's through:
+  see [doc 05](05-oauth2-oidc.md#claims-a-script-may-override-verified-2026-12-29).
 - **Subject rule**: when the values hold `sub`, the id token takes `sub` from
   them, and `subname` too (absent if the values lack it). Otherwise AM's `sub`
   and `subname` win, and a returned `subname` is ignored in the token.

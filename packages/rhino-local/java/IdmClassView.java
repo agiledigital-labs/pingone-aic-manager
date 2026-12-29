@@ -99,9 +99,13 @@ final class IdmClassView extends NativeJavaObject {
     public String getTypeName() { return name; }
     public CrestPackage getPackage() { return host.crestPackage(packageName()); }
 
-    /** Measured for NotFoundException and PreconditionFailedException, both direct subclasses. */
+    /** Both measured as direct subclasses of ResourceException; what is above another class is not known. */
+    private static boolean placed(String type) {
+      return (CREST + ".NotFoundException").equals(type) || (CREST + ".PreconditionFailedException").equals(type);
+    }
+
     public CrestType getSuperclass() {
-      if (!CREST.equals(packageName()) || "ResourceException".equals(getSimpleName())) throw unmeasured("getSuperclass");
+      if (!placed(name)) throw unmeasured("getSuperclass");
       return host.crestType(CREST + ".ResourceException");
     }
 
@@ -109,8 +113,8 @@ final class IdmClassView extends NativeJavaObject {
       if (!(value instanceof HostCalls.HostException)) throw unmeasured("isInstance of another object");
       String other = ((HostCalls.HostException) value).exceptionClass();
       if (name.equals(other)) return true;
-      if (name.equals(CREST + ".ResourceException") && other != null && other.startsWith(CREST + ".")) return true;
-      if (name.startsWith(CREST + ".") && !name.endsWith(".ResourceException")) return false;
+      if (placed(other) && name.equals(CREST + ".ResourceException")) return true;
+      if (placed(other) && placed(name)) return false;
       throw unmeasured("isInstance");
     }
 
