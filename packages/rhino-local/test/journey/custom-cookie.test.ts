@@ -63,8 +63,14 @@ function journey({ cookies, then = "outcome='next'", username = "alice", tree = 
     },
   });
   const idm = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [] } }), runner);
-  const http = journeyHttp(new JourneyEmulator(config, runner, idm, { now: () => BigInt(NOW) * 1_000_000n, ...options }));
-  return async (body: JsonValue = {}, cookie?: string) => {
+  const engine = new JourneyEmulator(config, runner, idm, { now: () => BigInt(NOW) * 1_000_000n, ...options });
+  let assumed: string[] = [];
+  const http = journeyHttp({ request: async (request) => {
+    const result = await engine.request(request);
+    assumed = result.provenance.filter(({ kind }) => kind === "assumed").map(({ behavior }) => behavior);
+    return result;
+  } } as JourneyEmulator);
+  const send = async (body: JsonValue = {}, cookie?: string) => {
     const reply = await http({
       method: "POST",
       url: "https://tenant.example.com/am/json/realms/root/realms/alpha/authenticate?authIndexType=service&authIndexValue=t",
@@ -73,6 +79,8 @@ function journey({ cookies, then = "outcome='next'", username = "alice", tree = 
     } as Parameters<typeof http>[0]);
     return { status: reply.status, body: reply.body && JSON.parse(reply.body), cookies: reply.headers.filter(([name]) => name === "set-cookie").map(([, value]) => value) };
   };
+  /** What the last request took for granted. */
+  return Object.assign(send, { assumed: () => assumed });
 }
 const NODE = { name: "zzc", value: "v1", useSecureCookie: false, useHttpOnlyCookie: false, sameSite: "LAX" };
 const one = async (setup: Node | string) => journey({ cookies: [setup] })();
@@ -160,7 +168,9 @@ describe("a journey with noSession", () => {
     ["asks for input", "if(callbacks.isEmpty())callbacksBuilder.nameCallback('n');else outcome='next'", { status: 200, body: { authId: expect.any(String) } }],
     ["fails", "action.goTo('nowhere')", { status: 401 }],
   ])("%s as any other, unless it has session properties", async (_name, then, expected) => {
-    expect(await journey({ cookies: [NODE], tree: { noSession: true }, then })()).toMatchObject(expected);
+    const send = journey({ cookies: [NODE], tree: { noSession: true }, then });
+    expect(await send()).toMatchObject(expected);
+    expect(send.assumed()).toContain("a journey with noSession asks for input and fails as any other");
     expectEmulationFailure(/^.*session properties or a persistent cookie in a journey with noSession.*$/s);
     const put = `if(callbacks.isEmpty())action.goTo('next').putSessionProperty('p','v');${then}`;
     expect(await journey({ cookies: [NODE], tree: { noSession: true }, then: put })()).toMatchObject({ status: 501 });

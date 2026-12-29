@@ -179,6 +179,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
       caught(function () { openidm.update(R + 'one', '0', { code: 'c' }); });
       caught(function () { openidm.update(R + 'one', '0', { code: 'b' }); });
       caught(function () { openidm.create('managed/zzemu_pol', 'one', {}); });
+      caught(function () { var made = openidm.create('managed/zzemu_pol', 'fresh', { _rev: '7', code: 'b' }); if (made._rev !== '0' || openidm.read(R + 'fresh').code !== 'b') throw 'not created'; });
       caught(function () { openidm.create('managed/zzemu_pol', 'one', { _rev: '0', code: 'b' }); });
       caught(function () { openidm.create('managed/zzemu_pol', 'one', { _rev: '1', code: 'c' }); });
       caught(function () { openidm['delete'](R + 'gone', '0'); });
@@ -192,7 +193,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     expect(response.value).toEqual([
       ["PreconditionFailedException", 412, `Assertion Failed: Entry ${dn("one")} cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry`, "null"],
       stale, stale, "ok",
-      taken, taken, taken, gone, gone,
+      taken, "ok", taken, taken, gone, gone,
     ]);
   });
 

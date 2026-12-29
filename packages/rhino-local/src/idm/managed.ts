@@ -44,6 +44,8 @@ export function header(request: RestRequest, name: string): string | undefined {
 export function revision(request: RestRequest): string | undefined {
   const value = header(request, "If-Match");
   if (value !== undefined) return value.replace(/^"|"$/g, "");
+  // A create-only PUT stays one, whatever `_rev` its content holds.
+  if (header(request, "If-None-Match") === "*") return undefined;
   const body = request.body;
   return body && !Array.isArray(body) && typeof body === "object" && typeof own(body, "_rev") === "string" ? own(body, "_rev") as string : undefined;
 }
@@ -167,8 +169,7 @@ export class ManagedStore {
     }
     if (id === undefined) missing(this.evidence, `managed collection method ${request.method}`);
     if (request.method === "PUT") {
-      // A create-only PUT stays one, whatever `_rev` its content holds.
-      if (revision(request) !== undefined && header(request, "If-None-Match") !== "*") return this.update(type, id, op, false);
+      if (revision(request) !== undefined) return this.update(type, id, op, false);
       const prepared = await this.prepare(type, id, op, null, "create");
       if (this.records.has(this.key(type, id))) {
         if (header(request, "If-None-Match") === "*") throw this.exists(type, id);

@@ -1244,7 +1244,7 @@ export class JourneyEmulator {
       if (result.cookie) cookies.push(result.cookie);
       if (tree.noSession) {
         if (state.session) this.missing("session properties or a persistent cookie in a journey with noSession");
-        if (result.abort || result.callbacks.length || result.outcome === null) this.evidence.assumed(NO_SESSION_OTHERWISE);
+        if (result.abort || result.callbacks.length) this.evidence.assumed(NO_SESSION_OTHERWISE);
       }
       if (result.abort) return result.abort;
       if (result.callbacks.length) {
@@ -1276,6 +1276,7 @@ export class JourneyEmulator {
       const allowed = this.outcomes(node.nodeType, config);
       if (outcome === null || (allowed !== undefined && !allowed.includes(outcome))) {
         this.innerFailure(state);
+        if (tree.noSession) this.evidence.assumed(NO_SESSION_OTHERWISE);
         this.measured("undeclared node outcome returns 401 Login failure");
         // UNMEASURED: no node record, and a plain "Login failure" tree record, for an outcome the
         // node does not declare.
