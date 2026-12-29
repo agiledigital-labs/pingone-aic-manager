@@ -1,6 +1,6 @@
 import { EmulationFailure, responseFailure } from "../emulation.ts";
 /** CREST response and host error projection; throw policy is context-dependent. */
-import type { JobResponse, JsonValue } from "../protocol.ts";
+import type { HostCause, JobResponse, JsonValue } from "../protocol.ts";
 import { HostCallError } from "../host-error.ts";
 import type { Evidence } from "./provenance.ts";
 import type { Document } from "./types.ts";
@@ -42,6 +42,8 @@ export class IdmError extends Error {
   readonly assumption: string | undefined;
   /** The class a script sees, where it is not the status's own. */
   readonly javaClass: string | undefined;
+  /** What a script's `getCause()` gives; undefined where it was not measured, which faults. */
+  javaCause: HostCause | null | undefined;
 
   constructor(status: number, message: string, detail?: JsonValue, rawBody?: string, escapeHttp = false, assumption?: string, javaClass?: string) {
     super(message);
@@ -54,14 +56,32 @@ export class IdmError extends Error {
     if (rawBody !== undefined) this.rawBody = rawBody;
   }
 
+  /** Says which exception a script's `getCause()` gives, or null for none (docs/api/24, 2026-12-29). */
+  causedBy(cause: HostCause | null): this {
+    this.javaCause = cause;
+    return this;
+  }
+
   /** A 404 or 412 with no detail carries a Java null, measured 2026-11-08 and 2026-12-29 (`String(getDetail())` is "null"); other statuses, and a class of its own, keep `{}`. */
   host(): HostCallError {
     return new HostCallError({
       class: this.javaClass ?? className(this.status),
       message: this.message, code: this.status, reason: String(this.body.reason),
       detail: this.body.detail ?? (!this.javaClass && (this.status === 404 || this.status === 412) ? null : {}),
+      ...(this.javaCause === undefined ? {} : { cause: this.javaCause }),
     });
   }
+}
+
+/** The directory's own error behind a record that is missing, taken or changed: it repeats the message, and prints without its class. */
+export function directoryCause(name: "EntryNotFound" | "AssertionFailure" | "ConstraintViolation", message: string): HostCause {
+  return { class: `org.forgerock.opendj.ldap.${name}Exception`, message, text: message, cause: null };
+}
+
+/** What a create refused by policy wraps: the policy script's throw. */
+export function policyCause(): HostCause {
+  const thrown = "[object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)", type = "org.mozilla.javascript.JavaScriptException";
+  return { class: "org.forgerock.openidm.script.ScriptThrownException", message: "[object Object]", cause: { class: type, message: thrown, text: `${type}: ${thrown}`, cause: null } };
 }
 
 export function invalidInput(message: string): IdmError {

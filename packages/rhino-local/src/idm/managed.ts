@@ -8,9 +8,9 @@ import type { JsonStorage, LinkStorage, StorageKind } from "./config.ts";
 import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
-import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn, spaced } from "./document.ts";
+import { isDocument, applyPatch, document, fields, own, refuseInvalidPatch, setOwn, spaced } from "./document.ts";
 import { DATES, storeDates } from "./dates.ts";
-import { IdmError, invalidInput, missing } from "./errors.ts";
+import { directoryCause, IdmError, invalidInput, missing, policyCause } from "./errors.ts";
 import { type Filter, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
 import type { Evidence } from "./provenance.ts";
 import { INTERNAL_ROLE, INTERNAL_ROLES, type InternalRoles, isInternalRole, ROLE_MEMBERS } from "./internal-roles.ts";
@@ -149,7 +149,7 @@ export class ManagedStore {
     if (request.method === "POST" && id === undefined && action !== undefined && action !== "create") return this.action(type, id, op);
     if (request.method === "PUT" && header(request, "If-Match") !== undefined && header(request, "If-None-Match") !== undefined)
       missing(this.evidence, "a managed PUT with both If-Match and If-None-Match");
-    if (request.method === "PATCH" && id !== undefined) refuseNullPatch(request.body, this.evidence);
+    if (request.method === "PATCH" && id !== undefined) refuseInvalidPatch(request.body, this.evidence, op.internal);
     if (id !== undefined && (["GET", "PATCH", "DELETE"].includes(request.method) ||
         (request.method === "PUT" && revision(request) !== undefined))) {
       const existing = this.stored(type, id);
@@ -205,21 +205,24 @@ export class ManagedStore {
 
   private absent(what: string): IdmError {
     this.evidence.measured("a read or write of a record that is not there is a 404 NotFoundException naming its directory entry", CONFLICTS);
-    return new IdmError(404, `No Such Entry: ${what}`, undefined, undefined, true);
+    const message = `No Such Entry: ${what}`;
+    return new IdmError(404, message, undefined, undefined, true).causedBy(directoryCause("EntryNotFound", message));
   }
 
   private exists(type: ManagedType, id: string): IdmError {
     this.evidence.measured("a create on a taken _id is a 412 PreconditionFailedException naming its directory entry", CONFLICTS);
-    return new IdmError(412, `Entry Already Exists: The entry '${this.entry(type, id)}' cannot be added because an entry with that name already exists`,
-      undefined, undefined, true);
+    const message = `Entry Already Exists: The entry '${this.entry(type, id)}' cannot be added because an entry with that name already exists`;
+    return new IdmError(412, message, undefined, undefined, true).causedBy(directoryCause("ConstraintViolation", message));
   }
 
   /** A write that names a revision the record no longer has. */
   private changed412(type: ManagedType, id: string, expected: string, current: JsonValue | undefined, method: string | undefined): IdmError {
     this.evidence.measured("a delete, a patch and an update that name a revision the record no longer has are a 412 PreconditionFailedException, each with its own message", CONFLICTS);
-    return new IdmError(412, method === "DELETE"
+    // Only a delete reaches the directory; a patch and an update are refused before it, and wrap nothing.
+    const message = method === "DELETE"
       ? `Assertion Failed: Entry ${this.entry(type, id)} cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry`
-      : `The resource could not be accessed because the expected version '${expected}' does not match the current version '${String(current)}'`, undefined, undefined, true);
+      : `The resource could not be accessed because the expected version '${expected}' does not match the current version '${String(current)}'`;
+    return new IdmError(412, message, undefined, undefined, true).causedBy(method === "DELETE" ? directoryCause("AssertionFailure", message) : null);
   }
 
   private invocation(type: ManagedType, id: string, op: Operation, method: string, object: Document | null, oldObject: Document | null, newObject: Document | null): Invocation {
@@ -712,7 +715,11 @@ export class ManagedStore {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) throw new EmulationFailure(fatal);
-        if (error instanceof HostCallError) throw new IdmError(error.code, error.message, error.detail);
+        if (error instanceof HostCallError) {
+          const refused = new IdmError(error.code, error.message, error.detail);
+          refused.javaCause = error.javaCause;
+          throw refused;
+        }
         throw error;
       }
     } else this.judge(type, id, op, object, oldObject, method === "create" && !this.records.has(this.key(type, id)), applied);
@@ -743,7 +750,10 @@ export class ManagedStore {
     if (verdict.kind === "fault") missing(this.evidence, `implicit policy: ${verdict.reason}`, verdict.id);
     for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
     for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
-    if (verdict.kind === "refuse") throw new IdmError(403, "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
+    if (verdict.kind === "refuse") {
+      const refused = new IdmError(403, patching ? "Failed policy validation" : "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
+      throw patching ? refused.causedBy(null) : creating ? refused.causedBy(policyCause()) : refused;
+    }
     this.evidence.assumed(ASSUMED_POLICY);
   }
 
@@ -1292,7 +1302,13 @@ export class ManagedStore {
       this.evidence.measured("bind and unbind are not actions of a managed record", "docs/api/19-config-access.md (An end user's token, 2026-12-27)");
       throw new IdmError(400, `Action ${name} is not supported.`);
     }
-    if (!script) missing(this.evidence, `managed object action: ${String(name)}`);
+    if (!script) {
+      const known = typeof name !== "string" || ["bind", "unbind", "patch", "triggerSyncCheck", "updateLastSync"].includes(name);
+      if (known || !this.records.has(this.key(type, id))) missing(this.evidence, `managed object action: ${String(name)}`);
+      if (op.internal) this.evidence.measured("an action a managed record does not have is refused 400, with no cause", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
+      else this.evidence.assumed("an action a managed record does not have is refused over REST as it is from a script");
+      throw new IdmError(400, `Action ${name} is not supported.`).causedBy(null);
+    }
     const object = await this.read(type, id, op);
     this.evidence.measured("object action reads twice and discards script completion");
     this.evidence.assumed("custom action receives object, request, context and resourceName");
@@ -1356,7 +1372,7 @@ export class ManagedStore {
     if ("error" in classified) {
       if (classified.error === "parse") {
         this.evidence.measured("CREST filter syntax and documented parse failures", "docs/api/10-managed-objects.md");
-        throw new IdmError(400, "A value could not be parsed as a valid query filter");
+        throw new IdmError(400, "A value could not be parsed as a valid query filter").causedBy(null);
       }
       if (classified.error === "ne" && !op.internal) {
         this.evidence.measured("ne is refused with an operator-specific 400 over REST", "docs/api/10-managed-objects.md");

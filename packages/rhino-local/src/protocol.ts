@@ -179,6 +179,17 @@ export interface HostError {
   /** CREST's reason phrase, for a script's `getReason()`; absent, that call faults. */
   reason?: string;
   detail: JsonValue;
+  /** The exception this one wraps, for a script's `getCause()`; null for none, and absent, that call faults. */
+  cause?: HostCause | null;
+}
+
+/** An exception a tenant's own wraps. */
+export interface HostCause {
+  class: string;
+  message: string;
+  /** What `toString()` gives; absent, that call faults. */
+  text?: string;
+  cause: HostCause | null;
 }
 
 export interface BehaviorEvidence {

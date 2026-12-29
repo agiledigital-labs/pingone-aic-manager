@@ -14,7 +14,7 @@ afterAll(async () => { await runner?.close(); });
 
 const ID = "00000000-0000-4000-8000-000000000001";
 const text = { type: "string" };
-const user = { name: "alpha_user", schema: { required: ["userName"], properties: { userName: { ...text, userEditable: false }, givenName: { ...text, userEditable: true }, description: text, city: text } } };
+const user = { name: "alpha_user", schema: { required: ["userName"], properties: { userName: { ...text, userEditable: false }, givenName: { ...text, userEditable: true }, description: text, city: text, accountStatus: text } } };
 const access = { configs: [
   { pattern: "managed/alpha_user/*", roles: "internal/role/openidm-authorized", methods: "read", actions: "*", customAuthz: "ownDataOnly()" },
   { pattern: "managed/alpha_user/*", roles: "internal/role/openidm-authorized", methods: "update,patch,action", actions: "patch", customAuthz: "ownDataOnly() && onlyEditableManagedObjectProperties('alpha_user', [])" },
@@ -266,7 +266,7 @@ describe("access_token", () => {
     const { params } = await authorize(engine, session, { nonce: "n1", scope: "extra openid" });
     const { status, body } = await token(engine, params.code) as { status: number; body: Record<string, JsonValue> };
     expect(status).toBe(200);
-    expect(body).toEqual({ access_token: expect.any(String) as string, scope: "extra openid", id_token: expect.any(String) as string, token_type: "Bearer", expires_in: 3599, nonce: "n1" });
+    expect(body).toEqual({ access_token: expect.any(String) as string, scope: "openid extra", id_token: expect.any(String) as string, token_type: "Bearer", expires_in: 3599, nonce: "n1" });
     const iss = "https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha", iat = 1_800_000_000;
     const any = (length: number) => expect.stringMatching(new RegExp(`^.{${length}}$`)) as string;
     expect(claimsOf(body.id_token)).toEqual({
@@ -274,7 +274,7 @@ describe("access_token", () => {
       "org.forgerock.openidconnect.ops": any(44), s_hash: half("s1"), azp: "app", auth_time: iat, realm: "/alpha", exp: iat + 3600, tokenType: "JWTToken", iat });
     expect(claimsOf(body.access_token)).toEqual({
       sub: ID, cts: "OAUTH2_STATELESS_GRANT", auth_level: 0, auditTrackingId: any(44), subname: ID, iss, tokenName: "access_token", token_type: "Bearer", authGrantId: any(27), nonce: "n1", client_id: "app",
-      aud: "app", nbf: iat, grant_type: "authorization_code", scope: ["extra", "openid"], auth_time: iat, realm: "/alpha", exp: iat + 3600, iat, expires_in: 3600, jti: any(27) });
+      aud: "app", nbf: iat, grant_type: "authorization_code", scope: ["openid", "extra"], auth_time: iat, realm: "/alpha", exp: iat + 3600, iat, expires_in: 3600, jti: any(27) });
   });
 
   it("runs the claims script for the openid scope only", async () => {
@@ -794,9 +794,9 @@ describe("may-act scripts", () => {
   });
 
   it("faults on a field whose value was not measured", async () => {
-    const { engine, session } = await setup({ overrides: { ...both, oidcMayActScript: "[Empty]" }, scripts: { access: may(`token.getField("nonce");`) } });
-    expect(await engine.exchangeSession(session, { clientId: "app", scopes, nonce: "n1" })).toMatchObject({ status: 501 });
-    expectEmulationFailure(/^.*token\.getField\("nonce"\).*$/s);
+    const { engine, session } = await setup({ overrides: { ...both, oidcMayActScript: "[Empty]" }, scripts: { access: may(`token.getField("claims");`) }, atm: `accessToken.setClaims("{}");` });
+    expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*token\.getField\("claims"\).*$/s);
   });
 });
 
@@ -1030,5 +1030,386 @@ describe("a client with a journey of its own", () => {
     const { engine } = await pinned();
     expect(await engine.request({ method: "POST", path: "authenticate", query: { authIndexType: "composite_advice", authIndexValue: "<Advices/>" }, body: {} })).toMatchObject({ status: 501 });
     expectEmulationFailure(/^authIndexType composite_advice whose advice.*$/);
+  });
+});
+
+describe("refresh tokens", () => {
+  const refreshes = { grantTypes: inherited(["authorization_code", "refresh_token"]) };
+  const provider = (given: { claims?: string; atm?: string }, core: object = {}, advanced: object = {}) => ({ oauthProvider: {
+    pluginsConfig: { oidcClaimsPluginType: "SCRIPTED", oidcClaimsScript: given.claims === undefined ? "[Empty]" : "claims",
+      accessTokenModificationPluginType: "SCRIPTED", accessTokenModificationScript: given.atm === undefined ? "[Empty]" : "atm" },
+    coreOAuth2Config: core, advancedOAuth2Config: advanced } } as Partial<JourneyConfigInput>);
+  type Tokens = { access_token: string; refresh_token: string; id_token?: string; scope: string };
+  async function first(given: Setup = {}, wanted: readonly string[] = ["openid", "extra"]) {
+    const made = await setup({ ...given, advanced: { ...refreshes, ...given.advanced } });
+    const { params } = await authorize(made.engine, made.session, { scope: wanted.join(" "), nonce: "n1" });
+    const result = await token(made.engine, params.code);
+    expect(result).toMatchObject({ status: 200 });
+    return { ...made, code: params.code!, body: result.body as unknown as Tokens };
+  }
+  const refresh = async (engine: JourneyEmulator, refresh_token: string | undefined, over: Record<string, string | undefined> = {}, headers?: Record<string, string[]>) => {
+    const result = await engine.requestOAuth({ method: "POST", path: `${AT}/access_token`, ...(headers ? { headers } : {}),
+      form: without({ grant_type: "refresh_token", refresh_token, client_id: "app", client_secret: "s3cret", ...over }) });
+    return { ...result, body: result.body as unknown as Tokens };
+  };
+  const gone = { status: 400, body: { error: "invalid_grant", error_description: "grant is invalid" } };
+  /** Logs what a script reads into a claim of its own. */
+  const seen = (name: string, reads: Record<string, string>) => `var seen = {};
+    ${Object.entries(reads).map(([key, source]) => `try { var v = ${source}; seen[${JSON.stringify(key)}] = v === null ? "null" : String(v); } catch (e) { seen[${JSON.stringify(key)}] = String(e).replace(/ \\(.*/, ""); }`).join("\n")}
+    accessToken.setField("${name}", JSON.stringify(seen));`;
+  const read = (jwt: string, name = "seen") => JSON.parse(String(claimsOf(jwt)[name])) as Record<string, string>;
+
+  it("has the claims of each token, first and refreshed", async () => {
+    let now = 1_800_000_000n;
+    const { engine, body: old } = await first({ options: { now: () => now * 1_000_000_000n } });
+    const iss = "https://tenant.example.com:443/am/oauth2/realms/root/realms/alpha", iat = 1_800_000_000;
+    const any = expect.any(String) as string;
+    const held = claimsOf(old.refresh_token), access = claimsOf(old.access_token), id = claimsOf(old.id_token);
+    const common = { sub: ID, cts: "OAUTH2_STATELESS_GRANT", auth_level: 0, auditTrackingId: any, subname: ID, iss, tokenName: "refresh_token", token_type: "Bearer", authGrantId: access.authGrantId, client_id: "app",
+      sid: id.sid, aud: "app", acr: "0", ops: id["org.forgerock.openidconnect.ops"], scope: ["openid", "extra"], auth_time: iat, realm: "/alpha", expires_in: 604_800, jti: any };
+    expect(held).toEqual({ ...common, nbf: iat, grant_type: "authorization_code", exp: iat + 604_800, iat });
+    now += 100n;
+    const { status, body } = await refresh(engine, old.refresh_token);
+    expect(status).toBe(200);
+    expect(body).toEqual({ access_token: any, refresh_token: any, scope: "openid extra", id_token: any, token_type: "Bearer", expires_in: 3599 });
+    expect(claimsOf(body.refresh_token)).toEqual({ ...common, nbf: iat + 100, grant_type: "refresh_token", exp: iat + 100 + 604_800, iat: iat + 100 });
+    const { nonce: _nonce, ...kept } = access;
+    expect(claimsOf(body.access_token)).toEqual({ ...kept, auditTrackingId: any, jti: any, nbf: iat + 100, iat: iat + 100, exp: iat + 3700, grant_type: "refresh_token" });
+    const { nonce: _n, c_hash: _c, s_hash: _s, ...idKept } = id;
+    expect(claimsOf(body.id_token)).toEqual({ ...idKept, at_hash: half(body.access_token), auditTrackingId: any, iat: iat + 100, exp: iat + 3700 });
+    expect(await userinfo(engine, old.access_token)).toMatchObject({ status: 200 });
+    expect(await userinfo(engine, body.access_token)).toMatchObject({ status: 200 });
+  });
+
+  it("works once, and a second use revokes nothing", async () => {
+    const { engine, body } = await first();
+    const next = (await refresh(engine, body.refresh_token)).body;
+    expect(await refresh(engine, body.refresh_token)).toMatchObject(gone);
+    expect(await userinfo(engine, next.access_token)).toMatchObject({ status: 200 });
+    expect(await refresh(engine, next.refresh_token)).toMatchObject({ status: 200 });
+  });
+
+  it("ends with every token of its authorization when the code is used again", async () => {
+    const { engine, idm, code, session, body } = await first({}, ["openid", "fr:idm:*"]);
+    const next = (await refresh(engine, body.refresh_token)).body;
+    const other = (await engine.exchangeSession(session, { clientId: "app", scopes })).body as unknown as Tokens;
+    expect(await token(engine, code)).toMatchObject({ status: 400, body: { error: "invalid_grant", error_description: "The provided access grant is invalid, expired, or revoked." } });
+    for (const { access_token } of [body, next]) expect(await userinfo(engine, access_token)).toMatchObject({ status: 401 });
+    expect(await refresh(engine, next.refresh_token)).toMatchObject(gone);
+    expect(await refresh(engine, other.refresh_token)).toMatchObject({ status: 200 });
+    expect(await idm.request({ method: "GET", path: `managed/alpha_user/${ID}`, headers: { Authorization: `Bearer ${next.access_token}` } })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*revoked.*$/s);
+  });
+
+  it("gives an access token IDM takes", async () => {
+    const { engine, idm, body } = await first({}, ["openid", "fr:idm:*"]);
+    const next = (await refresh(engine, body.refresh_token)).body;
+    expect(await idm.request({ method: "GET", path: `managed/alpha_user/${ID}`, headers: { Authorization: `Bearer ${next.access_token}` } })).toMatchObject({ status: 200, body: { userName: "zed" } });
+  });
+
+  it("narrows the scope of the tokens, and not of the next refresh token", async () => {
+    const { engine, body } = await first();
+    const narrow = (await refresh(engine, body.refresh_token, { scope: "extra extra" })).body;
+    expect(narrow).toMatchObject({ scope: "extra" });
+    expect(narrow).not.toHaveProperty("id_token");
+    expect(claimsOf(narrow.access_token)).toMatchObject({ scope: ["extra"] });
+    expect(claimsOf(narrow.refresh_token)).toMatchObject({ scope: ["openid", "extra"] });
+    const all = (await refresh(engine, narrow.refresh_token, { scope: "" })).body;
+    expect(all).toMatchObject({ scope: "openid extra", id_token: expect.any(String) as string });
+    for (const scope of ["profile", "nope", "openid nope"])
+      expect(await refresh(engine, all.refresh_token, { scope })).toMatchObject({ status: 400, body: { error: "invalid_scope", error_description: "Unknown/invalid scope(s)" } });
+    expect(await refresh(engine, all.refresh_token, { scope: "extra openid" })).toMatchObject({ status: 200, body: { scope: "openid extra" } });
+  });
+
+  it("refuses what AM does, in its order, and leaves the token to use", async () => {
+    const { engine, body } = await first({ config: { oauthClients: {
+      app: client({ advanced: refreshes }), other: client({ advanced: refreshes }), none: client() } }, options: { oauthSecrets: { app: "s3cret", other: "s3cret", none: "s3cret" } } });
+    const { refresh_token } = body, missing = { status: 400, body: { error: "invalid_request", error_description: "Missing parameter, 'refresh_token'" } };
+    const unknown = { status: 400, body: { error: "invalid_client", error_description: "Client authentication failed" } };
+    expect(await refresh(engine, undefined, { client_secret: "wrong" })).toMatchObject(missing);
+    expect(await refresh(engine, "", { client_id: "none" })).toMatchObject(missing);
+    expect(await refresh(engine, refresh_token, { client_secret: "wrong" })).toMatchObject(unknown);
+    expect(await refresh(engine, refresh_token, { client_id: "nobody" })).toMatchObject(unknown);
+    expect(await refresh(engine, "junk", { client_id: "none" })).toMatchObject({ status: 400, body: { error: "unauthorized_client",
+      error_description: "The client is not authorized to request an authorization code using this method." } });
+    expect(await refresh(engine, refresh_token, { client_id: "other", scope: "nope" })).toMatchObject(gone);
+    for (const wrong of ["junk", body.access_token, body.id_token, `${refresh_token}x`]) expect(await refresh(engine, wrong)).toMatchObject(gone);
+    expect(await refresh(engine, refresh_token, { client_id: undefined, client_secret: undefined }, { authorization: [`Basic ${Buffer.from("app:s3cret").toString("base64")}`] }))
+      .toMatchObject({ status: 401, body: { error: "invalid_client", error_description: "Invalid authentication method for accessing this endpoint." } });
+    expect(await refresh(engine, refresh_token, { redirect_uri: "https://else.example.com", zz: "1" })).toMatchObject({ status: 200 });
+  });
+
+  it.each<[string, Setup, number]>([
+    ["the realm's default", {}, 604_800],
+    ["the client's", { client: { refreshTokenLifetime: inherited(60) } }, 60],
+    ["the realm's for a client's 0", { client: { refreshTokenLifetime: inherited(0) }, config: provider({}, { refreshTokenLifetime: 90 }) }, 90],
+    ["no end for a client's -1", { client: { refreshTokenLifetime: inherited(-1) } }, 251_603_667_001],
+  ])("lasts as long as %s says, from each refresh", async (_, given, lifetime) => {
+    let now = 1_800_000_000n;
+    const { engine, body } = await first({ ...given, options: { now: () => now * 1_000_000_000n } });
+    const { exp, iat, expires_in } = claimsOf(body.refresh_token) as Record<string, number>;
+    expect([exp! - iat!, expires_in]).toEqual([lifetime, lifetime]);
+    if (lifetime > 604_800) return;
+    now += BigInt(lifetime - 1);
+    const next = (await refresh(engine, body.refresh_token)).body;
+    now += BigInt(lifetime - 1);
+    const last = (await refresh(engine, next.refresh_token)).body;
+    now += BigInt(lifetime);
+    expect(await refresh(engine, last.refresh_token)).toMatchObject(gone);
+  });
+
+  it("is not given where the client or the realm says so, and can then be used again", async () => {
+    expect((await first({ overrides: { providerOverridesEnabled: true, issueRefreshToken: false } })).body).not.toHaveProperty("refresh_token");
+    expect((await first({ config: provider({}, { issueRefreshToken: false }) })).body).not.toHaveProperty("refresh_token");
+    expect((await first({ advanced: { grantTypes: inherited(["authorization_code"]) } })).body).not.toHaveProperty("refresh_token");
+    const { engine, body } = await first({ overrides: { providerOverridesEnabled: true, issueRefreshTokenOnRefreshedToken: false } });
+    for (const _ of [1, 2]) {
+      const result = await refresh(engine, body.refresh_token);
+      expect(result).toMatchObject({ status: 200 });
+      expect(result.body).not.toHaveProperty("refresh_token");
+    }
+  });
+
+  it("faults on a second use within a realm's grace period, and on a realm without the grant", async () => {
+    const { engine, body } = await first({ config: provider({}, { refreshTokenGracePeriod: 30 }) });
+    expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+    expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*refreshTokenGracePeriod is not 0.*$/s);
+    const without = await first({ config: provider({}, {}, { grantTypes: ["authorization_code"] }) });
+    expect(await refresh(without.engine, without.body.refresh_token)).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*grantTypes lack refresh_token.*$/s);
+  });
+
+  it("outlives the session, and not an inactive or a deleted user", async () => {
+    let now = 1_800_000_000n;
+    const { engine, idm, body } = await first({ options: { now: () => now * 1_000_000_000n } });
+    now += 7200n;
+    const next = await refresh(engine, body.refresh_token);
+    expect(next).toMatchObject({ status: 200 });
+    const status = (value: string) => idm.request({ method: "PATCH", path: `managed/alpha_user/${ID}`, body: [{ operation: "replace", field: "/accountStatus", value }] });
+    expect(await status("inactive")).toMatchObject({ status: 200 });
+    expect(await refresh(engine, next.body.refresh_token)).toMatchObject(gone);
+    await status("active");
+    const last = await refresh(engine, next.body.refresh_token);
+    expect(last).toMatchObject({ status: 200 });
+    expect(await idm.request({ method: "DELETE", path: `managed/alpha_user/${ID}` })).toMatchObject({ status: 200 });
+    expect(await refresh(engine, last.body.refresh_token)).toMatchObject(gone);
+  });
+
+  it("takes a public client's client_id alone", async () => {
+    const { engine, session } = await setup({ client: { clientType: inherited("Public") }, advanced: { ...refreshes, tokenEndpointAuthMethod: inherited("none") }, options: { oauthSecrets: {} } });
+    const { refresh_token } = (await engine.exchangeSession(session, { clientId: "app", scopes })).body as Record<string, string>;
+    expect(await engine.refreshTokens(refresh_token!, { clientId: "app" })).toMatchObject({ status: 200 });
+  });
+
+  it("has a helper that sends the client's credentials and reads the tokens", async () => {
+    const { engine, session } = await setup({ advanced: { ...refreshes, tokenEndpointAuthMethod: inherited("client_secret_basic") } });
+    const got = await engine.exchangeSession(session, { clientId: "app", scopes: ["openid", "extra"] });
+    expect(got.refreshToken).toMatchObject({ grant_type: "authorization_code" });
+    const { refresh_token } = got.body as Record<string, string>;
+    expect(await engine.refreshTokens(refresh_token!, { clientId: "app", scopes: ["extra"] })).toMatchObject({
+      status: 200, accessToken: { scope: ["extra"], grant_type: "refresh_token" }, refreshToken: { scope: ["openid", "extra"] } });
+    expect(await engine.refreshTokens(refresh_token!, { clientId: "app" })).toMatchObject(gone);
+  });
+
+  it("gives refreshes sent at once their tokens, and revokes those of one that a replay of the code overtakes", async () => {
+    const { engine, code, body } = await first();
+    const both = await Promise.all([1, 2].map(() => refresh(engine, body.refresh_token)));
+    expect(both.map(({ status }) => status)).toEqual([200, 200]);
+    const [late, replay] = await Promise.all([refresh(engine, both[0]!.body.refresh_token), token(engine, code)]);
+    expect([late.status, replay.status]).toEqual([200, 400]);
+    expect(late.provenance.filter(({ kind }) => kind === "assumed").map(({ behavior }) => behavior)).toContain("a refresh under way when its grant is revoked gives tokens that are revoked too");
+    for (const { access_token, refresh_token } of [both[0]!.body, both[1]!.body, late.body]) {
+      expect(await userinfo(engine, access_token)).toMatchObject({ status: 401 });
+      expect(await refresh(engine, refresh_token)).toMatchObject(gone);
+    }
+  });
+
+  it("leaves no fork a token of a refresh that a replay of the code overtook", async () => {
+    const { engine, code, body } = await first({}, ["extra"]);
+    const forks: JourneyEmulator[] = [];
+    let done = false;
+    const late = refresh(engine, body.refresh_token).finally(() => { done = true; }), replay = token(engine, code);
+    while (!done) { forks.push(engine.fork()); await undefined; }
+    const { status, body: given } = await late;
+    expect([status, (await replay).status]).toEqual([200, 400]);
+    for (const fork of [engine, ...forks]) expect(await refresh(fork, given.refresh_token)).toMatchObject(gone);
+  });
+
+  it("lists scopes in AM's order, whatever the request's", async () => {
+    const { engine, body } = await first({ client: { scopes: inherited(["openid", "zz1"]) } }, ["openid", "zz1"]);
+    expect(body.scope).toBe("zz1 openid");
+    expect((await refresh(engine, body.refresh_token, { scope: "openid zz1" })).body.scope).toBe("zz1 openid");
+  });
+
+  it("gives refreshes sent at once their tokens with no script or id token to wait for", async () => {
+    const { engine, body } = await first({}, ["extra"]);
+    const all = await Promise.all([1, 2, 3, 4, 5].map(() => refresh(engine, body.refresh_token)));
+    expect(all.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200]);
+    expect(await refresh(engine, body.refresh_token)).toMatchObject(gone);
+  });
+
+  it("is not used up by a script's response field named as one of AM's, which faults", async () => {
+    const { engine, body } = await first({ atm: `if (accessToken.getGrantType() === "refresh_token" && accessToken.getScope().size() === 1) { accessToken.addExtraData("refresh_token", "other"); }` });
+    expect(await refresh(engine, body.refresh_token, { scope: "extra" })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*a script's response field named refresh_token.*$/s);
+    expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+  });
+
+  it("is kept apart on a fork", async () => {
+    const { engine, body } = await first();
+    const fork = engine.fork();
+    expect(await refresh(fork, body.refresh_token)).toMatchObject({ status: 200 });
+    expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+    expect(await refresh(fork, body.refresh_token)).toMatchObject(gone);
+  });
+
+  describe("its scripts", () => {
+    it("run again without a session, on the refreshed token", async () => {
+      const reads = { session: "typeof session", grant: "accessToken.getGrantType()", field: `accessToken.getField("grant_type")`, sub: `accessToken.getField("sub")`, level: `accessToken.getField("auth_level")`, nonce: `accessToken.getField("nonce")`,
+        scope: `accessToken.getField("scope")`, scopes: "scopes", list: "accessToken.getScope()", getNonce: "accessToken.getNonce()", custom: "accessToken.getCustomFields()", mayAct: `accessToken.getField("may_act")`, who: "identity.getName()",
+        params: `(function () { var k = []; for (var n in requestProperties.requestParams) { k.push(n); } return k.join(); })()` };
+      const { engine, body } = await first({ atm: seen("seen", reads), claims: `({ values: { bound: typeof session, scopes: String(scopes) } });` });
+      const prohibited = (name: string) => `InternalError: Access to Java class "java.util.${name}" is prohibited.`;
+      const same = { sub: ID, level: "0", scopes: "[openid, extra]", list: "[openid, extra]", custom: `{ "subname": "${ID}", "expires_in": 3599 }`, mayAct: "null", who: ID };
+      expect(read(body.access_token)).toEqual({ ...same, session: "object", grant: "authorization_code", field: "authorization_code", nonce: "n1", getNonce: "n1", scope: prohibited("LinkedHashSet"), params: "code,grant_type,redirect_uri,client_id" });
+      const next = (await refresh(engine, body.refresh_token, { scope: "openid extra" })).body;
+      expect(read(next.access_token)).toEqual({ ...same, session: "undefined", grant: "refresh_token", field: "refresh_token", nonce: "null", getNonce: "null", scope: prohibited("HashSet"), params: "refresh_token,grant_type,scope,client_id" });
+      expect(claimsOf(next.id_token)).toMatchObject({ bound: "undefined", scopes: "[openid, extra]" });
+    });
+
+    it("change one access token, and not the scope of the reply or of the next refresh token", async () => {
+      const { engine, body } = await first({ atm: `if (accessToken.getGrantType() === "refresh_token") {
+        accessToken.setScope(["extra"]); accessToken.setNonce("late"); accessToken.setField("once", 1); accessToken.setExpiryTime(accessToken.getExpiryTime() - 3000000); accessToken.setField("aud", ["x", "y"]); }`,
+        claims: `({ values: { scopes: String(scopes) } });` });
+      const next = (await refresh(engine, body.refresh_token)).body;
+      expect(next).toMatchObject({ scope: "openid extra", expires_in: 599 });
+      expect(next).not.toHaveProperty("nonce");
+      expect(claimsOf(next.access_token)).toMatchObject({ scope: ["extra"], nonce: "late", once: 1, expires_in: 3600, aud: ["x", "y"] });
+      expect(claimsOf(next.id_token)).toMatchObject({ scopes: "[extra]" });
+      const held = claimsOf(next.refresh_token);
+      expect(held).toMatchObject({ scope: ["openid", "extra"], aud: "app", expires_in: 604_800 });
+      expect(held).not.toHaveProperty("once");
+      expect(held).not.toHaveProperty("nonce");
+    });
+
+    it("leave the refresh token to use again when one throws", async () => {
+      const { engine, body } = await first({ atm: `if (requestProperties.requestParams.fail) { throw "no"; }` });
+      expect(await refresh(engine, body.refresh_token, { fail: "1" })).toMatchObject({ status: 500, body: { error: "server_error", error_description: "Error running access token modification plugin" } });
+      expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+    });
+
+    it("carry act, may_act and the authentication level on, claims to one refresh token, and permissions to none", async () => {
+      const { engine, body } = await first({ atm: `if (accessToken.getGrantType() !== "refresh_token") {
+          accessToken.setMayAct({ sub: "m" }); accessToken.setAct({ sub: "a" }); accessToken.setPermissions({ p: "q" }); accessToken.setClaims("{}"); accessToken.setAuthLevel(5);
+        } else { ${seen("seen", { may: "accessToken.getMayAct()", json: "JSON.stringify(accessToken.getMayAct())", act: "accessToken.getAct()", field: `JSON.stringify(accessToken.getField("may_act"))`, permissions: "accessToken.getPermissions()", claims: "accessToken.getClaims()", level: "accessToken.getAuthLevel()" })} }` });
+      const carried = { act: { sub: "a" }, may_act: { sub: "m" }, auth_level: 5 };
+      expect(claimsOf(body.access_token)).toMatchObject({ ...carried, permissions: { p: "q" }, claims: "{}" });
+      expect(claimsOf(body.refresh_token)).toMatchObject({ ...carried, claims: "{}" });
+      expect(claimsOf(body.refresh_token)).not.toHaveProperty("permissions");
+      let held = body.refresh_token;
+      for (const _ of [1, 2]) {
+        const next = (await refresh(engine, held)).body;
+        held = next.refresh_token;
+        expect(read(next.access_token)).toEqual({ may: `{ "sub": "m" }`, json: `{"sub":"m"}`, act: `{ "sub": "a" }`, field: `{"sub":"m"}`, permissions: "null", claims: "null", level: "5" });
+        for (const jwt of [next.access_token, held]) {
+          expect(claimsOf(jwt)).toMatchObject(carried);
+          expect(claimsOf(jwt)).not.toHaveProperty("claims");
+          expect(claimsOf(jwt)).not.toHaveProperty("permissions");
+        }
+      }
+    });
+
+    it("stamp the refresh token as the access token, and read what it carries", async () => {
+      const may = (source: string) => script(source, { context: "OAUTH2_MAY_ACT" });
+      const { engine, body } = await first({ overrides: { providerOverridesEnabled: true, accessTokenMayActScript: "access", oidcMayActScript: "id" }, scripts: {
+        access: may(`var held = token.getMayAct(); token.setMayAct({ sub: (held === null ? "" : String(held.sub)) + "+" + token.getField("grant_type") + ":" + token.getField("nonce") + ":" + typeof session });`),
+        id: may(`token.setMayAct({ sub: String(token.getMayAct()) + ":" + typeof session });`) } });
+      const one = "+authorization_code:n1:object", two = `${one}+refresh_token:null:undefined`;
+      for (const jwt of [body.access_token, body.refresh_token]) expect(claimsOf(jwt)).toMatchObject({ may_act: { sub: one } });
+      const next = (await refresh(engine, body.refresh_token)).body;
+      for (const jwt of [next.access_token, next.refresh_token]) expect(claimsOf(jwt)).toMatchObject({ may_act: { sub: two } });
+      expect(claimsOf(next.id_token)).toMatchObject({ may_act: { sub: "null:undefined" } });
+    });
+
+    it.each([
+      ["a claim of AM's own not read before", `accessToken.getField("client_id");`, /^.*getField\("client_id"\).*$/s],
+      ["a claim it has just set", `accessToken.setNonce("x"); accessToken.getField("nonce");`, /^.*getField\("nonce"\).*after it was set.*$/s],
+      ["a may_act it has just set", `accessToken.setMayAct({ sub: "x" }); accessToken.getMayAct();`, /^.*getMayAct\(\).*after it was set.*$/s],
+    ])("fault on %s", async (_, atm, cause) => {
+      const { engine, session } = await setup({ atm });
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+      expectEmulationFailure(cause);
+    });
+  });
+
+  describe("the realm's persistentClaims", () => {
+    const listing = (atm: string, persistentClaims: JsonValue) => ({ atm, config: provider({ atm }, {}, { persistentClaims }) });
+    const sets = `accessToken.setField("zz_a", "one"); accessToken.setField("zz_b", "b"); accessToken.setField("zz_obj", { k: "one", n: [1, 2] }); accessToken.setField("zz_arr", ["x", "one"]); accessToken.setField("zz_num", 7);`;
+    const listed = ["zz_a", "zz_obj", "zz_arr", "zz_num", "zz_c"];
+    const mine = (jwt: string) => Object.fromEntries(Object.entries(claimsOf(jwt)).filter(([name]) => name.startsWith("zz_")));
+    const custom = seen("seen", { custom: "accessToken.getCustomFields()", a: `accessToken.getField("zz_a")`, n: `accessToken.getField("zz_obj") && accessToken.getField("zz_obj").n.length` });
+
+    it("are carried to each refreshed token, and seen by its script", async () => {
+      const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { ${sets} } else { ${custom} }`, listed));
+      const carried = { zz_a: "one", zz_obj: { k: "one", n: [1, 2] }, zz_arr: ["x", "one"], zz_num: 7 };
+      expect(mine(body.access_token)).toEqual({ ...carried, zz_b: "b" });
+      expect(mine(body.refresh_token)).toEqual(carried);
+      const next = (await refresh(engine, body.refresh_token, { scope: "extra" })).body;
+      expect(mine(next.access_token)).toEqual(carried);
+      expect(mine(next.refresh_token)).toEqual(carried);
+      expect(read(next.access_token)).toEqual({ a: "one", n: "2",
+        custom: `{ "zz_arr": [ "x", "one" ], "zz_num": 7.0, "subname": "${ID}", "zz_a": "one", "zz_obj": { "k": "one", "n": [ 1.0, 2.0 ] }, "expires_in": 3599 }` });
+      const third = (await refresh(engine, next.refresh_token)).body;
+      expect(mine(third.id_token!)).toEqual({});
+      for (const jwt of [third.access_token, third.refresh_token]) expect(mine(jwt)).toEqual(carried);
+    });
+
+    it("are replaced and cleared by a script on a refresh, for good", async () => {
+      const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { ${sets} }
+        else if (String(accessToken.getField("zz_a")) === "one") { accessToken.setField("zz_a", "two"); accessToken.setField("zz_b", "late"); accessToken.setField("zz_c", 1.5); }
+        else { accessToken.setField("zz_a", null); }`, ["zz_a", "zz_c"]));
+      const two = (await refresh(engine, body.refresh_token)).body;
+      expect(mine(two.access_token)).toEqual({ zz_a: "two", zz_b: "late", zz_c: 1.5 });
+      expect(mine(two.refresh_token)).toEqual({ zz_a: "two", zz_c: 1.5 });
+      const three = (await refresh(engine, two.refresh_token)).body;
+      expect(mine(three.access_token)).toEqual({ zz_c: 1.5 });
+      expect(mine(three.refresh_token)).toEqual({ zz_c: 1.5 });
+    });
+
+    it.each<[string, JsonValue]>([["an empty list", []], ["AM's empty value", {}]])("carry nothing for %s", async (_, none) => {
+      const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { ${sets} }`, none));
+      expect(mine(body.refresh_token)).toEqual({});
+      expect(mine((await refresh(engine, body.refresh_token)).body.access_token)).toEqual({});
+    });
+
+    it("fault on a claim that only AM's refresh token has", async () => {
+      const { engine, session } = await setup({ advanced: refreshes, ...listing(`accessToken.setField("acr", "mine");`, ["acr"]) });
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+      expectEmulationFailure(/^.*persistentClaims with a acr that a script set.*$/s);
+    });
+
+    it("change nothing for a claim of AM's own", async () => {
+      const own = ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"];
+      const run = async (names: string[]) => {
+        const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { accessToken.setField("aud", ["x", "y"]); accessToken.setPermissions({ p: "q" });
+          accessToken.setNonce("nx"); accessToken.setAuthLevel(7); accessToken.setClaims('{"id_token":{"a":null}}'); }`, names));
+        const next = (await refresh(engine, body.refresh_token)).body;
+        return [body.access_token, body.refresh_token, next.access_token, next.refresh_token].map((jwt) => Object.fromEntries(own.map((name) => [name, claimsOf(jwt)[name]])));
+      };
+      const listed = await run(own);
+      expect(listed).toEqual(await run([]));
+      expect(listed[1]).toMatchObject({ aud: "app", grant_type: "authorization_code", auth_level: 7 });
+      expect(listed[2]).toMatchObject({ aud: "app", grant_type: "refresh_token" });
+      for (const name of ["nonce", "permissions"]) for (const jwt of listed.slice(1)) expect(jwt[name]).toBeUndefined();
+      expect(listed[1]!.claims).toBeDefined();
+      expect(listed[2]!.claims).toBeUndefined();
+    });
+
+    it.each<[string, JsonValue]>([["an empty name", ["zz_a", ""]], ["a number", [1]], ["text", "zz_a"]])("fault on %s", async (_, wrong) => {
+      const { engine, session } = await setup({ advanced: refreshes, ...listing(sets, wrong) });
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+      expectEmulationFailure(/^.*persistentClaims that is not a list of claim names.*$/s);
+    });
   });
 });

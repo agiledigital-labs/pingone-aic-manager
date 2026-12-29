@@ -1,5 +1,5 @@
 /** REST and config contracts for the IDM core. No test framework or transport types. */
-import type { EmulationFailureInfo, JsonValue } from "../protocol.ts";
+import type { EmulationFailureInfo, HostCause, JsonValue } from "../protocol.ts";
 
 export type Document = { [key: string]: JsonValue };
 export type Script = {
@@ -108,6 +108,8 @@ export type Provenance = {
 export type RestResult = {
   /** The exception class a script sees, where it is not the status's own. */
   javaClass?: string;
+  /** What a script's `getCause()` gives, where it was measured. */
+  javaCause?: HostCause | null;
   emulation?: EmulationFailureInfo;
   status: number;
   body: JsonValue;

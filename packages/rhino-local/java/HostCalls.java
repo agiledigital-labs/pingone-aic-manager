@@ -177,6 +177,8 @@ public final class HostCalls {
     private final String reason;
     private final Object code;
     private final Object detail;
+    private final boolean caused;
+    private final IdmCauseView.Cause wrapped;
 
     HostException(Map<String, Object> error, IdmValues values, HostCalls host) {
       super(Json.optionalString(error, "message"));
@@ -186,6 +188,8 @@ public final class HostCalls {
       reason = Json.optionalString(error, "reason");
       code = error.get("code");
       detail = error.get("detail");
+      caused = error.containsKey("cause");
+      wrapped = IdmCauseView.Cause.of(host, error.get("cause"));
     }
 
     public int getCode() { return code instanceof Number ? ((Number) code).intValue() : 500; }
@@ -206,6 +210,12 @@ public final class HostCalls {
     String exceptionClass() { return exceptionClass; }
     Object detail() { return detail; }
     @Override public String toString() { return exceptionClass + ": " + getMessage(); }
+
+    /** The exception this one wraps, or null; whether another error has one is not known. */
+    IdmCauseView.Cause wrapped() {
+      if (!caused) throw unmeasured("getCause() of a " + exceptionClass + " whose cause was not measured (" + getMessage() + ")");
+      return wrapped;
+    }
 
     EmulationFailure unmeasured(String behavior) { return host.unmeasured(behavior); }
     IdmClassView.CrestType type() { return host.crestType(exceptionClass); }

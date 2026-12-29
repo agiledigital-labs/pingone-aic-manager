@@ -661,6 +661,12 @@ HTML-escaped.
 custom type, and `fr-idm-uuid=<id>,ou=user,o=alpha,o=root,ou=identities` for an
 `alpha_user`.
 
+`getCause()` is a directory exception in the first, fourth and fifth rows and `null` in the
+second (docs/api/24, "The cause of `e.javaException`").
+
+A policy refusal has two messages: `Policy validation failed` on a create, and `Failed policy
+validation` on a patch.
+
 **A delete that loses a race is a 404, not a 412.** Six requests at once
 deleted one record with its current revision: one succeeded, and every other
 caught `NotFoundException`, with the message above or `No Such Entry: Entry

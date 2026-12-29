@@ -159,12 +159,13 @@ export type JourneyOptions = {
   /** The secret of each confidential OAuth2 client a test exchanges a code with, by client id: made up, since an export has none. */
   oauthSecrets?: Readonly<Record<string, string>>;
 };
-/** What `exchangeSession` got: the reply of the endpoint that answered last, and the claims of the tokens in it. */
+/** What `exchangeSession` or `refreshTokens` got: the reply of the endpoint that answered last, and the claims of the tokens in it. */
 export type SessionExchange = {
   status: number;
   body: JsonValue;
   idToken?: Document;
   accessToken?: Document;
+  refreshToken?: Document;
   provenance: readonly Provenance[];
 };
 const OUTCOMES: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -563,12 +564,11 @@ export class JourneyEmulator {
     session: string,
     options: { clientId: string; scopes: readonly string[]; redirectUri?: string; nonce?: string; state?: string },
   ): Promise<SessionExchange> {
-    const at = (endpoint: string): string => `/am/oauth2/realms/root/realms/${this.config.realm}/${endpoint}`;
     let redirect: { redirect_uri?: string } = {};
     const authorized = await this.answered(`exchangeSession for ${options.clientId}`, () => {
       const uri = options.redirectUri ?? this.tokens.redirectUri(options.clientId);
       if (uri !== undefined) redirect = { redirect_uri: uri };
-      return this.tokens.request({ method: "POST", path: at("authorize"), form: {
+      return this.tokens.request({ method: "POST", path: `/am/oauth2/realms/root/realms/${this.config.realm}/authorize`, form: {
         client_id: options.clientId, response_type: "code", scope: options.scopes.join(" "), decision: "allow", csrf: session, ...redirect,
         ...(options.nonce === undefined ? {} : { nonce: options.nonce }), ...(options.state === undefined ? {} : { state: options.state }),
       } }, session);
@@ -577,18 +577,32 @@ export class JourneyEmulator {
     const answered = location === undefined ? undefined : Object.fromEntries(new URL(location).searchParams);
     if (!answered || answered.code === undefined)
       return { status: authorized.status, body: answered ?? authorized.body, provenance: authorized.provenance };
-    const secret = this.options.oauthSecrets?.[options.clientId];
-    const basic = this.tokens.sendsBasic(options.clientId);
-    const result = await this.requestOAuth({ method: "POST", path: at("access_token"),
-      ...(basic ? { headers: { Authorization: [`Basic ${Buffer.from([options.clientId, secret ?? ""].map(encodeURIComponent).join(":")).toString("base64")}`] } } : {}),
-      form: { grant_type: "authorization_code", code: answered.code, ...redirect, ...(basic ? {} : { client_id: options.clientId, ...(secret === undefined ? {} : { client_secret: secret }) }) } });
+    const result = await this.tokenRequest(options.clientId, { grant_type: "authorization_code", code: answered.code, ...redirect });
+    return { ...result, provenance: [...authorized.provenance, ...result.provenance] };
+  }
+  /**
+   * Exchanges a refresh token, the `refresh_token` of an earlier reply's body, for new tokens, as an application
+   * does. `scopes` asks for fewer than it was given. The access token and claims scripts run again, without a session.
+   */
+  refreshTokens(refreshToken: string, options: { clientId: string; scopes?: readonly string[] }): Promise<SessionExchange> {
+    return this.tokenRequest(options.clientId, { grant_type: "refresh_token", refresh_token: refreshToken, ...(options.scopes === undefined ? {} : { scope: options.scopes.join(" ") }) });
+  }
+  /** Sends `form` to `access_token` with the client's credentials, and reads the tokens it gives. */
+  private async tokenRequest(clientId: string, form: Record<string, string>): Promise<SessionExchange> {
+    const secret = this.options.oauthSecrets?.[clientId];
+    const result = await this.answered(`access_token for ${clientId}`, () => {
+      const basic = this.tokens.sendsBasic(clientId);
+      return this.tokens.request({ method: "POST", path: `/am/oauth2/realms/root/realms/${this.config.realm}/access_token`,
+        ...(basic ? { headers: { Authorization: [`Basic ${Buffer.from([clientId, secret ?? ""].map(encodeURIComponent).join(":")).toString("base64")}`] } } : {}),
+        form: { ...form, ...(basic ? {} : { client_id: clientId, ...(secret === undefined ? {} : { client_secret: secret }) }) } });
+    });
     const token = (name: string): Document | undefined => {
       const text = isDocument(result.body) ? result.body[name] : undefined;
       return typeof text === "string" ? decodeJwt(text) : undefined;
     };
-    const idToken = token("id_token"), accessToken = token("access_token");
-    return { status: result.status, body: result.body, ...(idToken ? { idToken } : {}), ...(accessToken ? { accessToken } : {}),
-      provenance: [...authorized.provenance, ...result.provenance] };
+    const idToken = token("id_token"), accessToken = token("access_token"), refreshed = token("refresh_token");
+    return { status: result.status, body: result.body, ...(idToken ? { idToken } : {}), ...(accessToken ? { accessToken } : {}), ...(refreshed ? { refreshToken: refreshed } : {}),
+      provenance: result.provenance };
   }
   /** The session an OAuth2 request's cookie names, or `token` where the caller names it. */
   private oauthSession(request: OAuthRequest, token?: string): { token: string; live: LiveSession } | undefined {

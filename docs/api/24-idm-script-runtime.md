@@ -139,16 +139,16 @@ field names. `null` and `[]` mean every field. A string, an object or a number i
 
 #### `e.javaException` (verified 2026-12-27)
 
-| Call                        | Result                                                                               |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| `getMessage()`, `.message`  | the message without the class name                                                   |
-| `toString()`                | `<class>: <message>`, the same as `e.message`                                        |
-| `getReason()`, `getCode()`  | the HTTP reason and status                                                           |
-| `getDetail()`               | prints `null` when there is none                                                     |
-| `getCause()`                | `null` for a filter that did not parse; set for a missing record or a policy failure |
-| `toJsonValue()`             | `{code, reason, message}`, plus `detail` and `cause: {message}` when set             |
-| `includeCauseInJsonValue()` | the exception itself                                                                 |
-| `isServerError()`           | `false` for the 4xx failures tried                                                   |
+| Call                        | Result                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| `getMessage()`, `.message`  | the message without the class name                                                               |
+| `toString()`                | `<class>: <message>`, the same as `e.message`                                                    |
+| `getReason()`, `getCode()`  | the HTTP reason and status                                                                       |
+| `getDetail()`               | prints `null` when there is none                                                                 |
+| `getCause()`                | the exception it wraps, or `null`: see [below](#the-cause-of-ejavaexception-verified-2026-12-29) |
+| `toJsonValue()`             | `{code, reason, message}`, plus `detail` and `cause: {message}` when set                         |
+| `includeCauseInJsonValue()` | the exception itself                                                                             |
+| `isServerError()`           | `false` for the 4xx failures tried                                                               |
 
 #### The class of `e.javaException` (verified 2026-12-29)
 
@@ -170,6 +170,36 @@ object, so `getName() === "org.forgerock…"` is `false` and a `switch` on it mi
 `endsWith`, `indexOf` and `match` work on it, and `length` is a method.
 `docs/api/10` ("Errors of a missing, taken or changed record") says which class each
 conflict throws.
+
+#### The cause of `e.javaException` (verified 2026-12-29)
+
+`j.getCause` is on every `e.javaException`: `typeof` is `"function"`, and `j.cause` is
+`j.getCause()`. An argument is `InternalError: Can't find method
+java.lang.Throwable.getCause(number).` Read in a custom endpoint, on `alpha_user` and on a
+custom type:
+
+| The call that failed                                                               | Class of the cause                                                              |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| delete, patch or update of a record that is not there, a lost delete race included | `org.forgerock.opendj.ldap.EntryNotFoundException`                              |
+| delete with a revision the record no longer has                                    | `org.forgerock.opendj.ldap.AssertionFailureException`                           |
+| create on an id that is taken                                                      | `org.forgerock.opendj.ldap.ConstraintViolationException`                        |
+| **patch or update** with a revision the record no longer has                       | none: `null`                                                                    |
+| a query filter that does not parse                                                 | none: `null`                                                                    |
+| a patch that policy refuses                                                        | none: `null`                                                                    |
+| an action a record does not have (`Action zznope is not supported.`)               | none: `null`                                                                    |
+| a create that policy refuses                                                       | `org.forgerock.openidm.script.ScriptThrownException`, message `[object Object]` |
+| a patch with an unknown `operation`                                                | `java.lang.IllegalArgumentException`, message `Invalid patch operation type zz` |
+
+So a 412 alone does not have a cause: test `getCause() !== null` before reading it. The three
+directory exceptions repeat the message of the exception that wraps them, `toString()` gives that
+message without a class name, their superclass is `org.forgerock.opendj.ldap.LdapException`, and
+their own `getCause()` is `null`. They have no `getCode()` or `getDetail()`. The cause of a refused
+create has the superclass `javax.script.ScriptException` and a cause itself,
+`org.mozilla.javascript.JavaScriptException`, whose message is
+`[object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)` and whose own cause is `null`.
+The superclass of the unknown operation's is `java.lang.RuntimeException`, and its cause `null`.
+That patch's own message is `The request could not be processed because the provided content is not a
+valid JSON patch.`
 
 A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
 is `false`).

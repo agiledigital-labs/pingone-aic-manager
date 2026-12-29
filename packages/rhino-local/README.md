@@ -1597,8 +1597,9 @@ throw inside the script; AM then fails the write with its Jackson message, which
 
 An unmeasured member raises `oauth2-may-act-unmeasured/<binding>.<member>`.
 
-One case is one access-token request. Authorization-code, refresh and
-token-exchange entry points were not measured.
+One case is one client-credentials access-token request. The journey emulator runs both may-act
+scripts on a code exchange and a refresh ("Exchanging the session for tokens"). Token exchange was not
+measured.
 
 A may-act case runs locally only. The types are exported from `./case`:
 `MayActCaseInit`, `MayActExpect` and the recorded `MayActEffect`.
@@ -2074,7 +2075,10 @@ class you named, with `javaException.getCode()`, `getReason()` and
 answers as the tenant's does for what was measured of it (`getName()`,
 `getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
 docs/api/24; the superclass only of `NotFoundException` and
-`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
+`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `getCause()`
+answers with the directory's or the policy script's exception, or `null`, as measured for each kind of
+failure (docs/api/24, "The cause of `e.javaException`"). A `HostCallError` says what its own is with
+`cause`; without one, calling `getCause()` faults and `typeof` still gives `"function"`. `String(getDetail())` is
 CREST's one-line JsonValue form, and a `null` detail is a Java null; any other
 member of `javaException` that is read, or an enumeration of them (`in` answers
 `true` for a member that exists and `false` for one that does not), and a detail spelling no probe captured (an empty
@@ -3187,6 +3191,23 @@ user is checked by reading `idm` afterwards. `readExportedJourneys` reads the cl
 (`realm-config/agents/OAuth2Client/`) and the provider (`services/oauth-oidc.json`); otherwise pass
 `oauthClients` and `oauthProvider` to `JourneyConfig`, each document as the tenant stores it.
 
+**Refreshing the tokens.** A client whose `grantTypes` has `refresh_token` also gets a refresh token.
+`journey.refreshTokens(refreshToken, { clientId, scopes })` exchanges it as the application would, and gives
+the same reply as `exchangeSession`; `scopes` is for asking for fewer. In both, `refreshToken` is the
+decoded claims of the refresh token, if one was given: `issueRefreshToken` turns it off for the first exchange, and
+`issueRefreshTokenOnRefreshedToken` for a refresh, whose old token then stays usable. The scripts run again, without
+`session`. The realm's `persistentClaims` decides which claims of the access token script are still there
+(doc 05, "Refresh tokens" and "Persistent claims").
+
+```ts
+// `body` is the exchange's, above.
+const { refresh_token } = body as { refresh_token: string };
+const refreshed = await journey.refreshTokens(refresh_token, {
+  clientId: "my-app",
+});
+expect(refreshed.accessToken).toMatchObject({ my_kept_claim: "gold" });
+```
+
 For a test of the endpoints themselves, `journey.requestOAuth({ method, path, form, cookies })` takes
 `authorize`, `access_token` and `userinfo` and gives the status, `headers` (`location`) and body.
 `authorize` needs `cookieName`. `journeyHttp` serves the same paths. Refusals, PKCE, code reuse and the expiry
@@ -3209,7 +3230,7 @@ writes a script's `5` as `5.0` in the id token's JSON and the emulator as `5`, w
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
-grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
+grant or response type, a refresh token used twice where the realm has a `refreshTokenGracePeriod`, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
 opaque tokens, a client or realm setting whose effect is not modelled (a scope validation script, pairwise subjects and so on), the consent page (a `GET` for a client whose `isConsentImplied` or `clientsCanSkipConsent` is off), and `profile`, `email` and the like without a claims script.
 
 **Strings built with `+`.** AIC refuses one as an `httpClient` header value, and so does the

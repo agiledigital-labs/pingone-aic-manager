@@ -1,6 +1,6 @@
 import { emulationFailure } from "./emulation.ts";
 import { decodeProtocol, stringifyProtocol } from "./protocol-values.ts";
-import type { HostError, JsonValue } from "./protocol.ts";
+import type { HostCause, HostError, JsonValue } from "./protocol.ts";
 
 /** Throw from onCall to expose a CREST-shaped failure to the IDM script. */
 export class HostCallError extends Error {
@@ -10,6 +10,8 @@ export class HostCallError extends Error {
   readonly detail: JsonValue;
   readonly emulation: HostError["emulation"];
   readonly missing: string[] | undefined;
+  /** The exception this one wraps; null for none, undefined where that is not known. */
+  readonly javaCause: HostCause | null | undefined;
   constructor(error: HostError) {
     super(error.message);
     this.name = "HostCallError";
@@ -17,6 +19,7 @@ export class HostCallError extends Error {
     this.code = error.code;
     this.reason = error.reason;
     this.detail = error.detail;
+    this.javaCause = error.cause;
     this.missing = error.missing;
     this.emulation = error.emulation;
   }
@@ -37,6 +40,7 @@ export function hostError(error: unknown): HostError {
     ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
     // A null detail stays null: a script reads it as a Java null (measured for a 404).
     detail: (record.detail === undefined ? {} : record.detail) as JsonValue,
+    ...(error instanceof HostCallError && error.javaCause !== undefined ? { cause: error.javaCause } : {}),
     ...(error instanceof HostCallError && error.missing ? { missing: error.missing } : {}),
     ...(fatal ? { emulation: fatal } : {}),
   };

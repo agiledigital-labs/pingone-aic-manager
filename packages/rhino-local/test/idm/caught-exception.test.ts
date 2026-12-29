@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectEmulationFailure, expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ManagedType } from "../../src/idm/index.ts";
-import { RhinoRunner } from "../../src/runner.ts";
+import { HostCallError, RhinoRunner } from "../../src/runner.ts";
 
 const ERR = `function err(e) {
   var o = {name: String(e.name), message: String(e.message), str: String(e)};
@@ -160,6 +160,90 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     const seen = response.value as string[];
     expect(rows.map(([read], n) => [read, seen[n]])).toEqual(rows);
     expect(seen[rows.length]).toBe("InternalError: Can't find method java.lang.Object.getClass(number).");
+  });
+
+  // docs/api/24 (2026-12-29): each expression and answer is a row of the probe.
+  const seen = async (setup: string, call: string, reads: readonly string[]) => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `var j, c, out; ${setup}; try { ${call}; } catch (e) { j = e.javaException; }
+      out = [${reads.map((read) => `function () { return ${read}; }`).join(",")}].map(function (read) { try { var v = read(); return typeof v + ':' + String(v); } catch (x) { return String(x).replace(/ \\([^(]*$/, ''); } }); out;` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    return response.value as string[];
+  };
+  const TAKE = "openidm.create('managed/zzemu_pol', 'taken', {})";
+  it.each([
+    ["a missing record's delete", "", "openidm['delete']('managed/zzemu_pol/one', null)", "EntryNotFoundException"],
+    ["a missing record's patch", "", "openidm.patch('managed/zzemu_pol/one', null, [{operation: 'replace', field: '/text', value: 'x'}])", "EntryNotFoundException"],
+    ["a missing record's update", "", "openidm.update('managed/zzemu_pol/one', null, {})", "EntryNotFoundException"],
+    ["a delete with another revision", TAKE, "openidm['delete']('managed/zzemu_pol/taken', 'zz')", "AssertionFailureException"],
+    ["a create on a taken id", TAKE, "openidm.create('managed/zzemu_pol', 'taken', {})", "ConstraintViolationException"],
+  ])("getCause() of %s is the directory's own exception", async (_name, setup, call, simple) => {
+    const rows: [string, string][] = [
+      ["typeof j.getCause", "string:function"], ["'getCause' in j", "boolean:true"], ["'cause' in j", "boolean:true"],
+      ["j.getCause", "function:function getCause() {/*\njava.lang.Throwable getCause()\n*/}\n"],
+      ["j.cause === j.getCause()", "boolean:true"], ["j.getCause() === j.getCause()", "boolean:true"],
+      ["j.getCause(1)", "InternalError: Can't find method java.lang.Throwable.getCause(number)."],
+      ["(c = j.getCause()).getClass().getName()", `object:org.forgerock.opendj.ldap.${simple}`], ["c.getClass().getSimpleName()", `object:${simple}`],
+      ["c.getClass().getSuperclass().getName()", "object:org.forgerock.opendj.ldap.LdapException"],
+      ["String(c) === String(j.getMessage())", "boolean:true"], ["c.toString() == j.getMessage()", "boolean:true"], ["c.getMessage() == j.getMessage()", "boolean:true"],
+      ["c.message == c.getLocalizedMessage()", "boolean:true"], ["c.getCause()", "object:null"], ["c.cause", "object:null"],
+      ["typeof c.getCode", "string:undefined"], ["'getResultCode' in c", "boolean:true"], ["c.nope", "undefined:undefined"],
+    ];
+    const got = await seen(setup, call, rows.map(([read]) => read));
+    expect(rows.map(([read], n) => [read, got[n]])).toEqual(rows);
+  });
+
+  it.each([
+    ["an update with another revision", TAKE, "openidm.update('managed/zzemu_pol/taken', 'zz', {text: 'x'})", "PreconditionFailedException"],
+    ["a patch with another revision", TAKE, "openidm.patch('managed/zzemu_pol/taken', 'zz', [{operation: 'replace', field: '/text', value: 'x'}])", "PreconditionFailedException"],
+    ["a patch that policy refuses", TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'replace', field: '/text', value: 5}])", "ForbiddenException"],
+    ["an action a record does not have", TAKE, "openidm.action('managed/zzemu_pol/taken', 'zznope', {})", "BadRequestException"],
+    ["a filter that does not parse", "", "openidm.query('managed/zzemu_pol', {_queryFilter: '(('})", "BadRequestException"],
+  ])("getCause() of %s is null", async (_name, setup, call, simple) => {
+    expect(await seen(setup, call, ["j.getClass().getSimpleName()", "typeof j.getCause", "j.getCause()", "j.cause"]))
+      .toEqual([`object:${simple}`, "string:function", "object:null", "object:null"]);
+  });
+
+  it("getCause() of a create that policy refuses is the policy script's throw", async () => {
+    expect(await seen("", "openidm.create('managed/zzemu_pol', null, {text: 5})", ["j.getMessage()", "j.getCause().getClass().getName()", "j.getCause().getMessage()",
+      "j.getCause().getClass().getSuperclass().getName()", "j.getCause().getCause().getClass().getName()", "j.getCause().getCause()", "j.getCause().getCause().getCause()"])).toEqual([
+      "object:Policy validation failed", "object:org.forgerock.openidm.script.ScriptThrownException", "object:[object Object]", "object:javax.script.ScriptException",
+      "object:org.mozilla.javascript.JavaScriptException", "object:org.mozilla.javascript.JavaScriptException: [object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)", "object:null"]);
+  });
+
+  it("getCause() of a patch with an unknown operation names it", async () => {
+    const cause = "java.lang.IllegalArgumentException", message = "Invalid patch operation type zz";
+    expect(await seen(TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'zz', field: '/text', value: 's'}])", ["j.getClass().getSimpleName()", "j.getMessage()", "j.getCause().getClass().getName()",
+      "j.getCause()", "j.getCause().getMessage()", "j.getCause().getClass().getSuperclass().getName()", "j.getCause().getCause()"])).toEqual(["object:BadRequestException",
+      "object:The request could not be processed because the provided content is not a valid JSON patch.", `object:${cause}`, `object:${cause}: ${message}`, `object:${message}`, "object:java.lang.RuntimeException", "object:null"]);
+  });
+
+  it("getCause() of a policy evaluator's own refusal is what it gave", async () => {
+    const policy = () => { throw new HostCallError({ class: "org.forgerock.json.resource.ForbiddenException", code: 403, message: "no", detail: {}, cause: null }); };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner, { policy });
+    for (const on of [emu, emu.fork()]) {
+      const response = await runner.eval({ engine: "idm", source: "try { openidm.create('managed/zzemu_pol', null, {}); } catch (e) { String(e.javaException.getCause()); }" }, { onCall: on.onCall });
+      expect(response).toMatchObject({ error: null, value: "null" });
+    }
+  });
+
+  it("names a patch's policy failure in the words AIC uses", async () => {
+    expect(await seen(TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'replace', field: '/text', value: 5}])", ["j.getMessage()"])).toEqual(["object:Failed policy validation"]);
+  });
+
+  it.each([
+    ["a cause no probe read", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.getCause()"],
+    ["its bean property", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.cause"],
+    ["a member of a cause no probe read", "openidm['delete']('managed/zzemu_pol/one', null)", "j.getCause().getStackTrace()"],
+    ["the text of a policy script's throw", "openidm.create('managed/zzemu_pol', null, {text: 5})", "String(j.getCause())"],
+    ["JSON.stringify of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "JSON.stringify(j.getCause())"],
+    ["Object.keys of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "Object.keys(j.getCause())"],
+  ])("%s faults idm-exception/unmeasured, and typeof getCause does not", async (_name, call, read) => {
+    expect(await seen("", call, ["typeof j.getCause"])).toEqual(["string:function"]);
+    expectHarnessFault("idm-exception/unmeasured");
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `var j; try { ${call}; } catch (e) { j = e.javaException; } ${read};` }, { onCall: emu.onCall });
+    expect(JSON.stringify(response)).toContain("idm-exception/unmeasured");
   });
 
   it("names a tenant's own realm-prefixed type in the directory as a custom one", async () => {
