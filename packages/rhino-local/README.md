@@ -526,12 +526,14 @@ in the access-token context below.
 
 One member of each family was measured; the rest are assumed to match it.
 Pass integers as decimal strings (`"42"`) and dates as GeneralizedTime
-(`"20261001120000Z"`); `getAttributeValues` returns them in that form. Where
+(`"20261001120000Z"` or `"20261001120000.123Z"`); `getAttributeValues` returns
+the text you stored. AIC refuses an ISO timestamp, so convert one with
+`new Date().toISOString().replace(/[-:T]/g, "")`. Where
 AIC refuses a store — several values on a single-valued attribute, `[]` on
 `sn`, a non-integer, an ISO date — the script gets AM's own `JavaException`
 (`…IdentityUpdateException: … ldap errorcode=65` or `21`) and nothing in that
 `store()` is applied, so a script's error handling can be tested. Inputs AIC
-was not measured with (a signed integer, a GeneralizedTime with an offset)
+was not measured with (a signed integer, a date before 1583 other than `00010101000000Z`)
 throw a `rhino-local:` refusal instead. `cn` is refused: AM keeps it outside
 the IDM managed record, which the local lane does not model.
 
@@ -1295,6 +1297,8 @@ name) and `claimsLocales`.
 - `idToken`: the id token's script claims. These are the values with nulls
   dropped, under AM's subject rule: when the values hold `sub`, the token takes
   `sub` and `subname` from them; otherwise the seed's `sub` and `subname` win.
+  A value for a claim AM writes itself (`aud`, `iss`, …) is left out, as with
+  an empty `overrideableOIDCClaims`; `JourneyEmulator` applies a client's list.
 - `compositeScopes`: as returned.
 - `issued`: defaults to `true`.
 
@@ -1305,7 +1309,8 @@ undeclared, because it is derived from the values.
 
 An uncaught throw fails the run with
 `CaseRunError`. A completion value of `undefined`, or an object without
-`values`, is a 200 with no script claims. A refused token request is recorded;
+`values`, is a 200 with no script claims. A refused token request (an empty
+`sub`, a `jti` that is not a string) is recorded;
 declare `issued: false` to expect it.
 `expect.outcome` is refused.
 
@@ -1319,7 +1324,7 @@ declare `issued: false` to expect it.
 
 Every unmeasured member raises the harness fault
 `oidc-claims-unmeasured/<binding>.<member>`. So does returning a claim AM
-writes itself (`aud`, `iss`, …) and deleting a key of next-gen `claims`
+writes for some requests only (`nonce`, `s_hash`, …) and deleting a key of next-gen `claims`
 (which AIC refuses quietly).
 
 An OIDC case runs locally only. The types are exported from `./case`:
@@ -2065,13 +2070,14 @@ below provides that handler. A job without `onCall` fails with a protocol diagno
 Throw `HostCallError` to preserve a CREST class, message, numeric code, reason and detail;
 the script receives a Rhino `JavaException` whose `message` names the CREST
 class you named, with `javaException.getCode()`, `getReason()` and
-`getDetail()`, including in joined shell `spawn` threads. Reading
-`javaException.getClass` faults, although AIC's `getClass().getName()` is
-measured: the emulator cannot reproduce the Java method and class faithfully,
-so match on `e.message` instead. `String(getDetail())` is
+`getDetail()`, including in joined shell `spawn` threads. `getClass()`
+answers as the tenant's does for what was measured of it (`getName()`,
+`getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
+docs/api/24; the superclass only of `NotFoundException` and
+`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
 CREST's one-line JsonValue form, and a `null` detail is a Java null; any other
-member of `javaException` (read, tested with `in`, or enumerated; `in` is `true`
-for the members above), and a detail spelling no probe captured (an empty
+member of `javaException` that is read, or an enumeration of them (`in` answers
+`true` for a member that exists and `false` for one that does not), and a detail spelling no probe captured (an empty
 object or array, a string needing an escape), faults
 `idm-exception/unmeasured`, because the exception is not the CREST class it names. Ordinary handler errors
 are internal emulation failures; use an explicit CREST HostCallError for a
@@ -3141,6 +3147,10 @@ properties and nothing else. `store()` of one JSON object of such keys replaces 
 clears them. Any other bag AIC would accept (`[]`, unprefixed keys, null or empty-list values, JSON
 that is not an object) fails the test, because the record cannot show it.
 
+**`noSession`** on the journey gives a success with no `tokenId` (doc 25, "A journey with noSession").
+On an inner tree, under a session, or with session properties or a persistent cookie, it is a fault. That it asks for input and fails as any other journey is assumed, and with `logSink`, its
+log having no `AM-SESSION-CREATED` is assumed.
+
 **`ConfigProviderNode`** runs its script on each request that reaches it and then behaves as its
 `nodeType` node with the `config` the script set (doc 25, "Configuration Provider"). A script that throws or sets
 no usable map gives `CONFIGURATION_FAILED`. The script runs even when the node's outcome is
@@ -3190,6 +3200,13 @@ redirects themselves, `requestOAuth` the `authorize`, run the journey with the `
 client's transaction accepts"). A client's `defaultAcrValues` need the realm's
 `advancedOIDCConfig.loaMapping` in `oauthProvider`, which an export has.
 
+A claims script replaces one of AM's own id token claims only when `overrideableOIDCClaims` names it:
+the client's list where `providerOverridesEnabled` is on, otherwise the realm's (doc 05, "Claims a
+script may override"). A replacement of the wrong type for `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or `jti`
+fails the exchange, as AM does. Two are taken whatever the list says: a `sub` that is text, which
+brings the script's `subname` or none, and `sid`. Where AM keeps its own value, the script's type does not matter. AM
+writes a script's `5` as `5.0` in the id token's JSON and the emulator as `5`, which decode alike.
+
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other
 grant or response type, `prompt` and the other `authorize` parameters nothing here reads, encrypted or
@@ -3217,7 +3234,7 @@ state, isolate their transient state and restore outer transient state. Callback
 inside an inner tree resume there and inner trees nest; a Page inside an inner
 tree works like any Page, with its own header/description/stage (doc 25). A throw in
 an inner tree's script fails the whole journey with 401, and is missing under an
-evaluator with `displayErrorOutcome`. Unsupported bindings, `noSession`, unsupported tree
+evaluator with `displayErrorOutcome`. Unsupported bindings, unsupported tree
 flags and unmocked HTTP are fatal missing behavior, even if script catches or
 `finally` tries to hide the failure. So is every `rhino-local:` diagnostic the
 binding runtime raises for behaviour it does not model (an argument count whose
@@ -3408,6 +3425,12 @@ maxSessionTime?}` (minutes) and `cookies` (the persistent cookie, `Secure`
   Request cookies need no `cookieName` option: they reach the nodes, and only
   one whose value is a configured `sessions` key is refused for want of a name. The emulator does **not**
   mint a session cookie or build `existingSession` from a newly issued tokenId.
+- `SetCustomCookieNode`, alone or in a `ConfigProviderNode`: the cookie is in the result's `cookies`
+  and a `Set-Cookie` header from `journeyHttp`, on whatever response the request ends with, a
+  failed login and a journey with `noSession` included. `Secure` is always set, as AM does whatever
+  `useSecureCookie` says. In a provider's `config`, `sameSite` is required and must be in upper case
+  (doc 25, "Set Custom Cookie"). Faults: a control character or one outside Latin-1; a quote, tab or
+  outer space in the name, path or domain; most lists as a provider's `value`.
 - `OneTimePasswordGeneratorNode` writes shared `oneTimePassword` (digit string,
   leading zeros kept) and `oneTimePasswordTimestamp` (epoch seconds); lengths
   above 8 abort 401 as measured.

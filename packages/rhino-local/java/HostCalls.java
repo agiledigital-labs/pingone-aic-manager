@@ -145,6 +145,25 @@ public final class HostCalls {
     }
   }
 
+  /** The harness-fault id an unmeasured member or rendering of a caught exception faults under. */
+  private static final String EXCEPTION_FAULT = "idm-exception/unmeasured";
+
+  EmulationFailure unmeasured(String behavior) {
+    String cause = EXCEPTION_FAULT + ": " + behavior;
+    EmulationFailure error = new EmulationFailure("missing", "Missing IDM behavior: " + cause);
+    error.info.put("missing", java.util.Collections.singletonList(cause));
+    Map<String, Object> fault = new LinkedHashMap<String, Object>();
+    fault.put("id", EXCEPTION_FAULT);
+    fault.put("message", behavior);
+    error.info.put("faults", java.util.Collections.singletonList(fault));
+    return fail(error);
+  }
+
+  private final Map<String, IdmClassView.CrestType> types = new ConcurrentHashMap<String, IdmClassView.CrestType>();
+  private final Map<String, IdmClassView.CrestPackage> packages = new ConcurrentHashMap<String, IdmClassView.CrestPackage>();
+  IdmClassView.CrestType crestType(String name) { return types.computeIfAbsent(name, (one) -> new IdmClassView.CrestType(this, one)); }
+  IdmClassView.CrestPackage crestPackage(String name) { return packages.computeIfAbsent(name, (one) -> new IdmClassView.CrestPackage(this, one)); }
+
   /**
    * The tenant exception a script catches as {@code e.javaException}. Rhino exposes it through
    * {@link IdmExceptionView} (IdmContextFactory's wrap factory), which admits only the members
@@ -152,8 +171,6 @@ public final class HostCalls {
    * and this class is not one, so its other members would answer for the wrong class.
    */
   public static final class HostException extends Exception {
-    /** The harness-fault id an unmeasured member or rendering of a caught exception faults under. */
-    static final String FAULT = "idm-exception/unmeasured";
     private final IdmValues values;
     private final HostCalls host;
     private final String exceptionClass;
@@ -190,15 +207,7 @@ public final class HostCalls {
     Object detail() { return detail; }
     @Override public String toString() { return exceptionClass + ": " + getMessage(); }
 
-    EmulationFailure unmeasured(String behavior) {
-      String cause = FAULT + ": " + behavior;
-      EmulationFailure error = new EmulationFailure("missing", "Missing IDM behavior: " + cause);
-      error.info.put("missing", java.util.Collections.singletonList(cause));
-      Map<String, Object> fault = new LinkedHashMap<String, Object>();
-      fault.put("id", FAULT);
-      fault.put("message", behavior);
-      error.info.put("faults", java.util.Collections.singletonList(fault));
-      return host.fail(error);
-    }
+    EmulationFailure unmeasured(String behavior) { return host.unmeasured(behavior); }
+    IdmClassView.CrestType type() { return host.crestType(exceptionClass); }
   }
 }

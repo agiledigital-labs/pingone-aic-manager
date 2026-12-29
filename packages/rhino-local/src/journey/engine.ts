@@ -25,6 +25,7 @@ import { customBlocked } from "./script.ts";
 import { ScriptRunner } from "./script-runner.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, type JourneyLogOptions, type RequestLog } from "./emit.ts";
+import { providedCookie, readableCookie } from "./custom-cookie.ts";
 import {
   EXTRA_OUTCOMES,
   STANDABLE,
@@ -47,6 +48,7 @@ import type {
   PasswordPolicy,
   AttributePolicy,
   SessionDelta,
+  SetCookie,
   TermsAndConditions,
   TreeDocument,
 } from "./types.ts";
@@ -234,6 +236,7 @@ export function listOutcomes(
   if (dynamic) return dynamic;
   return Object.hasOwn(OUTCOMES, type) ? OUTCOMES[type] : undefined;
 }
+const NO_SESSION_OTHERWISE = "a journey with noSession asks for input and fails as any other";
 /** The outcome a ConfigProviderNode adds to those of the node it wraps. */
 const CONFIGURATION_FAILED = "CONFIGURATION_FAILED";
 const CONFIG_PROVIDER_SOURCE = "docs/api/25-journey-runtime.md (Configuration Provider, 2026-12-27)";
@@ -245,6 +248,7 @@ const WRAPPED_NUMBERS: Readonly<Record<string, readonly string[]>> = { ModifyAut
 /** The configuration AM makes of a provider script's `config` for a node type; null when it cannot. */
 function wrappedConfig(type: string, config: NodeDocument, missing: (name: string) => never): NodeDocument | null {
   if (ESV_PLACEHOLDER.test(JSON.stringify(config))) missing("an ESV placeholder in a ConfigProviderNode script's config");
+  if (type === "SetCustomCookieNode") return readableCookie(config, missing) ? config : null;
   const out: Record<string, unknown> = { ...config };
   for (const key of WRAPPED_NUMBERS[type] ?? []) {
     const value = out[key];
@@ -543,7 +547,7 @@ export class JourneyEmulator {
     const log = this.logs?.begin(request, this.config.realm);
     return this.answered(`authenticate ${tree}`, () => {
       log?.attempt();
-      return this.authenticate(request, log);
+      return this.withCookies(request, log);
     }, (status) => log?.outcome(status, tree));
   }
   /** A call of one of the realm's OAuth2 endpoints: `authorize`, `access_token` or `userinfo`. It leaves no log record. */
@@ -730,6 +734,7 @@ export class JourneyEmulator {
     this.evidence.assumed(
       "existingSession is the caller-supplied complete cookie session snapshot",
     );
+    if (tree.noSession) this.missing("a journey with noSession under a session");
     const reply = state.transaction === undefined ? this.alreadyAuthenticated(name, tree, session, request, state, resumed) : undefined;
     if (!reply) this.sessionUser(session, state);
     return reply;
@@ -864,15 +869,17 @@ export class JourneyEmulator {
         "a throw or an undeclared outcome in an inner tree's script fails the whole journey with 401 Login failure",
       );
   }
-  private tree(name: string): TreeDocument {
+  private tree(name: string, inner = false): TreeDocument {
     const tree = this.config.tree(name);
     if (!tree) this.missing(`inner tree configuration: ${name}`);
     // `staticNodes` is the editor's layout and has no runtime meaning; `mustRun` matters only to a
     // request that carries a session (see `authenticate`).
     if (tree.mustRun !== undefined && typeof tree.mustRun !== "boolean")
       this.missing("tree mustRun that is not a boolean");
-    for (const flag of ["noSession", "transactionalOnly"])
-      if (tree[flag]) this.missing(`tree ${flag}`);
+    if (tree.noSession !== undefined && typeof tree.noSession !== "boolean")
+      this.missing("tree noSession that is not a boolean");
+    if (inner && tree.noSession) this.missing("an inner tree with noSession");
+    if (tree.transactionalOnly) this.missing("tree transactionalOnly");
     for (const flag of ["maximumIdleTime", "maximumSessionTime", "treeTimeout"])
       if (Object.hasOwn(tree, flag)) this.missing(`tree ${flag}`);
     if (!this.enabled(tree)) this.missing("disabled inner tree behavior");
@@ -889,8 +896,18 @@ export class JourneyEmulator {
     if (typeof value !== "boolean" || typeof enabled === "string") this.missing("tree enabled that is not a boolean");
     return value;
   }
+  /** Runs the request and puts the cookies its nodes set on whatever response it ends with, ahead of the session's. */
+  private async withCookies(
+    request: AuthenticateRequest,
+    log?: RequestLog,
+  ): Promise<Omit<AuthenticateResult, "provenance">> {
+    const cookies: SetCookie[] = [];
+    const result = await this.authenticate(request, cookies, log);
+    return cookies.length ? { ...result, cookies: [...cookies, ...(result.cookies ?? [])] } : result;
+  }
   private async authenticate(
     request: AuthenticateRequest,
+    cookies: SetCookie[],
     log?: RequestLog,
   ): Promise<Omit<AuthenticateResult, "provenance">> {
     if (
@@ -980,6 +997,9 @@ export class JourneyEmulator {
         this.measured("callbacks without authId start a fresh journey and reach its first node");
       }
     }
+    // An answer may come without the session its first request had.
+    if (tree.noSession && (state.existingSession || state.transaction !== undefined))
+      this.missing("a journey with noSession under a session or for a transaction");
     if (log && this.logs) {
       state.tracking ??= this.logs.nextId();
       log.tracking = state.tracking;
@@ -1072,6 +1092,7 @@ export class JourneyEmulator {
           "failure is 401 with action error message; success without a shared username, or with a null or blank one, returns empty 500, under a session too",
         );
         if (!success) {
+          if (tree.noSession) this.evidence.assumed(NO_SESSION_OTHERWISE);
           log?.treeFailed(rootTree, state.shared.authLevel);
           return this.failed(state);
         }
@@ -1126,14 +1147,28 @@ export class JourneyEmulator {
             "the new session keeps the properties of the one it replaces and names both journeys in Service, as on the tenant, but `session` lists only what this journey put and the new token is no session fixture",
           );
         }
+        const session = state.session;
+        if (tree.noSession) {
+          if (log) this.evidence.assumed("the log of a journey with noSession has no AM-SESSION-CREATED, and is otherwise that of any success");
+        }
         log?.treeSucceeded(
           rootTree,
           state.shared.authLevel,
           String(username),
           userId,
+          tree.noSession !== true,
         );
+        const successUrl = Object.hasOwn(state.shared, "successUrl")
+          ? (state.shared.successUrl as JsonValue)
+          : "/enduser/?realm=/alpha";
+        if (tree.noSession) {
+          this.evidence.measured(
+            "a journey with noSession succeeds without a tokenId, and needs a shared username as any other",
+            "docs/api/25-journey-runtime.md (A journey with noSession, 2026-12-29)",
+          );
+          return { status: 200, body: { successUrl, realm: "/alpha" } };
+        }
         const tokenId = randomUUID();
-        const session = state.session;
         if (state.transaction !== undefined && !this.tokens.approve(state.transaction, tokenId)) {
           this.measuredTransaction("of two journeys run for one transaction, the second to succeed is a 500, Unable to approve transaction");
           return this.error(500, "Unable to approve transaction");
@@ -1149,9 +1184,7 @@ export class JourneyEmulator {
           status: 200,
           body: {
             tokenId,
-            successUrl: Object.hasOwn(state.shared, "successUrl")
-              ? (state.shared.successUrl as JsonValue)
-              : "/enduser/?realm=/alpha",
+            successUrl,
             realm: "/alpha",
           },
           ...(session
@@ -1186,7 +1219,7 @@ export class JourneyEmulator {
       if (!config) this.missing(`node configuration: ${node.nodeType}/${frame.node}`);
       if (node.nodeType === "InnerTreeEvaluatorNode") {
         if (typeof config.tree !== "string") this.missing("inner tree target configuration");
-        const innerTree = this.tree(config.tree);
+        const innerTree = this.tree(config.tree, true);
         this.measured(
           "inner trees share shared state and use isolated transient state; journey names follow the executing tree; callbacks inside an inner tree resume there, and inner trees nest",
         );
@@ -1208,6 +1241,11 @@ export class JourneyEmulator {
         request,
         log,
       );
+      if (result.cookie) cookies.push(result.cookie);
+      if (tree.noSession) {
+        if (state.session) this.missing("session properties or a persistent cookie in a journey with noSession");
+        if (result.abort || result.callbacks.length) this.evidence.assumed(NO_SESSION_OTHERWISE);
+      }
       if (result.abort) return result.abort;
       if (result.callbacks.length) {
         this.measured(
@@ -1238,6 +1276,7 @@ export class JourneyEmulator {
       const allowed = this.outcomes(node.nodeType, config);
       if (outcome === null || (allowed !== undefined && !allowed.includes(outcome))) {
         this.innerFailure(state);
+        if (tree.noSession) this.evidence.assumed(NO_SESSION_OTHERWISE);
         this.measured("undeclared node outcome returns 401 Login failure");
         // UNMEASURED: no node record, and a plain "Login failure" tree record, for an outcome the
         // node does not declare.
@@ -1623,6 +1662,10 @@ export class JourneyEmulator {
     if (wrapped === null) return { outcome: CONFIGURATION_FAILED, callbacks: [] };
     const declared = Object.hasOwn(this.declared, id);
     if (!declared) {
+      if (type === "SetCustomCookieNode") {
+        const cookie = providedCookie(wrapped, { evidence: this.evidence, missing: (name) => this.missing(name), now: () => this.nowMs() });
+        return cookie ? { outcome: "outcome", callbacks: [], cookie } : { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+      }
       if (type === "ChoiceCollectorNode") {
         this.evidence.measured("a ConfigProviderNode wrapping a ChoiceCollectorNode, whose choices AM does not list as outcomes, fails the login", CONFIG_PROVIDER_SOURCE);
         return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };

@@ -21,6 +21,7 @@ export const OAUTH_SOURCE = "docs/api/05-oauth2-oidc.md (Authorization code from
 export const PINNED_SOURCE = "docs/api/05-oauth2-oidc.md (What a pinned client's transaction accepts, 2026-12-29)";
 const REFUSALS_SOURCE = "docs/api/05-oauth2-oidc.md (Refusals at authorize, 2026-12-29)";
 const ACR_SOURCE = "docs/api/05-oauth2-oidc.md (Default ACR values, 2026-12-29)";
+const OVERRIDE_SOURCE = "docs/api/05-oauth2-oidc.md (Claims a script may override, 2026-12-29)";
 const MAY_ACT_SOURCE = "docs/api/05-oauth2-oidc.md (May-act scripts on a code exchange, 2026-12-29)";
 /** Any `/oauth2/` path is this file's to answer or refuse. */
 export const OAUTH_PATH = /(?:^|\/)oauth2\//;
@@ -164,7 +165,6 @@ const PROVIDER_SETTINGS: readonly (readonly [string, string | undefined, readonl
   ["pluginsConfig.authorizeEndpointDataProviderPluginType", "authorizeEndpointDataProviderPluginType", JAVA],
   ["coreOAuth2Config.usePolicyEngineForScope", "usePolicyEngineForScope", NOT],
   ["coreOAuth2Config.macaroonTokensEnabled", undefined, NOT],
-  ["coreOIDCConfig.overrideableOIDCClaims", "overrideableOIDCClaims", NO_ITEMS],
   ["consent.enableRemoteConsent", "enableRemoteConsent", NOT],
   ["advancedOAuth2Config.requirePushedAuthorizationRequests", undefined, NOT],
   ["advancedOAuth2Config.persistentClaims", undefined, NO_ITEMS],
@@ -185,6 +185,8 @@ const CHALLENGE_METHODS = ["plain", "S256"];
 /** The response types AM knows; any other word is unsupported whatever the client has. */
 const RESPONSE_TYPES = ["code", "token", "id_token", "device_code"];
 const BAD_GRANT = ["invalid_grant", "The provided access grant is invalid, expired, or revoked."] as const;
+/** What a claims script makes of an id token (context-oidc-claims.cjs, `__rhinoLocalOidcIdToken`). */
+type IdTokenClaims = { claims: Document; without: string[]; refusal: { error: string; description: string } | null; orderAssumed: boolean };
 const BAD_CLIENT = ["invalid_client", "Client authentication failed"] as const;
 const BAD_REDIRECT = ["redirect_uri_mismatch", "The redirection URI provided does not match a pre-registered value."] as const;
 
@@ -523,9 +525,16 @@ export class OAuth {
         if ("refusal" in result) return result.refusal;
         stamped = result.claims;
       }
-      const claims = await this.claims(client, { ...base, scopes: [...scope], oidc: { sub: code.user } }, code.user, scope, session);
+      const given = { ...base, scopes: [...scope], oidc: { sub: code.user, own: Object.keys(own), overrideable: this.overrideable(client) } };
+      const claims = await this.claims(client, given, code.user, scope, session);
       if (!claims) return this.failure("Error running OIDC claims plugin");
-      idToken = jwt({ ...own, ...claims, ...stamped });
+      const { claims: theirs, without, refusal, orderAssumed } = claims as IdTokenClaims;
+      if (refusal) {
+        host.evidence.measured("a claims script's value of the wrong type for a claim AM types is a 500 server_error, and an empty sub a 400 invalid_client", OVERRIDE_SOURCE);
+        if (orderAssumed) host.evidence.assumed("of several claims AM refuses, it reports the first in RFC 7519's order");
+        return refusal.error === "server_error" ? this.failure(refusal.description) : this.refusal(refusal.error, refusal.description);
+      }
+      idToken = jwt({ ...Object.fromEntries(Object.entries(own).filter(([name]) => !without.includes(name))), ...theirs, ...stamped });
       host.idm.refuseToken(idToken, "idToken");
     } else this.measured("without the openid scope there is no id token, and the claims script does not run");
     this.grants.set(access, { client: client.id, session: code.session, user: code.user, scopes: scope, expires: exp * 1000 });
@@ -593,17 +602,28 @@ export class OAuth {
     };
   }
 
-  /** What the claims script gives the id token, or userinfo, where there is no session; undefined when it threw. */
+  /** The claims of AM's own that a claims script may replace: the client's list where its overrides are on, else the realm's. */
+  private overrideable(client: Client): string[] {
+    const mine = this.override(client, "overrideableOIDCClaims"), found = mine ?? this.realm("coreOIDCConfig.overrideableOIDCClaims") ?? [];
+    const names = isDocument(found) && Object.keys(found).length === 0 ? [] : found;
+    if (!Array.isArray(names) || names.some((name) => typeof name !== "string")) this.host.missing(`OAuth2 client ${client.id}: overrideableOIDCClaims that is not a list of strings`);
+    if (mine === undefined && names.length > 0) this.host.evidence.assumed("the realm's overrideableOIDCClaims works as a client's does");
+    this.host.evidence.measured("a claims script's value replaces one of AM's own claims only when overrideableOIDCClaims names it", OVERRIDE_SOURCE);
+    return names as string[];
+  }
+
+  /** What the claims script gives the id token (`IdTokenClaims`), or userinfo, where there is no session; undefined when it threw. */
   private async claims(client: Client, given: Document, user: string, scopes: readonly string[], session: LiveSession | undefined): Promise<Document | undefined> {
     const script = this.plugin(client, "oidcClaims");
     if (script !== undefined) {
       const result = await this.host.run(script, { context: "OIDC_CLAIMS", user, session, given, idToken: session !== undefined });
       if (result?.returned === "none" && !session) this.host.evidence.assumed("userinfo when the claims script returns no values is {}");
-      return result && (session ? result.idToken : result.userinfo) as Document;
+      return result && (session ? result.token : result.userinfo) as Document;
     }
     const profile = scopes.find((scope) => PROFILE_SCOPES.includes(scope));
     if (profile !== undefined) this.host.missing(`the claims of scope ${profile} without a claims script: configure oidcClaimsScript`);
-    return { sub: user, subname: user };
+    const none = { sub: user, subname: user };
+    return session ? { claims: none, without: [], refusal: null, orderAssumed: false } : none;
   }
 
   // --- userinfo ---

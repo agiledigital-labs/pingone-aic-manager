@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { carryGiven } from "../../src/harness/step.ts";
 import { loadBehaviour, runScript } from "./load-behaviour.ts";
 
 describe("systemEnv", () => {
@@ -257,6 +258,75 @@ describe("idRepository", () => {
     expect(effects.identityWrites).toEqual([{ identity: "uuid-1", attribute, values }]);
   });
 
+  // docs/api/14 (2026-12-29): what a script stores, and what IDM then shows. AM reads the text back as it was written.
+  const STORED_DATES: [string, string][] = [
+    ["20261001120000.123Z", "2026-10-01T12:00:00.123Z"], ["20261001120000.1Z", "2026-10-01T12:00:00.100Z"], ["20261001120000.000Z", "2026-10-01T12:00:00Z"],
+    ["20261001120000,5Z", "2026-10-01T12:00:00.500Z"], ["20261001120000.123456Z", "2026-10-01T12:00:00.123Z"], ["20261001120000.9999Z", "2026-10-01T12:00:01Z"], ["00010101000000Z", "0000-12-30T00:00:00Z"],
+    ["202610011200Z", "2026-10-01T12:00:00Z"], ["2026100112Z", "2026-10-01T12:00:00Z"], ["2026100112.5Z", "2026-10-01T12:30:00Z"], ["202610011200.5Z", "2026-10-01T12:00:30Z"],
+    ["20261001120000+1000", "2026-10-01T12:00:00+10:00"], ["20261001120000-0330", "2026-10-01T12:00:00-03:30"], ["20261001120000+10", "2026-10-01T12:00:00+10:00"],
+    ["20261001120000.5+1000", "2026-10-01T12:00:00.500+10:00"], ["20261001120000z", "2026-10-01T12:00:00Z"], ["99991231235959Z", "9999-12-31T23:59:59Z"],
+  ];
+  it.each(STORED_DATES)("stores the date %s, which IDM shows as %s and AM reads back as written", (text, shown) => {
+    const effects = runScript(
+      [
+        'var identity = idRepository.getIdentity("uuid-1");',
+        `identity.setAttribute("fr-attr-idate1", [${JSON.stringify(text)}]); identity.store();`,
+        'nodeState.putShared("held", identity.getAttributeValues("fr-attr-idate1").toArray()[0]);',
+        'nodeState.putShared("fresh", idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1").toArray()[0]);',
+      ].join("\n"),
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } }
+    );
+    expect(effects.managedStore?.["managed/alpha_user"]?.[0]?.frIndexedDate1).toBe(shown);
+    expect(effects.sharedState.final).toEqual({ held: text, fresh: text });
+  });
+
+  it.each([
+    ["2026-10-01T12:00:00.123Z", "20261001120000.123Z"], ["2026-10-01T12:00:00.100Z", "20261001120000.100Z"], ["2026-10-01T12:00:00.000Z", "20261001120000Z"],
+    ["2026-10-01T12:00:00+10:00", "20261001120000+1000"], ["2026-10-01T12:00:00.5+10:00", "20261001120000.500+1000"], ["2026-10-01T12:00Z", "20261001120000Z"],
+  ])("shows a script the date %s, written by IDM, as %s", (written, text) => {
+    const effects = runScript(
+      [
+        // What a script stored is forgotten once IDM writes another date.
+        'var identity = idRepository.getIdentity("uuid-1"); identity.setAttribute("fr-attr-idate1", ["2025010112Z"]); identity.store();',
+        `openidm.patch("managed/alpha_user/uuid-1", null, [{ operation: "replace", field: "/frIndexedDate1", value: ${JSON.stringify(written)} }]);`,
+        'nodeState.putShared("read", idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1").toArray()[0]);',
+      ].join("\n"),
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } }
+    );
+    expect(effects.sharedState.final.read).toBe(text);
+  });
+
+  it.each(["2026-02-30T12:00:00.5Z", "2026-10-01T12:00:00+00:75", "2026-10-01T12:00:00+15:00", "2026-10-01T12:00:00+14:30", "2026-10-01T12:00:00+00:00", "1500-10-01T12:00:00Z"])("refuses to show the seeded date %s, which IDM is not known to hold", (frIndexedDate1) => {
+    expect(() => runScript('idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1");',
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1", frIndexedDate1 }] } })).toThrow(/seed it as a real date/);
+  });
+
+  it("carries the text of a stored date to the next step", () => {
+    const store = runScript(
+      'var identity = idRepository.getIdentity("uuid-1"); identity.setAttribute("fr-attr-date1", ["2026100112.5Z"]); identity.store();',
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } }
+    );
+    expect(store.identityDates).toEqual({ "managed/alpha_user/uuid-1": { frUnindexedDate1: { value: "2026-10-01T12:30:00Z", text: "2026100112.5Z" } } });
+    const next = runScript(
+      'nodeState.putShared("read", idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-date1").toArray()[0]);',
+      { managed: store.managedStore!, identityDates: store.identityDates! }
+    );
+    expect(next.sharedState.final.read).toBe("2026100112.5Z");
+  });
+
+  it("forgets the text of a stored date a later step removed", () => {
+    const seed = { managed: { "managed/alpha_user": [{ _id: "uuid-1" }] } };
+    const identity = 'var identity = idRepository.getIdentity("uuid-1");';
+    const stored = carryGiven(seed, runScript(`${identity} identity.setAttribute("fr-attr-date1", ["2026100112.5Z"]); identity.store();`, seed), []);
+    expect(stored.identityDates).toBeDefined();
+    const removed = carryGiven(stored, runScript([
+      `${identity} identity.setAttribute("fr-attr-date1", []); identity.store();`,
+      'openidm.patch("managed/alpha_user/uuid-1", null, [{ operation: "replace", field: "/frUnindexedDate1", value: "2026-10-01T12:30:00Z" }]);',
+    ].join("\n"), stored), []);
+    const { sharedState } = runScript(`${identity} nodeState.putShared("read", identity.getAttributeValues("fr-attr-date1").toArray()[0]);`, removed);
+    expect(sharedState.final.read).toBe("20261001123000Z");
+  });
+
   it("reads a date back in the GeneralizedTime the script wrote, and an integer as a string", () => {
     const effects = runScript(
       [
@@ -282,6 +352,15 @@ describe("idRepository", () => {
     ["no value on sn, which DS requires", 'identity.setAttribute("sn", []);', 65],
     ["a non-integer", 'identity.setAttribute("fr-attr-iint1", ["4.5"]);', 21],
     ["an ISO timestamp for a date", 'identity.setAttribute("fr-attr-date1", ["2026-10-02T12:00:00Z"]);', 21],
+    ["the ISO timestamp new Date().toISOString() gives", 'identity.setAttribute("fr-attr-idate1", ["2026-10-01T12:00:00.123Z"]);', 21],
+    ["an ISO timestamp with an offset", 'identity.setAttribute("fr-attr-idate1", ["2026-10-01T12:00:00+10:00"]);', 21],
+    ["the 60th second", 'identity.setAttribute("fr-attr-idate1", ["20261001120060Z"]);', 21],
+    ["hour 24", 'identity.setAttribute("fr-attr-idate1", ["20261001240000Z"]);', 21],
+    ["month 13", 'identity.setAttribute("fr-attr-idate1", ["20261301120000Z"]);', 21],
+    ["30 February", 'identity.setAttribute("fr-attr-idate1", ["20260230120000Z"]);', 21],
+    ["no zone", 'identity.setAttribute("fr-attr-idate1", ["20261001120000"]);', 21],
+    ["a leading space", 'identity.setAttribute("fr-attr-idate1", [" 20261001120000Z"]);', 21],
+    ["an empty date", 'identity.setAttribute("fr-attr-idate1", [""]);', 21],
     ["a bare date", 'identity.setAttribute("fr-attr-idate1", ["2026-10-03"]);', 21],
     ["one bad attribute beside a good one", 'identity.setAttribute("fr-attr-str3", ["good"]); identity.setAttribute("fr-attr-int2", ["bad"]);', 21],
   ])("throws AM's IdentityUpdateException for %s", (_name, call, code) => {
@@ -302,7 +381,8 @@ describe("idRepository", () => {
     ["an attribute with no measurement", 'identity.setAttribute("fr-idm-kbaInfo", ["Bob"]);', /how AM stores "fr-idm-kbaInfo" in IDM is unmeasured.*identityAttributes: \{ "fr-idm-kbaInfo": \{ field: "<IDM property>", cardinality: "single" \| "multi" \} \}/],
     ["cn, which AM keeps outside IDM", 'identity.setAttribute("cn", ["Bob"]);', /AM stores "cn" outside the IDM managed record/],
     ["a negative integer", 'identity.setAttribute("fr-attr-int1", ["-5"]);', /"-5" \(a signed, zero-padded or out-of-range integer\)/],
-    ["a GeneralizedTime with no seconds", 'identity.setAttribute("fr-attr-date1", ["202610011200Z"]);', /GeneralizedTime other than YYYYMMDDHHMMSSZ/],
+    ["a date before 1583", 'identity.setAttribute("fr-attr-date1", ["15821231000000Z"]);', /a year before the Gregorian calendar/],
+    ["a date with a zero offset", 'identity.setAttribute("fr-attr-date1", ["20261001120000+0000"]);', /a zero or out-of-range offset/],
     ["two DS rules broken at once", 'identity.setAttribute("fr-attr-int1", ["x", "y"]);', /two DS rules at once \(ldap errorcodes 65 and 21\)/],
   ])("refuses %s", (_name, call, message) => {
     expect(() => runScript(

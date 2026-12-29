@@ -312,6 +312,91 @@ describe("access_token", () => {
       body: { acr: "mine", aud: "mine", iss: "mine", exp: 1, realm: "mine", auth_time: 1, azp: "mine", other: null } });
   });
 
+  describe("a client's overrideableOIDCClaims (measured 2026-12-29)", () => {
+    const ALL = ["iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "acr", "azp", "at_hash", "c_hash", "s_hash", "realm", "tokenName", "tokenType", "auditTrackingId", "org.forgerock.openidconnect.ops", "jti", "nbf"];
+    const exchange = async (values: string, list: string[] | undefined, on = true, over: Record<string, string> = { nonce: "n1", state: "s1" }) => {
+      const { engine, session } = await setup({ claims: `({ values: ${values} });`, overrides: { providerOverridesEnabled: on, ...(list ? { overrideableOIDCClaims: list } : {}) } });
+      const { params } = await authorize(engine, session, { nonce: undefined, state: undefined, ...over });
+      const { status, body } = await token(engine, params.code);
+      const { id_token, error, error_description } = body as Record<string, string>;
+      return { status, error, description: error_description, claims: id_token === undefined ? {} : claimsOf(id_token) };
+    };
+
+    it("lets the script replace the claims it names, and no other", async () => {
+      const values = `{ iss: "https://example.com", acr: "9", aud: ["app", "other"], exp: 4102444800.7, extra: 1 }`;
+      const { claims } = await exchange(values, ["iss", "aud", "exp"]);
+      expect(claims).toMatchObject({ iss: "https://example.com", aud: ["app", "other"], exp: 4102444800, acr: "0", extra: 1 });
+      for (const [list, on] of [[["ISS", " aud", "Exp"], true], [[], true], [undefined, true], [["iss", "aud", "exp"], false]] as const)
+        expect((await exchange(values, list && [...list], on)).claims).toMatchObject({ iss: `https://tenant.example.com:443${AT}`, aud: "app", acr: "0", extra: 1 });
+    });
+
+    it.each<[string, string, unknown]>([
+      ["nonce", `"x"`, "x"], ["at_hash", "{ a: 1 }", { a: 1 }], ["c_hash", `"x"`, "x"], ["s_hash", `"x"`, "x"], ["azp", "7", 7], ["auth_time", `"5"`, "5"], ["realm", "5", 5], ["acr", `["1", "2"]`, ["1", "2"]],
+      ["tokenName", `"x"`, "x"], ["tokenType", `"x"`, "x"], ["auditTrackingId", `"x"`, "x"], ["org.forgerock.openidconnect.ops", `"x"`, "x"], ["iat", "-1.5", -1], ["aud", `["one"]`, "one"], ["aud", `""`, ""], ["iss", `""`, ""],
+    ])("takes %s %s only from the list", async (name, value, expected) => {
+      expect((await exchange(`{ ${JSON.stringify(name)}: ${value} }`, ALL)).claims[name]).toEqual(expected);
+      expect((await exchange(`{ ${JSON.stringify(name)}: ${value} }`, [])).claims[name]).not.toEqual(expected);
+    });
+
+    it("takes a claim AM does not write, or did not write in this token, whatever the list", async () => {
+      expect((await exchange(`{ amr: ["pwd"], jti: "j", nbf: 5.9, sid: "s", nonce: "x", s_hash: "x", constructor: "c" }`, [], true, {})).claims).toMatchObject({ amr: ["pwd"], jti: "j", nbf: 5, sid: "s", nonce: "x", s_hash: "x", constructor: "c" });
+    });
+
+    it("leaves the response's nonce and userinfo as they were", async () => {
+      const { engine, session } = await setup({ claims: `({ values: { nonce: "x", aud: ["one"], nbf: 5.9 } });`, overrides: { providerOverridesEnabled: true, overrideableOIDCClaims: ["nonce", "aud"] } });
+      const { params } = await authorize(engine, session, { nonce: "n1" });
+      const body = (await token(engine, params.code)).body as Record<string, string>;
+      expect(claimsOf(body.id_token)).toMatchObject({ nonce: "x", aud: "one", nbf: 5 });
+      expect(body.nonce).toBe("n1");
+      expect((await userinfo(engine, body.access_token)).body).toMatchObject({ nonce: "x", aud: ["one"], nbf: 5.9 });
+    });
+
+    it("keeps AM's own claim over a null, and leaves aud out for an empty list", async () => {
+      const { claims } = await exchange(`{ iss: null, sid: null, sub: null, subname: "p", exp: null, aud: [], jti: null }`, ALL);
+      expect(claims).toMatchObject({ iss: `https://tenant.example.com:443${AT}`, sub: ID, subname: ID, sid: expect.any(String) as string, exp: expect.any(Number) as number });
+      expect(claims).not.toHaveProperty("aud");
+      expect(claims).not.toHaveProperty("jti");
+    });
+
+    const typed = (type: string, actual: string) => ({ status: 500, error: "server_error", description: `Value is not of the required type. Required, ${type}, actual, java.${actual}` });
+    const empty = { status: 400, error: "invalid_client", description: "Subject Identifier must not be null." };
+    it.each<[string, string[], object]>([
+      ["{ iss: 5 }", ALL, typed("String", "lang.Double")],
+      [`{ aud: ["a", 5] }`, ALL, typed("String", "lang.Double")],
+      ["{ aud: { a: 1 } }", ALL, typed("String", "util.LinkedHashMap")],
+      ["{ sub: [\"o\"] }", ALL, typed("String", "util.ArrayList")],
+      [`{ exp: "4102444800" }`, ALL, typed("Date", "lang.String")],
+      ["{ iat: true }", ALL, typed("Date", "lang.Boolean")],
+      ["{ jti: 5 }", [], typed("String", "lang.Double")],
+      [`{ jti: 5, nbf: "x" }`, [], typed("Date", "lang.String")],
+      [`{ exp: "x", iss: 5 }`, ALL, typed("String", "lang.Double")],
+      [`{ iat: "x", exp: true }`, ALL, typed("Date", "lang.Boolean")],
+      ["{ aud: true, sub: 5 }", ALL, typed("String", "lang.Double")],
+      [`{ sub: "", jti: 5 }`, [], empty],
+    ])("refuses %s", async (values, list, expected) => {
+      expect(await exchange(values, list)).toMatchObject(expected);
+    });
+
+    it("says which order of two refusals is assumed", async () => {
+      const assumed = async (values: string) => {
+        const { engine, session } = await setup({ claims: `({ values: ${values} });`, overrides: { providerOverridesEnabled: true, overrideableOIDCClaims: ALL } });
+        const { params } = await authorize(engine, session);
+        return JSON.stringify((await token(engine, params.code)).provenance).includes("RFC 7519's order");
+      };
+      expect(await assumed(`{ iss: 5, exp: "x" }`)).toBe(false);
+      expect(await assumed(`{ iss: 5, sub: "" }`)).toBe(true);
+    });
+
+    it("keeps AM's own claim over a value of the wrong type for one the list does not name", async () => {
+      expect(await exchange(`{ iss: 5, aud: true, sub: 5, subname: "p", exp: "x", iat: [] }`, [])).toMatchObject({ status: 200, claims: { iss: `https://tenant.example.com:443${AT}`, aud: "app", sub: ID, subname: ID } });
+    });
+
+    it("gives the realm's list to a client that has none", async () => {
+      const { engine, session } = await setup({ claims: `({ values: { acr: "9" } });`, config: { oauthProvider: { coreOIDCConfig: { overrideableOIDCClaims: ["acr"] }, pluginsConfig: { oidcClaimsPluginType: "SCRIPTED", oidcClaimsScript: "claims" } } } });
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ idToken: { acr: "9" } });
+    });
+  });
+
   it("keeps a session's ops and sid from one exchange to the next, and no other session's", async () => {
     const { engine, session } = await setup();
     const of = async (token: string) => { const { idToken } = await engine.exchangeSession(token, { clientId: "app", scopes }); return [idToken!["org.forgerock.openidconnect.ops"], idToken!.sid]; };

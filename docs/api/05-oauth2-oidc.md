@@ -497,9 +497,10 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 | access | `sub`, `cts` `OAUTH2_STATELESS_GRANT`, `auth_level`, `auditTrackingId`, `subname`, `iss`, `tokenName` `access_token`, `token_type`, `authGrantId`, `nonce`?, `client_id`, `aud`, `nbf`, `grant_type`, `scope` (a list), `auth_time`, `realm`, `exp`, `iat`, `expires_in` `3600`, `jti`                                     |
 
 - `org.forgerock.openidconnect.ops` is the same in every id token of one session.
-- **AM's own values win in the id token** when the claims script returns `acr`,
-  `aud`, `iss`, `exp`, `realm`, `auth_time` or `azp`. A returned `sub` replaces
-  AM's and drops `subname`. Any other name is added, nulls dropped.
+- **AM's own values win in the id token** over the claims script's, unless
+  `overrideableOIDCClaims` names the claim: see
+  [below](#claims-a-script-may-override-verified-2026-12-29). A returned text
+  `sub` replaces AM's, with the returned `subname` or none. Any other name is added, nulls dropped.
 - **A token script can change most of the access token's own claims.**
   `setField` of `sub`, `scope` or `exp` replaces it: the body's `scope` and
   `expires_in` follow, a scope without `openid` gives no id token, and a past
@@ -511,6 +512,43 @@ Both headers are `{typ: "JWT", kid, alg: "RS256"}`.
 - With no script set on the client or the provider, the realm's default claims script answers
   `profile` and `email` (`given_name`, `family_name`, `full_name`, `name`,
   `username`, `phone_number`, `email`).
+
+### Claims a script may override (verified 2026-12-29)
+
+`overrideableOIDCClaims`, with the realm's list left at `[]` and
+`alwaysAddClaimsToToken` on. The client's list counts only with
+`providerOverridesEnabled`: without it AM runs the realm's script, not the
+client's. A list alone changes nothing; the claims script has to return the
+claim.
+
+| The script returns                                                                                                                                                                                        | Claim not in the list | Claim in the list |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------- |
+| `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `acr`, `azp`, `realm`, `at_hash`, `c_hash`, `s_hash`, `tokenName`, `tokenType`, `auditTrackingId`, `org.forgerock.openidconnect.ops` that AM writes too | AM's value            | the script's      |
+| one of those AM left out of this token (`nonce` or `s_hash` with none sent)                                                                                                                               | the script's          | the script's      |
+| `sid`, or a claim AM never writes (`amr`, `jti`, `nbf`, any other name)                                                                                                                                   | the script's          | the script's      |
+| `sub`, a string                                                                                                                                                                                           | the script's          | the script's      |
+| `sub`, not a string                                                                                                                                                                                       | AM's                  | 500, see below    |
+| `subname` without `sub`                                                                                                                                                                                   | AM's                  | AM's              |
+| null                                                                                                                                                                                                      | AM's, or no claim     | AM's, or no claim |
+
+- Names match exactly: `ISS`, `Acr` and ` aud` do nothing. AM reorders the
+  stored list.
+- **Some claims have a type**, checked when the script's value is the one taken:
+  a string for `iss`, `sub`, `jti` and `aud` (or each element of its list), a
+  number for `exp`, `iat` and `nbf`. Anything else is `500 server_error`,
+  `Value is not of the required type. Required, String, actual,
+java.lang.Double` (or `Date`; `java.util.ArrayList`,
+  `java.util.LinkedHashMap`, `java.lang.Boolean`, `java.lang.String`). The other
+  names take any type.
+- An empty `sub` is `400 invalid_client`, `Subject Identifier must not be null.`,
+  listed or not.
+- With several wrong, `sub` is reported before `aud` and `jti`, `iss` before
+  `exp` and `iat`, `exp` before `iat`, and `nbf` before `jti`.
+- `exp`, `iat` and `nbf` lose their fraction (`-1.5` gives `-1`). An `aud` list
+  of one becomes a string, and an empty one leaves `aud` out. Other numbers are
+  written as doubles (`5.0`).
+- The token response's own `nonce` stays the request's, and userinfo sends the
+  script's values as they are whatever the list says.
 
 ### May-act scripts on a code exchange (verified 2026-12-29)
 
@@ -652,6 +690,10 @@ know, or none, is 401 `invalid_token` at userinfo.
 
 ## Verified against
 
+- 2026-12-29, realm `alpha`: `overrideableOIDCClaims`, on throwaway clients with
+  an empty, a partial and a full list, 74 script results each exchanged under an
+  empty and a full list, overrides on and off. The realm's own list was not
+  changed. The clients, scripts, journey and user were deleted afterwards.
 - 2026-12-29, realm `alpha`: `treeName`, `defaultAcrValues` and the two may-act
   scripts on a code exchange, by `authorize`, `authenticate` and `access_token`
   requests with throwaway clients, scripts, journeys and a user. Everything was

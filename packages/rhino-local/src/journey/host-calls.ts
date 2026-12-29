@@ -2,6 +2,7 @@
 import { EmulationFailure, emulationFailure } from "../emulation.ts";
 import { isDocument } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
+import type { IdentityDates } from "../idm/managed.ts";
 import type { Evidence } from "../idm/provenance.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
 import { HostCallError } from "../host-error.ts";
@@ -53,17 +54,18 @@ export class HostCalls {
   }
 
   /** `idRepository.getIdentity` reads and stores the user's record, without IDM. */
-  private async identityCall([verb, id, changes]: JsonValue[]): Promise<JsonValue> {
+  private async identityCall([verb, id, changes, dates]: JsonValue[]): Promise<JsonValue> {
     const users = `managed/${this.realm}_user`;
     if (typeof id !== "string") this.missing("idRepository identity id");
     if (verb === "read") {
       this.evidence.measured("idRepository.getIdentity finds a user by _id only, and reads the record as it now stands", IDENTITY_SOURCE);
       return this.idm.readIdentity(users, id);
     }
-    if (!isDocument(changes)) this.missing("idRepository store changes");
+    if (verb === "dates") return this.idm.identityDates(users, id);
+    if (!isDocument(changes) || !isDocument(dates)) this.missing("idRepository store changes");
     this.evidence.measured("an identity's store() writes the IDM record's properties at once and moves its _rev", IDENTITY_SOURCE);
     this.evidence.assumed("an identity's store() runs no IDM policy, hook or sync mapping: AM writes the directory entry itself");
-    await this.idm.storeIdentity(users, id, changes);
+    await this.idm.storeIdentity(users, id, changes, dates as IdentityDates);
     return null;
   }
 

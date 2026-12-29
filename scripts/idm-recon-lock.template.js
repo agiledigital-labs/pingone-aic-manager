@@ -341,7 +341,7 @@ function renewLease(container, lockKey, owner, ttlMs) {
  * exception with this exact shape:
  *   typeof e                              === "object"
  *   e.name                               === "JavaException"
- *   e.javaException.getClass().getName() === "org.forgerock.json.resource.PreconditionFailedException"
+ *   String(e.javaException.getClass().getName()) === "org.forgerock.json.resource.PreconditionFailedException"
  *   e.message                            === "org.forgerock.json.resource.PreconditionFailedException: "
  *                                            + "Entry Already Exists: The entry "
  *                                            + "'uid=<id>,ou=alpha_lock,ou=managed,dc=openidm,dc=example,dc=com' "
@@ -368,7 +368,8 @@ function isAlreadyExists(e) {
   try {
     if (
       e.javaException &&
-      e.javaException.getClass().getName() ===
+      // A Java string: `===` is never true of one.
+      String(e.javaException.getClass().getName()) ===
         "org.forgerock.json.resource.PreconditionFailedException"
     ) {
       return true;

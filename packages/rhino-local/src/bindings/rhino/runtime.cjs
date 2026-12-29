@@ -45,6 +45,7 @@ var __rhinoLocal = {
   identityAttributes: {},
   identityCustomAttrs: {},
   identityCustomAttrsOwnedKeys: {},
+  identityDates: {},
   identityGenerations: {},
   libraries: {},
   unusableLibraries: {},
@@ -4165,6 +4166,10 @@ function __rhinoLocalBagAccess(method, resource, record, fields, params) {
 
 // One lifecycle path for persisted bag provenance and resource incarnations.
 function __rhinoLocalBagIdmWrite(method, resource, record) {
+  var dates = __rhinoLocal.identityDates[resource];
+  Object.keys(dates || {}).forEach(function (property) {
+    if (method === "create" || method === "delete" || record[property] !== dates[property].value) { delete dates[property]; }
+  });
   if (method === "create" || method === "delete") {
     delete __rhinoLocal.identityCustomAttrs[resource];
     delete __rhinoLocal.identityCustomAttrsOwnedKeys[resource];
@@ -4368,38 +4373,64 @@ function __rhinoLocalIdentityConvert(syntax, raw) {
     return { code: 21 };
   }
   if (syntax === "date") {
-    // Measured: "20261001120000Z" -> "2026-10-01T12:00:00Z". An ISO
-    // timestamp, a bare date and free text -> errorcode=21.
-    match = /^([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})Z$/.exec(text);
-    if (match) {
-      var iso = match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + match[6] + "Z";
-      var parsed = new Date(iso);
-      if (!isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 19) + "Z" === iso) {
-        return { value: iso };
-      }
-      return { unmeasured: "an out-of-range GeneralizedTime" };
-    }
-    if (/^[0-9]{10}([0-9]{2}([0-9]{2})?)?([.,][0-9]+)?(Z|[+-][0-9]{2}([0-9]{2})?)$/.test(text)) {
-      return { unmeasured: "a GeneralizedTime other than YYYYMMDDHHMMSSZ" };
-    }
-    return { code: 21 };
+    return __rhinoLocalIdentityDate(text);
   }
   return { value: text };
 }
 
-// IDM value -> what getAttributeValues returns: always strings, and a date in
-// the GeneralizedTime the script wrote (measured round trip).
+// GeneralizedTime -> what IDM shows (measured 2026-12-29, docs/api/14). An ISO
+// timestamp, a bare date, free text and a time that does not exist -> errorcode=21.
+function __rhinoLocalIdentityDate(text) {
+  var match = /^([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})(?:([0-9]{2})([0-9]{2})?)?(?:[.,]([0-9]+))?(?:([Zz])|([+-])([0-9]{2})([0-9]{2})?)$/.exec(text);
+  if (!match) {
+    return { code: 21 };
+  }
+  var utc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5] || 0), Number(match[6] || 0));
+  var written = match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + (match[5] || "00") + ":" + (match[6] || "00");
+  if (text === "00010101000000Z") {
+    return { value: "0000-12-30T00:00:00Z" }; // Measured: the calendar before 1582 is Julian.
+  }
+  if (Number(match[1]) < 1583) {
+    return { unmeasured: "a year before the Gregorian calendar" };
+  }
+  if (isNaN(utc) || new Date(utc).toISOString().slice(0, 19) !== written) {
+    return { code: 21 };
+  }
+  var zone = "Z";
+  if (match[9]) {
+    zone = match[9] + match[10] + ":" + (match[11] || "00");
+    if (zone.slice(1) === "00:00" || Number(match[10]) * 60 + Number(match[11] || 0) > 840 || Number(match[11] || 0) > 59) {
+      return { unmeasured: "a zero or out-of-range offset" };
+    }
+  }
+  if (match[7]) {
+    // A fraction is of the last unit written, kept to the millisecond.
+    utc += Math.round(Number("0." + match[7]) * (match[6] ? 1000 : match[5] ? 60000 : 3600000));
+  }
+  var iso = new Date(utc).toISOString();
+  if (iso.length !== 24) {
+    return { unmeasured: "a time that rounds past the year 9999" };
+  }
+  return { value: iso.slice(0, 19) + (iso.slice(19, 23) === ".000" ? "" : iso.slice(19, 23)) + zone };
+}
+
+// IDM value -> what getAttributeValues returns: always strings. This is the text
+// AM shows for a date IDM wrote; one a script stored reads back as written.
 function __rhinoLocalIdentityRender(syntax, value, name) {
   if (syntax === "date") {
-    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$/.exec(String(value));
-    if (!match) {
+    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-](?!00:00)(?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))$/.exec(String(value));
+    var clock = match && match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] || "00");
+    var instant = match && new Date(clock + "Z");
+    // IDM holds no date that does not exist, 30 February say.
+    if (!match || Number(match[1]) < 1583 || isNaN(instant.getTime()) || instant.toISOString().slice(0, 19) !== clock) {
       throw __rhinoLocalFault("identity-date-rendering", 
         "rhino-local: idRepository.getIdentity().getAttributeValues: how AM renders the IDM date " +
           JSON.stringify(String(value)) + " of " + JSON.stringify(String(name)) +
-          " is unmeasured; seed it as YYYY-MM-DDTHH:MM:SSZ"
+          " is unmeasured; seed it as a real date from 1583 on, YYYY-MM-DDTHH:MM:SS with an optional fraction of up to three digits, then Z or an offset such as +10:00"
       );
     }
-    return match[1] + match[2] + match[3] + match[4] + match[5] + match[6] + "Z";
+    var fraction = ((match[7] || "") + "000").slice(0, 3);
+    return match[1] + match[2] + match[3] + match[4] + match[5] + (match[6] || "00") + (fraction === "000" ? "" : "." + fraction) + match[8].replace(":", "");
   }
   if (syntax === "json") { return JSON.stringify(value); }
   // Measured: AM shows Active or Inactive whatever IDM holds; anything but "active" is Inactive.
@@ -4591,7 +4622,12 @@ idRepository.getIdentity = function (userName) {
     }
     var syntax = layout ? layout.syntax : null;
     var list = Array.isArray(value) ? value : [value];
+    var dates = syntax !== "date" ? null : host !== null ? host("dates", wanted) : __rhinoLocal.identityDates[resource];
     return list.map(function (entry) {
+      // AM keeps the text a script stored until something else changes the date.
+      if (dates && __rhinoLocalHas(dates, key) && dates[key].value === entry) {
+        return dates[key].text;
+      }
       return __rhinoLocalIdentityRender(syntax, entry, name);
     });
   }
@@ -4789,6 +4825,12 @@ idRepository.getIdentity = function (userName) {
         });
       }
       var prepared = __rhinoLocalPlanIdentityStore(resource, found, plan);
+      var dates = {};
+      plan.forEach(function (step) {
+        if (step.layout.syntax === "date" && step.rule === "scalar") {
+          dates[step.layout.field] = { value: step.converted[0], text: String(step.given[0]) };
+        }
+      });
       if (host !== null) {
         var changes = {};
         Object.keys(found).concat(Object.keys(prepared.record)).forEach(function (property) {
@@ -4798,7 +4840,12 @@ idRepository.getIdentity = function (userName) {
             changes[property] = after === undefined || (Array.isArray(after) && after.length === 0) ? null : after;
           }
         });
-        host("store", wanted, changes);
+        host("store", wanted, changes, dates);
+      } else {
+        var kept = __rhinoLocal.identityDates[resource] || {};
+        plan.forEach(function (step) { delete kept[step.layout.field]; });
+        Object.keys(dates).forEach(function (property) { kept[property] = dates[property]; });
+        if (Object.keys(kept).length > 0) { __rhinoLocal.identityDates[resource] = kept; } else { delete __rhinoLocal.identityDates[resource]; }
       }
       Object.keys(found).forEach(function (property) { delete found[property]; });
       Object.keys(prepared.record).forEach(function (property) { found[property] = prepared.record[property]; });
@@ -5580,6 +5627,7 @@ function __rhinoLocalSeed(given) {
   __rhinoLocal.managed = __rhinoLocalClone(given.managed || {});
   __rhinoLocal.identityCustomAttrs = __rhinoLocalClone(given.identityCustomAttrs || {});
   __rhinoLocal.identityCustomAttrsOwnedKeys = __rhinoLocalClone(given.identityCustomAttrsOwnedKeys || {});
+  __rhinoLocal.identityDates = __rhinoLocalClone(given.identityDates || {});
   __rhinoLocal.identityGenerations = {};
   // Set of `managed/<name>` this environment declares. Membership only — every
   // schema RULE (properties, required, enum) is checked in the Node layer, so
@@ -5795,6 +5843,7 @@ function __rhinoLocalHarvestNow() {
     managedStore: __rhinoLocalClone(__rhinoLocal.managed),
     identityCustomAttrs: __rhinoLocalClone(__rhinoLocal.identityCustomAttrs),
     identityCustomAttrsOwnedKeys: __rhinoLocalClone(__rhinoLocal.identityCustomAttrsOwnedKeys),
+    identityDates: Object.keys(__rhinoLocal.identityDates).length > 0 ? __rhinoLocalClone(__rhinoLocal.identityDates) : undefined,
     http: __rhinoLocal.http,
     logs: __rhinoLocal.logs,
     identityWrites: __rhinoLocal.identityWrites,

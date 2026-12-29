@@ -487,7 +487,7 @@ side was read with `openidm.read(path, null, [field])` in the same pass.
 | `fr-attr-str1`, `fr-attr-istr1`        | string                                                                   | **throws** errorcode 65                          | property removed (reads `null`)                 | any string                                                                                                                                                                      |
 | `fr-attr-multi1`, `fr-attr-imulti1`    | **array** (`["only"]`)                                                   | array                                            | `[]`                                            | any string                                                                                                                                                                      |
 | `fr-attr-int1`, `fr-attr-iint1`        | **number** (`"42"` → `42`)                                               | **throws** 65                                    | removed                                         | decimal integer string; `"abc"`, `"4.5"` **throw** errorcode 21                                                                                                                 |
-| `fr-attr-date1`, `fr-attr-idate1`      | ISO string (`"20261001120000Z"` → `"2026-10-01T12:00:00Z"`)              | **throws** 65                                    | removed                                         | LDAP GeneralizedTime `YYYYMMDDHHMMSSZ`; an ISO timestamp, a bare `2026-10-03` and free text **throw** 21                                                                        |
+| `fr-attr-date1`, `fr-attr-idate1`      | ISO string (`"20261001120000Z"` → `"2026-10-01T12:00:00Z"`)              | **throws** 65                                    | removed                                         | LDAP GeneralizedTime, such as `YYYYMMDDHHMMSS.mmmZ` (see "Dates" below); an ISO timestamp, a bare `2026-10-03` and free text **throw** 21                                       |
 | `givenName`, `telephoneNumber`, `mail` | string                                                                   | **array**                                        | removed                                         | any string                                                                                                                                                                      |
 | `sn`                                   | string                                                                   | array                                            | **throws** 65 (required)                        | any string                                                                                                                                                                      |
 | `fr-idm-custom-attrs` (2026-10-02)     | whole-bag replace; object keys exposed in IDM, including unprefixed keys | **throws** 65 if all JSON is valid, otherwise 21 | all bag-owned properties removed; AM bag size 0 | one valid JSON string; malformed text **throws** 21; `["{}"]` reads one `{}`; string/number/array/boolean JSON breaks full IDM reads; string bags also block delete (see above) |
@@ -515,9 +515,48 @@ side was read with `openidm.read(path, null, [field])` in the same pass.
 - `getAttributeValues(n).toArray()` supports `Array.prototype` methods:
   `.toArray().map(String)` ran in every row.
 - Not measured: several values on `displayName` or `cn`; `[]` on
-  `displayName`; signed or zero-padded integers; GeneralizedTime with
-  fractions, offsets or no seconds; what a second `store()` on a wrapper whose
-  first `store()` threw sends.
+  `displayName`; signed or zero-padded integers.
+
+#### Dates (verified 2026-12-29)
+
+`fr-attr-date1` and `fr-attr-idate1`, alpha realm, next-gen scripted decision.
+Both attributes gave the same answer in every row.
+
+**An ISO timestamp is refused, `new Date().toISOString()` included.**
+`2026-10-01T12:00:00.123Z`, the same without a fraction and the same with an
+offset all throw errorcode 21 and leave the old value. So do second `60`, hour
+`24`, month 13, 30 February, a time with no zone, a leading space and `""`. A
+script has to write GeneralizedTime:
+`new Date().toISOString().replace(/[-:T]/g, "")`.
+
+| A script stores                                   | IDM then shows                   |
+| ------------------------------------------------- | -------------------------------- |
+| `20261001120000Z`, `20261001120000.000Z`          | `2026-10-01T12:00:00Z`           |
+| `20261001120000.123Z`, `20261001120000.123456Z`   | `2026-10-01T12:00:00.123Z`       |
+| `20261001120000.1Z`                               | `2026-10-01T12:00:00.100Z`       |
+| `20261001120000,5Z`                               | `2026-10-01T12:00:00.500Z`       |
+| `20261001120000.9999Z`                            | `2026-10-01T12:00:01Z` (rounded) |
+| `202610011200Z`, `2026100112Z`, `20261001120000z` | `2026-10-01T12:00:00Z`           |
+| `202610011200.5Z`                                 | `2026-10-01T12:00:30Z`           |
+| `2026100112.5Z`                                   | `2026-10-01T12:30:00Z`           |
+| `20261001120000+1000`, `20261001120000+10`        | `2026-10-01T12:00:00+10:00`      |
+| `20261001120000-0330`                             | `2026-10-01T12:00:00-03:30`      |
+| `20261001120000.5+1000`                           | `2026-10-01T12:00:00.500+10:00`  |
+| `00010101000000Z`                                 | `0000-12-30T00:00:00Z`           |
+
+`getAttributeValues` gives back **the exact text the script stored**, on the
+same wrapper and on a new one. A date that IDM wrote reads as
+`YYYYMMDDHHMMSS`, then `.` and three digits unless they are zero, then `Z` or
+the offset without its colon: `2026-10-01T12:00:00.5+10:00` reads
+`20261001120000.500+1000`, and `2026-10-01T12:00Z` reads `20261001120000Z`.
+IDM refuses a bare `2026-10-01`.
+
+After a refused `store()` the same wrapper's next `store()` throws 21 again,
+although `getAttributeValues` shows the stored value. `addAttribute` on a
+single-valued date that has a value throws 65 at `store()`.
+
+Not measured: a zero offset (`+0000`), an offset beyond 14 hours, and years
+before 1583 other than the row above.
 
 The local lane follows this table. It throws the same `JavaException` for
 the measured refusals, refuses the unmeasured cases, and refuses a `cn` write

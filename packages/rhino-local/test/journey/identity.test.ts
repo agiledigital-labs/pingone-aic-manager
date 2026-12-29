@@ -23,7 +23,7 @@ const user = {
   schema: {
     properties: {
       ...Object.fromEntries(["userName", "givenName", "sn", "mail", "accountStatus", "city", "country", "displayName", "description",
-        "frUnindexedString1", "custom_tier", "custom_other", "password"].map((name) => [name, text])),
+        "frUnindexedString1", "frIndexedDate1", "custom_tier", "custom_other", "password"].map((name) => [name, text])),
       preferences: { type: "object" }, kbaInfo: { type: "array", items: { type: "object" } }, memberOfOrgIDs: { type: "array", items: text },
       aliasList: { type: "array", items: text },
       frIndexedMultivalued1: { type: "array", items: text },
@@ -96,6 +96,27 @@ describe("idRepository in a journey script", () => {
     // An emptied list is unset again, to a query too.
     const found = await idm.request({ method: "GET", path: "managed/alpha_user", query: { _queryFilter: "aliasList pr" } });
     expect(found.body).toMatchObject({ resultCount: 0 });
+  });
+  it("reads a date back as a script stored it, on a later request and a fork too, until IDM writes another", async () => {
+    const idm = await quiet();
+    const read = "get('fr-attr-idate1')", patch = (value: string) => idm.request({ method: "PATCH", path: `managed/alpha_user/${ID}`,
+      body: [{ operation: "replace", field: "/frIndexedDate1", value }] });
+    expect(await value(`(function(){id.setAttribute('fr-attr-idate1',['2026100112.5Z']);id.store();return ${read};})()`, idm)).toEqual(["2026100112.5Z"]);
+    expect((await stored(idm)).frIndexedDate1).toBe("2026-10-01T12:30:00Z");
+    expect(await value(`(function(){id.setAttribute('givenName',['Other']);id.store();return ${read};})()`, idm)).toEqual(["2026100112.5Z"]);
+    const fork = idm.fork();
+    await patch("2026-10-01T12:30:00.250Z");
+    expect(await value(read, idm)).toEqual(["20261001123000.250Z"]);
+    await patch("2026-10-01T12:30:00Z");
+    expect(await value(read, idm)).toEqual(["20261001123000Z"]);
+    expect(await value(read, fork)).toEqual(["2026100112.5Z"]);
+  });
+  it("keeps the year-one date through an IDM patch of another property", async () => {
+    const idm = await quiet();
+    expect(await value("(function(){id.setAttribute('fr-attr-idate1',['00010101000000Z']);id.store();return 1;})()", idm)).toBe(1);
+    await idm.request({ method: "PATCH", path: `managed/alpha_user/${ID}`, body: [{ operation: "replace", field: "/givenName", value: "Other" }] });
+    expect(await stored(idm)).toMatchObject({ givenName: "Other", frIndexedDate1: "0000-12-30T00:00:00Z" });
+    expect(await value("get('fr-attr-idate1')", idm)).toEqual(["00010101000000Z"]);
   });
   it("an identity already held shows what openidm wrote since", async () => {
     expect(await value(`(function(){openidm.patch('managed/alpha_user/${ID}',null,[{operation:'replace',field:'/givenName',value:'ByIdm'}]);return get('givenName');})()`,

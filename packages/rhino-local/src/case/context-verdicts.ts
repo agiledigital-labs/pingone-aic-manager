@@ -119,7 +119,7 @@ export function judgeOidcClaims(
       miss("oidc", "issued", String(wantIssued), String(issued),
         issued
           ? "oidc.issued: expected AM to fail the token request, but nothing the script did makes it fail"
-          : `oidc.issued: AM would fail the token request after this script (500 server_error: ${effect.refusal})`)
+          : `oidc.issued: AM would fail the token request after this script (${effect.refusal})`)
     );
   }
   const values: { key: "userinfo" | "idToken" | "compositeScopes"; actual: JsonValue; undeclared: boolean }[] = [

@@ -33,6 +33,8 @@ export type Operation = {
   /** The update AIC runs itself on a record that a changed link notifies. */
   notified?: boolean;
 };
+/** By property: what IDM shows of a date, and the text a script stored it in. */
+export type IdentityDates = Record<string, { value: string; text: string }>;
 export type Reply = { status: number; body: JsonValue; rawBody?: string };
 
 export function header(request: RestRequest, name: string): string | undefined {
@@ -42,6 +44,8 @@ export function header(request: RestRequest, name: string): string | undefined {
 export function revision(request: RestRequest): string | undefined {
   const value = header(request, "If-Match");
   if (value !== undefined) return value.replace(/^"|"$/g, "");
+  // A create-only PUT stays one, whatever `_rev` its content holds.
+  if (request.method === "PUT" && header(request, "If-None-Match") === "*") return undefined;
   const body = request.body;
   return body && !Array.isArray(body) && typeof body === "object" && typeof own(body, "_rev") === "string" ? own(body, "_rev") as string : undefined;
 }
@@ -66,6 +70,11 @@ type Touched = { readonly by: Relation; readonly link: Link };
 /** What the caller of an update sees of its relationships. */
 type Shown = { readonly named: boolean; readonly changedByPatch: boolean };
 
+/** Where the errors of a missing, taken or changed record were measured. */
+/** The realm types every tenant has, whose records are directory identities. */
+const REALM_KINDS = ["user", "role", "organization", "assignment", "application", "group"];
+const CONFLICTS = "docs/api/10-managed-objects.md (Errors of a missing, taken or changed record, 2026-12-29)";
+
 export class ManagedStore {
   private cookieKey = randomBytes(32);
   // Body syntax is unmeasured: recognize our opaque tokens by issuance, not a guessed regex.
@@ -73,6 +82,8 @@ export class ManagedStore {
   private readonly records: Map<string, Document>;
   /** Array properties `materialize` injected per record, which a query reads as absent (round-5 P3-6). */
   private materialized = new Map<string, Set<string>>();
+  /** AM reads a date back in the text a script stored; IDM shows it as ISO 8601 (docs/api/14, 2026-12-29). */
+  private dates = new Map<string, IdentityDates>();
   private readonly scripts: Scripts;
   private readonly evidence: Evidence;
   private readonly policy: PolicyEvaluator | undefined;
@@ -124,6 +135,7 @@ export class ManagedStore {
   /** A fork's records are copies of the parent's, so it copies which of their arrays were injected. */
   inheritMaterialized(parent: ManagedStore): void {
     this.materialized = new Map([...parent.materialized].map(([key, names]) => [key, new Set(names)]));
+    this.dates = new Map(structuredClone([...parent.dates]));
   }
 
   /** Token validity knowledge is shared by a fork family; record state remains isolated. */
@@ -135,11 +147,13 @@ export class ManagedStore {
     // Configuration shape checks ran before routing. Finish known absence and
     // implemented rejections before inspecting storage capabilities.
     if (request.method === "POST" && id === undefined && action !== undefined && action !== "create") return this.action(type, id, op);
+    if (request.method === "PUT" && header(request, "If-Match") !== undefined && header(request, "If-None-Match") !== undefined)
+      missing(this.evidence, "a managed PUT with both If-Match and If-None-Match");
     if (request.method === "PATCH" && id !== undefined) refuseNullPatch(request.body, this.evidence);
     if (id !== undefined && (["GET", "PATCH", "DELETE"].includes(request.method) ||
         (request.method === "PUT" && revision(request) !== undefined))) {
       const existing = this.stored(type, id);
-      if (request.method === "DELETE") this.checkRevision(existing, request);
+      if (request.method === "DELETE") this.checkRevision(type, id, existing, request);
     }
     const noneMatch = header(request, "If-None-Match");
     if (noneMatch !== undefined && noneMatch !== "*") missing(this.evidence, "If-None-Match other than star");
@@ -160,7 +174,7 @@ export class ManagedStore {
       if (revision(request) !== undefined) return this.update(type, id, op, false);
       const prepared = await this.prepare(type, id, op, null, "create");
       if (this.records.has(this.key(type, id))) {
-        if (header(request, "If-None-Match") === "*") throw this.exists();
+        if (header(request, "If-None-Match") === "*") throw this.exists(type, id);
         this.evidence.measured("unconditional PUT discards create-chain mutations before update");
         return this.update(type, id, op, true);
       }
@@ -175,15 +189,37 @@ export class ManagedStore {
   private stored(type: ManagedType, id: string): Document {
     const record = this.records.get(this.key(type, id));
     if (!record) {
-      this.evidence.assumed("missing-record message omits tenant directory DN");
-      throw new IdmError(404, "No Such Entry");
+      throw this.absent(`The search base entry '${this.entry(type, id)}' does not exist`);
     }
     return structuredClone(record);
   }
 
-  private exists(): IdmError {
-    this.evidence.assumed("duplicate-create message omits tenant directory DN");
-    return new IdmError(412, "Entry Already Exists");
+  /** The name of the record's directory entry, which the errors of a missing, taken or changed record give. */
+  private entry(type: ManagedType, id: string): string {
+    const [, realm, kind] = /^(alpha|bravo)_(.+)$/.exec(type.name) ?? [];
+    // A tenant's own type is named the same with a realm's prefix (alpha_lock, measured).
+    if (!realm || !kind || !REALM_KINDS.includes(kind)) return `uid=${id},ou=${type.name},ou=managed,dc=openidm,dc=example,dc=com`;
+    if (!["user", "role", "organization"].includes(kind)) this.evidence.assumed(`the directory entry of ${type.name} is named as a role's is`);
+    return `${kind === "user" ? "fr-idm-uuid" : "uid"}=${id},ou=${kind},o=${realm},o=root,ou=identities`;
+  }
+
+  private absent(what: string): IdmError {
+    this.evidence.measured("a read or write of a record that is not there is a 404 NotFoundException naming its directory entry", CONFLICTS);
+    return new IdmError(404, `No Such Entry: ${what}`, undefined, undefined, true);
+  }
+
+  private exists(type: ManagedType, id: string): IdmError {
+    this.evidence.measured("a create on a taken _id is a 412 PreconditionFailedException naming its directory entry", CONFLICTS);
+    return new IdmError(412, `Entry Already Exists: The entry '${this.entry(type, id)}' cannot be added because an entry with that name already exists`,
+      undefined, undefined, true);
+  }
+
+  /** A write that names a revision the record no longer has. */
+  private changed412(type: ManagedType, id: string, expected: string, current: JsonValue | undefined, method: string | undefined): IdmError {
+    this.evidence.measured("a delete, a patch and an update that name a revision the record no longer has are a 412 PreconditionFailedException, each with its own message", CONFLICTS);
+    return new IdmError(412, method === "DELETE"
+      ? `Assertion Failed: Entry ${this.entry(type, id)} cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry`
+      : `The resource could not be accessed because the expected version '${expected}' does not match the current version '${String(current)}'`, undefined, undefined, true);
   }
 
   private invocation(type: ManagedType, id: string, op: Operation, method: string, object: Document | null, oldObject: Document | null, newObject: Document | null): Invocation {
@@ -199,11 +235,11 @@ export class ManagedStore {
     return { request, context: op.context, resourceName: path, object, oldObject, newObject };
   }
 
-  private checkRevision(object: Document, request: RestRequest): void {
+  private checkRevision(type: ManagedType, id: string, object: Document, request: RestRequest): void {
     const expected = revision(request);
     if (expected !== undefined && expected !== "*" && expected !== object._rev) {
-      this.evidence.assumed("revision mismatch message and precondition timing");
-      throw new IdmError(412, "Revision mismatch");
+      this.evidence.assumed("when a write's revision is checked, before its hooks");
+      throw this.changed412(type, id, expected, object._rev, request.method);
     }
   }
 
@@ -237,6 +273,8 @@ export class ManagedStore {
    * an explicitly written `[]` stays unmeasured.
    */
   private remember(key: string, record: Document, injected: Set<string>, patch?: JsonValue): void {
+    const dates = this.dates.get(key) ?? {};
+    for (const [name, { value }] of Object.entries(dates)) if (record[name] !== value) delete dates[name];
     const named = new Set((Array.isArray(patch) ? patch : []).map((op) =>
       op && typeof op === "object" && !Array.isArray(op) ? String(op.field ?? "").replace(/^\//, "").split("/")[0] : ""));
     for (const name of patch === undefined ? [] : this.materialized.get(key) ?? []) {
@@ -275,8 +313,10 @@ export class ManagedStore {
     return record;
   }
 
+  identityDates(key: string): IdentityDates { return structuredClone(this.dates.get(key) ?? {}); }
+
   /** AM writes the directory entry itself: no policy, hook or sync mapping sees it. */
-  storeIdentity(type: ManagedType, id: string, changes: Document): void {
+  storeIdentity(type: ManagedType, id: string, changes: Document, dates: IdentityDates = {}): void {
     const key = `managed/${type.name}/${id}`;
     const row = this.stored(type, id);
     const { userName } = changes;
@@ -288,6 +328,7 @@ export class ManagedStore {
     const injected = new Set<string>();
     this.records.set(key, structuredClone(this.materialize(type, record, injected)));
     this.remember(key, record, injected);
+    if (Object.keys(dates).length) this.dates.set(key, { ...this.dates.get(key), ...dates });
   }
 
   private async read(type: ManagedType, id: string, op: Operation, readHook = true, selectors = fields(op.request.query?._fields)): Promise<Document> {
@@ -764,7 +805,7 @@ export class ManagedStore {
 
   private async create(type: ManagedType, id: string, op: Operation): Promise<Reply> {
     const object = await this.prepare(type, id, op, null, "create");
-    if (this.records.has(this.key(type, id))) throw this.exists();
+    if (this.records.has(this.key(type, id))) throw this.exists(type, id);
     return this.commitCreate(type, id, op, object);
   }
 
@@ -836,9 +877,10 @@ export class ManagedStore {
     for (let attempts = 1; ; attempts++) {
       const reply = await this.attempt(type, id, op, skipRead);
       if (reply) return reply;
-      if (!op.notified && ![undefined, "*"].includes(revision(op.request))) {
-        this.evidence.assumed("concurrent writes are checked again after hooks");
-        throw new IdmError(412, "Revision mismatch");
+      const expected = revision(op.request);
+      if (!op.notified && expected !== undefined && expected !== "*") {
+        this.evidence.assumed("concurrent writes are checked again after hooks, and the one that lost says so as a stale one does (some on the tenant said Assertion Failed instead)");
+        throw this.changed412(type, id, expected, this.stored(type, id)._rev, op.request.method);
       }
       if (attempts === MAX_ATTEMPTS) missing(this.evidence, `a ${op.request.method} of ${this.key(type, id)} that found the record changed on each of ${attempts} attempts; a hook that writes the record it runs for does that`);
       if (op.request.method === "PATCH") this.evidence.measured("a PATCH without a revision is applied again, onUpdate included, when another write changed the record first", "docs/api/10-managed-objects.md");
@@ -862,10 +904,14 @@ export class ManagedStore {
     }
     const answered = (of: readonly Relation[]): Reply =>
       ({ status: 200, body: this.projectVisible(type, this.attach(key, stored, of), selectors, op) });
-    if (!patching && !op.notified && isDocument(op.request.body) && [undefined, "*", stored._rev].includes(revision(op.request))) {
+    if (!patching && !op.notified && isDocument(op.request.body)) {
       const named = namedRelations(type, Object.keys(op.request.body));
       if (this.equalContent(type, key, op, stored, this.attach(key, {}, named))) {
         this.keepsId(type, id, op, op.request.body);
+        if (![undefined, "*", stored._rev].includes(revision(op.request))) {
+          this.evidence.measured("an openidm.update with a revision the record no longer has succeeds when its content is what the record holds", CONFLICTS);
+          if (!op.internal) this.evidence.assumed("so does such a PUT over REST");
+        }
         this.evidence.measured("a PUT whose content is what the record holds runs no hook but the onCreate of one without If-Match, and leaves _rev as it was", RELATIONSHIPS);
         if (named.length > 0 || Object.hasOwn(op.request.body, "_rev") || type.onRetrieve !== undefined) this.evidence.assumed("so does one that names a relationship or its own _rev, and no onRetrieve runs");
         if (this.wide(type)) this.evidence.assumed("a PUT to an explicitly mapped type compares its content without nulls and empty lists");
@@ -879,7 +925,7 @@ export class ManagedStore {
       this.evidence.measured("write pre-read mutations are discarded");
       if (this.records.get(key) !== original) return undefined;
     }
-    this.checkRevision(stored, op.request);
+    this.checkRevision(type, id, stored, op.request);
     const named = op.notified ? [] : namedRelations(type, patching ? patchedNames(op.request.body) : Object.keys(document(op.request.body)));
     const loading = named.length > 0 ? named : relations(type).filter((one) => one.byDefault);
     if (relations(type).length > 0) {
@@ -1001,7 +1047,7 @@ export class ManagedStore {
     const all = relations(type);
     const object = this.attach(key, structuredClone(stored), all);
     if (all.length > 0) this.evidence.measured("a delete's hooks see every relationship of the record", RELATIONSHIPS);
-    this.checkRevision(object, op.request);
+    this.checkRevision(type, id, object, op.request);
     if (/^(?:alpha|bravo)_role$/.test(type.name) && this.links.from(key, "members").length > 0) {
       this.evidence.measured("deleting a role that a user holds is a 409", "docs/api/10-managed-objects.md");
       this.evidence.assumed("that 409 comes before the role's onDelete");
@@ -1013,7 +1059,11 @@ export class ManagedStore {
     await this.scripts.hook(type, "onDelete", invocation);
     if (this.records.get(key) !== original) {
       this.evidence.assumed("concurrent writes are checked again after hooks");
-      throw new IdmError(412, "Revision mismatch");
+      const now = this.records.get(key);
+      if (!now) throw this.absent(`Entry ${this.entry(type, id)} does not exist in the Directory Server`);
+      const expected = revision(op.request);
+      if (expected === undefined || expected === "*") this.evidence.assumed("a delete without a revision whose record another write changed meanwhile is refused as a stale one is");
+      throw this.changed412(type, id, String(expected), now._rev, "DELETE");
     }
     this.projectVisible(type, object, fields(op.request.query?._fields), op); // Faults before the record goes.
     this.sync.check(type.name, "delete");
@@ -1028,6 +1078,7 @@ export class ManagedStore {
     }
     if (touched.length > 0) this.evidence.measured("deleting a record removes its links and notifies the other ends as an unlink does", RELATIONSHIPS);
     this.materialized.delete(key);
+    this.dates.delete(key);
     await this.spread(key, touched, [], op);
     this.evidence.assumed("post-hook mutations affect responses only");
     try {

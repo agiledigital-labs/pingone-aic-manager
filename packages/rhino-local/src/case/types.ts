@@ -82,6 +82,7 @@ export const GIVEN_KEYS = [
   "openidmPriorCalls",
   "identityCustomAttrs",
   "identityCustomAttrsOwnedKeys",
+  "identityDates",
   "bindingOverrides",
   "identityAttributes",
   "engine",
@@ -428,6 +429,8 @@ export interface Given {
   identityCustomAttrs?: Record<string, string[]>;
   /** Historical bag-owned keys, retained across value clears; local carry metadata. */
   identityCustomAttrsOwnedKeys?: Record<string, string[]>;
+  /** The text a script stored in each date, by managed resource path then IDM property; not judged. */
+  identityDates?: Record<string, Record<string, { value: string; text: string }>>;
   /** Local binding replacements, as JavaScript expressions keyed by binding name. */
   bindingOverrides?: Record<string, string>;
   /**
@@ -740,7 +743,9 @@ export interface OidcClaimsExpect {
   /**
    * The id token's script-derived claims: the non-null `values`, with `sub`
    * and `subname` as AM resolves them (see {@link OidcClaimsEffect.idToken}).
-   * AM's own claims (`aud`, `iss`, `exp`, ...) are not included.
+   * AM's own claims (`aud`, `iss`, `exp`, ...) are not included, nor is a
+   * value the script returns for one: a case runs with
+   * `overrideableOIDCClaims` empty.
    */
   idToken?: ExpectedValue;
   /** The returned `compositeScopes`, `null` when absent. Measured to filter nothing. */
@@ -761,7 +766,8 @@ export interface OidcClaimsEffect {
   /**
    * The id token's script-derived claims. `sub` and `subname` come from the
    * returned values when they hold `sub` (and `subname` only if returned),
-   * otherwise from `given.oidc`; every other non-null value is copied.
+   * otherwise from `given.oidc`; every other non-null value of a claim AM
+   * does not write itself is copied. `{}` when the request is refused.
    */
   idToken: JsonObject;
   compositeScopes: JsonValue;
@@ -1399,6 +1405,8 @@ export interface RecordedEffects {
   identityCustomAttrs?: Record<string, string[]>;
   /** Historical bag-owned keys, retained across value clears; local carry metadata. */
   identityCustomAttrsOwnedKeys?: Record<string, string[]>;
+  /** The text a script stored in each date, by managed resource path then IDM property; not judged. */
+  identityDates?: Record<string, Record<string, { value: string; text: string }>>;
 }
 
 /**

@@ -13,6 +13,10 @@ const PARTS = /^(\d{4})(-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?(?:\.(\d+))?(?:Z|([+-]
 export function storeDates(type: ManagedType, object: Document, evidence: Evidence, stored?: Document): void {
   for (const [name, value] of Object.entries(object)) {
     if (typeof value !== "string" || fieldRule(type.name, name) !== "instant") continue;
+    if (stored && value === stored[name] && value.startsWith("0000")) {
+      evidence.assumed("an update leaves a year-zero date it does not change as it is, though it would store one it is sent as year one");
+      continue;
+    }
     const text = value.replace(COMPACT, (_all, year, month, day, hour, minute, second, fraction = "", z = "", sign = "", rest = "") =>
       `${year}-${month}-${day}T${hour}:${minute}:${second}${fraction}${z || `${sign}:${rest}`}`).toUpperCase();
     evidence.assumed("policy and the hooks before the store see a date as it was written, and the store then refuses or converts it");

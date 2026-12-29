@@ -166,13 +166,16 @@ describe("OIDC claims matches the live capture", () => {
     expect(effects.oidc!.returned).toBe("none");
   }, 60_000);
 
-  it("delete on the claims map is a named fault, not a silent removal", async () => {
-    expectHarnessFault("oidc-claims-unmeasured/claims.subname");
-    const error = await run("delete", `delete claims.subname; ({ values: { a: "b" } });`, "token")
-      .then(() => null, (e: unknown) => e);
+  it.each([
+    ["delete on the claims map", "claims.subname", `delete claims.subname; ({ values: { a: "b" } });`],
+    ["a value for a claim AM writes for some requests", "result.values.acr", `({ values: { acr: "9" } });`],
+    ["two claims AM refuses, in an order nobody measured,", "result.values", `({ values: { sub: "", nbf: "bad" } });`],
+  ])("%s is a named fault, not a silent removal", async (_name, what, script) => {
+    expectHarnessFault(`oidc-claims-unmeasured/${what}`);
+    const error = await run("fault", script, "token").then(() => null, (e: unknown) => e);
     expect(error).toBeInstanceOf(CaseRunError);
     const ids = ((error as CaseRunError).response.emulation?.faults ?? []).map((f) => f.id);
-    expect(ids).toContain("oidc-claims-unmeasured/claims.subname");
+    expect(ids).toContain(`oidc-claims-unmeasured/${what}`);
   }, 60_000);
 
   const claimsReturn = (probe: string) => `({ values: { probe: ${probe} } });`;

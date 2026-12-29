@@ -197,3 +197,16 @@ function checkBagKey(key: string, path: string): void {
     );
   }
 }
+
+/** Validate the carried text of stored dates. */
+export function parseIdentityDates(raw: unknown, path: string): NonNullable<Given["identityDates"]> {
+  if (!isPlainObject(raw)) throw new Error(`rhino-local: ${path} is not an object`);
+  for (const [resource, dates] of Object.entries(raw)) {
+    if (!isPlainObject(dates)) throw new Error(`rhino-local: ${path}.${resource} is not an object`);
+    for (const [property, date] of Object.entries(dates)) {
+      if (!isPlainObject(date) || typeof date.value !== "string" || typeof date.text !== "string")
+        throw new Error(`rhino-local: ${path}.${resource}.${property} is not { value, text }`);
+    }
+  }
+  return raw as NonNullable<Given["identityDates"]>;
+}

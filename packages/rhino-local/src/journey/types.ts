@@ -87,19 +87,22 @@ export type AuthenticateRequest = {
   readonly userAgent?: string;
   readonly transactionId?: string;
 };
-/** A cookie the authenticate response sets, beside the session cookie. */
+/** A cookie the authenticate response sets, beside the session cookie. An absent attribute is not sent. */
 export type SetCookie = {
   readonly name: string;
+  /** As the header has it: an empty value is `""`, two quotes. */
   readonly value: string;
   /** HTTP date, as the tenant's `Expires` attribute. */
-  readonly expires: string;
-  readonly path: string;
+  readonly expires?: string;
+  /** Seconds, beside `expires`. */
+  readonly maxAge?: number;
+  readonly path?: string;
   readonly secure: boolean;
   readonly httpOnly: boolean;
   readonly sameSite: "lax" | "strict" | "none";
   /**
-   * The tenant's host, which the engine sets as the persistent cookie's `Domain` (doc 25 measured
-   * "the tenant Domain"): the host of the request `url`, else of `JourneyOptions.origin`.
+   * A custom cookie's own. For the persistent cookie, the tenant's host, which the engine sets (doc 25
+   * measured "the tenant Domain"): the host of the request `url`, else of `JourneyOptions.origin`.
    */
   readonly domain?: string;
 };

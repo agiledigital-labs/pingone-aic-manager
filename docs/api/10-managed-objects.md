@@ -159,7 +159,7 @@ way but is not a hard multi-master mutex.
 
 Exact duplicate-create error, as caught in an IDM script (verified 2026-06-10):
 a Rhino-wrapped Java exception — `e.name === "JavaException"`,
-`e.javaException.getClass().getName() === "org.forgerock.json.resource.PreconditionFailedException"`,
+`e.javaException.getClass().getName() == "org.forgerock.json.resource.PreconditionFailedException"`,
 `e.message` starts
 `org.forgerock.json.resource.PreconditionFailedException: Entry Already Exists: The entry 'uid=<id>,ou=alpha_lock,ou=managed,dc=openidm,dc=example,dc=com' …`,
 and **`e.code` is undefined** (there is no numeric code property — match on the
@@ -599,21 +599,12 @@ wherever both ran.
   `org.forgerock.json.resource.ForbiddenException`, and
   `String(e.javaException.getDetail())` is CREST's **one-line** JsonValue
   form, `{ "result": false, "failedPolicyRequirements": [ { "policyRequirements": [ { "policyRequirement": "NOT_NULL" } ], "property": "zready" } ] }`
-  (probe-pol and probe-def, 2026-11-08). The rhino-local IDM emulator
-  reproduces three of those reads — `getCode()`, `getReason()` and
-  `String(getDetail())` — and faults every other member of `e.javaException`
-  as `idm-exception/unmeasured`, because its exception is not a CREST class
-  and would otherwise answer for the wrong one. That includes **reading
-  `getClass`**, although `getClass().getName()` is measured: a stand-in for
-  the Java method and class could not be made indistinguishable from Rhino's
-  native ones (function names, source text, arity and receiver checks,
-  identity, the Java string returned, engine diagnostics; three review rounds,
-  sol-e15ab r4–r6). Match on `e.message`, which names the class. Membership
-  follows the same gate: `name in e.javaException` is `true` for those members
-  and for `getClass`, and faults for any other name; `Object.keys`, `for…in` and `JSON.stringify` fault, since no
-  probe listed AIC's members. `Object.getOwnPropertyNames` is Rhino's
-  `TypeError` for any Java object, before the object is asked (assumed the same
-  on AIC's Rhino; not probed).
+  (probe-pol and probe-def, 2026-11-08). The rhino-local IDM emulator reproduces those reads, and faults the read of a
+  member no probe read as `idm-exception/unmeasured`; `name in e.javaException` only says whether it exists.
+  `Object.keys`, `for…in` and `JSON.stringify` fault, since no probe listed AIC's
+  members. `Object.getOwnPropertyNames` is Rhino's `TypeError` for any Java
+  object, before the object is asked (assumed the same on AIC's Rhino; not
+  probed).
 
 Not measured: `PATCH replace` with `null` beyond the existing 400 rows, a
 `PATCH` operation with no `value` key (rhino-local treats it as `value: null`
@@ -650,6 +641,39 @@ Three consequences worth carrying:
   erases the value. Adding a `required`
   property to an object that already has records is likewise not retroactive:
   existing records stay without it, and `GET` → `PUT` of one still returns 200.
+
+### Errors of a missing, taken or changed record (verified 2026-12-29)
+
+What a script in a custom endpoint catches. The class is
+`e.javaException.getClass().getName()`, each in `org.forgerock.json.resource`;
+`getDetail()` is `null` in every row. REST sends the same messages
+HTML-escaped.
+
+| Call                                                                                | Class, code                        | Message                                                                                                                                                                    |
+| ----------------------------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openidm.delete` with a revision the record no longer has                           | `PreconditionFailedException`, 412 | `Assertion Failed: Entry <dn> cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry` |
+| `openidm.patch` with such a revision, or an `openidm.update` that changes something | `PreconditionFailedException`, 412 | `The resource could not be accessed because the expected version '<rev>' does not match the current version '<rev>'`                                                       |
+| `openidm.update` with such a revision and the content the record already holds      | none                               | it succeeds and writes nothing                                                                                                                                             |
+| `openidm.create` on an id that is taken                                             | `PreconditionFailedException`, 412 | `Entry Already Exists: The entry '<dn>' cannot be added because an entry with that name already exists`                                                                    |
+| any of them, on a record that is not there                                          | `NotFoundException`, 404           | `No Such Entry: The search base entry '<dn>' does not exist`                                                                                                               |
+
+`<dn>` is `uid=<id>,ou=<type>,ou=managed,dc=openidm,dc=example,dc=com` for a
+custom type, and `fr-idm-uuid=<id>,ou=user,o=alpha,o=root,ou=identities` for an
+`alpha_user`.
+
+**A delete that loses a race is a 404, not a 412.** Six requests at once
+deleted one record with its current revision: one succeeded, and every other
+caught `NotFoundException`, with the message above or `No Such Entry: Entry
+<dn> does not exist in the Directory Server`. So code that redeems a one-time
+record by deleting it has to treat `NotFoundException` as "already used", and
+`PreconditionFailedException` as "changed since it was read".
+
+Six patches or updates at once with the current revision: one succeeded and the
+rest were 412s, with the message above or `Assertion Failed: Entry <dn> cannot
+be modified because …`. Six creates of one id: one succeeded and the rest were
+`Entry Already Exists`. A patch that raced a delete was a 404, or once a 400
+`BadRequestException`, `Error: object and properties were not provided in
+request content, and they are unable to be retrieved.`
 
 ### What each schema key does (verified 2026-12-24)
 

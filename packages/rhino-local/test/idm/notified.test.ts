@@ -285,11 +285,13 @@ describe("a write", () => {
   });
 });
 
-it("a PUT of the same content with a stale revision is a 412", async () => {
-  const tenant = new Tenant([type("t", {})]);
+// Measured 2026-12-29 with openidm.update (docs/api/10).
+it("a PUT with a stale revision is a 412 only when it changes something", async () => {
+  const tenant = new Tenant([type("t", {}, {})]);
   await tenant.make("t/1");
   await tenant.patch("t/1", { "/name": "2" });
-  expect(await tenant.call("PUT", "t/1", { name: "2" }, {}, { "If-Match": "0" })).toMatchObject({ status: 412 });
+  expect(await tenant.call("PUT", "t/1", { name: "2" }, {}, { "If-Match": "0" })).toMatchObject({ status: 200, body: { _rev: "1" } });
+  expect(await tenant.call("PUT", "t/1", { name: "3" }, {}, { "If-Match": "0" })).toMatchObject({ status: 412 });
 });
 
 it.each([[2, false], [3, true]])("a cycle of %i records says that where it stops is assumed: %s", async (size, assumed) => {

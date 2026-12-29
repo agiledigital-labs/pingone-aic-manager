@@ -1468,6 +1468,64 @@ saved.
 Not measured: a profile older than `expiration` days, `useScript: true`, and whether a `false`
 match updates the date.
 
+## Set Custom Cookie (2026-12-29)
+
+Measured on the sandbox tenant, 2026-12-29, with throwaway `zz`-prefixed objects that were
+deleted and re-read as 404 afterwards. The drivers were one-off scripts and are not committed.
+
+`SetCustomCookieNode` has the one outcome `outcome` and puts a `Set-Cookie` header on the response:
+
+    zzc=v1; Expires=Tue, 29 Dec 2026 06:22:44 GMT; Max-Age=60; Path=/zz; Domain=example.com; Secure; HttpOnly; SameSite=lax
+
+- **It is on whatever response the request ends with**: a success, a 401, the empty 500 of a
+  journey with no user, or the callbacks of a later node. The response to the answer does not
+  repeat it. A node in an inner tree works the same.
+- AM's own session cookies come after it. Two nodes give two headers in order, also under one name.
+- A later script's `requestCookies` in the same request does not have it.
+- **`Secure` is always sent**, whatever `useSecureCookie` says. `SameSite` is always sent, in lower
+  case.
+- `maxAge` above 0 is sent as `Expires` and `Max-Age`. 0 or less is sent as an `Expires` of now or
+  earlier, with no `Max-Age`. Without it the cookie has neither.
+- An absent or empty `path` or `domain` is not sent. Otherwise it goes as it is (`/a b`, `zz`,
+  `.example.com`), a path only up to a `;`.
+- The value ends at its first `;`, and loses its double quotes and outer spaces, so JSON does not
+  survive: `{"a":1}` is sent as `{a:1}`. Everything else tried goes as it is, unencoded: inner
+  spaces, tabs, `,`, `=`, `%20`, a backslash, `é`. So do odd names (`zz bad`, `$zz`, `zz=x`).
+
+Refused with a 400 when the node is saved: an empty `value`, a `maxAge` that is a string, a
+`sameSite` other than `STRICT`, `LAX` or `NONE`, and a placeholder for an ESV the tenant lacks.
+
+**In a Configuration Provider** the script's `config` is read more loosely, and not all alike:
+
+| `config`                                                           | Result                                 |
+| ------------------------------------------------------------------ | -------------------------------------- |
+| no `sameSite`, or null, or any text but `STRICT`, `LAX` and `NONE` | `CONFIGURATION_FAILED`                 |
+| `maxAge` 60, `60.5` or `"60"`                                      | 60                                     |
+| `maxAge` null                                                      | none                                   |
+| `maxAge` `""`, `" 60"`, `"abc"` or `true`                          | `CONFIGURATION_FAILED`                 |
+| `useHttpOnlyCookie` `true` or `"true"`                             | `HttpOnly`                             |
+| `useHttpOnlyCookie` `false`, null, `1`, `"zz"`, or absent          | not `HttpOnly`                         |
+| `path` or `domain` null; `""`; `5`                                 | not sent; `Path=`; `Path=5.0`          |
+| `value` missing, null or `""`                                      | `zzc=""`                               |
+| `value` `5`; `true`; `{a: 1}`; `["a"]`                             | `5.0`; `true`; `[object Object]`; `""` |
+| `name` missing, null or `""`                                       | 401 `Login failure`, no cookie         |
+| `name` `"zz;c"` with a value                                       | `zz=""`                                |
+
+A provider script whose source has a placeholder for an ESV the tenant lacks is refused when it is
+saved: 400 `Invalid character sequence in script`.
+
+Not measured: control characters, and characters outside Latin-1; in a provider's `config`, a
+`useHttpOnlyCookie` that is a list, a map or `"TRUE"`.
+
+## A journey with noSession (2026-12-29)
+
+Measured in the same runs. With `noSession: true` a journey that succeeds answers 200
+`{"successUrl": "/enduser/?realm=/alpha", "realm": "/alpha"}`, with no `tokenId` and no session
+cookie. It still needs a shared `username`: without one the answer is the empty 500.
+
+Not measured: `noSession` on an inner tree, on a journey run under a session, or with session
+properties or a persistent cookie.
+
 ## Not yet measured
 
 None of these was exercised; do not build on them as measured:
@@ -1495,5 +1553,5 @@ None of these was exercised; do not build on them as measured:
 - Any of the nodes in "Built-in node types" inside a Page (except those in
   "Nodes as Page children"), inside an inner tree, or with a configuration
   other than the one listed there.
-- Any of this in realm `bravo` or under a `noSession` / `transactionalOnly`
-  tree.
+- Any of this in realm `bravo` or under a `transactionalOnly` tree; under a
+  `noSession` tree, anything but its success.

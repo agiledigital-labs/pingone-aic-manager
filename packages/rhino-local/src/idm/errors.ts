@@ -32,6 +32,8 @@ const classes: Record<number, string> = {
   501: "NotSupportedException", 503: "ServiceUnavailableException",
 };
 
+const className = (status: number): string => `org.forgerock.json.resource.${classes[status] ?? "ResourceException"}`;
+
 export class IdmError extends Error {
   readonly status: number;
   readonly body: Document;
@@ -52,12 +54,12 @@ export class IdmError extends Error {
     if (rawBody !== undefined) this.rawBody = rawBody;
   }
 
-  /** A 404 with no detail carries a Java null, measured 2026-11-08 (`String(getDetail())` is "null"); other statuses keep `{}`. */
+  /** A 404 or 412 with no detail carries a Java null, measured 2026-11-08 and 2026-12-29 (`String(getDetail())` is "null"); other statuses, and a class of its own, keep `{}`. */
   host(): HostCallError {
     return new HostCallError({
-      class: this.javaClass ?? `org.forgerock.json.resource.${classes[this.status] ?? "ResourceException"}`,
+      class: this.javaClass ?? className(this.status),
       message: this.message, code: this.status, reason: String(this.body.reason),
-      detail: this.body.detail ?? (this.status === 404 ? null : {}),
+      detail: this.body.detail ?? (!this.javaClass && (this.status === 404 || this.status === 412) ? null : {}),
     });
   }
 }
@@ -114,8 +116,10 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     throw failure(500, String(thrown.message ?? thrown.value ?? diagnostic));
   }
   if (thrown?.kind === "javaException" && typeof thrown.code === "number") {
-    evidence.assumed(`${context}: host CREST exception preserves status and detail`);
-    throw failure(thrown.code, String(thrown.message ?? diagnostic), thrown.detail ?? {});
+    evidence.assumed(`${context}: host CREST exception preserves class, status and detail`);
+    const own = typeof thrown.class === "string" && thrown.class !== className(thrown.code) ? thrown.class : undefined;
+    // `host()` gives a missing detail back as the null it was.
+    throw new IdmError(thrown.code, String(thrown.message ?? diagnostic), thrown.detail ?? undefined, undefined, endpoint, undefined, own);
   }
   if (context === "onCreate" && thrown?.kind === "error" && String(thrown.message).startsWith("Error:")) {
     evidence.measured("onCreate: Error throw yields generic 500");

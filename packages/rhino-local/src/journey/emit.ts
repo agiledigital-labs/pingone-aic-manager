@@ -391,13 +391,13 @@ export class RequestLog {
    * being the user's `_id` for an identified user and the anonymous user's name otherwise.
    * UNMEASURED: whether the session-hook lines precede a success as they precede a failure.
    */
-  treeSucceeded(tree: string, authLevel: unknown, username: string, universalId?: string): void {
+  treeSucceeded(tree: string, authLevel: unknown, username: string, universalId?: string, session = true): void {
     this.sessionHook();
     const dn = `id=${universalId ?? username},ou=user,o=${this.realm},ou=services,ou=am-config`;
     // Measured 2026-11-25: the session's creation is an am-activity record between the last node
     // record and the tree record; its `objectId` is the journey's tracking id, and `runAs` and
     // `userId` name the user's DN.
-    this.audit("am-activity", "activity", {
+    if (session) this.audit("am-activity", "activity", {
       component: "Session",
       eventName: "AM-SESSION-CREATED",
       objectId: this.trackingId(),

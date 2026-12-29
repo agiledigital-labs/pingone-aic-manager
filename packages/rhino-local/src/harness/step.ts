@@ -118,6 +118,12 @@ export function carryGiven(
   if (effects.identityCustomAttrs !== undefined) {
     next.identityCustomAttrs = clone(effects.identityCustomAttrs);
   }
+  if (effects.identityDates !== undefined) {
+    next.identityDates = clone(effects.identityDates);
+  } else {
+    // The pass left no stored date, so an earlier one's text is not its record's.
+    delete next.identityDates;
+  }
   if (effects.identityCustomAttrsOwnedKeys !== undefined) {
     next.identityCustomAttrsOwnedKeys = clone(effects.identityCustomAttrsOwnedKeys);
   }

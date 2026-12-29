@@ -2132,3 +2132,42 @@ when required"):
   `defaultAcrValues`.
 - A `defaultAcrValues` entry that `loaMapping` maps to `[Empty]` sends every
   `authorize` to the login page for a journey called `[Empty]`.
+
+## 2026-12-29 — one broken AM script entry takes down every script in its realm
+
+Seen on the sandbox's `alpha` realm.
+
+**Symptom.** Every `/am/json{realm-path}/scripts` request answers `500` with an
+empty message: the list, any id, an id that does not exist, `PUT` and `DELETE`.
+Every scripted node in the realm fails. `bravo`, journeys, OAuth2 clients and
+IDM keep working.
+
+**How to recognise it.** `am-core` has these two errors for each failed request:
+
+```text
+Sub-config '<script-id>' of type 'ScriptConfigurations' in realm '/alpha' returned null (possible stale name list or corrupt config entry)
+java.lang.NullPointerException
+```
+
+The first names the script that is broken.
+
+**Likely cause.** Two probes were creating and deleting scripts in the realm at
+the same time, one of them from four threads. The broken id was one of theirs.
+Which request did it is not known, and it was not reproduced on purpose.
+
+**What did not help.** Deleting the script three times and writing it back once,
+all `500`.
+
+**What cleared it.** A tenant restart, then waiting:
+
+1. `POST /environment/startup?_action=restart` at 06:34:43Z.
+2. `GET /environment/startup` said `ready` at 06:37:46Z. Scripts still answered
+   `500`, with the same log entry, until at least 06:37:56Z.
+3. A few minutes later the list answered `200` twelve times out of twelve, the
+   broken id was a plain `404`, and the other scripts could be read and deleted.
+
+So `ready` is not the end of it: check the script list again some minutes later
+before deciding that a restart failed. The broken script was gone afterwards, so
+restore it from the local copy if it was wanted.
+
+**Avoid it.** Create and delete AM scripts one request at a time in a realm.

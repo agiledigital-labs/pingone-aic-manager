@@ -637,6 +637,13 @@ curl -X PUT "$TENANT_BASE_URL/am/json/realms/root/realms/alpha/scripts/$ID" \
   the empty-source update and returned the sandbox to 13 LIBRARY scripts,
   confirming no residue from that test. The implementing agent did not
   run either tenant check.
+- **Do not create or delete AM scripts from several requests at once in one
+  realm.** On 2026-12-29 two probes did, and left a script whose name was still
+  listed with no content behind it. Every script read, write and delete in that
+  realm then answered an empty `500`, the list and unknown ids included, and
+  every scripted node failed. The other realm, journeys and OAuth2 clients were
+  unaffected. What AM logs and how it was cleared:
+  [99, 2026-12-29](99-quirks-and-open-questions.md#2026-12-29--one-broken-am-script-entry-takes-down-every-script-in-its-realm).
 - **`creationDate` / `lastModifiedDate`** are epoch milliseconds, not ISO 8601
   (unlike ESVs which use ISO 8601). Be careful when serializing.
 - **Realm-scoped storage.** A script ID can exist in alpha but not bravo, or

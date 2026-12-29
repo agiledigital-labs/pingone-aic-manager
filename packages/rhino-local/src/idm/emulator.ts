@@ -11,7 +11,7 @@ import { validateDeclarations } from "./declarations.ts";
 import { document, isDocument, own } from "./document.ts";
 import { endpoint } from "./endpoints.ts";
 import { escapeError, IdmError, invalidInput, missing } from "./errors.ts";
-import { header, ManagedStore, type Operation, type Reply } from "./managed.ts";
+import { header, type IdentityDates, ManagedStore, type Operation, type Reply } from "./managed.ts";
 import { Evidence } from "./provenance.ts";
 import { RuntimeScripts, type RuntimeScriptProvider } from "./runtime-scripts.ts";
 import { Scripts } from "./scripts.ts";
@@ -141,12 +141,15 @@ export class IdmEmulator {
    */
   readIdentity(resource: string, id: string): Document | null { return this.managed.readIdentity(`${resource}/${id}`); }
 
+  /** The dates of a record that still hold what a script stored, with the text it stored. */
+  identityDates(resource: string, id: string): IdentityDates { return this.managed.identityDates(`${resource}/${id}`); }
+
   /** What an AM identity's `store()` leaves in the record: each property's new value, null for a removed one. */
-  async storeIdentity(resource: string, id: string, changes: Document): Promise<void> {
+  async storeIdentity(resource: string, id: string, changes: Document, dates: IdentityDates = {}): Promise<void> {
     await this.evidence.run(async () => {
       const type = this.config.managedType(resource.replace(/^managed\//, ""));
       if (!type) missing(this.evidence, `managed type: ${resource}`);
-      this.managed.storeIdentity(type, id, changes);
+      this.managed.storeIdentity(type, id, changes, dates);
     });
   }
 
