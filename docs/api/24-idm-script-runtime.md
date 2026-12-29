@@ -150,6 +150,27 @@ field names. `null` and `[]` mean every field. A string, an object or a number i
 | `includeCauseInJsonValue()` | the exception itself                                                                 |
 | `isServerError()`           | `false` for the 4xx failures tried                                                   |
 
+#### The class of `e.javaException` (verified 2026-12-29)
+
+Read on a `NotFoundException` and a `PreconditionFailedException`, in a custom endpoint:
+
+| Expression, with `j = e.javaException`                                                                  | Result                                                                |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `j.getClass().getName()`, `j.getClass().name`, `j["class"].name`, `getTypeName()`, `getCanonicalName()` | `org.forgerock.json.resource.<Class>`, a Java string                  |
+| `j.getClass().getSimpleName()`, `.simpleName`                                                           | `<Class>`                                                             |
+| `String(j.getClass())`, `j.getClass().toString()`                                                       | `class org.forgerock.json.resource.<Class>`                           |
+| `j.getClass().getPackage().getName()`                                                                   | `org.forgerock.json.resource`                                         |
+| `j.getClass().getSuperclass().getName()`                                                                | `org.forgerock.json.resource.ResourceException`                       |
+| `j.getClass() === j.getClass()`, `j.getClass().isInstance(j)`                                           | `true`                                                                |
+| `j.getClass().nope`                                                                                     | `undefined`                                                           |
+| `j.getClass(1)`                                                                                         | `InternalError: Can't find method java.lang.Object.getClass(number).` |
+
+**Compare the name with `==` or `String(…)`, never `===` or `switch`**: a Java string is an
+object, so `getName() === "org.forgerock…"` is `false` and a `switch` on it misses.
+`endsWith`, `indexOf` and `match` work on it, and `length` is a method.
+`docs/api/10` ("Errors of a missing, taken or changed record") says which class each
+conflict throws.
+
 A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
 is `false`).
 

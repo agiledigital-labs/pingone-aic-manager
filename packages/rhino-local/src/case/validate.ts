@@ -1,4 +1,4 @@
-import { normaliseIdentitySeeds } from "./identity.ts";
+import { normaliseIdentitySeeds, parseIdentityDates } from "./identity.ts";
 import { CaseValidationError, validationFaultId } from "./validation-fault.ts";
 import { loadContext } from "../load.ts";
 import { bindingsJsonPath } from "../paths.ts";
@@ -330,6 +330,9 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   }
   if (raw.identityCustomAttrsOwnedKeys !== undefined) {
     given.identityCustomAttrsOwnedKeys = raw.identityCustomAttrsOwnedKeys as Record<string, string[]>;
+  }
+  if (raw.identityDates !== undefined) {
+    given.identityDates = parseIdentityDates(raw.identityDates, `${path}.identityDates`);
   }
   if (raw.openidmPriorCalls !== undefined) {
     given.openidmPriorCalls = parseCallCounts(raw.openidmPriorCalls, `${path}.openidmPriorCalls`);

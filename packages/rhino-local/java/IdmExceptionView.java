@@ -1,6 +1,7 @@
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import org.mozilla.javascript.Context;
 import org.mozilla.javascript.NativeJavaObject;
 import org.mozilla.javascript.Scriptable;
 
@@ -11,12 +12,9 @@ import org.mozilla.javascript.Scriptable;
  * answering for the wrong class. Measured (2026-11-08 and 2026-12-27, docs/api/24): the message,
  * code, reason, detail and server-error getters, each also as a bean property.
  *
- * <p>{@code getClass} faults on read (sol-e15ab r6). AIC's {@code getClass().getName()} is measured,
- * but a hand-built stand-in for the method and the class it returns could not be made
- * indistinguishable from Rhino's native Java method and class: function names, source text,
- * receiver and arity checks, identity across exceptions, the Java string the name returns, and
- * engine diagnostics that read the implementation class directly all differed, across three review
- * rounds. The CREST class is in {@code e.message} / {@code String(e)}, which are measured.
+ * <p>{@code getClass()}, and the {@code class} bean, answer an {@link IdmClassView} built from the class
+ * the error names (measured 2026-12-29, docs/api/24). The method is Rhino's own wrapper of
+ * {@code Object.getClass}, so its text and arity error are Rhino's.
  *
  * <p>Membership answers from AIC's own member list (measured 2026-12-27): {@code name in view} is
  * {@code true} for a listed name and {@code false} for any other, whose read is {@code undefined}.
@@ -44,25 +42,33 @@ final class IdmExceptionView extends NativeJavaObject {
       "code", "detail", "reason", "message", "localizedMessage", "serverError"));
   /** The rest of AIC's member list: they exist there, and reading one here faults. */
   private static final Set<String> UNREPRODUCED = new HashSet<String>(Arrays.asList(
-      "addSuppressed", "asPromise", "cacheControl", "cause", "class", "equals", "fillInStackTrace", "getCacheControl",
-      "getCause", "getClass", "getResourceApiVersion", "getStackTrace", "getSuppressed", "hashCode",
+      "addSuppressed", "asPromise", "cacheControl", "cause", "equals", "fillInStackTrace", "getCacheControl",
+      "getCause", "getResourceApiVersion", "getStackTrace", "getSuppressed", "hashCode",
       "includeCauseInJsonValue", "initCause", "notify", "notifyAll", "printStackTrace", "resourceApiVersion",
       "setDetail", "setReason", "setResourceApiVersion", "setStackTrace", "stackTrace", "suppressed", "toJsonValue", "wait"));
   private final transient HostCalls.HostException exception;
+  private transient Object getClass;
 
   IdmExceptionView(Scriptable scope, HostCalls.HostException exception) {
     super(scope, exception, HostCalls.HostException.class);
     this.exception = exception;
   }
 
+  /** The class the error names, as a script sees it. */
+  Object type(Context cx, Scriptable scope) {
+    return cx.getWrapFactory().wrapAsJavaObject(cx, scope, exception.type(), null);
+  }
+
   @Override
   public Object get(String name, Scriptable start) {
     if (ADMITTED.contains(name)) return super.get(name, start);
     if ("getClass".equals(name)) {
-      throw exception.unmeasured("e.javaException.getClass (AIC's getClass().getName() is measured, but this emulator cannot reproduce the Java method and class faithfully; the CREST class is in e.message and String(e))");
+      if (getClass == null) getClass = new IdmClassView.GetClass(parent);
+      return getClass;
     }
+    if ("class".equals(name)) return type(Context.getCurrentContext(), parent);
     if (UNREPRODUCED.contains(name)) {
-      throw exception.unmeasured("e.javaException." + name + " (supported: the getters getMessage, getCode, getReason, getDetail, getLocalizedMessage and isServerError, their bean properties, and toString)");
+      throw exception.unmeasured("e.javaException." + name + " (supported: the getters getMessage, getCode, getReason, getDetail, getLocalizedMessage and isServerError, their bean properties, toString and getClass)");
     }
     // for…in asks for an __iterator__ before it enumerates.
     if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
@@ -82,7 +88,7 @@ final class IdmExceptionView extends NativeJavaObject {
     if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
     // JSON.stringify asks for a toJSON before it serializes.
     if ("toJSON".equals(name)) throw exception.unmeasured("JSON.stringify of e.javaException");
-    return ADMITTED.contains(name) || UNREPRODUCED.contains(name);
+    return ADMITTED.contains(name) || "getClass".equals(name) || "class".equals(name) || UNREPRODUCED.contains(name);
   }
 
   @Override

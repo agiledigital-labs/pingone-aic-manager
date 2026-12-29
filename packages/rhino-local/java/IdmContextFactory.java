@@ -119,11 +119,12 @@ final class IdmContextFactory extends ContextFactory {
     cx.setInstructionObserverThreshold(timeoutMs > 0 ? 1000 : 0);
   }
 
-  /** Wraps a caught tenant exception in its member gate; everything else as Rhino would. */
+  /** Wraps a caught tenant exception, and its class, in their member gates; everything else as Rhino would. */
   private static final WrapFactory WRAP = new WrapFactory() {
     @Override
     public Scriptable wrapAsJavaObject(Context cx, Scriptable scope, Object value, Class<?> staticType) {
       if (value instanceof HostCalls.HostException) return new IdmExceptionView(scope, (HostCalls.HostException) value);
+      if (value instanceof IdmClassView.Answers) return new IdmClassView(scope, (IdmClassView.Answers) value);
       return super.wrapAsJavaObject(cx, scope, value, staticType);
     }
   };

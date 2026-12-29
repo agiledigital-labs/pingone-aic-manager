@@ -17,9 +17,6 @@ const ERR = `function err(e) {
   try { o.reason = String(e.javaException.getReason()); } catch (x) { o.reason = "n/a"; }
   return o;
 }`;
-// getClass faults on read (sol-e15ab r6), so the field comparisons use the capture without its jclass
-// line; the class is still compared, through e.message. The verbatim ERR is driven below and must fault.
-const ERR_FIELDS = ERR.replace(/^ {2}try \{ o\.jclass = .*\n/m, "");
 
 // The probes' shared properties (probe-pol note.md); zzemu_pol has required: [], zzemu_pol2 no required key.
 const properties = { text: { type: "string" }, zready: { type: "boolean", default: true } };
@@ -30,6 +27,7 @@ const forbidden = (detail: string) => ({
   name: "JavaException",
   message: "org.forgerock.json.resource.ForbiddenException: Policy validation failed",
   str: "JavaException: org.forgerock.json.resource.ForbiddenException: Policy validation failed",
+  jclass: "org.forgerock.json.resource.ForbiddenException",
   code: 403,
   detail,
   reason: "Forbidden",
@@ -41,7 +39,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   afterAll(async () => { await runner?.close(); });
   const observe = async (call: string) => {
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol, pol2] } }), runner);
-    const response = await runner.eval({ engine: "idm", source: `${ERR_FIELDS} var out; try { ${call}; out = "no error"; } catch (e) { out = err(e); } out;` },
+    const response = await runner.eval({ engine: "idm", source: `${ERR} var out; try { ${call}; out = "no error"; } catch (e) { out = err(e); } out;` },
       { onCall: emu.onCall });
     expect(response.error).toBeNull();
     return response.value;
@@ -65,9 +63,9 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   // compared exactly; the message names a record rather than a type, and is the emulator's own.
   it("probe-def's 404: NotFoundException, reason Not Found, and a Java-null detail", async () => {
     const observed = await observe("openidm.delete('managed/zzemu_pol/zzemu-nope', null)") as Record<string, unknown>;
-    const { name, code, detail, reason } = observed;
-    expect({ name, code, detail, reason }).toEqual({
-      name: "JavaException", code: 404, detail: "null", reason: "Not Found",
+    const { name, jclass, code, detail, reason } = observed;
+    expect({ name, jclass, code, detail, reason }).toEqual({
+      name: "JavaException", jclass: "org.forgerock.json.resource.NotFoundException", code: 404, detail: "null", reason: "Not Found",
     });
     expect(observed.str).toBe(`JavaException: ${String(observed.message)}`);
     expect(observed.message).toMatch(/^org\.forgerock\.json\.resource\.NotFoundException: /);
@@ -83,10 +81,12 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["Object.keys", "Object.keys(e.javaException)"],
     ["for…in", "(function () { var k = []; for (var x in e.javaException) k.push(x); return k; })()"],
     ["JSON.stringify", "JSON.stringify(e.javaException)"],
-    // sol-e15ab r6: reading getClass faults, so neither the class nor the method object is observable.
-    ["reading getClass without calling it", "e.javaException.getClass"],
-    ["the measured idiom getClass().getName()", "String(e.javaException.getClass().getName())"],
-    ["the probes' own capture function", "err(e)"],
+    ["a member of the class no probe read", "e.javaException.getClass().getModifiers()"],
+    ["its bean property", "e.javaException.getClass().modifiers"],
+    ["a member of its package", "String(e.javaException.getClass().getPackage())"],
+    ["Object.keys of the class", "Object.keys(e.javaException.getClass())"],
+    ["JSON.stringify of the class", "JSON.stringify(e.javaException['class'])"],
+    ["the class above ResourceException", "e.javaException.getClass().getSuperclass().getSuperclass()"],
   ])("%s faults idm-exception/unmeasured", async (_name, read) => {
     expectHarnessFault("idm-exception/unmeasured");
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
@@ -125,6 +125,88 @@ describe("a caught emulated CREST error matches the captured observation", () =>
       code: 403, reason: "Forbidden", same: true, detail: true, server: [false, false],
       has: [true, true, true, false], absent: "undefined",
     });
+  });
+
+  // docs/api/24 (2026-12-29): each expression and answer is a row of the probe, run on both exceptions.
+  it.each([
+    ["NotFoundException", "openidm['delete']('managed/zzemu_pol/one', null)"],
+    ["PreconditionFailedException", "openidm.create('managed/zzemu_pol', 'taken', {})"],
+  ])("getClass() of a caught %s answers as captured", async (simple, call) => {
+    const full = `org.forgerock.json.resource.${simple}`;
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const rows: [string, unknown][] = [
+      ["j.getClass().getName()", `object:${full}`], ["j.getClass().getSimpleName()", `object:${simple}`],
+      ["j.getClass().getCanonicalName()", `object:${full}`], ["j.getClass().getTypeName()", `object:${full}`],
+      ["j.getClass()", `object:class ${full}`], ["j.getClass().toString()", `object:class ${full}`],
+      ["j['class'].name", `object:${full}`], ["j.getClass().name", `object:${full}`], ["j.getClass().simpleName", `object:${simple}`],
+      ["j.getClass().getSuperclass().getName()", "object:org.forgerock.json.resource.ResourceException"],
+      ["j.getClass().getPackage().getName()", "object:org.forgerock.json.resource"],
+      ["j.getClass() === j.getClass()", "boolean:true"], ["j.getClass() == j.getClass()", "boolean:true"], ["j.getClass().equals(j.getClass())", "boolean:true"],
+      [`j.getClass().getName() == '${full}'`, "boolean:true"], [`j.getClass().getName() === '${full}'`, "boolean:false"],
+      [`(function(){switch(j.getClass().getName()){case '${full}':return 'hit';default:return 'miss';}})()`, "string:miss"],
+      ["j.getClass().getName().endsWith('Exception')", "boolean:true"], [`j.getClass().getName().indexOf('${simple}')`, "number:28"],
+      [`/${simple}/.test(j.getClass().getName())`, "boolean:true"], ["j.getClass().getName().length()", `number:${full.length}`],
+      ["j.getClass().getName().length", "function:function length() {/*\nint length()\n*/}\n"],
+      ["JSON.stringify({a:j.getClass().getName()})", `string:{"a":"${full}"}`],
+      ["j.getClass", "function:function getClass() {/*\njava.lang.Class getClass()\n*/}\n"],
+      ["j.getClass().isInstance(j)", "boolean:true"], ["j.getClass().nope", "undefined:undefined"],
+      ["'getName' in j.getClass()", "boolean:true"], ["'nope' in j.getClass()", "boolean:false"],
+    ];
+    const response = await runner.eval({ engine: "idm", source: `var j, out; openidm.create('managed/zzemu_pol', 'taken', {}); try { ${call}; } catch (e) { j = e.javaException; }
+      out = [${rows.map(([read]) => `function () { return ${read}; }`).join(",")}].map(function (read) { var v = read(); return typeof v + ':' + String(v); });
+      try { j.getClass(1); } catch (x) { out.push(String(x).replace(/ \\(.*$/, '')); } out;` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    const seen = response.value as string[];
+    expect(rows.map(([read], n) => [read, seen[n]])).toEqual(rows);
+    expect(seen[rows.length]).toBe("InternalError: Can't find method java.lang.Object.getClass(number).");
+  });
+
+  // docs/api/10 (2026-12-29). The message is the script's; REST sends it HTML-escaped.
+  it("gives each conflict of a record the class and message the tenant gave it", async () => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...pol, schema: { required: [], properties: { code: { type: "string" } } } }] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `var R = 'managed/zzemu_pol/', out = [];
+      function caught(f) { try { f(); out.push('ok'); } catch (e) { var j = e.javaException; out.push([String(j.getClass().getName()).split('.').pop(), Number(j.getCode()), String(e.message).replace(/^[^ ]+ /, ''), String(j.getDetail())]); } }
+      openidm.create('managed/zzemu_pol', 'one', { code: 'a' }); openidm.patch(R + 'one', null, [{ operation: 'replace', field: '/code', value: 'b' }]);
+      caught(function () { openidm['delete'](R + 'one', '0'); });
+      caught(function () { openidm.patch(R + 'one', '0', [{ operation: 'replace', field: '/code', value: 'c' }]); });
+      caught(function () { openidm.update(R + 'one', '0', { code: 'c' }); });
+      caught(function () { openidm.update(R + 'one', '0', { code: 'b' }); });
+      caught(function () { openidm.create('managed/zzemu_pol', 'one', {}); });
+      caught(function () { openidm['delete'](R + 'gone', '0'); });
+      caught(function () { openidm.patch(R + 'gone', '0', []); });
+      out;` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    const dn = (id: string) => `uid=${id},ou=zzemu_pol,ou=managed,dc=openidm,dc=example,dc=com`;
+    const stale = ["PreconditionFailedException", 412, "The resource could not be accessed because the expected version '0' does not match the current version '1'", "null"];
+    const gone = ["NotFoundException", 404, `No Such Entry: The search base entry '${dn("gone")}' does not exist`, "null"];
+    expect(response.value).toEqual([
+      ["PreconditionFailedException", 412, `Assertion Failed: Entry ${dn("one")} cannot be removed because the request contained an LDAP assertion control and the associated filter did not match the contents of the entry`, "null"],
+      stale, stale, "ok",
+      ["PreconditionFailedException", 412, `Entry Already Exists: The entry '${dn("one")}' cannot be added because an entry with that name already exists`, "null"],
+      gone, gone,
+    ]);
+  });
+
+  it("lets one of several deletes at once win, and tells the others the record is gone", async () => {
+    const hooked: ManagedType = { ...pol, onDelete: { type: "text/javascript", source: "openidm.query('managed/zzemu_pol', { _queryFilter: 'true' });" } as never };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [hooked] } }), runner);
+    expect((await emu.request({ method: "PUT", path: "managed/zzemu_pol/one", headers: { "If-None-Match": "*" }, body: {} })).status).toBe(201);
+    const source = `var r; try { openidm['delete']('managed/zzemu_pol/one', '0'); r = 'ok'; } catch (e) { r = String(e.javaException.getClass().getName()); } r;`;
+    const answers = await Promise.all(Array.from({ length: 4 }, () => runner.eval({ engine: "idm", source }, { onCall: emu.onCall })));
+    const gone = "org.forgerock.json.resource.NotFoundException";
+    expect(answers.map(({ value }) => value).sort()).toEqual(["ok", gone, gone, gone].sort());
+  });
+
+  it("tells a missing record from a taken id by its class, whichever error comes first", async () => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const response = await runner.eval({ engine: "idm", source: `function caught(f) { try { f(); } catch (e) { return e.javaException; } }
+      openidm.create('managed/zzemu_pol', 'taken', {});
+      var gone = caught(function () { openidm['delete']('managed/zzemu_pol/one', null); }), taken = caught(function () { openidm.create('managed/zzemu_pol', 'taken', {}); }),
+        again = caught(function () { openidm['delete']('managed/zzemu_pol/two', null); });
+      [gone.getClass() === again.getClass(), gone.getClass() === taken.getClass(), gone.getClass().isInstance(taken), gone.getClass().getSuperclass() === taken.getClass().getSuperclass(),
+        gone.getClass().getSuperclass().isInstance(taken)];` }, { onCall: emu.onCall });
+    expect(response.error).toBeNull();
+    expect(response.value).toEqual([true, false, false, true, true]);
   });
 
   // Object.getOwnPropertyNames and getOwnPropertyDescriptor never reach the view: Rhino refuses them

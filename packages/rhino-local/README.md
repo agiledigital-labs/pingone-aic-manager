@@ -526,12 +526,14 @@ in the access-token context below.
 
 One member of each family was measured; the rest are assumed to match it.
 Pass integers as decimal strings (`"42"`) and dates as GeneralizedTime
-(`"20261001120000Z"`); `getAttributeValues` returns them in that form. Where
+(`"20261001120000Z"` or `"20261001120000.123Z"`); `getAttributeValues` returns
+the text you stored. AIC refuses an ISO timestamp, so convert one with
+`new Date().toISOString().replace(/[-:T]/g, "")`. Where
 AIC refuses a store — several values on a single-valued attribute, `[]` on
 `sn`, a non-integer, an ISO date — the script gets AM's own `JavaException`
 (`…IdentityUpdateException: … ldap errorcode=65` or `21`) and nothing in that
 `store()` is applied, so a script's error handling can be tested. Inputs AIC
-was not measured with (a signed integer, a GeneralizedTime with an offset)
+was not measured with (a signed integer, a date before 1583)
 throw a `rhino-local:` refusal instead. `cn` is refused: AM keeps it outside
 the IDM managed record, which the local lane does not model.
 
@@ -2065,10 +2067,10 @@ below provides that handler. A job without `onCall` fails with a protocol diagno
 Throw `HostCallError` to preserve a CREST class, message, numeric code, reason and detail;
 the script receives a Rhino `JavaException` whose `message` names the CREST
 class you named, with `javaException.getCode()`, `getReason()` and
-`getDetail()`, including in joined shell `spawn` threads. Reading
-`javaException.getClass` faults, although AIC's `getClass().getName()` is
-measured: the emulator cannot reproduce the Java method and class faithfully,
-so match on `e.message` instead. `String(getDetail())` is
+`getDetail()`, including in joined shell `spawn` threads. `getClass()`
+answers as the tenant's does for what was measured of it (`getName()`,
+`getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
+docs/api/24). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
 CREST's one-line JsonValue form, and a `null` detail is a Java null; any other
 member of `javaException` (read, tested with `in`, or enumerated; `in` is `true`
 for the members above), and a detail spelling no probe captured (an empty

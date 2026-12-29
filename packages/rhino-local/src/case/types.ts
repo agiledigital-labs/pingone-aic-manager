@@ -82,6 +82,7 @@ export const GIVEN_KEYS = [
   "openidmPriorCalls",
   "identityCustomAttrs",
   "identityCustomAttrsOwnedKeys",
+  "identityDates",
   "bindingOverrides",
   "identityAttributes",
   "engine",
@@ -428,6 +429,8 @@ export interface Given {
   identityCustomAttrs?: Record<string, string[]>;
   /** Historical bag-owned keys, retained across value clears; local carry metadata. */
   identityCustomAttrsOwnedKeys?: Record<string, string[]>;
+  /** The text a script stored in each date, by managed resource path then IDM property; not judged. */
+  identityDates?: Record<string, Record<string, { value: string; text: string }>>;
   /** Local binding replacements, as JavaScript expressions keyed by binding name. */
   bindingOverrides?: Record<string, string>;
   /**
@@ -1399,6 +1402,8 @@ export interface RecordedEffects {
   identityCustomAttrs?: Record<string, string[]>;
   /** Historical bag-owned keys, retained across value clears; local carry metadata. */
   identityCustomAttrsOwnedKeys?: Record<string, string[]>;
+  /** The text a script stored in each date, by managed resource path then IDM property; not judged. */
+  identityDates?: Record<string, Record<string, { value: string; text: string }>>;
 }
 
 /**

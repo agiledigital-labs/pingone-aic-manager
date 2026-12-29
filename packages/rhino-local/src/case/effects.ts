@@ -1,4 +1,4 @@
-import { parseIdentityCustomAttrs, parseIdentityCustomAttrsOwnedKeys } from "./identity.ts";
+import { parseIdentityCustomAttrs, parseIdentityCustomAttrsOwnedKeys, parseIdentityDates } from "./identity.ts";
 import { deepEqual } from "./equal.ts";
 import { CHANNELS, LOG_LEVELS, OPENIDM_METHODS, STATE_CHANNELS } from "./types.ts";
 import type {
@@ -134,6 +134,9 @@ export function normaliseEffects(raw: unknown): CompleteRecordedEffects {
   }
   if (raw.identityCustomAttrsOwnedKeys !== undefined) {
     recorded.identityCustomAttrsOwnedKeys = parseIdentityCustomAttrsOwnedKeys(raw.identityCustomAttrsOwnedKeys, recorded.managedStore, recorded.identityCustomAttrs, "effects.identityCustomAttrsOwnedKeys");
+  }
+  if (raw.identityDates !== undefined) {
+    recorded.identityDates = parseIdentityDates(raw.identityDates, "effects.identityDates");
   }
   if (raw.evidence !== undefined) {
     recorded.evidence = parseRecordingEvidence(raw.evidence);

@@ -118,6 +118,9 @@ export function carryGiven(
   if (effects.identityCustomAttrs !== undefined) {
     next.identityCustomAttrs = clone(effects.identityCustomAttrs);
   }
+  if (effects.identityDates !== undefined) {
+    next.identityDates = clone(effects.identityDates);
+  }
   if (effects.identityCustomAttrsOwnedKeys !== undefined) {
     next.identityCustomAttrsOwnedKeys = clone(effects.identityCustomAttrsOwnedKeys);
   }
