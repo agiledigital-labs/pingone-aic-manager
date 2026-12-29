@@ -1212,6 +1212,30 @@ describe("refresh tokens", () => {
     expect(await engine.refreshTokens(refresh_token!, { clientId: "app" })).toMatchObject(gone);
   });
 
+  it("gives refreshes sent at once their tokens, and revokes those of one that a replay of the code overtakes", async () => {
+    const { engine, code, body } = await first();
+    const both = await Promise.all([1, 2].map(() => refresh(engine, body.refresh_token)));
+    expect(both.map(({ status }) => status)).toEqual([200, 200]);
+    const [late] = await Promise.all([refresh(engine, both[0]!.body.refresh_token), token(engine, code)]);
+    for (const { access_token, refresh_token } of [both[0]!.body, both[1]!.body, late.body]) {
+      if (access_token === undefined) continue;
+      expect(await userinfo(engine, access_token)).toMatchObject({ status: 401 });
+      expect(await refresh(engine, refresh_token)).toMatchObject(gone);
+    }
+  });
+
+  it("lists scopes in AM's order, whatever the request's", async () => {
+    const { engine, body } = await first({ client: { scopes: inherited(["openid", "zz1"]) } }, ["openid", "zz1"]);
+    expect(body.scope).toBe("zz1 openid");
+    expect((await refresh(engine, body.refresh_token, { scope: "openid zz1" })).body.scope).toBe("zz1 openid");
+  });
+
+  it("is not used up by a response field of a script named as it is", async () => {
+    const { engine, body } = await first({ overrides: { providerOverridesEnabled: true, issueRefreshTokenOnRefreshedToken: false },
+      atm: `if (accessToken.getGrantType() === "refresh_token") { accessToken.addExtraData("refresh_token", "other"); }` });
+    for (const _ of [1, 2]) expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+  });
+
   it("is kept apart on a fork", async () => {
     const { engine, body } = await first();
     const fork = engine.fork();
@@ -1316,7 +1340,9 @@ describe("refresh tokens", () => {
       expect(mine(next.refresh_token)).toEqual(carried);
       expect(read(next.access_token)).toEqual({ a: "one", n: "2",
         custom: `{ "zz_arr": [ "x", "one" ], "zz_num": 7.0, "subname": "${ID}", "zz_a": "one", "zz_obj": { "k": "one", "n": [ 1.0, 2.0 ] }, "expires_in": 3599 }` });
-      expect(mine((await refresh(engine, next.refresh_token)).body.id_token!)).toEqual({});
+      const third = (await refresh(engine, next.refresh_token)).body;
+      expect(mine(third.id_token!)).toEqual({});
+      for (const jwt of [third.access_token, third.refresh_token]) expect(mine(jwt)).toEqual(carried);
     });
 
     it("are replaced and cleared by a script on a refresh, for good", async () => {
@@ -1335,6 +1361,12 @@ describe("refresh tokens", () => {
       const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { ${sets} }`, none));
       expect(mine(body.refresh_token)).toEqual({});
       expect(mine((await refresh(engine, body.refresh_token)).body.access_token)).toEqual({});
+    });
+
+    it("fault on a claim that only AM's refresh token has", async () => {
+      const { engine, session } = await setup({ advanced: refreshes, ...listing(`accessToken.setField("acr", "mine");`, ["acr"]) });
+      expect(await engine.exchangeSession(session, { clientId: "app", scopes })).toMatchObject({ status: 501 });
+      expectEmulationFailure(/^.*persistentClaims with a acr that a script set.*$/s);
     });
 
     it("change nothing for a claim of AM's own", async () => {

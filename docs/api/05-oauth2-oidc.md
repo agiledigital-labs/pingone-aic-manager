@@ -609,7 +609,9 @@ stateless tokens, and the realm's `refreshTokenGracePeriod` at 0.
   token from before a refresh stays valid.
 - **Exchanging the authorization code a second time revokes every access and
   refresh token of the grant**, those that refreshing gave included.
-- It outlives the session: a refresh after logout is a 200. A user who is
+- Five refreshes with one token sent at once were each a 200.
+- It outlives the session: a refresh after logout is a 200, and so is userinfo
+  with the access token from before it. A user who is
   inactive or deleted is refused.
 - `scope` may ask for fewer of the scopes first given, in any order and with
   duplicates; empty is all of them. The new refresh token keeps them all.
@@ -671,7 +673,7 @@ script, survives a refresh. One it does not name is dropped.**
   `getField(name)` and `getCustomFields()` read it, and in the new refresh token
   after it. The script's `setField` replaces it in both, and
   `setField(name, null)` clears it from both for good. Numbers print as doubles
-  (`7.0`). A narrower `scope` keeps the claims. The id token never has them.
+  in `getCustomFields()` (`7.0`). A narrower `scope` keeps the claims. The id token never has them.
 - A refresh token made before the list was set carries nothing, but what the
   script sets on that refresh is carried from then on. After the list is
   emptied, a claim an earlier refresh token holds is neither read nor carried.

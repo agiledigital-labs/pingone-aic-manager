@@ -3192,7 +3192,8 @@ user is checked by reading `idm` afterwards. `readExportedJourneys` reads the cl
 
 **Refreshing the tokens.** A client whose `grantTypes` has `refresh_token` also gets a refresh token.
 `journey.refreshTokens(refreshToken, { clientId, scopes })` exchanges it as the application would, and gives
-the same reply as `exchangeSession`; `scopes` is for asking for fewer. The scripts run again, without
+the same reply as `exchangeSession`; `scopes` is for asking for fewer. In both, `refreshToken` is the
+decoded claims of the refresh token, if one was given: `issueRefreshToken` can turn it off. The scripts run again, without
 `session`. The realm's `persistentClaims` decides which claims of the access token script are still there
 (doc 05, "Refresh tokens" and "Persistent claims").
 

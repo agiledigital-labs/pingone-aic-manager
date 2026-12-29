@@ -227,10 +227,12 @@ type IdTokenClaims = { claims: Document; without: string[]; refusal: { error: st
 const BAD_REFRESH = ["invalid_grant", "grant is invalid"] as const;
 /** The lifetime that a client's refreshTokenLifetime of -1 gives. */
 const UNLIMITED = 251_603_667_001;
-/** Names of AM's own claims that change nothing in persistentClaims, as tried; and the rest of them. */
+/** Names of AM's own claims that change nothing in persistentClaims, as tried; and those that were not. */
 const STANDARD_CLAIMS = ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"];
 const OTHER_CLAIMS = ["sub", "subname", "cts", "auditTrackingId", "iss", "tokenName", "token_type", "authGrantId", "client_id", "nbf", "auth_time", "realm", "exp", "iat", "expires_in", "jti", "act",
-  "may_act", "cnf", "acr", "sid", "ops"];
+  "may_act", "cnf"];
+/** Claims that AM writes in a refresh token and not in an access token, so a script can set them there. */
+const REFRESH_CLAIMS = ["acr", "sid", "ops"];
 const BAD_CLIENT = ["invalid_client", "Client authentication failed"] as const;
 const BAD_REDIRECT = ["redirect_uri_mismatch", "The redirection URI provided does not match a pre-registered value."] as const;
 
@@ -539,7 +541,10 @@ export class OAuth {
     const { user: owner, authGrantId, authTime, authLevel, sid, ops, session } = held;
     const reply = await this.issue(request, given, client, { grantType: "refresh_token", user: owner, scopes: asked.length ? this.ordered(asked) : held.scopes, authGrantId, authTime, authLevel, sid, ops, session, held });
     if (reply.status !== 200) evidence.assumed("a refresh that any script fails leaves its refresh token to use again, as the access token script does");
-    else if (Object.hasOwn(reply.body as Document, "refresh_token")) held.spent ??= "used";
+    if (this.refreshes.get(text)?.spent === "revoked") {
+      evidence.assumed("a refresh under way when its grant is revoked gives tokens that are revoked too");
+      this.revoke(authGrantId);
+    }
     return reply;
   }
 
@@ -579,7 +584,7 @@ export class OAuth {
       fields: { ...kept, aud: client.id } };
     const scopeClass = held ? "java.util.HashSet" : "java.util.LinkedHashSet";
     const modification = this.plugin(client, "accessTokenModification");
-    this.measured("the access token script runs first, then the claims script, which sees the session properties and attributes the first one set");
+    if (session) this.measured("the access token script runs first, then the claims script, which sees the session properties and attributes the first one set");
     if (modification !== undefined) {
       host.evidence.measured("what the access token script reads of a code exchange's token and of a refreshed one, which has no nonce and no session binding", REFRESH_SOURCE);
       const shown: Document = { subname: user, ...kept, expires_in: lifetime - 1 };
@@ -652,6 +657,8 @@ export class OAuth {
     const refresh = issuesRefresh ? this.refreshToken(request, client, from, { claimed, fields, answered, acr, iat }) : undefined;
     this.grants.set(access, { id: from.authGrantId, client: client.id, session: from.session, user, scopes: scope, expires: exp * 1000 });
     host.idm.endUserToken({ user, realm: host.config.realm, scopes: scope, expired: () => host.now() >= exp * 1000 }, access);
+    // Not before: AM gave five refreshes sent at once a 200 each.
+    if (held && refresh !== undefined) held.spent ??= "used";
     return { status: 200, body: {
       access_token: access, ...(refresh === undefined ? {} : { refresh_token: refresh }), scope: answered.join(" "), ...(idToken === undefined ? {} : { id_token: idToken }), token_type: "Bearer",
       // A moment has passed since the token was made: 3599 for 3600.
@@ -881,6 +888,7 @@ export class OAuth {
     const claims = this.persistent(theirs), scopes = from.held?.scopes ?? answered;
     if (Object.entries(claims).some(([name, value]) => JSON.stringify(value) !== JSON.stringify(claimed[name])))
       evidence.assumed("a change that a may-act script makes to a claim persistentClaims names is not in the refresh token");
+    if (claimed.act === null || claimed.may_act === null) evidence.assumed("an act or may_act that a may-act script sets to null is left out of the refresh token");
     evidence.measured("the claims of a refresh token, which has its access token's act, may_act, claims and auth_level, but not its aud, nonce, permissions or expiry", REFRESH_SOURCE);
     const openid = scopes.includes("openid"), authLevel = claimed.auth_level as number, act = claimed.act ?? null, mayAct = claimed.may_act ?? null;
     const text = jwt({
@@ -901,7 +909,9 @@ export class OAuth {
     if (names.length) evidence.measured("a claim that a script set and the realm's persistentClaims names is in the refresh token, and in the access tokens refreshed with it before their script runs; one it does not name is dropped", PERSISTENT_SOURCE);
     if (names.some((name) => STANDARD_CLAIMS.includes(name as string))) evidence.measured("a claim of AM's own in persistentClaims changes nothing", PERSISTENT_SOURCE);
     if (names.some((name) => OTHER_CLAIMS.includes(name as string))) evidence.assumed("every claim of AM's own in persistentClaims changes nothing, as those that were tried do");
-    return Object.fromEntries(Object.entries(claims).filter(([name]) => names.includes(name)));
+    const kept = Object.entries(claims).filter(([name]) => names.includes(name)), taken = kept.find(([name]) => REFRESH_CLAIMS.includes(name));
+    if (taken) this.host.missing(`persistentClaims with a ${taken[0]} that a script set, which AM's own refresh token has too`);
+    return Object.fromEntries(kept);
   }
 
   private authenticated(request: OAuthRequest, given: Readonly<Record<string, string>>): Client | Reply {

@@ -186,6 +186,7 @@ custom type:
 | **patch or update** with a revision the record no longer has                       | none: `null`                                                                    |
 | a query filter that does not parse                                                 | none: `null`                                                                    |
 | a patch that policy refuses                                                        | none: `null`                                                                    |
+| an action a record does not have (`Action zznope is not supported.`)               | none: `null`                                                                    |
 | a create that policy refuses                                                       | `org.forgerock.openidm.script.ScriptThrownException`, message `[object Object]` |
 | a patch with an unknown `operation`                                                | `java.lang.IllegalArgumentException`, message `Invalid patch operation type zz` |
 
