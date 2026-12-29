@@ -1297,6 +1297,8 @@ name) and `claimsLocales`.
 - `idToken`: the id token's script claims. These are the values with nulls
   dropped, under AM's subject rule: when the values hold `sub`, the token takes
   `sub` and `subname` from them; otherwise the seed's `sub` and `subname` win.
+  A value for a claim AM writes itself (`aud`, `iss`, …) is left out, as with
+  an empty `overrideableOIDCClaims`; `JourneyEmulator` applies a client's list.
 - `compositeScopes`: as returned.
 - `issued`: defaults to `true`.
 
@@ -1307,7 +1309,8 @@ undeclared, because it is derived from the values.
 
 An uncaught throw fails the run with
 `CaseRunError`. A completion value of `undefined`, or an object without
-`values`, is a 200 with no script claims. A refused token request is recorded;
+`values`, is a 200 with no script claims. A refused token request (an empty
+`sub`, a `jti` that is not a string) is recorded;
 declare `issued: false` to expect it.
 `expect.outcome` is refused.
 
@@ -1321,7 +1324,7 @@ declare `issued: false` to expect it.
 
 Every unmeasured member raises the harness fault
 `oidc-claims-unmeasured/<binding>.<member>`. So does returning a claim AM
-writes itself (`aud`, `iss`, …) and deleting a key of next-gen `claims`
+writes for some requests only (`nonce`, `s_hash`, …) and deleting a key of next-gen `claims`
 (which AIC refuses quietly).
 
 An OIDC case runs locally only. The types are exported from `./case`:
@@ -3191,6 +3194,11 @@ redirects themselves, `requestOAuth` the `authorize`, run the journey with the `
 `authIndexValue` of its `location`, then request the `goto` with the new session (doc 05, "What a pinned
 client's transaction accepts"). A client's `defaultAcrValues` need the realm's
 `advancedOIDCConfig.loaMapping` in `oauthProvider`, which an export has.
+
+A claims script replaces one of AM's own id token claims only when `overrideableOIDCClaims` names it:
+the client's list where `providerOverridesEnabled` is on, otherwise the realm's (doc 05, "Claims a
+script may override"). A value of the wrong type for `iss`, `sub`, `aud`, `exp`, `iat`, `nbf` or `jti`
+fails the exchange, as AM does.
 
 The tokens are signed with a key of the emulator's own. An access token it issued also works on
 `idm.request`, as its user ("An end user's requests"). These are faults: a legacy script (migrate it to next-gen), any other

@@ -743,7 +743,9 @@ export interface OidcClaimsExpect {
   /**
    * The id token's script-derived claims: the non-null `values`, with `sub`
    * and `subname` as AM resolves them (see {@link OidcClaimsEffect.idToken}).
-   * AM's own claims (`aud`, `iss`, `exp`, ...) are not included.
+   * AM's own claims (`aud`, `iss`, `exp`, ...) are not included, nor is a
+   * value the script returns for one: a case runs with
+   * `overrideableOIDCClaims` empty.
    */
   idToken?: ExpectedValue;
   /** The returned `compositeScopes`, `null` when absent. Measured to filter nothing. */
@@ -764,7 +766,8 @@ export interface OidcClaimsEffect {
   /**
    * The id token's script-derived claims. `sub` and `subname` come from the
    * returned values when they hold `sub` (and `subname` only if returned),
-   * otherwise from `given.oidc`; every other non-null value is copied.
+   * otherwise from `given.oidc`; every other non-null value of a claim AM
+   * does not write itself is copied. `{}` when the request is refused.
    */
   idToken: JsonObject;
   compositeScopes: JsonValue;

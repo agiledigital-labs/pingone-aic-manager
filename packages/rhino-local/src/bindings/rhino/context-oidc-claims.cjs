@@ -32,15 +32,23 @@ var __rhinoLocalOidcUnbound = [
   "session", "claimObjects", "requestedTypedClaims",
 ];
 
-// Claims AM writes into the id token itself, whose own value wins over one the
-// script returns (measured 2026-12-27); userinfo still carries the script's.
-var __rhinoLocalOidcAmWins = ["aud", "azp", "realm", "iss", "exp", "auth_time", "acr"];
+// The claims every id token has from AM, whose own value stays unless the
+// client's (or the realm's) overrideableOIDCClaims names it (measured
+// 2026-12-27 and 2026-12-29, docs/api/05-oauth2-oidc.md). An exchange in the
+// journey emulator says which ones its token has; a case has these.
+var __rhinoLocalOidcOwn = [
+  "aud", "azp", "realm", "iss", "exp", "iat", "auth_time", "acr", "tokenName", "tokenType", "auditTrackingId",
+];
 
-// The others AM writes. Returning one as a value is unmeasured: which of the
-// two wins was not observed.
-var __rhinoLocalOidcReserved = [
-  "tokenName", "tokenType", "iat", "nbf", "jti", "nonce",
-  "amr", "at_hash", "c_hash", "s_hash", "sid", "auditTrackingId", "org.forgerock.openidconnect.ops",
+// The ones AM writes for some requests only, so whether a script's value is
+// taken depends on a request a case does not describe.
+var __rhinoLocalOidcSometimesOwn = ["nonce", "at_hash", "c_hash", "s_hash", "org.forgerock.openidconnect.ops"];
+
+// The claims AM gives a Java type, in the order it converts them. Measured:
+// sub before aud and jti, iss before exp and iat, exp before iat, nbf before
+// jti. The rest of the order is assumed to be that of RFC 7519.
+var __rhinoLocalOidcTyped = [
+  ["iss", "String"], ["sub", "String"], ["aud", "String"], ["exp", "Date"], ["nbf", "Date"], ["iat", "Date"], ["jti", "String"],
 ];
 
 __rhinoLocalCtx.prefix = "oidc-claims-unmeasured";
@@ -212,6 +220,8 @@ function __rhinoLocalOidcDefaults(given) {
       sub: sub,
       subname: o.subname !== undefined ? o.subname : sub,
       claimsLocales: o.claimsLocales !== undefined ? o.claimsLocales.slice() : [],
+      own: o.own,
+      overrideable: o.overrideable !== undefined ? o.overrideable : [],
     },
     identity: {
       name: name,
@@ -325,10 +335,10 @@ function __rhinoLocalOidcNextGenCompositeScopes(value) {
   return __rhinoLocalCtxCopy(value);
 }
 
-// What AM does with the script's value. `{returned, values, compositeScopes,
-// refusal}`; a shape no capture covered faults.
+// What AM does with the script's value. `{returned, values,
+// compositeScopes}`; a shape no capture covered faults.
 function __rhinoLocalOidcResult(completion) {
-  var none = { returned: "none", values: {}, compositeScopes: null, refusal: null };
+  var none = { returned: "none", values: {}, compositeScopes: null };
   if (completion === undefined) {
     return none;
   }
@@ -351,43 +361,86 @@ function __rhinoLocalOidcResult(completion) {
     returned: "claims",
     values: __rhinoLocalOidcNextGenValues(completion.values),
     compositeScopes: hasScopes ? __rhinoLocalOidcNextGenCompositeScopes(completion.compositeScopes) : null,
-    refusal: null,
   };
 }
 
-// The id token's script claims: the subject rule (measured).
+function __rhinoLocalOidcJavaClass(value) {
+  if (Array.isArray(value)) {
+    return "java.util.ArrayList";
+  }
+  return { string: "java.lang.String", number: "java.lang.Double", boolean: "java.lang.Boolean" }[typeof value] ||
+    "java.util.LinkedHashMap";
+}
+
+// The id token's script claims (measured): `claims` replaces or joins AM's
+// own, `without` leaves it, and `refusal` is what the request fails with.
 function __rhinoLocalOidcIdToken(values) {
   var seed = __rhinoLocalOidc.seed.oidc;
-  var out = {};
-  var keys = Object.keys(values);
+  var has = Object.prototype.hasOwnProperty;
+  var own = seed.own !== undefined ? seed.own : __rhinoLocalOidcOwn;
+  var result = { claims: {}, without: [], refusal: null };
+  var typed = {};
   var i;
   var put = function (k, v) {
-    Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(result.claims, k, { value: v, enumerable: true, configurable: true, writable: true });
   };
-  for (i = 0; i < keys.length; i += 1) {
-    if (__rhinoLocalOidcReserved.indexOf(keys[i]) !== -1) {
-      throw __rhinoLocalCtxUnmeasured("result.values." + keys[i], "(a claim AM sets in the id token itself)");
+  // Whether AM takes the script's value of a claim: null never, `sid` always.
+  var taken = function (k) {
+    if (!has.call(values, k) || values[k] === null) {
+      return false;
+    }
+    if (seed.overrideable.indexOf(k) !== -1 || k === "sid") {
+      return true;
+    }
+    if (k === "sub") {
+      return typeof values.sub === "string";
+    }
+    if (seed.own === undefined && __rhinoLocalOidcSometimesOwn.indexOf(k) !== -1) {
+      throw __rhinoLocalCtxUnmeasured("result.values." + k, "(a claim AM sets in the id token of some requests)");
+    }
+    return own.indexOf(k) === -1;
+  };
+  var convert = function (k, type) {
+    var v = values[k];
+    var parts = k === "aud" && Array.isArray(v) ? v : [v];
+    var wrong = parts.filter(function (x) { return typeof x !== (type === "Date" ? "number" : "string"); });
+    if (k === "sub" && v === "") {
+      result.refusal = { error: "invalid_client", description: "Subject Identifier must not be null." };
+    } else if (wrong.length > 0) {
+      result.refusal = {
+        error: "server_error",
+        description: "Value is not of the required type. Required, " + type + ", actual, " + __rhinoLocalOidcJavaClass(wrong[0]),
+      };
+    } else if (parts.length === 0) {
+      result.without.push(k);
+    } else if (type === "Date") {
+      put(k, v < 0 ? Math.ceil(v) : Math.floor(v));
+    } else {
+      put(k, parts.length === 1 ? parts[0] : v);
+    }
+  };
+  for (i = 0; i < __rhinoLocalOidcTyped.length && result.refusal === null; i += 1) {
+    typed[__rhinoLocalOidcTyped[i][0]] = true;
+    if (taken(__rhinoLocalOidcTyped[i][0])) {
+      convert(__rhinoLocalOidcTyped[i][0], __rhinoLocalOidcTyped[i][1]);
     }
   }
-  if (Object.prototype.hasOwnProperty.call(values, "sub")) {
-    if (typeof values.sub !== "string") {
-      throw __rhinoLocalCtxUnmeasured("result.values.sub", "(a subject that is not a string)");
-    }
-    put("sub", values.sub);
-    if (Object.prototype.hasOwnProperty.call(values, "subname") && values.subname !== null) {
-      put("subname", values.subname);
-    }
-  } else {
+  if (result.refusal !== null) {
+    result.claims = {};
+    return result;
+  }
+  if (!has.call(result.claims, "sub")) {
     put("sub", seed.sub);
     put("subname", seed.subname);
+  } else if (has.call(values, "subname") && values.subname !== null) {
+    put("subname", values.subname);
   }
-  for (i = 0; i < keys.length; i += 1) {
-    if (keys[i] !== "sub" && keys[i] !== "subname" && values[keys[i]] !== null &&
-        __rhinoLocalOidcAmWins.indexOf(keys[i]) === -1) {
-      put(keys[i], values[keys[i]]);
+  Object.keys(values).forEach(function (k) {
+    if (k !== "subname" && !typed[k] && taken(k)) {
+      put(k, values[k]);
     }
-  }
-  return out;
+  });
+  return result;
 }
 
 // What an exchange in the journey emulator does with the result
@@ -402,13 +455,14 @@ function __rhinoLocalJourneyOidcUserinfo(completion) {
 
 function __rhinoLocalJourneyOidcToken(completion) {
   var result = JSON.parse(__rhinoLocalJourneyOidcUserinfo(completion));
-  return JSON.stringify({ returned: result.returned, idToken: __rhinoLocalOidcIdToken(result.userinfo) });
+  return JSON.stringify({ returned: result.returned, token: __rhinoLocalOidcIdToken(result.userinfo) });
 }
 
 function __rhinoLocalHarvestOidcClaims(completion) {
   __rhinoLocalCtxAudit();
   __rhinoLocalOidcAuditClaims();
   var result = __rhinoLocalOidcResult(completion);
+  var token = __rhinoLocalOidcIdToken(result.values);
   var effects = JSON.parse(__rhinoLocalHarvest());
   // The context decides no outcome; a script that assigns `outcome` assigns
   // an ordinary variable.
@@ -417,9 +471,9 @@ function __rhinoLocalHarvestOidcClaims(completion) {
   effects.oidc = {
     returned: result.returned,
     userinfo: result.values,
-    idToken: result.refusal === null ? __rhinoLocalOidcIdToken(result.values) : {},
+    idToken: token.claims,
     compositeScopes: result.compositeScopes,
-    refusal: result.refusal,
+    refusal: token.refusal === null ? null : token.refusal.description,
   };
   return JSON.stringify(effects);
 }
