@@ -2074,7 +2074,10 @@ class you named, with `javaException.getCode()`, `getReason()` and
 answers as the tenant's does for what was measured of it (`getName()`,
 `getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
 docs/api/24; the superclass only of `NotFoundException` and
-`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `String(getDetail())` is
+`PreconditionFailedException`). Its name is a Java string, so compare it with `==` or `String(…)`. `getCause()`
+answers with the directory's or the policy script's exception, or `null`, as measured for each kind of
+failure (docs/api/24, "The cause of `e.javaException`"). A `HostCallError` says what its own is with
+`cause`; without one, calling `getCause()` faults and `typeof` still gives `"function"`. `String(getDetail())` is
 CREST's one-line JsonValue form, and a `null` detail is a Java null; any other
 member of `javaException` that is read, or an enumeration of them (`in` answers
 `true` for a member that exists and `false` for one that does not), and a detail spelling no probe captured (an empty

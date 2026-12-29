@@ -1,6 +1,8 @@
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.NativeJavaMethod;
@@ -25,6 +27,14 @@ final class IdmClassView extends NativeJavaObject {
   private static final Set<String> CLASS_MEMBERS = members(Class.class);
   private static final Set<String> PACKAGE_MEMBERS = members(Package.class);
 
+  /** A view of a tenant's exception: {@link IdmExceptionView}, or {@link IdmCauseView} of what it wraps. */
+  interface Thrown {
+    /** The class the exception names, as a script sees it. */
+    Object type(Context cx, Scriptable scope);
+    /** The exception it wraps, as a script sees it, or null. */
+    Object cause(Context cx, Scriptable scope);
+  }
+
   private final transient Answers object;
 
   IdmClassView(Scriptable scope, Answers object) {
@@ -35,7 +45,7 @@ final class IdmClassView extends NativeJavaObject {
   private static Set<String> names(String... all) { return new HashSet<String>(Arrays.asList(all)); }
 
   /** A type's public methods and the bean properties Rhino makes of its getters. */
-  private static Set<String> members(Class<?> type) {
+  static Set<String> members(Class<?> type) {
     Set<String> found = new HashSet<String>();
     for (Method method : type.getMethods()) {
       String name = method.getName();
@@ -99,14 +109,23 @@ final class IdmClassView extends NativeJavaObject {
     public String getTypeName() { return name; }
     public CrestPackage getPackage() { return host.crestPackage(packageName()); }
 
-    /** Both measured as direct subclasses of ResourceException; what is above another class is not known. */
+    /** Both measured as direct subclasses of ResourceException. */
     private static boolean placed(String type) {
       return (CREST + ".NotFoundException").equals(type) || (CREST + ".PreconditionFailedException").equals(type);
     }
 
+    /** What is above a cause's class, each measured; what is above another class is not known. */
+    private static final Map<String, String> ABOVE = new HashMap<String, String>();
+    static {
+      for (String cause : new String[] {"EntryNotFoundException", "AssertionFailureException", "ConstraintViolationException"})
+        ABOVE.put("org.forgerock.opendj.ldap." + cause, "org.forgerock.opendj.ldap.LdapException");
+      ABOVE.put("org.forgerock.openidm.script.ScriptThrownException", "javax.script.ScriptException");
+    }
+
     public CrestType getSuperclass() {
-      if (!placed(name)) throw unmeasured("getSuperclass");
-      return host.crestType(CREST + ".ResourceException");
+      String above = placed(name) ? CREST + ".ResourceException" : ABOVE.get(name);
+      if (above == null) throw unmeasured("getSuperclass");
+      return host.crestType(above);
     }
 
     public boolean isInstance(Object value) {
@@ -144,7 +163,7 @@ final class IdmClassView extends NativeJavaObject {
 
     @Override
     public Object call(Context cx, Scriptable scope, Scriptable thisObj, Object[] args) {
-      if (args.length == 0 && thisObj instanceof IdmExceptionView) return ((IdmExceptionView) thisObj).type(cx, scope);
+      if (args.length == 0 && thisObj instanceof Thrown) return ((Thrown) thisObj).type(cx, scope);
       return super.call(cx, scope, thisObj, args);
     }
   }

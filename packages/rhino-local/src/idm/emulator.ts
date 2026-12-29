@@ -221,9 +221,11 @@ export class IdmEmulator {
     const absent = result.provenance.filter((entry) => entry.kind === "missing").map((entry) => entry.behavior);
     if (result.status >= 400 || absent.length > 0) {
       const body = document(result.body);
-      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass).host();
-      throw new HostCallError({ class: error.class, code: error.code, message: error.message, detail: error.detail,
-        ...(error.reason === undefined ? {} : { reason: error.reason }),
+      const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass);
+      if (absent.length === 0) error.javaCause = result.javaCause;
+      const host = error.host();
+      throw new HostCallError({ class: host.class, code: host.code, message: host.message, detail: host.detail,
+        ...(host.reason === undefined ? {} : { reason: host.reason }), ...(host.javaCause === undefined ? {} : { cause: host.javaCause }),
         ...(absent.length > 0 ? { missing: absent } : {}) });
     }
     return result.body;
@@ -240,11 +242,13 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }) };
+        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }),
+          ...(error.javaCause !== undefined && { javaCause: error.javaCause }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
           return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
-            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }) };
+            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }),
+            ...(error instanceof HostCallError && error.javaCause !== undefined && { javaCause: error.javaCause }) };
         }
         return this.failure({ kind: "internal", message: String(error) });
       }
