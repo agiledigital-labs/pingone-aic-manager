@@ -120,6 +120,7 @@ final class IdmClassView extends NativeJavaObject {
       for (String cause : new String[] {"EntryNotFoundException", "AssertionFailureException", "ConstraintViolationException"})
         ABOVE.put("org.forgerock.opendj.ldap." + cause, "org.forgerock.opendj.ldap.LdapException");
       ABOVE.put("org.forgerock.openidm.script.ScriptThrownException", "javax.script.ScriptException");
+      ABOVE.put("java.lang.IllegalArgumentException", "java.lang.RuntimeException");
     }
 
     public CrestType getSuperclass() {

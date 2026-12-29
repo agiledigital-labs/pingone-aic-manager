@@ -194,7 +194,12 @@ So a 412 alone does not have a cause: test `getCause() !== null` before reading 
 directory exceptions repeat the message of the exception that wraps them, `toString()` gives that
 message without a class name, their superclass is `org.forgerock.opendj.ldap.LdapException`, and
 their own `getCause()` is `null`. They have no `getCode()` or `getDetail()`. The cause of a refused
-create has a cause itself, `org.mozilla.javascript.JavaScriptException`.
+create has the superclass `javax.script.ScriptException` and a cause itself,
+`org.mozilla.javascript.JavaScriptException`, whose message is
+`[object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)` and whose own cause is `null`.
+The superclass of the unknown operation's is `java.lang.RuntimeException`, and its cause `null`.
+That patch's own message is `The request could not be processed because the provided content is not a
+valid JSON patch.`
 
 A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
 is `false`).

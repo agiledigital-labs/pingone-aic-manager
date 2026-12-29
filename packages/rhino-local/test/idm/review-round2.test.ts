@@ -123,14 +123,13 @@ it.each(["__proto__", "constructor", "prototype"])("R2 new5 property %s hooks re
 });
 
 it("R2 new5 configured prototype-named routes work and action names stay own", async () => {
-    expectEmulationFailure("managed object action: toString");
   const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [{ ...simple, actions: {} }] }, endpoints: {
     ["__proto__"]: js("({ok:true});"),
   } }), runner);
   expect((await emu.request({ method: "GET", path: "endpoint/__proto__" })).body).toMatchObject({ ok: true });
   await create(emu);
   const result = await emu.request({ method: "POST", path: "managed/widget/one", query: { _action: "toString" } });
-  expect(JSON.stringify(result)).toContain("managed object action: toString");
+  expect(JSON.stringify(result)).toContain("Action toString is not supported.");
 });
 
 it.each(["PATCH", "PUT", "DELETE"] as const)("R2 new6 %s cannot overwrite a recreated incarnation", async (method) => {

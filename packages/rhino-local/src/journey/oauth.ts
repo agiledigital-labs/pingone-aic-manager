@@ -103,8 +103,7 @@ type Code = {
 /** An access token. */
 type Grant = { readonly id: string; readonly client: string; readonly session: string; readonly user: string; readonly scopes: readonly string[]; readonly expires: number; revoked?: boolean };
 /** What a code or a refresh token gives its tokens. */
-type Source = {
-  readonly grantType: "authorization_code" | "refresh_token";
+type Origin = {
   readonly user: string;
   /** The scopes of these tokens, which a refresh may have asked fewer of. */
   readonly scopes: readonly string[];
@@ -116,12 +115,12 @@ type Source = {
   readonly ops: string;
   /** The session's token, whether or not it has ended. */
   readonly session: string;
-  /** What only a code has: a refresh has no session, though it may still be alive. */
-  readonly code?: { readonly text: string; readonly nonce: string | undefined; readonly state: string | undefined; readonly live: LiveSession };
-  /** What only a refresh token has. */
-  readonly held?: Refresh;
 };
-type Refresh = Omit<Source, "grantType" | "code" | "held"> & {
+/** Only a code has a session: a refresh has none, though it may still be alive. */
+type Source = Origin & (
+  | { readonly grantType: "authorization_code"; readonly code: { readonly text: string; readonly nonce: string | undefined; readonly state: string | undefined; readonly live: LiveSession }; readonly held?: undefined }
+  | { readonly grantType: "refresh_token"; readonly held: Refresh; readonly code?: undefined });
+type Refresh = Origin & {
   readonly client: string;
   readonly acr: string | undefined;
   readonly act: JsonValue;
@@ -231,6 +230,8 @@ const UNLIMITED = 251_603_667_001;
 const STANDARD_CLAIMS = ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"];
 const OTHER_CLAIMS = ["sub", "subname", "cts", "auditTrackingId", "iss", "tokenName", "token_type", "authGrantId", "client_id", "nbf", "auth_time", "realm", "exp", "iat", "expires_in", "jti", "act",
   "may_act", "cnf"];
+/** What AM puts in the body of a token response. */
+const BODY_FIELDS = ["access_token", "refresh_token", "scope", "id_token", "token_type", "expires_in", "nonce"];
 /** Claims that AM writes in a refresh token and not in an access token, so a script can set them there. */
 const REFRESH_CLAIMS = ["acr", "sid", "ops"];
 const BAD_CLIENT = ["invalid_client", "Client authentication failed"] as const;
@@ -539,12 +540,13 @@ export class OAuth {
     }
     if (badScope) return this.refusal("invalid_scope", "Unknown/invalid scope(s)");
     evidence.measured("a refresh may ask for fewer of the scopes the token was given, whatever the client's are now; the next refresh token keeps them all", REFRESH_SOURCE);
-    const { user: owner, authGrantId, authTime, authLevel, sid, ops, session } = held;
-    const reply = await this.issue(request, given, client, { grantType: "refresh_token", user: owner, scopes: asked.length ? this.ordered(asked) : held.scopes, authGrantId, authTime, authLevel, sid, ops, session, held });
+    // Lets refreshes sent at once all pass the checks above, script or no script: AM gave five a 200 each.
+    await undefined;
+    const reply = await this.issue(request, given, client, { ...held, grantType: "refresh_token", scopes: asked.length ? this.ordered(asked) : held.scopes, held });
     if (reply.status !== 200) evidence.assumed("a refresh that any script fails leaves its refresh token to use again, as the access token script does");
     if (this.refreshes.get(text)?.spent === "revoked") {
       evidence.assumed("a refresh under way when its grant is revoked gives tokens that are revoked too");
-      this.revoke(authGrantId);
+      this.revoke(held.authGrantId);
     }
     return reply;
   }
@@ -599,6 +601,8 @@ export class OAuth {
       if (!result) return this.failure("Error running access token modification plugin");
       if (typeof result.refusal === "string") return this.failure(result.refusal);
       token = result.final as Document;
+      const taken = Object.keys(token.responseFields as Document).find((name) => BODY_FIELDS.includes(name));
+      if (taken !== undefined) host.missing(`a script's response field named ${taken}, which AM's own reply has too`);
     }
     const scope = token.scope as string[];
     if (!scope.length) host.missing("an access token whose script left it no scope");
@@ -655,13 +659,13 @@ export class OAuth {
         if (orderAssumed) host.evidence.assumed("of several claims AM refuses, it reports the first in RFC 7519's order");
         return refusal.error === "server_error" ? this.failure(refusal.description) : this.refusal(refusal.error, refusal.description);
       }
+      if (Object.hasOwn(theirs, "sid") && (held || issuesRefresh)) host.evidence.assumed("a sid that a claims script returns is the id token's only: the refresh token, and what is refreshed with it, keep AM's");
       idToken = jwt({ ...Object.fromEntries(Object.entries(own).filter(([name]) => !without.includes(name))), ...theirs, ...stamped });
       host.idm.refuseToken(idToken, "idToken");
     } else this.measured("without the openid scope there is no id token, and the claims script does not run");
     const refresh = issuesRefresh ? this.refreshToken(request, client, from, { claimed, fields, answered, acr, iat }) : undefined;
     this.grants.set(access, { id: from.authGrantId, client: client.id, session: from.session, user, scopes: scope, expires: exp * 1000 });
     host.idm.endUserToken({ user, realm: host.config.realm, scopes: scope, expired: () => host.now() >= exp * 1000 }, access);
-    // Not before: AM gave five refreshes sent at once a 200 each.
     if (held && refresh !== undefined) held.spent ??= "used";
     return { status: 200, body: {
       access_token: access, ...(refresh === undefined ? {} : { refresh_token: refresh }), scope: answered.join(" "), ...(idToken === undefined ? {} : { id_token: idToken }), token_type: "Bearer",

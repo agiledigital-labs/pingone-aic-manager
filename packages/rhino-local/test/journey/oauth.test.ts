@@ -1231,10 +1231,18 @@ describe("refresh tokens", () => {
     expect((await refresh(engine, body.refresh_token, { scope: "openid zz1" })).body.scope).toBe("zz1 openid");
   });
 
-  it("is not used up by a response field of a script named as it is", async () => {
-    const { engine, body } = await first({ overrides: { providerOverridesEnabled: true, issueRefreshTokenOnRefreshedToken: false },
-      atm: `if (accessToken.getGrantType() === "refresh_token") { accessToken.addExtraData("refresh_token", "other"); }` });
-    for (const _ of [1, 2]) expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
+  it("gives refreshes sent at once their tokens with no script or id token to wait for", async () => {
+    const { engine, body } = await first({}, ["extra"]);
+    const all = await Promise.all([1, 2, 3, 4, 5].map(() => refresh(engine, body.refresh_token)));
+    expect(all.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200]);
+    expect(await refresh(engine, body.refresh_token)).toMatchObject(gone);
+  });
+
+  it("is not used up by a script's response field named as one of AM's, which faults", async () => {
+    const { engine, body } = await first({ atm: `if (accessToken.getGrantType() === "refresh_token" && accessToken.getScope().size() === 1) { accessToken.addExtraData("refresh_token", "other"); }` });
+    expect(await refresh(engine, body.refresh_token, { scope: "extra" })).toMatchObject({ status: 501 });
+    expectEmulationFailure(/^.*a script's response field named refresh_token.*$/s);
+    expect(await refresh(engine, body.refresh_token)).toMatchObject({ status: 200 });
   });
 
   it("is kept apart on a fork", async () => {
@@ -1371,13 +1379,20 @@ describe("refresh tokens", () => {
     });
 
     it("change nothing for a claim of AM's own", async () => {
-      const { engine, body } = await first(listing(`accessToken.setField("aud", ["x", "y"]); accessToken.setPermissions({ p: "q" }); accessToken.setNonce("nx");`, ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"]));
-      const next = (await refresh(engine, body.refresh_token, {})).body;
-      for (const jwt of [body.refresh_token, next.refresh_token]) {
-        expect(claimsOf(jwt)).toMatchObject({ aud: "app" });
-        expect(claimsOf(jwt)).not.toHaveProperty("permissions");
-        expect(claimsOf(jwt)).not.toHaveProperty("nonce");
-      }
+      const own = ["scope", "aud", "nonce", "auth_level", "grant_type", "permissions", "claims"];
+      const run = async (names: string[]) => {
+        const { engine, body } = await first(listing(`if (accessToken.getGrantType() !== "refresh_token") { accessToken.setField("aud", ["x", "y"]); accessToken.setPermissions({ p: "q" });
+          accessToken.setNonce("nx"); accessToken.setAuthLevel(7); accessToken.setClaims('{"id_token":{"a":null}}'); }`, names));
+        const next = (await refresh(engine, body.refresh_token)).body;
+        return [body.access_token, body.refresh_token, next.access_token, next.refresh_token].map((jwt) => Object.fromEntries(own.map((name) => [name, claimsOf(jwt)[name]])));
+      };
+      const listed = await run(own);
+      expect(listed).toEqual(await run([]));
+      expect(listed[1]).toMatchObject({ aud: "app", grant_type: "authorization_code", auth_level: 7 });
+      expect(listed[2]).toMatchObject({ aud: "app", grant_type: "refresh_token" });
+      for (const name of ["nonce", "permissions"]) for (const jwt of listed.slice(1)) expect(jwt[name]).toBeUndefined();
+      expect(listed[1]!.claims).toBeDefined();
+      expect(listed[2]!.claims).toBeUndefined();
     });
 
     it.each<[string, JsonValue]>([["an empty name", ["zz_a", ""]], ["a number", [1]], ["text", "zz_a"]])("fault on %s", async (_, wrong) => {

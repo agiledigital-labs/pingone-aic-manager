@@ -8,7 +8,7 @@ import type { JsonStorage, LinkStorage, StorageKind } from "./config.ts";
 import { checkRead, checkRelationship, checkUnset, checkWrite } from "./capabilities.ts";
 import { ARRAY_NULL_TIMING, ASSUMED_POLICY, emptyOnNull, implicitPolicy, judgeValue, POLICY_MEASURED, POLICY_SOURCE, policyRefusalDetail, spellingKnown } from "./policy.ts";
 import type { ValueVerdict } from "./policy.ts";
-import { isDocument, applyPatch, document, fields, own, refuseNullPatch, setOwn, spaced } from "./document.ts";
+import { isDocument, applyPatch, document, fields, own, refuseInvalidPatch, setOwn, spaced } from "./document.ts";
 import { DATES, storeDates } from "./dates.ts";
 import { directoryCause, IdmError, invalidInput, missing, policyCause } from "./errors.ts";
 import { type Filter, classifyFilter, fieldRule, fieldValue, illegalAssertion, matchesFilter, pointerParts } from "./filter.ts";
@@ -149,7 +149,7 @@ export class ManagedStore {
     if (request.method === "POST" && id === undefined && action !== undefined && action !== "create") return this.action(type, id, op);
     if (request.method === "PUT" && header(request, "If-Match") !== undefined && header(request, "If-None-Match") !== undefined)
       missing(this.evidence, "a managed PUT with both If-Match and If-None-Match");
-    if (request.method === "PATCH" && id !== undefined) refuseNullPatch(request.body, this.evidence);
+    if (request.method === "PATCH" && id !== undefined) refuseInvalidPatch(request.body, this.evidence);
     if (id !== undefined && (["GET", "PATCH", "DELETE"].includes(request.method) ||
         (request.method === "PUT" && revision(request) !== undefined))) {
       const existing = this.stored(type, id);
@@ -715,7 +715,11 @@ export class ManagedStore {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) throw new EmulationFailure(fatal);
-        if (error instanceof HostCallError) throw new IdmError(error.code, error.message, error.detail);
+        if (error instanceof HostCallError) {
+          const refused = new IdmError(error.code, error.message, error.detail);
+          refused.javaCause = error.javaCause;
+          throw refused;
+        }
         throw error;
       }
     } else this.judge(type, id, op, object, oldObject, method === "create" && !this.records.has(this.key(type, id)), applied);
@@ -1298,7 +1302,13 @@ export class ManagedStore {
       this.evidence.measured("bind and unbind are not actions of a managed record", "docs/api/19-config-access.md (An end user's token, 2026-12-27)");
       throw new IdmError(400, `Action ${name} is not supported.`);
     }
-    if (!script) missing(this.evidence, `managed object action: ${String(name)}`);
+    if (!script) {
+      const known = typeof name !== "string" || ["bind", "unbind", "patch", "triggerSyncCheck", "updateLastSync"].includes(name);
+      if (known || !this.records.has(this.key(type, id))) missing(this.evidence, `managed object action: ${String(name)}`);
+      if (op.internal) this.evidence.measured("an action a managed record does not have is refused 400, with no cause", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
+      else this.evidence.assumed("an action a managed record does not have is refused over REST as it is from a script");
+      throw new IdmError(400, `Action ${name} is not supported.`).causedBy(null);
+    }
     const object = await this.read(type, id, op);
     this.evidence.measured("object action reads twice and discards script completion");
     this.evidence.assumed("custom action receives object, request, context and resourceName");

@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectEmulationFailure, expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ManagedType } from "../../src/idm/index.ts";
-import { RhinoRunner } from "../../src/runner.ts";
+import { HostCallError, RhinoRunner } from "../../src/runner.ts";
 
 const ERR = `function err(e) {
   var o = {name: String(e.name), message: String(e.message), str: String(e)};
@@ -197,6 +197,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["an update with another revision", TAKE, "openidm.update('managed/zzemu_pol/taken', 'zz', {text: 'x'})", "PreconditionFailedException"],
     ["a patch with another revision", TAKE, "openidm.patch('managed/zzemu_pol/taken', 'zz', [{operation: 'replace', field: '/text', value: 'x'}])", "PreconditionFailedException"],
     ["a patch that policy refuses", TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'replace', field: '/text', value: 5}])", "ForbiddenException"],
+    ["an action a record does not have", TAKE, "openidm.action('managed/zzemu_pol/taken', 'zznope', {})", "BadRequestException"],
     ["a filter that does not parse", "", "openidm.query('managed/zzemu_pol', {_queryFilter: '(('})", "BadRequestException"],
   ])("getCause() of %s is null", async (_name, setup, call, simple) => {
     expect(await seen(setup, call, ["j.getClass().getSimpleName()", "typeof j.getCause", "j.getCause()", "j.cause"]))
@@ -208,6 +209,22 @@ describe("a caught emulated CREST error matches the captured observation", () =>
       "j.getCause().getClass().getSuperclass().getName()", "j.getCause().getCause().getClass().getName()", "j.getCause().getCause()", "j.getCause().getCause().getCause()"])).toEqual([
       "object:Policy validation failed", "object:org.forgerock.openidm.script.ScriptThrownException", "object:[object Object]", "object:javax.script.ScriptException",
       "object:org.mozilla.javascript.JavaScriptException", "object:org.mozilla.javascript.JavaScriptException: [object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)", "object:null"]);
+  });
+
+  it("getCause() of a patch with an unknown operation names it", async () => {
+    const cause = "java.lang.IllegalArgumentException", message = "Invalid patch operation type zz";
+    expect(await seen(TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'zz', field: '/text', value: 's'}])", ["j.getClass().getSimpleName()", "j.getMessage()", "j.getCause().getClass().getName()",
+      "j.getCause()", "j.getCause().getMessage()", "j.getCause().getClass().getSuperclass().getName()", "j.getCause().getCause()"])).toEqual(["object:BadRequestException",
+      "object:The request could not be processed because the provided content is not a valid JSON patch.", `object:${cause}`, `object:${cause}: ${message}`, `object:${message}`, "object:java.lang.RuntimeException", "object:null"]);
+  });
+
+  it("getCause() of a policy evaluator's own refusal is what it gave", async () => {
+    const policy = () => { throw new HostCallError({ class: "org.forgerock.json.resource.ForbiddenException", code: 403, message: "no", detail: {}, cause: null }); };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner, { policy });
+    for (const on of [emu, emu.fork()]) {
+      const response = await runner.eval({ engine: "idm", source: "try { openidm.create('managed/zzemu_pol', null, {}); } catch (e) { String(e.javaException.getCause()); }" }, { onCall: on.onCall });
+      expect(response).toMatchObject({ error: null, value: "null" });
+    }
   });
 
   it("names a patch's policy failure in the words AIC uses", async () => {

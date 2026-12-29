@@ -597,7 +597,8 @@ stateless tokens, and the realm's `refreshTokenGracePeriod` at 0.
 `token_type`, `authGrantId`, `client_id`, `sid`, `aud`, `acr`, `nbf`, `ops`,
 `grant_type`, `scope`, `auth_time`, `realm`, `exp`, `iat`, `expires_in`, `jti`.
 `sid` and `ops` are there only with the `openid` scope, and are the id token's
-`sid` and `org.forgerock.openidconnect.ops`.
+`sid` and `org.forgerock.openidconnect.ops` (not tried with a claims script that
+returns its own `sid`).
 
 - A code exchange gives one when the client has the grant, unless
   `issueRefreshToken` is off. A refresh gives a new one, with a full lifetime of

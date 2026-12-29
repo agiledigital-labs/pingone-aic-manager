@@ -3200,15 +3200,12 @@ decoded claims of the refresh token, if one was given: `issueRefreshToken` turns
 (doc 05, "Refresh tokens" and "Persistent claims").
 
 ```ts
-const first = await journey.exchangeSession(tokenId, {
-  clientId: "my-app",
-  scopes: ["openid"],
-});
-const { refresh_token } = first.body as { refresh_token: string };
-const { accessToken } = await journey.refreshTokens(refresh_token, {
+// `body` is the exchange's, above.
+const { refresh_token } = body as { refresh_token: string };
+const refreshed = await journey.refreshTokens(refresh_token, {
   clientId: "my-app",
 });
-expect(accessToken).toMatchObject({ my_kept_claim: "gold" });
+expect(refreshed.accessToken).toMatchObject({ my_kept_claim: "gold" });
 ```
 
 For a test of the endpoints themselves, `journey.requestOAuth({ method, path, form, cookies })` takes
