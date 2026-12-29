@@ -470,6 +470,7 @@ export class OAuth {
     if (code.spent) {
       host.evidence.measured("exchanging a code again is refused and revokes the access and refresh tokens it gave, and those that refreshing gave", REFRESH_SOURCE);
       this.oneOf([true, host.now() >= code.expires]);
+      if (code.client !== client.id) host.evidence.assumed("another client's exchange of a used code is refused, and revokes the tokens, as its own client's does");
       this.revoke(code.spent.grant);
       return this.refusal(...BAD_GRANT);
     }
@@ -620,8 +621,10 @@ export class OAuth {
       grant_type: grantType, scope, auth_time: authTime, realm, exp, iat, expires_in: lifetime, jti: ids.jti, ...extras, ...fields,
     };
     const accessMayAct = this.mayActScript(client, "accessTokenMayActScript");
+    const sameMayAct = (): void => host.evidence.assumed("the may-act scripts of a refresh run in the order those of a code exchange do, and win over the same scripts");
     if (accessMayAct !== undefined) {
-      host.evidence.measured("accessTokenMayActScript runs after the access token script, and can replace the may_act and act that one set", MAY_ACT_SOURCE);
+      if (held) sameMayAct();
+      else host.evidence.measured("accessTokenMayActScript runs after the access token script, and can replace the may_act and act that one set", MAY_ACT_SOURCE);
       const stamped = await this.mayAct(accessMayAct, user, session, { ...base, scopes: [...scope], mayAct: token.mayAct as JsonValue, act: token.act as JsonValue }, claimed,
         ["permissions", "claims"], scopeClass);
       if ("refusal" in stamped) return stamped.refusal;
@@ -637,7 +640,8 @@ export class OAuth {
       const own = this.idClaims(request, client, from, acr, access, iat);
       let stamped: Document = {};
       if (idMayAct !== undefined) {
-        host.evidence.measured("oidcMayActScript runs next, before the claims script, and its may_act and act are the id token's, over the claims script's", MAY_ACT_SOURCE);
+        if (held) sameMayAct();
+        else host.evidence.measured("oidcMayActScript runs next, before the claims script, and its may_act and act are the id token's, over the claims script's", MAY_ACT_SOURCE);
         const result = await this.mayAct(idMayAct, user, session, { ...base, scopes: [] }, { sub: user, subname: user, ...own }, ["nonce"], scopeClass);
         if ("refusal" in result) return result.refusal;
         stamped = result.claims;
@@ -876,8 +880,11 @@ export class OAuth {
   /** Whether a code exchange, or a refresh, gives a refresh token. */
   private issuesRefresh(client: Client, refreshed: boolean): boolean {
     const name = refreshed ? "issueRefreshTokenOnRefreshedToken" : "issueRefreshToken";
-    this.host.evidence.measured("a client with the refresh_token grant gets a refresh token, unless its or the realm's issueRefreshToken is off, or issueRefreshTokenOnRefreshedToken for a refresh, which leaves the old one to use again", REFRESH_SOURCE);
-    return this.texts(client, "advancedOAuth2ClientConfig", "grantTypes").includes("refresh_token") && this.provider(`coreOAuth2Config.${name}`, client, name) === true;
+    this.host.evidence.measured("a client with the refresh_token grant gets a refresh token, unless its issueRefreshToken is off, or issueRefreshTokenOnRefreshedToken for a refresh, which leaves the old one to use again", REFRESH_SOURCE);
+    if (!this.texts(client, "advancedOAuth2ClientConfig", "grantTypes").includes("refresh_token")) return false;
+    const issues = this.provider(`coreOAuth2Config.${name}`, client, name) === true;
+    if (!issues && this.override(client, name) === undefined) this.host.evidence.assumed(`the realm's ${name} turned off works as a client's does`);
+    return issues;
   }
   /** Makes the refresh token of an access token whose claims are `claimed`, of which `fields` are a script's or carried. */
   private refreshToken(request: OAuthRequest, client: Client, from: Source, { claimed, fields, answered, acr, iat }:

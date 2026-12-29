@@ -602,7 +602,7 @@ stateless tokens, and the realm's `refreshTokenGracePeriod` at 0.
 - A code exchange gives one when the client has the grant, unless
   `issueRefreshToken` is off. A refresh gives a new one, with a full lifetime of
   its own, unless `issueRefreshTokenOnRefreshedToken` is off: the old one can
-  then be used again.
+  then be used again. Both were turned off on the client only.
 - The client's `refreshTokenLifetime` wins over the realm's (604800). On the
   client, 0 is the realm's and `-1` gives an `expires_in` of 251603667001.
 - **It works once.** A second use is refused and revokes nothing. The access
@@ -638,8 +638,8 @@ Refusals, checked in this order. None of them uses the token up.
 token, may-act and claims scripts even while the session lives. `identity`
 works. In the access token script:
 
-- `getGrantType()` is `refresh_token`, `getNonce()` null and `getAudience()`
-  `[<client id>]`. `getField("scope")` throws for `java.util.HashSet`, where a code
+- `getGrantType()` is `refresh_token`, `getNonce()` null, `getAuthTimeSeconds()` the
+  login's and `getAudience()` `[<client id>]`. `getField("scope")` throws for `java.util.HashSet`, where a code
   exchange throws for `java.util.LinkedHashSet`. `getScope()` has the scopes
   asked for.
 - `setScope` changes the access token's `scope`, and what the claims script and
@@ -659,7 +659,8 @@ What a script sets, and where it goes:
 | `setField` of another name                         | yes          | see below         | see below                             |
 
 On a refresh `accessTokenMayActScript` reads a carried `may_act` from
-`getMayAct()` and `getField`; `oidcMayActScript` starts from null each time.
+`getMayAct()` and `getField`, and its `getField("scope")` throws for
+`java.util.HashSet` too. `oidcMayActScript` starts from null each time.
 
 ### Persistent claims (verified 2026-12-29)
 

@@ -1597,8 +1597,9 @@ throw inside the script; AM then fails the write with its Jackson message, which
 
 An unmeasured member raises `oauth2-may-act-unmeasured/<binding>.<member>`.
 
-One case is one access-token request. Authorization-code, refresh and
-token-exchange entry points were not measured.
+One case is one client-credentials access-token request. The journey emulator runs both may-act
+scripts on a code exchange and a refresh ("Exchanging the session for tokens"). Token exchange was not
+measured.
 
 A may-act case runs locally only. The types are exported from `./case`:
 `MayActCaseInit`, `MayActExpect` and the recorded `MayActEffect`.
@@ -3193,7 +3194,8 @@ user is checked by reading `idm` afterwards. `readExportedJourneys` reads the cl
 **Refreshing the tokens.** A client whose `grantTypes` has `refresh_token` also gets a refresh token.
 `journey.refreshTokens(refreshToken, { clientId, scopes })` exchanges it as the application would, and gives
 the same reply as `exchangeSession`; `scopes` is for asking for fewer. In both, `refreshToken` is the
-decoded claims of the refresh token, if one was given: `issueRefreshToken` can turn it off. The scripts run again, without
+decoded claims of the refresh token, if one was given: `issueRefreshToken` turns it off for the first exchange, and
+`issueRefreshTokenOnRefreshedToken` for a refresh, whose old token then stays usable. The scripts run again, without
 `session`. The realm's `persistentClaims` decides which claims of the access token script are still there
 (doc 05, "Refresh tokens" and "Persistent claims").
 

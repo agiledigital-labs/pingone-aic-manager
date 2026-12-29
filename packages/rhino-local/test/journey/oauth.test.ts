@@ -1216,9 +1216,10 @@ describe("refresh tokens", () => {
     const { engine, code, body } = await first();
     const both = await Promise.all([1, 2].map(() => refresh(engine, body.refresh_token)));
     expect(both.map(({ status }) => status)).toEqual([200, 200]);
-    const [late] = await Promise.all([refresh(engine, both[0]!.body.refresh_token), token(engine, code)]);
+    const [late, replay] = await Promise.all([refresh(engine, both[0]!.body.refresh_token), token(engine, code)]);
+    expect([late.status, replay.status]).toEqual([200, 400]);
+    expect(late.provenance.filter(({ kind }) => kind === "assumed").map(({ behavior }) => behavior)).toContain("a refresh under way when its grant is revoked gives tokens that are revoked too");
     for (const { access_token, refresh_token } of [both[0]!.body, both[1]!.body, late.body]) {
-      if (access_token === undefined) continue;
       expect(await userinfo(engine, access_token)).toMatchObject({ status: 401 });
       expect(await refresh(engine, refresh_token)).toMatchObject(gone);
     }
