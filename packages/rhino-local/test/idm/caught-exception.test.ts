@@ -5,7 +5,7 @@
  * `idm-exception/unmeasured` instead of answering for the emulator's own exception class.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
+import { expectEmulationFailure, expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ManagedType } from "../../src/idm/index.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 
@@ -195,6 +195,15 @@ describe("a caught emulated CREST error matches the captured observation", () =>
       stale, stale, "ok",
       taken, "ok", taken, taken, gone, gone,
     ]);
+  });
+
+  it("checks the revision a DELETE's content holds, and refuses a PUT that both must and must not exist", async () => {
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
+    const at = { path: "managed/zzemu_pol/one", headers: { "If-None-Match": "*" } };
+    expect((await emu.request({ ...at, method: "PUT", body: {} })).status).toBe(201);
+    expect((await emu.request({ ...at, method: "DELETE", body: { _rev: "7" } })).status).toBe(412);
+    expectEmulationFailure(/^.*both If-Match and If-None-Match.*$/s);
+    expect((await emu.request({ ...at, method: "PUT", headers: { "If-None-Match": "*", "If-Match": "*" }, body: { text: "new" } })).status).toBe(501);
   });
 
   it("keeps the null detail of a failure a hook did not catch", async () => {

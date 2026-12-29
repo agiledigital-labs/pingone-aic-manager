@@ -45,7 +45,7 @@ export function revision(request: RestRequest): string | undefined {
   const value = header(request, "If-Match");
   if (value !== undefined) return value.replace(/^"|"$/g, "");
   // A create-only PUT stays one, whatever `_rev` its content holds.
-  if (header(request, "If-None-Match") === "*") return undefined;
+  if (request.method === "PUT" && header(request, "If-None-Match") === "*") return undefined;
   const body = request.body;
   return body && !Array.isArray(body) && typeof body === "object" && typeof own(body, "_rev") === "string" ? own(body, "_rev") as string : undefined;
 }
@@ -147,6 +147,8 @@ export class ManagedStore {
     // Configuration shape checks ran before routing. Finish known absence and
     // implemented rejections before inspecting storage capabilities.
     if (request.method === "POST" && id === undefined && action !== undefined && action !== "create") return this.action(type, id, op);
+    if (request.method === "PUT" && header(request, "If-Match") !== undefined && header(request, "If-None-Match") !== undefined)
+      missing(this.evidence, "a managed PUT with both If-Match and If-None-Match");
     if (request.method === "PATCH" && id !== undefined) refuseNullPatch(request.body, this.evidence);
     if (id !== undefined && (["GET", "PATCH", "DELETE"].includes(request.method) ||
         (request.method === "PUT" && revision(request) !== undefined))) {
