@@ -78,6 +78,8 @@ export function providedCookie(config: NodeDocument, ctx: Context): SetCookie | 
     SOURCE,
   );
   const { maxAge, useHttpOnlyCookie } = config;
+  if ((typeof useHttpOnlyCookie === "object" && useHttpOnlyCookie !== null) || /^\s*true\s*$/i.test(String(useHttpOnlyCookie)) && String(useHttpOnlyCookie) !== "true")
+    ctx.missing("a ConfigProviderNode script's useHttpOnlyCookie that is a list, a map or another spelling of true");
   const text = (key: string): string | undefined => {
     const value = config[key];
     if (value === undefined || value === null) return undefined;
@@ -103,7 +105,7 @@ export function providedCookie(config: NodeDocument, ctx: Context): SetCookie | 
       maxAge: maxAge === undefined || maxAge === null ? undefined : Math.trunc(Number(maxAge)),
       path: text("path"),
       domain: text("domain"),
-      httpOnly: useHttpOnlyCookie === true || (typeof useHttpOnlyCookie === "string" && useHttpOnlyCookie.toLowerCase() === "true"),
+      httpOnly: String(useHttpOnlyCookie) === "true",
       sameSite: config.sameSite as string,
     },
     ctx,

@@ -1504,7 +1504,7 @@ Refused with a 400 when the node is saved: an empty `value`, a `maxAge` that is 
 | `maxAge` null                                                      | none                                   |
 | `maxAge` `""`, `" 60"`, `"abc"` or `true`                          | `CONFIGURATION_FAILED`                 |
 | `useHttpOnlyCookie` `true` or `"true"`                             | `HttpOnly`                             |
-| `useHttpOnlyCookie` anything else, or absent                       | not `HttpOnly`                         |
+| `useHttpOnlyCookie` `false`, null, `1`, `"zz"`, or absent          | not `HttpOnly`                         |
 | `path` or `domain` null; `""`; `5`                                 | not sent; `Path=`; `Path=5.0`          |
 | `value` missing, null or `""`                                      | `zzc=""`                               |
 | `value` `5`; `true`; `{a: 1}`; `["a"]`                             | `5.0`; `true`; `[object Object]`; `""` |
@@ -1514,7 +1514,8 @@ Refused with a 400 when the node is saved: an empty `value`, a `maxAge` that is 
 A provider script whose source has a placeholder for an ESV the tenant lacks is refused when it is
 saved: 400 `Invalid character sequence in script`.
 
-Not measured: control characters, and characters outside Latin-1.
+Not measured: control characters, and characters outside Latin-1; in a provider's `config`, a
+`useHttpOnlyCookie` that is a list, a map or `"TRUE"`.
 
 ## A journey with noSession (2026-12-29)
 

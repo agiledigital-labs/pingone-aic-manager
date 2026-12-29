@@ -170,7 +170,7 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
     ["name:'zzc',value:'v1',sameSite:null", FAILED],
     ["name:'zzc',value:'v1',sameSite:'lax'", FAILED],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:60.5,path:'/',domain:'example.com',useHttpOnlyCookie:'true',other:1", "zzc=v1; Expires=Tue, 29 Dec 2026 06:22:44 GMT; Max-Age=60; Path=/; Domain=example.com; Secure; HttpOnly; SameSite=lax"],
-    ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:'0',useHttpOnlyCookie:['true']", "zzc=v1; Expires=Tue, 29 Dec 2026 06:21:44 GMT; Secure; SameSite=lax"],
+    ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:'0',useHttpOnlyCookie:1", "zzc=v1; Expires=Tue, 29 Dec 2026 06:21:44 GMT; Secure; SameSite=lax"],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:null,path:null,domain:null,useHttpOnlyCookie:null", "zzc=v1; Secure; SameSite=lax"],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:''", FAILED],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:' 60'", FAILED],
@@ -195,7 +195,7 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
     expect((await journey({ cookies: ["config={name:'c',value:'v'};"], options })()).body.successUrl).toBe(FAILED);
     expect(await journey({ cookies: ["config={name:'c',value:'v',sameSite:'LAX'};"], options })()).toMatchObject({ status: 200, body: { successUrl: "/enduser/?realm=/alpha" }, cookies: [] });
   });
-  it.each(["name:5,value:'v'", "name:'c',value:['a','b']", "name:'c',value:[1]", "name:'c',value:1e9"])("fails loudly on %s", async (config) => {
+  it.each(["name:5,value:'v'", "name:'c',value:['a','b']", "name:'c',value:[1]", "name:'c',value:1e9", "name:'c',useHttpOnlyCookie:['true']", "name:'c',useHttpOnlyCookie:'TRUE'"])("fails loudly on %s", async (config) => {
     expectEmulationFailure(/^.*a ConfigProviderNode script's.*$/s);
     expect(await one(`config={${config},sameSite:'LAX'};`)).toMatchObject({ status: 501, cookies: [] });
   });
