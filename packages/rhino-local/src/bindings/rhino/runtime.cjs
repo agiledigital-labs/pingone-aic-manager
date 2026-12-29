@@ -4418,7 +4418,7 @@ function __rhinoLocalIdentityDate(text) {
 // AM shows for a date IDM wrote; one a script stored reads back as written.
 function __rhinoLocalIdentityRender(syntax, value, name) {
   if (syntax === "date") {
-    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-][0-9]{2}:[0-9]{2})$/.exec(String(value));
+    var match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?(Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])$/.exec(String(value));
     var clock = match && match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] || "00");
     var instant = match && new Date(clock + "Z");
     // IDM holds no date that does not exist, 30 February say.

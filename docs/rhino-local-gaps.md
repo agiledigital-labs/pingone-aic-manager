@@ -1011,7 +1011,8 @@ result scripts (eighteen engine runs). What it approximates or leaves out:
   request, so it applies a client's list and faults none of them.
 - **Which of several wrong types AM reports** was measured for some pairs of
   claims; the rest of the order is assumed to be RFC 7519's
-  (`iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`).
+  (`iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`) in `JourneyEmulator`, which
+  records the assumption. A case faults.
 - **A script's whole number is `5` in the id token's JSON**, where AM writes
   `5.0`. They decode alike.
 - **A realm's own `overrideableOIDCClaims`** is assumed to work as a client's:

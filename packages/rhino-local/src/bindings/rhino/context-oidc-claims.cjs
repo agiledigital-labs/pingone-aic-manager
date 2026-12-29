@@ -50,6 +50,7 @@ var __rhinoLocalOidcSometimesOwn = ["acr", "nonce", "at_hash", "c_hash", "s_hash
 var __rhinoLocalOidcTyped = [
   ["iss", "String"], ["sub", "String"], ["aud", "String"], ["exp", "Date"], ["nbf", "Date"], ["iat", "Date"], ["jti", "String"],
 ];
+var __rhinoLocalOidcOrderMeasured = { iss: ["exp", "iat"], sub: ["aud", "jti"], exp: ["iat"], nbf: ["jti"] };
 
 __rhinoLocalCtx.prefix = "oidc-claims-unmeasured";
 __rhinoLocalCtx.noun = "OIDC claims";
@@ -378,7 +379,8 @@ function __rhinoLocalOidcIdToken(values) {
   var seed = __rhinoLocalOidc.seed.oidc;
   var has = Object.prototype.hasOwnProperty;
   var own = seed.own !== undefined ? seed.own : __rhinoLocalOidcOwn;
-  var result = { claims: {}, without: [], refusal: null, refused: [] };
+  var result = { claims: {}, without: [], refusal: null, orderAssumed: false };
+  var refused = [];
   var typed = __rhinoLocalOidcTyped.map(function (one) { return one[0]; });
   var i;
   var put = function (k, v) {
@@ -401,7 +403,8 @@ function __rhinoLocalOidcIdToken(values) {
     return own.indexOf(k) === -1;
   };
   var refuse = function (k, error, description) {
-    result.refused.push(k);
+    result.orderAssumed = result.orderAssumed || (refused.length > 0 && (__rhinoLocalOidcOrderMeasured[refused[0]] || []).indexOf(k) === -1);
+    refused.push(k);
     result.refusal = result.refusal || { error: error, description: description };
   };
   var convert = function (k, type) {
@@ -420,7 +423,7 @@ function __rhinoLocalOidcIdToken(values) {
       put(k, parts.length === 1 ? parts[0] : v);
     }
   };
-  // The first claim refused is what AM reports; `refused` has them all, for the order's evidence.
+  // The first claim refused is what AM reports; the rest say whether that was measured.
   for (i = 0; i < __rhinoLocalOidcTyped.length; i += 1) {
     if (taken(__rhinoLocalOidcTyped[i][0])) {
       convert(__rhinoLocalOidcTyped[i][0], __rhinoLocalOidcTyped[i][1]);
@@ -464,6 +467,9 @@ function __rhinoLocalHarvestOidcClaims(completion) {
   __rhinoLocalOidcAuditClaims();
   var result = __rhinoLocalOidcResult(completion);
   var token = __rhinoLocalOidcIdToken(result.values);
+  if (token.orderAssumed) {
+    throw __rhinoLocalCtxUnmeasured("result.values", "(which of several claims AM refuses it reports)");
+  }
   var effects = JSON.parse(__rhinoLocalHarvest());
   // The context decides no outcome; a script that assigns `outcome` assigns
   // an ordinary variable.

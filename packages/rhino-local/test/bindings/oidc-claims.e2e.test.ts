@@ -169,6 +169,7 @@ describe("OIDC claims matches the live capture", () => {
   it.each([
     ["delete on the claims map", "claims.subname", `delete claims.subname; ({ values: { a: "b" } });`],
     ["a value for a claim AM writes for some requests", "result.values.acr", `({ values: { acr: "9" } });`],
+    ["two claims AM refuses, in an order nobody measured,", "result.values", `({ values: { sub: "", nbf: "bad" } });`],
   ])("%s is a named fault, not a silent removal", async (_name, what, script) => {
     expectHarnessFault(`oidc-claims-unmeasured/${what}`);
     const error = await run("fault", script, "token").then(() => null, (e: unknown) => e);

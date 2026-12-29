@@ -103,7 +103,7 @@ export function providedCookie(config: NodeDocument, ctx: Context): SetCookie | 
       maxAge: maxAge === undefined || maxAge === null ? undefined : Math.trunc(Number(maxAge)),
       path: text("path"),
       domain: text("domain"),
-      httpOnly: useHttpOnlyCookie === true || String(useHttpOnlyCookie).toLowerCase() === "true",
+      httpOnly: useHttpOnlyCookie === true || (typeof useHttpOnlyCookie === "string" && useHttpOnlyCookie.toLowerCase() === "true"),
       sameSite: config.sameSite as string,
     },
     ctx,

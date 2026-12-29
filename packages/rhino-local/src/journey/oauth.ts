@@ -133,8 +133,6 @@ export function decodeJwt(token: string): Document {
   return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as Document;
 }
 
-/** Which refused claim AM reports of two, where measured: the key, before these. */
-const REFUSED_FIRST: Readonly<Record<string, readonly string[]>> = { iss: ["exp", "iat"], sub: ["aud", "jti"], exp: ["iat"], nbf: ["jti"] };
 /** Realm settings a hand-written `oauthProvider` may leave out: what the measured tenant had. */
 const PROVIDER_DEFAULTS: Readonly<Record<string, JsonValue>> = {
   "coreOAuth2Config.accessTokenLifetime": 3600,
@@ -188,7 +186,7 @@ const CHALLENGE_METHODS = ["plain", "S256"];
 const RESPONSE_TYPES = ["code", "token", "id_token", "device_code"];
 const BAD_GRANT = ["invalid_grant", "The provided access grant is invalid, expired, or revoked."] as const;
 /** What a claims script makes of an id token (context-oidc-claims.cjs, `__rhinoLocalOidcIdToken`). */
-type IdTokenClaims = { claims: Document; without: string[]; refusal: { error: string; description: string } | null; refused: string[] };
+type IdTokenClaims = { claims: Document; without: string[]; refusal: { error: string; description: string } | null; orderAssumed: boolean };
 const BAD_CLIENT = ["invalid_client", "Client authentication failed"] as const;
 const BAD_REDIRECT = ["redirect_uri_mismatch", "The redirection URI provided does not match a pre-registered value."] as const;
 
@@ -530,11 +528,10 @@ export class OAuth {
       const given = { ...base, scopes: [...scope], oidc: { sub: code.user, own: Object.keys(own), overrideable: this.overrideable(client) } };
       const claims = await this.claims(client, given, code.user, scope, session);
       if (!claims) return this.failure("Error running OIDC claims plugin");
-      const { claims: theirs, without, refusal, refused } = claims as IdTokenClaims;
+      const { claims: theirs, without, refusal, orderAssumed } = claims as IdTokenClaims;
       if (refusal) {
         host.evidence.measured("a claims script's value of the wrong type for a claim AM types is a 500 server_error, and an empty sub a 400 invalid_client", OVERRIDE_SOURCE);
-        const [first = "", ...rest] = refused;
-        if (rest.some((name) => !REFUSED_FIRST[first]?.includes(name))) host.evidence.assumed("of several claims AM refuses, it reports the first in RFC 7519's order");
+        if (orderAssumed) host.evidence.assumed("of several claims AM refuses, it reports the first in RFC 7519's order");
         return refusal.error === "server_error" ? this.failure(refusal.description) : this.refusal(refusal.error, refusal.description);
       }
       idToken = jwt({ ...Object.fromEntries(Object.entries(own).filter(([name]) => !without.includes(name))), ...theirs, ...stamped });
@@ -626,7 +623,7 @@ export class OAuth {
     const profile = scopes.find((scope) => PROFILE_SCOPES.includes(scope));
     if (profile !== undefined) this.host.missing(`the claims of scope ${profile} without a claims script: configure oidcClaimsScript`);
     const none = { sub: user, subname: user };
-    return session ? { claims: none, without: [], refusal: null, refused: [] } : none;
+    return session ? { claims: none, without: [], refusal: null, orderAssumed: false } : none;
   }
 
   // --- userinfo ---

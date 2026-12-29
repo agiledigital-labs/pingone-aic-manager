@@ -170,7 +170,7 @@ describe("SetCustomCookieNode in a ConfigProviderNode", () => {
     ["name:'zzc',value:'v1',sameSite:null", FAILED],
     ["name:'zzc',value:'v1',sameSite:'lax'", FAILED],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:60.5,path:'/',domain:'example.com',useHttpOnlyCookie:'true',other:1", "zzc=v1; Expires=Tue, 29 Dec 2026 06:22:44 GMT; Max-Age=60; Path=/; Domain=example.com; Secure; HttpOnly; SameSite=lax"],
-    ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:'0',useHttpOnlyCookie:1", "zzc=v1; Expires=Tue, 29 Dec 2026 06:21:44 GMT; Secure; SameSite=lax"],
+    ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:'0',useHttpOnlyCookie:['true']", "zzc=v1; Expires=Tue, 29 Dec 2026 06:21:44 GMT; Secure; SameSite=lax"],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:null,path:null,domain:null,useHttpOnlyCookie:null", "zzc=v1; Secure; SameSite=lax"],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:''", FAILED],
     ["name:'zzc',value:'v1',sameSite:'LAX',maxAge:' 60'", FAILED],

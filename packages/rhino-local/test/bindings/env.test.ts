@@ -295,9 +295,9 @@ describe("idRepository", () => {
     expect(effects.sharedState.final.read).toBe(text);
   });
 
-  it("refuses to show a seeded date that does not exist", () => {
+  it.each(["2026-02-30T12:00:00.5Z", "2026-10-01T12:00:00+00:75", "2026-10-01T12:00:00+15:00"])("refuses to show the seeded date %s, which IDM is not known to hold", (frIndexedDate1) => {
     expect(() => runScript('idRepository.getIdentity("uuid-1").getAttributeValues("fr-attr-idate1");',
-      { managed: { "managed/alpha_user": [{ _id: "uuid-1", frIndexedDate1: "2026-02-30T12:00:00.5Z" }] } })).toThrow(/seed it as a real date/);
+      { managed: { "managed/alpha_user": [{ _id: "uuid-1", frIndexedDate1 }] } })).toThrow(/seed it as a real date/);
   });
 
   it("carries the text of a stored date to the next step", () => {
