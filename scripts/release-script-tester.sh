@@ -27,9 +27,10 @@
 # and changes nothing.
 #
 # Resuming: with no <version>, a HEAD that is this script's own release commit
-# for a version npm does not have yet is taken as the release in progress, so a
-# rerun does not bump again. Once npm has the version, a rerun with no argument
-# starts the next one. To finish or re-check a specific version, pass it.
+# is taken as the release in progress, so a rerun never bumps again: it carries
+# on, or, once npm has the version, only confirms it. A later commit on main
+# makes a run with no argument start the next version. To finish or re-check a
+# specific version, or to release again with nothing new, pass the version.
 #
 # --stage-id skips the `npm stage list` lookup, for when more than one staged
 # entry matches.
@@ -262,10 +263,15 @@ npm_has_version() {
 
 # ---- choose the version ---------------------------------------------------
 if [ -z "$VERSION" ]; then
-  if [ -n "$resume_version" ] && [ "$resume_version" = "$CURRENT" ] &&
-    ! npm_has_version "$CURRENT"; then
+  if [ -n "$resume_version" ] && [ "$resume_version" = "$CURRENT" ]; then
+    # Nothing has landed since this release commit, so there is nothing newer to
+    # release: finish it, or, once npm has it, only confirm it.
     VERSION="$CURRENT"
-    say "resuming release $VERSION (HEAD is its release commit)"
+    if npm_has_version "$CURRENT"; then
+      say "$VERSION is already published and main has nothing newer; to release anyway, pass a version"
+    else
+      say "resuming release $VERSION (HEAD is its release commit)"
+    fi
   else
     case "$CURRENT" in
       *-*.[0-9]*)

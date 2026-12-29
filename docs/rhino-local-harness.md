@@ -241,8 +241,9 @@ maintainer approves it with 2FA (`npm stage list`, then `npm stage approve
 <stage-id>`). To release a prerelease, run `scripts/release-script-tester.sh`
 (optionally with a version; `--dry-run` shows what it would do). It checks main
 and CI, bumps and tags, waits for the workflow, signs in to npm if needed, asks
-before approving, and confirms the dist-tag. It is safe to rerun after a
-failure. What a consumer needs:
+before approving, and confirms the dist-tag. It is safe to rerun: until something
+new lands on main it finishes or confirms the same release, and starts another
+only when given a version. What a consumer needs:
 
 - **Node 24 and a Java 25 runtime** — `java` only. The package ships runner
   classes compiled at build time (`dist/classes/`, with a SHA-256 manifest keyed

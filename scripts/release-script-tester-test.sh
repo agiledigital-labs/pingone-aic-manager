@@ -248,6 +248,24 @@ expect_not_called 'git push'
 expect_pkg_version 0.4.0-emulator.5
 expect_called 'npm stage approve stg-001'
 
+CASE="rerun after publishing only confirms, until something lands on main"
+new_scenario republish
+release "y
+"
+: >"$CALLS"
+release "y
+"
+expect_rc 0
+expect_out "0.4.0-emulator.5 is already published and main has nothing newer"
+expect_out "published $NAME@0.4.0-emulator.5 under dist-tag emulator"
+expect_not_called "$NOT_MUTATING"
+expect_not_called 'git tag'
+expect_pkg_version 0.4.0-emulator.5
+(cd "$T/repo" && echo fix >later.txt && git add later.txt && git commit -q -m "fix: later" && git push -q origin main)
+release "n
+"
+expect_pkg_version 0.4.0-emulator.6
+
 CASE="explicit version finishes a tagged release after later commits on main"
 new_scenario later
 release "n
