@@ -75,7 +75,16 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   it.each([
     ["a Java member the emulator does not reproduce", "e.javaException.getStackTrace()"],
     ["its bean property", "e.javaException.stackTrace"],
-    ["an empty list in the detail", "String(e.javaException.getDetail())", { list: [] }],
+    ["a string in the detail that needs an escape", "String(e.javaException.getDetail())", { a: "\n" }],
+    ["a number AIC may print with an exponent", "String(e.javaException.getDetail())", { a: 1.5e9 + 0.5 }],
+    ["a member of the detail no probe read", "e.javaException.getDetail().required()", { a: 1 }],
+    ["setting a member of the detail", "e.javaException.getDetail().a = 1", { a: 1 }],
+    ["Object.keys of the detail", "Object.keys(e.javaException.getDetail())", { a: 1 }],
+    ["for…in over the detail", "(function () { for (var x in e.javaException.getDetail()) return x; })()", { a: 1 }],
+    ["an index of the detail", "e.javaException.getDetail()[0]", [1]],
+    ["a refusal in an empty detail", "e.javaException.getDetail().asString()", {}],
+    ["get(null) of the detail", "e.javaException.getDetail().get(null)", { a: 1 }],
+    ["whether a null member of the detail is defined", "e.javaException.getDetail().isDefined('a')", { a: null }],
     // sol-r3 P2-2: membership and enumeration used to answer from the local HostException (true, its
     // whole member list) or from the shim's empty inventory (false), with no fault.
     ["`in` for an index", "0 in e.javaException"],
@@ -309,7 +318,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol, hooked] } }), runner);
     expect((await emu.request({ method: "PUT", path: "managed/zzemu_pol/one", headers: { "If-None-Match": "*" }, body: {} })).status).toBe(201);
     const response = await runner.eval({ engine: "idm", source: `var r; try { openidm.create('managed/zzemu_hook', null, {}); } catch (e) {
-      r = [e.javaException.getDetail() === null, e.javaException.getCode(), String(e.javaException.getClass().getSimpleName())]; } r;` }, { onCall: emu.onCall });
+      r = [e.javaException.getDetail().isNull(), e.javaException.getCode(), String(e.javaException.getClass().getSimpleName())]; } r;` }, { onCall: emu.onCall });
     expect(response.error).toBeNull();
     expect(response.value).toEqual([true, 412, "PreconditionFailedException"]);
   });

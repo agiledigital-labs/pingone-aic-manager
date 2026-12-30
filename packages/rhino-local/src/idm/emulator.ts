@@ -193,8 +193,9 @@ export class IdmEmulator {
         if (!(error instanceof IdmError)) return this.failure({ kind: "internal", message: String(error) });
         if (error.assumption) this.evidence.assumed(error.assumption);
         if (error.escapeHttp) this.evidence.measured("endpoint HTTP error strings are HTML escaped recursively", "docs/api/11-idm-endpoints.md");
-        // HTTP has no such status: AIC fails to write the error.
-        return { status: error.status <= 0 ? 500 : error.status, body: error.rawBody === undefined ? error.escapeHttp ? escapeError(error.body) : error.body : null,
+        // HTTP has no such status: AIC fails to write the error (measured for an endpoint's own).
+        if (error.status <= 0) return { status: 500, body: null, rawBody: "" };
+        return { status: error.status, body: error.rawBody === undefined ? error.escapeHttp ? escapeError(error.body) : error.body : null,
           ...(error.rawBody === undefined ? {} : { rawBody: error.rawBody }) };
       }
     });

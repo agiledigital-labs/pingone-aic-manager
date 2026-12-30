@@ -166,9 +166,9 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     if (typeof thrown.code === "number") {
       // AIC takes the member for the exception's own cause: with a string there the caller gets a ClassCastException.
       if (value.cause !== undefined && value.cause !== null) missing(evidence, "a thrown code with a `cause` member, which AIC takes for a Java exception", "idm-exception/unmeasured");
-      // Any fraction is dropped (read from an endpoint). HTTP has no status 0 or below, so REST answers an empty 500.
+      // Any fraction is dropped (read from an endpoint).
       if (!READ_CODES.includes(thrown.code) || !endpoint && value.code !== thrown.code) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
-      throw failure(thrown.code, typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail, thrown.code <= 0 ? "" : undefined);
+      throw failure(thrown.code, typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail);
     }
     if (!endpoint && thrown.detail !== undefined) evidence.assumed(`${context}: a detail thrown without a code is dropped, as an endpoint's is`);
   }

@@ -498,14 +498,14 @@ types flip the same way without the key was not measured.
 2026-11-08).** Captured for an invalid type, a valid type frozen behind it, and
 a name never declared: all three are byte-identical.
 
-| Lane       | Call                                            | Result                                                                                                                                                                                                          |
-| ---------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| REST       | `GET managed/<t>?_queryFilter=true`             | 404 `{"code":404,"reason":"Not Found","message":"Resource &#39;managed/<t>&#39; not found"}` — the quote is HTML-escaped in the body                                                                            |
-| REST       | `GET`/`PATCH`/`DELETE managed/<t>/<id>`         | 404, message names `managed/<t>/<id>`                                                                                                                                                                           |
-| REST       | `POST managed/<t>?_action=create`               | 404, message names `managed/<t>`                                                                                                                                                                                |
-| REST       | `PUT managed/<t>/<id>` with `If-None-Match: *`  | 404, message names **`managed/<t>`**, not the id                                                                                                                                                                |
-| IDM script | `openidm.read("managed/<t>/<id>")`              | returns **`null`**, does not throw (as for a missing record in a live type)                                                                                                                                     |
-| IDM script | `openidm.query` / `create` / `patch` / `delete` | throws `JavaException`: `org.forgerock.json.resource.NotFoundException: Resource 'managed/<t>' not found` (patch/delete name the id), `getCode()` 404, reason `Not Found`, `getDetail()` null; not HTML-escaped |
+| Lane       | Call                                            | Result                                                                                                                                                                                                                  |
+| ---------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REST       | `GET managed/<t>?_queryFilter=true`             | 404 `{"code":404,"reason":"Not Found","message":"Resource &#39;managed/<t>&#39; not found"}` — the quote is HTML-escaped in the body                                                                                    |
+| REST       | `GET`/`PATCH`/`DELETE managed/<t>/<id>`         | 404, message names `managed/<t>/<id>`                                                                                                                                                                                   |
+| REST       | `POST managed/<t>?_action=create`               | 404, message names `managed/<t>`                                                                                                                                                                                        |
+| REST       | `PUT managed/<t>/<id>` with `If-None-Match: *`  | 404, message names **`managed/<t>`**, not the id                                                                                                                                                                        |
+| IDM script | `openidm.read("managed/<t>/<id>")`              | returns **`null`**, does not throw (as for a missing record in a live type)                                                                                                                                             |
+| IDM script | `openidm.query` / `create` / `patch` / `delete` | throws `JavaException`: `org.forgerock.json.resource.NotFoundException: Resource 'managed/<t>' not found` (patch/delete name the id), `getCode()` 404, reason `Not Found`, `getDetail()` holding null; not HTML-escaped |
 
 The next-gen journey (AM) `openidm` binding was not probed for an unavailable
 type.
@@ -595,7 +595,8 @@ wherever both ran.
   IDM script (`openidm.create`): a catchable `JavaException`; `e.message` is
   `org.forgerock.json.resource.ForbiddenException: Policy validation failed`,
   `e.javaException.getCode()` is 403, and `getDetail()` holds the same
-  `failedPolicyRequirements`. `e.javaException.getClass().getName()` is
+  `failedPolicyRequirements`, read as
+  `getDetail().get("failedPolicyRequirements").get(0).get("property").asString()` (docs/api/24). `e.javaException.getClass().getName()` is
   `org.forgerock.json.resource.ForbiddenException`, and
   `String(e.javaException.getDetail())` is CREST's **one-line** JsonValue
   form, `{ "result": false, "failedPolicyRequirements": [ { "policyRequirements": [ { "policyRequirement": "NOT_NULL" } ], "property": "zready" } ] }`
@@ -646,7 +647,7 @@ Three consequences worth carrying:
 
 What a script in a custom endpoint catches. The class is
 `e.javaException.getClass().getName()`, each in `org.forgerock.json.resource`;
-`getDetail()` is `null` in every row. REST sends the same messages
+`getDetail()` holds null in every row (`isNull()` is `true`; docs/api/24, "The detail of `e.javaException`"). REST sends the same messages
 HTML-escaped.
 
 | Call                                                                                | Class, code                        | Message                                                                                                                                                                    |

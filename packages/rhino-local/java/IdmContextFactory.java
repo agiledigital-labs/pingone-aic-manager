@@ -125,6 +125,7 @@ final class IdmContextFactory extends ContextFactory {
     public Scriptable wrapAsJavaObject(Context cx, Scriptable scope, Object value, Class<?> staticType) {
       if (value instanceof HostCalls.HostException) return new IdmExceptionView(scope, (HostCalls.HostException) value);
       if (value instanceof IdmCauseView.Cause) return new IdmCauseView(scope, (IdmCauseView.Cause) value);
+      if (value instanceof IdmDetailView.Detail) return new IdmDetailView(scope, (IdmDetailView.Detail) value);
       if (value instanceof IdmClassView.Answers) return new IdmClassView(scope, (IdmClassView.Answers) value);
       return super.wrapAsJavaObject(cx, scope, value, staticType);
     }

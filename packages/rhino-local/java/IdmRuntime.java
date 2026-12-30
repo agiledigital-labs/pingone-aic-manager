@@ -5,7 +5,6 @@ import java.util.Map;
 import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
-import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.NativeJavaObject;
 import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.Scriptable;
@@ -32,7 +31,6 @@ final class IdmRuntime {
   private IdmRuntime(Context cx, HostCalls calls, Map<String, Object> job, IdmContextFactory factory) {
     scope = IdmScope.create(cx, factory);
     values = new IdmValues(scope);
-    calls.values = values;
     this.calls = calls;
     properties = job.get("properties") == null ? new LinkedHashMap<String, Object>() : Json.asObject(job.get("properties"), "properties");
     bindings = job.get("bindings") == null ? new LinkedHashMap<String, Object>() : Json.asObject(job.get("bindings"), "bindings");
@@ -92,8 +90,10 @@ final class IdmRuntime {
           : result instanceof Number ? "number" : result instanceof Boolean ? "boolean" : "object");
       response.put("value", IdmValues.javaValue(result));
     } catch (RhinoException e) {
+      // The first to read the thrown value, so that a getter of its own runs as often as on AIC.
+      Map<String, Object> thrown = IdmThrown.of(e, sourceName, IdmThrown.tenantName(source, Json.optionalString(job, "tenantScript")));
       response = Runner.errorFromRhino(id, compiling ? "compile_error" : "runtime_error", e);
-      response.put("thrown", IdmThrown.of(e, sourceName, IdmThrown.tenantName(source, Json.optionalString(job, "tenantScript"))));
+      response.put("thrown", thrown);
       if (HarnessFaults.isStackOverflow(e)) {
         response.put("outcome", "runtime_error");
         response.put("emulation", HarnessFaults.stackOverflowEmulation());
@@ -231,12 +231,7 @@ final class IdmRuntime {
       reply = calls.call(method, args);
     } catch (WrappedException e) {
       if (!(e.getWrappedException() instanceof HostCalls.HostException)) throw e;
-      HostCalls.HostException host = (HostCalls.HostException) e.getWrappedException();
-      Scriptable error = org.mozilla.javascript.ScriptRuntime.wrapException(e, scope, Context.getCurrentContext());
-      ScriptableObject.putProperty(error, "message", host.toString());
-      ((ScriptableObject) error).setAttributes("name", ScriptableObject.DONTENUM);
-      host.raised = new JavaScriptException(error, e.sourceName(), e.lineNumber());
-      throw host.raised;
+      throw IdmThrown.HostFailure.of(e, (HostCalls.HostException) e.getWrappedException(), scope);
     }
     if ("query".equals(method) && callback != null && reply instanceof Map) {
       Map<String, Object> query = new LinkedHashMap<String, Object>(Json.asObject(reply, "query response"));

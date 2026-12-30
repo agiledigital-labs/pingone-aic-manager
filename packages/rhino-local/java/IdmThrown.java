@@ -8,6 +8,7 @@ import org.mozilla.javascript.Context;
 import org.mozilla.javascript.EcmaError;
 import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.RhinoException;
+import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 import org.mozilla.javascript.Undefined;
@@ -55,10 +56,9 @@ final class IdmThrown {
   private static Map<String, Object> read(RhinoException e, String sourceName, String tenantName) {
     Map<String, Object> result = new LinkedHashMap<String, Object>();
     String file = sourceName.equals(e.sourceName()) && tenantName != null ? tenantName : e.sourceName();
-    HostCalls.HostException host = e instanceof JavaScriptException ? uncaught((JavaScriptException) e) : null;
-    if (host != null) wrapped(result, host);
+    if (e instanceof HostFailure) wrapped(result, ((HostFailure) e).host);
     else if (e instanceof WrappedException) wrapped(result, ((WrappedException) e).getWrappedException());
-    else if (e instanceof JavaScriptException) value(result, ((JavaScriptException) e).getValue(), sourceName, file, e.lineNumber());
+    else if (e instanceof JavaScriptException) value(result, (JavaScriptException) e, sourceName, file);
     else {
       String message = e.details(), type = "org.mozilla.javascript." + e.getClass().getSimpleName();
       result.put("kind", "error");
@@ -72,12 +72,22 @@ final class IdmThrown {
     return result;
   }
 
-  /** The failure of a host call that {@code e} is, unless the script caught it and threw it again. */
-  private static HostCalls.HostException uncaught(JavaScriptException e) {
-    if (!(e.getValue() instanceof Scriptable)) return null;
-    Object java = ScriptableObject.getProperty((Scriptable) e.getValue(), "javaException");
-    Object host = java instanceof Wrapper ? ((Wrapper) java).unwrap() : null;
-    return host instanceof HostCalls.HostException && ((HostCalls.HostException) host).raised == e ? (HostCalls.HostException) host : null;
+  /** What a failed host call, or a refused read of its detail, throws into the script. A script that catches it and throws it again throws another exception. */
+  static final class HostFailure extends JavaScriptException {
+    private static final long serialVersionUID = 1L;
+    final transient HostCalls.HostException host;
+    private HostFailure(Object error, WrappedException at, HostCalls.HostException host) {
+      super(error, at.sourceName(), at.lineNumber());
+      this.host = host;
+    }
+
+    /** The script sees a JavaException whose message names the tenant's class. */
+    static HostFailure of(WrappedException at, HostCalls.HostException host, Scriptable scope) {
+      Scriptable error = ScriptRuntime.wrapException(at, scope, Context.getCurrentContext());
+      ScriptableObject.putProperty(error, "message", host.toString());
+      ((ScriptableObject) error).setAttributes("name", ScriptableObject.DONTENUM);
+      return new HostFailure(error, at, host);
+    }
   }
 
   private static String at(String file, int line) { return " (" + file + "#" + line + ")"; }
@@ -133,13 +143,17 @@ final class IdmThrown {
 
   /** A Java object of the script's own prints as this JVM's, not as AIC's. */
   private static void readable(Object plain) {
-    if (plain instanceof Map) for (Object member : ((Map<?, ?>) plain).values()) readable(member);
+    if (plain instanceof Map) for (Map.Entry<?, ?> member : ((Map<?, ?>) plain).entrySet()) {
+      if (member.getKey() == null) throw Context.reportRuntimeError("rhino-local: a thrown map with a null key"); // AIC fails on it itself
+      readable(member.getValue());
+    }
     else if (plain instanceof List) for (Object member : (List<?>) plain) readable(member);
     else if (plain != null && !(plain instanceof CharSequence || plain instanceof Number || plain instanceof Boolean))
       throw Context.reportRuntimeError("rhino-local: a thrown " + plain.getClass().getName());
   }
 
-  private static void value(Map<String, Object> result, Object value, String sourceName, String file, int line) {
+  private static void value(Map<String, Object> result, JavaScriptException thrown, String sourceName, String file) {
+    Object value = thrown.getValue();
     if (value instanceof Wrapper && ((Wrapper) value).unwrap() instanceof HostCalls.HostException) {
       // `throw e.javaException`: the caller gets that exception itself, with the cause it had.
       HostCalls.HostException host = (HostCalls.HostException) ((Wrapper) value).unwrap();
@@ -159,9 +173,9 @@ final class IdmThrown {
       result.put("cause", exception(THROWN, message, null, exception(failure, message, null, null)));
       return;
     }
+    String message = thrown.details(); // Rhino read the text as the script threw: a getter counts that read first, as on AIC
     Object plain = IdmValues.javaValue(value);
     readable(plain);
-    String message = Context.toString(value);
     boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());
     result.put("kind", value instanceof Scriptable ? (error ? "error" : "object") : value instanceof CharSequence ? "string" : "primitive");
     result.put("value", plain);
@@ -176,7 +190,7 @@ final class IdmThrown {
       if (members.get("detail") != null) result.put("detail", members.get("detail"));
     }
     String type = "org.mozilla.javascript.JavaScriptException";
-    Map<String, Object> cause = exception(type, message + at(file, line), null, null);
+    Map<String, Object> cause = exception(type, message + at(file, thrown.lineNumber()), null, null);
     if (value == null || Undefined.isUndefined(value)) {
       result.put("text", cause.get("text"));
       result.put("cause", exception(THROWN, message, THROWN + ": " + message, cause));

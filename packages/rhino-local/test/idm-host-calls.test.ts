@@ -311,7 +311,7 @@ it("R2 new7 joined spawn can wrap tenant error detail on its own thread", async 
   const result = await runner.eval({ engine: "idm", bindings: { state: {} }, source: `
     var child=spawn(function(){
       try{openidm.read('denied')}catch(e){
-        try{state.detail=e.javaException.getDetail().marker;}catch(wrapper){state.error=String(wrapper);}
+        try{state.detail=e.javaException.getDetail().get('marker').asString();}catch(wrapper){state.error=String(wrapper);}
       }
     }); child.join(); state;
   ` }, { onCall: () => { throw new HostCallError({ class: "example.Forbidden", code: 403, message: "denied", detail: { marker: "wrapped" } }); } });

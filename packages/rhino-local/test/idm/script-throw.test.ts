@@ -24,12 +24,11 @@ let runner: RhinoRunner;
 beforeAll(async () => { runner = await RhinoRunner.spawn(); });
 afterAll(() => runner.close());
 
-type Seen = { class: string; code: number; message: string; detail: string | null; causes: string[] };
+type Seen = { class: string; code: number; message: string; detail: string; causes: string[] };
 const READ = `function read(e) {
   var j = e.javaException, causes = [];
   for (var c = j.getCause(); c !== null; c = c.getCause()) causes.push(String(c));
-  var detail = j.getDetail();
-  return { "class": String(j.getClass().getName()).replace("${CREST}", ""), code: Number(j.getCode()), message: String(j.getMessage()), detail: detail === null ? null : String(detail), causes: causes };
+  return { "class": String(j.getClass().getName()).replace("${CREST}", ""), code: Number(j.getCode()), message: String(j.getMessage()), detail: String(j.getDetail()), causes: causes };
 }`;
 
 async function caught(emu: IdmEmulator, call: string, read = "read(e)"): Promise<unknown> {
@@ -162,6 +161,41 @@ describe("an endpoint's throw, to the script that called it", () => {
     expect(await caught(emulator(one(), source), VERBS[0]![1])).toMatchObject({ code, message, detail, causes: chain(source, ENDPOINT, "[object Object]", printed) });
   });
 
+  it.each([
+    ["{ a: 1, s: 'x', f: false, h: 1.5, n: null, b: { c: 'x' }, l: [1, 'y'] }", [
+      ["d === null || d.isNull()", "false"], ["typeof d.a + typeof d.asMap().a + ('a' in d) + ('get' in d)", "undefinedundefinedfalsetrue"],
+      ["d.get('a').asInteger() + 1", "2"], ["d.get('h').asInteger()", "1"], ["d.get('b').get('c').asString()", "x"], ["d.get('l').get(1).asString() + d.get('l').get('01') + d.get('l').size()", 'y"y"2'],
+      ["d.get('zz').isNull() + ':' + d.get('zz').get('q').asString()", "true:null"], ["d.isDefined('a') + ',' + d.isDefined('zz')", "true,false"], ["d.get('f').asBoolean() ? 'object' : 'false'", "object"],
+      ["d.get('s').asString() === 'x'", "false"], ["d.get('s').asString() == 'x'", "true"], ["JSON.parse(String(d)).b.c", "x"], ["JSON.stringify(d.getObject().get('b'))", '{"c":"x"}'],
+      ["d === e.javaException.getDetail()", "true"], ["d.get('a') === d.get('a')", "false"], ["d.get('l').keys()", "[0, 1]"],
+      ["d.get('a').asString()", "/detail/a: Expecting a java.lang.String but got java.lang.Long"], ["d.get('b').get('c').asInteger()", "/detail/b/c: Expecting a java.lang.Number but got java.lang.String"],
+      ["d.asList()", "/detail: Expecting a java.util.List but got java.util.HashMap"], ["d.get('l').get(-1)", "/detail/l: List index out of range: -1"],
+    ]],
+    ["[1, { q: 2 }]", [["d", '[ 1, { "q": 2 } ]'], ["JSON.stringify(d)", JSON.stringify('[ 1, { "q": 2 } ]')], ["d.get(1).get('q').asInteger()", "2"]]],
+    ["{ toJSON: 'a' }", [["JSON.stringify(d)", JSON.stringify('{ "toJSON": "a" }')]]],
+    ["'d'", [["d.asString()", "d"], ["d", '"d"']]],
+    ["null", [["d.isNull()", "false"], ["d", "{  }"], ["d.size()", "0"]]],
+  ] as [string, [string, string][]][])("reads the detail %s as a JsonValue", async (detail, reads) => {
+    const list = reads.map(([read]) => `(function () { try { return String(${read}); } catch (x) { return String(x.message).replace(/^.*JsonValueException: /, ""); } })()`);
+    expect(await caught(emulator(one(), `throw { code: 400, message: 'm', detail: ${detail} };`), VERBS[0]![1], `(function (d) { return [${list.join()}]; })(e.javaException.getDetail())`)).toEqual(reads.map(([, seen]) => seen));
+  });
+
+  it("reads each member as often as AIC, and an Error's message first as the script throws it", async () => {
+    const counting = "var n = 0, x = new Error(); x.code = 400; Object.defineProperty(x, 'message', { enumerable: true, get: function () { return 'm' + (++n); } }); throw x;";
+    expect(await caught(emulator(one(), counting), VERBS[0]![1], "[String(e.javaException.getMessage()), String(e.javaException.getCause())]")).toEqual(["m2", `${THROWN}: Error: m1 {code=400, message=m2}`]);
+    const once = "var n = 0; throw Object.defineProperty({ code: 401 }, 'javaException', { enumerable: true, get: function () { return ++n; } });";
+    expect(await caught(emulator(one(), once), VERBS[0]![1], "[Number(e.javaException.getCode()), String(e.javaException.getCause())]")).toEqual([401, `${THROWN}: [object Object] {code=401, javaException=1}`]);
+  });
+
+  it.each(["{ code: 400, message: 7, cause: 'x' }", "{ code: '4', cause: 'x' }"])("lets a wrong type win over a thrown cause: %s", async (value) => {
+    expect(await caught(emulator(one(), `throw ${value};`), VERBS[0]![1], "[String(e.javaException.getClass().getName()), e.javaException.getCause()]")).toEqual(["org.forgerock.json.JsonValueException", null]);
+  });
+
+  it("answers REST with an empty 500 for a code of 0 a caller lets through", async () => {
+    const emu = emulator(one(), "if (request.action === 'inner') throw { code: 0, message: 'm' }; openidm.action('endpoint/x', 'inner', {});");
+    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 500, body: null, rawBody: "" });
+  });
+
   it("stringifies a detail as the text it prints", async () => {
     expect(await caught(emulator(one(), "throw { code: 400, message: 'm', detail: { a: 1 } };"), VERBS[0]![1], "JSON.stringify({ d: e.javaException.getDetail() }) + JSON.stringify(e.javaException.getDetail())"))
       .toBe(JSON.stringify({ d: '{ "a": 1 }' }) + JSON.stringify('{ "a": 1 }'));
@@ -209,10 +243,11 @@ describe("a throw no probe made", () => {
     ["an endpoint", calling(LOOP)],
     ["a hook's own object", () => emulator(one({ onCreate: js("object.self = object; throw { code: 400, detail: object };") }, { p: { type: "string" } }))],
     ["a Java map with a key that is not a string", calling("var m = new java.util.HashMap(); m.put(java.lang.Integer.valueOf(5), 'v'); throw { code: 400, detail: m };")],
+    ["a Java map with a null key", calling("var m = new java.util.HashMap(); m.put(null, 'v'); throw { code: 400, detail: m };")],
     ["a Java object", calling("throw { code: 400, detail: new java.lang.Object() };")],
     ["a record that holds itself", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.self = x; throw { code: 400, detail: x };")],
     ["a record that holds itself through another object", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.child = { parent: x }; throw { code: 400, detail: x };")],
-    ["a getter that throws", calling("throw Object.defineProperty({}, 'javaException', { get: function () { throw 'no'; } });")],
+    ["a getter that throws", calling("throw { get a() { throw 'no'; } };")],
     ["a property's onValidate", () => emulator(one({}, { p: { type: "string", onValidate: js(LOOP) } }))],
     ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],
   ])("faults by name on a value that does not print: %s", async (name, make) => {
@@ -238,7 +273,7 @@ describe("a failure a script did not make itself", () => {
     const causes = [`${THROWN}: ${GONE} {code=404, reason=Not Found, message=${GONE}}`];
     const seen = { class: "NotFoundException", code: 404, message: GONE };
     expect(await caught(emulator(one(), MISSING), VERBS[0]![1])).toEqual({ ...seen, detail: "{  }", causes });
-    expect(await caught(hook(MISSING), HOOKED)).toEqual({ ...seen, detail: null, causes });
+    expect(await caught(hook(MISSING), HOOKED)).toEqual({ ...seen, detail: "null", causes });
   });
 
   it("becomes a 500 when a script catches it and throws it again", async () => {
@@ -246,13 +281,13 @@ describe("a failure a script did not make itself", () => {
     const causes = (script: string) => chain(source, script, text, `{fileName=${named(source, script)}, lineNumber=1}`);
     const seen = { class: "InternalServerErrorException", code: 500 };
     expect(await caught(emulator(one(), source), VERBS[0]![1])).toEqual({ ...seen, message: text, detail: "{  }", causes: causes(ENDPOINT) });
-    expect(await caught(hook(source), HOOKED)).toEqual({ ...seen, message: "Internal Server Error", detail: null, causes: causes("managed:one:onUpdate") });
+    expect(await caught(hook(source), HOOKED)).toEqual({ ...seen, message: "Internal Server Error", detail: "null", causes: causes("managed:one:onUpdate") });
   });
 
   it("survives when the script throws the Java exception instead", async () => {
     const source = `${DEEP} deep(false, function () { ${MISSING} });`;
     const causes = [GONE]; // the directory's own exception, which prints without its class
-    for (const [emu, call, detail] of [[emulator(one(), source), VERBS[0]![1], "{  }"], [hook(source), HOOKED, null]] as const)
+    for (const [emu, call, detail] of [[emulator(one(), source), VERBS[0]![1], "{  }"], [hook(source), HOOKED, "null"]] as const)
       expect(await caught(emu, call)).toEqual({ class: "NotFoundException", code: 404, message: GONE, detail, causes });
   });
 
@@ -289,7 +324,7 @@ describe("a managed hook's throw, to the script that wrote the record", () => {
   it.each(HOOKS)("%s keeps its causes, and a detail of null when it threw none: %s", async (name, call) => {
     const source = "throw { code: 500, message: 'Internal Service Error' };";
     expect(await caught(emulator(one({ [name]: js(source) })), call)).toEqual({
-      class: "InternalServerErrorException", code: 500, message: "Internal Service Error", detail: null,
+      class: "InternalServerErrorException", code: 500, message: "Internal Service Error", detail: "null",
       causes: chain(source, `managed:one:${name}`, "[object Object]", "{code=500, message=Internal Service Error}"),
     } satisfies Seen);
   });
@@ -297,7 +332,7 @@ describe("a managed hook's throw, to the script that wrote the record", () => {
   it.each(THROWS)("throw %s", async (value, name, code, message, text, printed) => {
     const source = `throw ${value};`;
     expect(await caught(emulator(one({ onCreate: js(source) })), seed)).toEqual({
-      class: name, code, message: message.hook, detail: null, causes: chain(source, "managed:one:onCreate", text, printed),
+      class: name, code, message: message.hook, detail: "null", causes: chain(source, "managed:one:onCreate", text, printed),
     } satisfies Seen);
   });
 
@@ -322,11 +357,11 @@ describe("a property hook's throw", () => {
   const create = "openidm.create('managed/one', null, { p: 'v' })";
   it("is a 403 with no cause from onValidate", async () => {
     expect(await caught(emulator(one({}, { p: { type: "string", onValidate: js(source) } })), create))
-      .toEqual({ class: "ForbiddenException", code: 403, message: "{code=500, message=m}", detail: null, causes: [] } satisfies Seen);
+      .toEqual({ class: "ForbiddenException", code: 403, message: "{code=500, message=m}", detail: "null", causes: [] } satisfies Seen);
   });
   it.each(["onStore", "onRetrieve"])("names %s, and keeps the throw below it", async (name) => {
     expect(await caught(emulator(one({}, { p: { type: "string", [name]: js(source) } })), name === "onStore" ? create : "(openidm.create('managed/one', 'r', { p: 'v' }), openidm.read('managed/one/r'))")).toEqual({
-      class: "InternalServerErrorException", code: 500, message: `p ${name} script encountered exception`, detail: null,
+      class: "InternalServerErrorException", code: 500, message: `p ${name} script encountered exception`, detail: "null",
       causes: chain(source, `schema:p:${name}`, "[object Object]", "{code=500, message=m}"),
     } satisfies Seen);
   });

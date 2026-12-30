@@ -384,7 +384,7 @@ describe("a relationship's own routes", () => {
       openidm.patch(at, null, [{ operation: "add", field: "/_refProperties/note", value: "n" }]);
       out.push(openidm.read(at)._refProperties.note, openidm["delete"](at, null)._ref, openidm.read(at), openidm.read("managed/a/a1/o1"), openidm.read("managed/a/a1/name"));
       try { openidm.read("managed/a/a1/many"); } catch (e) { out.push(e.javaException.getCode()); }
-      try { openidm.patch("managed/a/a1", null, [{ operation: "add", field: "/many", value: [{ _ref: "managed/b/b1" }, { _ref: "managed/b/b1" }] }]); } catch (e) { out.push(String(e.message), e.javaException.getDetail() === null); }
+      try { openidm.patch("managed/a/a1", null, [{ operation: "add", field: "/many", value: [{ _ref: "managed/b/b1" }, { _ref: "managed/b/b1" }] }]); } catch (e) { out.push(String(e.message), e.javaException.getDetail().isNull()); }
       out`)).toEqual(["managed/b/b1", 1, "n", "managed/b/b1", null, null, null, 400,
       "org.forgerock.openidm.relationship.DuplicateRelationshipException: Duplicate relationship specified in relationship collection.", true]);
   });
