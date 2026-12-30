@@ -1,5 +1,6 @@
 // What a script throws, as the script that called it reads it: docs/api/24-idm-script-runtime.md
-// (What a script throws, 2026-12-30). Every expectation is a reading from the tenant, with the
+// (What a script throws, 2026-12-30). Every expectation is a reading from the tenant unless its test says
+// otherwise, with the
 // source hash recomputed for the script the test runs.
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -167,7 +168,8 @@ describe("an endpoint's throw, to the script that called it", () => {
       ["d.get('a').asInteger() + 1", "2"], ["d.get('h').asInteger()", "1"], ["d.get('b').get('c').asString()", "x"], ["d.get('l').get(1).asString() + d.get('l').get('01') + d.get('l').size()", 'y"y"2'],
       ["d.get('zz').isNull() + ':' + d.get('zz').get('q').asString()", "true:null"], ["d.isDefined('a') + ',' + d.isDefined('zz')", "true,false"], ["d.get('f').asBoolean() ? 'object' : 'false'", "object"],
       ["d.get('s').asString() === 'x'", "false"], ["d.get('s').asString() == 'x'", "true"], ["JSON.parse(String(d)).b.c", "x"], ["JSON.stringify(d.getObject().get('b'))", '{"c":"x"}'],
-      ["d === e.javaException.getDetail()", "true"], ["d.get('a') === d.get('a')", "false"], ["d.get('l').keys()", "[0, 1]"],
+      ["d === e.javaException.getDetail()", "true"], ["d.get('a') === d.get('a')", "false"], ["d.get('l').keys()", "[0, 1]"], ["d.get('l').get('0000000001').asString()", "y"],
+      ["[d.get('a').getObject(), d.asMap(), d.get('l').getObject()].map(function (o) { return o.getClass().getName(); }).join()", "java.lang.Long,java.util.HashMap,java.util.ArrayList"],
       ["d.get('a').asString()", "/detail/a: Expecting a java.lang.String but got java.lang.Long"], ["d.get('b').get('c').asInteger()", "/detail/b/c: Expecting a java.lang.Number but got java.lang.String"],
       ["d.asList()", "/detail: Expecting a java.util.List but got java.util.HashMap"], ["d.get('l').get(-1)", "/detail/l: List index out of range: -1"],
     ]],
@@ -191,9 +193,9 @@ describe("an endpoint's throw, to the script that called it", () => {
     expect(await caught(emulator(one(), `throw ${value};`), VERBS[0]![1], "[String(e.javaException.getClass().getName()), e.javaException.getCause()]")).toEqual(["org.forgerock.json.JsonValueException", null]);
   });
 
-  it("answers REST with an empty 500 for a code of 0 a caller lets through", async () => {
+  it("answers REST with an empty 500 for a code of 0 a caller lets through (assumed)", async () => {
     const emu = emulator(one(), "if (request.action === 'inner') throw { code: 0, message: 'm' }; openidm.action('endpoint/x', 'inner', {});");
-    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 500, body: null, rawBody: "" });
+    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 500, body: null, rawBody: "", provenance: expect.arrayContaining([expect.objectContaining({ kind: "assumed", behavior: expect.stringContaining("code of 0 or below") })]) });
   });
 
   it("stringifies a detail as the text it prints", async () => {
@@ -247,6 +249,7 @@ describe("a throw no probe made", () => {
     ["a Java object", calling("throw { code: 400, detail: new java.lang.Object() };")],
     ["a record that holds itself", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.self = x; throw { code: 400, detail: x };")],
     ["a record that holds itself through another object", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.child = { parent: x }; throw { code: 400, detail: x };")],
+    ["a toString that throws", calling("throw { code: 400, toString: function () { throw 'no'; } };")],
     ["a getter that throws", calling("throw { get a() { throw 'no'; } };")],
     ["a property's onValidate", () => emulator(one({}, { p: { type: "string", onValidate: js(LOOP) } }))],
     ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],

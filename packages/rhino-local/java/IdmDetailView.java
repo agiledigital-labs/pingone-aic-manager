@@ -1,6 +1,7 @@
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,7 +77,25 @@ final class IdmDetailView extends NativeJavaObject {
      * throw without one has an empty one at the root, and a thrown empty one is at {@code /detail}.
      */
     static Detail of(HostCalls.HostException owner, Object value) {
-      return new Detail(owner, value, value == null ? "" : value instanceof Map && ((Map<?, ?>) value).isEmpty() ? null : "/detail");
+      if (value == null) return new Detail(owner, null, "");
+      if (value instanceof Map && ((Map<?, ?>) value).isEmpty()) return new Detail(owner, value, null);
+      return new Detail(owner, value instanceof Integer ? value : held(value), "/detail");
+    }
+
+    /** The value in the classes AIC holds it in: a script can ask for them, and a refusal names them. */
+    private static Object held(Object value) {
+      if (value instanceof Integer) return Long.valueOf(((Integer) value).longValue());
+      if (value instanceof Map) {
+        Map<Object, Object> map = new HashMap<Object, Object>();
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) map.put(entry.getKey(), held(entry.getValue()));
+        return map;
+      }
+      if (value instanceof List) {
+        List<Object> list = new ArrayList<Object>();
+        for (Object item : (List<?>) value) list.add(held(item));
+        return list;
+      }
+      return value;
     }
 
     Object value() { return value; }
@@ -89,17 +108,9 @@ final class IdmDetailView extends NativeJavaObject {
       return IdmThrown.HostFailure.of(new WrappedException(refusal), refusal, ScriptRuntime.getTopCallScope(Context.getCurrentContext()));
     }
 
-    /** The class a script's own value has there: a whole number is an Integer only as the detail itself. */
-    private String type() {
-      if (value instanceof Map) return "java.util.HashMap";
-      if (value instanceof List) return "java.util.ArrayList";
-      if (value instanceof Integer && !"/detail".equals(pointer)) return "java.lang.Long";
-      return value.getClass().getName();
-    }
-
     private <T> T as(Class<T> type) {
       if (value == null || type.isInstance(value)) return type.cast(value);
-      throw refused("Expecting a " + type.getName() + " but got " + type());
+      throw refused("Expecting a " + type.getName() + " but got " + value.getClass().getName());
     }
 
     private Detail child(String key, Object member) {
@@ -107,9 +118,14 @@ final class IdmDetailView extends NativeJavaObject {
       return new Detail(owner, member, pointer == null ? null : pointer + "/" + key);
     }
 
-    /** Null where a list has no such index: only digits name one. */
-    private static Integer index(String key) {
-      return key.matches("[0-9]{1,9}") ? Integer.valueOf(key) : null;
+    /** Null where the key names no index: only digits do, leading zeros included. */
+    private Integer index(String key) {
+      if (!key.matches("[0-9]+")) return null;
+      try {
+        return Integer.valueOf(key);
+      } catch (NumberFormatException e) {
+        throw unmeasured("an index above the largest int");
+      }
     }
 
     public Detail get(String key) {

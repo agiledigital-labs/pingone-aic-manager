@@ -145,6 +145,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
   else evidence.assumed(`${context}: a throw becomes what it does from another hook`);
   const generic = "Internal Server Error";
   if (thrown?.kind === "javaException") {
+    if (typeof thrown.code === "number" && thrown.code <= 0) evidence.assumed("a code of 0 or below that a script lets through answers REST with an empty 500, as its own throw does");
     if (typeof thrown.code !== "number") throw failure(500, endpoint ? String(thrown.message) : generic);
     const own = typeof thrown.class === "string" && thrown.class !== className(thrown.code) ? thrown.class : undefined;
     if (own) evidence.assumed("an uncaught exception whose class is not its status's own keeps that class");
