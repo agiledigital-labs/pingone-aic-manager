@@ -39,7 +39,9 @@ final class IdmThrown {
   /** {@code tenantName} null: the place the script runs in was not measured, so no cause is named. */
   static Map<String, Object> of(RhinoException e, String sourceName, String tenantName) {
     try {
-      return read(e, sourceName, tenantName);
+      Map<String, Object> result = read(e, sourceName, tenantName);
+      IdmValues.wireValue(result); // a record IDM returned may hold itself, which only this finds
+      return result;
     } catch (RhinoException unreadable) {
       // The value contains itself, has no text, or a getter of its own throws: what AIC makes of it was not read.
       Map<String, Object> result = new LinkedHashMap<String, Object>();
