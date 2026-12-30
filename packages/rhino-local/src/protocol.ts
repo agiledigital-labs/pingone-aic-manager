@@ -47,6 +47,8 @@ export interface JobRequest {
    * emulator sets it; it answers from its runtime-script provider (E15).
    */
   idmRequire?: boolean;
+  /** What AIC names the script after its hash (`managed:alpha_user:onUpdate`), for the cause of what it throws; absent, that cause is not known. */
+  tenantScript?: string;
   /** Author's file path; becomes Rhino's source name (not `<eval>`). Part of the compile cache key. */
   sourceName?: string;
   /**
@@ -179,6 +181,8 @@ export interface HostError {
   /** CREST's reason phrase, for a script's `getReason()`; absent, that call faults. */
   reason?: string;
   detail: JsonValue;
+  /** The empty detail stands for none at all, which AIC holds in another class and place than an empty one that was thrown. */
+  noDetail?: true;
   /** The exception this one wraps, for a script's `getCause()`; null for none, and absent, that call faults. */
   cause?: HostCause | null;
 }
@@ -212,10 +216,19 @@ export interface JobLog {
 
 /** Raw throw classification; the emulator applies hook/endpoint-specific HTTP policy. */
 export interface ThrownValue {
-  kind: "object" | "error" | "string" | "primitive" | "javaException" | "java";
+  kind: "object" | "error" | "string" | "primitive" | "javaException" | "java" | "unreadable";
+  /** The thrown value as Java prints it. */
+  text?: string;
+  /** What a caller's `getCause()` gives; absent where it was not measured. */
+  cause?: HostCause | null;
+  /** The script threw `e.javaException`, rather than leaving the failure uncaught. */
+  rethrown?: boolean;
   class?: string;
   value?: JsonValue;
+  /** A number is already the integer AIC makes of it (`NaN` is 0). */
   code?: JsonValue;
+  /** The JVM class of the thrown object's `code` and `message`, where it has them. */
+  types?: { code?: string; message?: string };
   message?: JsonValue;
   detail?: JsonValue;
 }

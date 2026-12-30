@@ -29,3 +29,8 @@ it("A2 #5 known absence is consistent in forks without hiding implemented endpoi
   const result = await runner.eval({ engine: "idm", source: "({absent:openidm.read('managed/notConfigured/abc'),actual:openidm.read('endpoint/actual').ok})" }, { onCall: child.onCall });
   expect(result).toMatchObject({ outcome: "ok", value: { absent: null, actual: true } });
 });
+
+it("names the whole path, escaped, when REST reads a record of an undeclared type", async () => {
+  expect((await make().request({ method: "GET", path: "managed/other/id" })).body).toMatchObject({ message: "Resource &#39;managed/other/id&#39; not found" });
+  expect((await make().request({ method: "GET", path: "managed/other", query: { _queryFilter: "true" } })).body).toMatchObject({ message: "Resource &#39;managed/other&#39; not found" });
+});

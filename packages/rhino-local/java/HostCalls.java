@@ -15,7 +15,6 @@ public final class HostCalls {
   private static volatile boolean inputClosed;
   private final String id;
   private final IdmContextFactory factory;
-  IdmValues values;
   private int sequence;
   private final java.util.SortedMap<String, Map<String, Object>> evidence = new java.util.TreeMap<String, Map<String, Object>>();
   private synchronized void collectEvidence(Object raw, boolean failOnMissing) {
@@ -107,7 +106,7 @@ public final class HostCalls {
           fatal.info.put("missing", absent);
           throw fail(fatal);
         }
-        throw new WrappedException(new HostException(error, values, this));
+        throw new WrappedException(new HostException(error, this));
       }
       return reply.get("result");
     } catch (TimeoutException e) {
@@ -171,44 +170,44 @@ public final class HostCalls {
    * and this class is not one, so its other members would answer for the wrong class.
    */
   public static final class HostException extends Exception {
-    private final IdmValues values;
     private final HostCalls host;
     private final String exceptionClass;
     private final String reason;
     private final Object code;
     private final Object detail;
+    private final IdmDetailView.Detail view;
     private final boolean caused;
+    private final Object cause;
     private final IdmCauseView.Cause wrapped;
 
-    HostException(Map<String, Object> error, IdmValues values, HostCalls host) {
+    HostException(Map<String, Object> error, HostCalls host) {
       super(Json.optionalString(error, "message"));
-      this.values = values;
       this.host = host;
       exceptionClass = Json.optionalString(error, "class");
       reason = Json.optionalString(error, "reason");
       code = error.get("code");
       detail = error.get("detail");
+      view = IdmDetailView.Detail.of(this, detail, Boolean.TRUE.equals(error.get("noDetail")));
       caused = error.containsKey("cause");
+      cause = error.get("cause");
       wrapped = IdmCauseView.Cause.of(host, error.get("cause"));
     }
 
     public int getCode() { return code instanceof Number ? ((Number) code).intValue() : 500; }
-    /** A Java null when the error carries none (measured for a 404: {@code String(getDetail())} is "null"). */
-    public Object getDetail() {
-      return detail == null ? null : values.wrapDetail(detail, this);
-    }
+    /** Never null: where the error carries none, a value that is null (measured for a 404, 2026-12-30). */
+    public IdmDetailView.Detail getDetail() { return view; }
     /** CREST's reason phrase (measured "Not Found" for a 404); an error that names none faults. */
     public String getReason() {
       if (reason == null) throw unmeasured("getReason() of an exception that carries no reason phrase");
       return reason;
     }
-    /** Measured false for a 403 and a 404; no probe caught a 5xx. */
-    public boolean isServerError() {
-      if (getCode() >= 500) throw unmeasured("isServerError() of a 5xx exception");
-      return false;
-    }
+    /** Measured on 200, 400 to 429, and 500 to 504 (2026-12-30). */
+    public boolean isServerError() { return getCode() >= 500; }
     String exceptionClass() { return exceptionClass; }
     Object detail() { return detail; }
+    String reason() { return reason; }
+    boolean caused() { return caused; }
+    Object causeOnTheWire() { return cause; }
     @Override public String toString() { return exceptionClass + ": " + getMessage(); }
 
     /** The exception this one wraps, or null; whether another error has one is not known. */
@@ -218,6 +217,14 @@ public final class HostCalls {
     }
 
     EmulationFailure unmeasured(String behavior) { return host.unmeasured(behavior); }
+    /** What reading the detail as the wrong type throws: its class is not a CREST one, and it wraps nothing. */
+    HostException jsonValueException(String message) {
+      Map<String, Object> error = new LinkedHashMap<String, Object>();
+      error.put("class", "org.forgerock.json.JsonValueException");
+      error.put("message", message);
+      error.put("cause", null);
+      return new HostException(error, host);
+    }
     IdmClassView.CrestType type() { return host.crestType(exceptionClass); }
   }
 }

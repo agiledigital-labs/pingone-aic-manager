@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectEmulationFailure, expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ManagedType } from "../../src/idm/index.ts";
 import { HostCallError, RhinoRunner } from "../../src/runner.ts";
+import type { JsonValue } from "../../src/protocol.ts";
 
 const ERR = `function err(e) {
   var o = {name: String(e.name), message: String(e.message), str: String(e)};
@@ -74,7 +75,15 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   it.each([
     ["a Java member the emulator does not reproduce", "e.javaException.getStackTrace()"],
     ["its bean property", "e.javaException.stackTrace"],
-    ["an empty detail container", "String(e.javaException.getDetail())"],
+    ["a string in the detail that needs an escape", "String(e.javaException.getDetail())", { a: "\n" }],
+    ["a number AIC may print with an exponent", "String(e.javaException.getDetail())", { a: 1.5e9 + 0.5 }],
+    ["a member of the detail no probe read", "e.javaException.getDetail().required()", { a: 1 }],
+    ["setting a member of the detail", "e.javaException.getDetail().a = 1", { a: 1 }],
+    ["Object.keys of the detail", "Object.keys(e.javaException.getDetail())", { a: 1 }],
+    ["for…in over the detail", "(function () { for (var x in e.javaException.getDetail()) return x; })()", { a: 1 }],
+    ["an index of the detail", "e.javaException.getDetail()[0]", [1]],
+    ["get(null) of the detail", "e.javaException.getDetail().get(null)", { a: 1 }],
+    ["whether a null member of the detail is defined", "e.javaException.getDetail().isDefined('a')", { a: null }],
     // sol-r3 P2-2: membership and enumeration used to answer from the local HostException (true, its
     // whole member list) or from the shim's empty inventory (false), with no fault.
     ["`in` for an index", "0 in e.javaException"],
@@ -86,14 +95,14 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["a member of its package", "String(e.javaException.getClass().getPackage())"],
     ["Object.keys of the class", "Object.keys(e.javaException.getClass())"],
     ["JSON.stringify of the class", "JSON.stringify(e.javaException['class'])"],
-    ["the class above a class no probe read", "e.javaException.getClass().getSuperclass()"],
+    ["the class above a class no probe read", "e.javaException.getClass().getSuperclass()", {}, "org.forgerock.json.resource.ZzException"],
     ["the class above ResourceException", "e.javaException.getClass().getSuperclass().getSuperclass()"],
-  ])("%s faults idm-exception/unmeasured", async (_name, read) => {
+    ["a cause no probe read", "e.javaException.getCause()"],
+    ["its bean property", "e.javaException.cause"],
+  ] as [string, string, JsonValue?, string?][])("%s faults idm-exception/unmeasured", async (_name, read, detail = {}, name = "org.forgerock.json.resource.BadRequestException") => {
     expectHarnessFault("idm-exception/unmeasured");
-    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
-    // A 400 on an unknown action carries `{}` as its detail, whose one-line spelling no probe showed.
-    const call = read.includes("getDetail") ? "openidm.action('managed/zzemu_pol', 'unknown', {})" : "openidm.create('managed/zzemu_pol', null, {text: 5})";
-    const response = await runner.eval({ engine: "idm", source: `${ERR} var out; try { ${call}; } catch (e) { out = ${read}; } out;` }, { onCall: emu.onCall });
+    const onCall = () => { throw new HostCallError({ class: name, code: 400, message: "no", detail }); };
+    const response = await runner.eval({ engine: "idm", source: `${ERR} var out; try { openidm.read('x'); } catch (e) { out = ${read}; } out;` }, { onCall });
     expect(response.outcome).not.toBe("ok");
     expect(JSON.stringify(response)).toContain("idm-exception/unmeasured");
   });
@@ -227,15 +236,28 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     }
   });
 
+  it("a policy evaluator's own class reaches the script", async () => {
+    const policy = () => { throw new HostCallError({ class: "example.Policy", code: 412, message: "no", detail: {}, cause: null }); };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner, { policy });
+    const response = await runner.eval({ engine: "idm", source: "try { openidm.create('managed/zzemu_pol', null, {}); } catch (e) { String(e.javaException.getClass().getName()); }" }, { onCall: emu.onCall });
+    expect(response).toMatchObject({ error: null, value: "example.Policy" });
+  });
+
+  it.each([
+    ["an unknown action on a record that is not there", "openidm.action('managed/zzemu_pol/none', 'zznope', {})", "Action zznope is not supported."],
+    ["a route below a record that is not a relationship", "openidm['delete']('managed/zzemu_pol/none/nope', null)", "Resource 'managed/zzemu_pol/none/nope' not found"],
+  ])("getCause() is null for %s", async (_name, call, message) => {
+    expect(await seen(TAKE, call, ["j.getMessage()", "j.getCause()"])).toEqual([`object:${message}`, "object:null"]);
+  });
+
   it("names a patch's policy failure in the words AIC uses", async () => {
     expect(await seen(TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'replace', field: '/text', value: 5}])", ["j.getMessage()"])).toEqual(["object:Failed policy validation"]);
   });
 
   it.each([
-    ["a cause no probe read", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.getCause()"],
-    ["its bean property", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.cause"],
     ["a member of a cause no probe read", "openidm['delete']('managed/zzemu_pol/one', null)", "j.getCause().getStackTrace()"],
-    ["the text of a policy script's throw", "openidm.create('managed/zzemu_pol', null, {text: 5})", "String(j.getCause())"],
+    ["the value of a policy script's throw", "openidm.create('managed/zzemu_pol', null, {text: 5})", "j.getCause().getValue()"],
+    ["the value of the exception below it", "openidm.create('managed/zzemu_pol', null, {text: 5})", "j.getCause().getCause().value"],
     ["JSON.stringify of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "JSON.stringify(j.getCause())"],
     ["Object.keys of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "Object.keys(j.getCause())"],
   ])("%s faults idm-exception/unmeasured, and typeof getCause does not", async (_name, call, read) => {
@@ -295,7 +317,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol, hooked] } }), runner);
     expect((await emu.request({ method: "PUT", path: "managed/zzemu_pol/one", headers: { "If-None-Match": "*" }, body: {} })).status).toBe(201);
     const response = await runner.eval({ engine: "idm", source: `var r; try { openidm.create('managed/zzemu_hook', null, {}); } catch (e) {
-      r = [e.javaException.getDetail() === null, e.javaException.getCode(), String(e.javaException.getClass().getSimpleName())]; } r;` }, { onCall: emu.onCall });
+      r = [e.javaException.getDetail().isNull(), e.javaException.getCode(), String(e.javaException.getClass().getSimpleName())]; } r;` }, { onCall: emu.onCall });
     expect(response.error).toBeNull();
     expect(response.value).toEqual([true, 412, "PreconditionFailedException"]);
   });

@@ -48,6 +48,10 @@ final class IdmExceptionView extends NativeJavaObject implements IdmClassView.Th
       "getResourceApiVersion", "getStackTrace", "getSuppressed", "hashCode",
       "includeCauseInJsonValue", "initCause", "notify", "notifyAll", "printStackTrace", "resourceApiVersion",
       "setDetail", "setReason", "setResourceApiVersion", "setStackTrace", "stackTrace", "suppressed", "toJsonValue", "wait"));
+  /** What only a ResourceException has: a throw whose code or message has the wrong type arrives as a class without them. */
+  private static final Set<String> CREST_ONLY = new HashSet<String>(Arrays.asList(
+      "getCode", "getDetail", "getReason", "isServerError", "code", "detail", "reason", "serverError", "asPromise", "cacheControl", "getCacheControl",
+      "getResourceApiVersion", "includeCauseInJsonValue", "resourceApiVersion", "setDetail", "setReason", "setResourceApiVersion", "toJsonValue"));
   private final transient HostCalls.HostException exception;
   private transient Object getClass;
   private transient Object getCause;
@@ -60,8 +64,13 @@ final class IdmExceptionView extends NativeJavaObject implements IdmClassView.Th
   @Override public Object type(Context cx, Scriptable scope) { return IdmCauseView.wrap(cx, scope, exception.type()); }
   @Override public Object cause(Context cx, Scriptable scope) { return IdmCauseView.wrap(cx, scope, exception.wrapped()); }
 
+  private boolean lacks(String name) {
+    return CREST_ONLY.contains(name) && "org.forgerock.json.JsonValueException".equals(exception.exceptionClass());
+  }
+
   @Override
   public Object get(String name, Scriptable start) {
+    if (lacks(name)) return NOT_FOUND;
     if (ADMITTED.contains(name)) return super.get(name, start);
     if ("getClass".equals(name)) {
       if (getClass == null) getClass = new IdmClassView.GetClass(parent);
@@ -94,6 +103,7 @@ final class IdmExceptionView extends NativeJavaObject implements IdmClassView.Th
     if ("__iterator__".equals(name)) throw exception.unmeasured("enumerating e.javaException's members (their order is unmeasured)");
     // JSON.stringify asks for a toJSON before it serializes.
     if ("toJSON".equals(name)) throw exception.unmeasured("JSON.stringify of e.javaException");
+    if (lacks(name)) return false;
     return ADMITTED.contains(name) || "getClass".equals(name) || "class".equals(name) || "getCause".equals(name) || "cause".equals(name) || UNREPRODUCED.contains(name);
   }
 

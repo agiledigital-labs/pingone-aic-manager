@@ -37,7 +37,7 @@ export async function endpoint(config: EndpointConfig, subpath: string, op: Oper
   }
   evidence.measured("endpoint method request keys and resource paths");
   const script = Object.hasOwn(config, "script") ? (config as { script: Script }).script : config as Script;
-  const response = await scripts.evaluate(script, { request, context: op.context, resourceName: resourcePath }, "endpoint");
+  const response = await scripts.evaluate(script, { request, context: op.context, resourceName: resourcePath }, "endpoint", undefined, "org.forgerock.openidm.customendpoint");
   const value = op.internal && Object.hasOwn(response, "internalValue") ? response.internalValue ?? null : response.value;
   if (method === "action") {
     evidence.measured("endpoint action returns completion without _id");

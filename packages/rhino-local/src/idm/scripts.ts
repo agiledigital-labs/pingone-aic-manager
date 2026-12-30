@@ -43,7 +43,7 @@ export class Scripts {
     this.environmentProperties = properties;
   }
 
-  async evaluate(script: Script, bindings: Document, context: string, bindingAliases?: Record<string, string>): Promise<JobResponse> {
+  async evaluate(script: Script, bindings: Document, context: string, bindingAliases?: Record<string, string>, tenantScript?: string, property?: string): Promise<JobResponse> {
     if (script.type !== "text/javascript") missing(this.evidence, `script type: ${script.type}`);
     if (script.file !== undefined && script.source !== undefined) missing(this.evidence, `script declaring both source and file: ${script.file}`, "idm-script-file-and-source");
     // A `file` names one of IDM's own runtime scripts (AIC has no customer script directory).
@@ -58,6 +58,7 @@ export class Scripts {
       ...(bindingAliases ? { bindingAliases } : {}),
       properties: this.environmentProperties, internalValues: true,
       engine: "idm", source, sourceName: script.file ?? context, idmRequire: true,
+      ...(tenantScript !== undefined && script.file === undefined ? { tenantScript } : {}),
       bindings: { ...script.globals, ...bindings }, resourceNameBindings: ["resourceName"], reportMissing: true, crestBindings: true,
     }, { onCall: this.bindCall(this.evidence.bind((call) => this.onCall(call, isDocument(bindings.context) ? bindings.context : {}))) });
     for (const measurement of response.measured ?? []) this.evidence.measured(measurement, "docs/api/24-idm-script-runtime.md");
@@ -70,7 +71,7 @@ export class Scripts {
     if (fatal) throw new EmulationFailure(fatal);
     const absent = this.evidence.firstMissing();
     if (absent) missing(this.evidence, absent.behavior);
-    if (response.outcome !== "ok") scriptError(response, context, this.evidence);
+    if (response.outcome !== "ok") scriptError(response, context, this.evidence, property);
     return response;
   }
 
@@ -110,7 +111,7 @@ export class Scripts {
     if ((hook === "onCreate" || hook === "onUpdate") && object !== null && newObject === object) {
       aliases.newObject = "object";
     }
-    const response = await this.evaluate(script, bindings, hook, aliases);
+    const response = await this.evaluate(script, bindings, hook, aliases, `managed:${type.name}:${hook}`);
     if (object !== null && isDocument(response.bindings?.object)) {
       replaceDocument(object, response.bindings.object);
     }
@@ -129,7 +130,7 @@ export class Scripts {
         context: invocation.context, resourceName: invocation.resourceName,
       };
       if (hook !== "onValidate") Object.assign(bindings, { object, propertyName: name });
-      const response = await this.evaluate(script, bindings, `property ${hook}`);
+      const response = await this.evaluate(script, bindings, `property ${hook}`, undefined, `schema:${name}:${hook}`, hook === "onValidate" ? undefined : name);
       if (hook !== "onValidate") {
         if (isDocument(response.bindings?.object)) {
           replaceDocument(object, response.bindings.object);

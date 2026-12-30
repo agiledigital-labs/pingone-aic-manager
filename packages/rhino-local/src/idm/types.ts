@@ -106,8 +106,10 @@ export type Provenance = {
   source?: string;
 };
 export type RestResult = {
-  /** The exception class a script sees, where it is not the status's own. */
+  /** The exception class a script sees. `hostRequest` sets it for every failure but one of the emulator's own (`emulation`), so it tells a thrown 200 from a success; `request` does not. */
   javaClass?: string;
+  /** The error's empty detail stands for none (see HostError). */
+  noDetail?: true;
   /** What a script's `getCause()` gives, where it was measured. */
   javaCause?: HostCause | null;
   emulation?: EmulationFailureInfo;

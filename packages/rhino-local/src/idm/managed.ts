@@ -716,7 +716,7 @@ export class ManagedStore {
         const fatal = emulationFailure(error);
         if (fatal) throw new EmulationFailure(fatal);
         if (error instanceof HostCallError) {
-          const refused = new IdmError(error.code, error.message, error.detail);
+          const refused = new IdmError(error.code, error.message, error.detail, undefined, false, undefined, error.class);
           refused.javaCause = error.javaCause;
           throw refused;
         }
@@ -751,8 +751,9 @@ export class ManagedStore {
     for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
     for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
     if (verdict.kind === "refuse") {
-      const refused = new IdmError(403, patching ? "Failed policy validation" : "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
-      throw patching ? refused.causedBy(null) : creating ? refused.causedBy(policyCause()) : refused;
+      const message = patching ? "Failed policy validation" : "Policy validation failed", detail = policyRefusalDetail(verdict.failed);
+      const refused = new IdmError(403, message, detail, undefined, true);
+      throw patching ? refused.causedBy(null) : creating ? refused.causedBy(policyCause(message, detail)) : refused;
     }
     this.evidence.assumed(ASSUMED_POLICY);
   }
@@ -1111,7 +1112,7 @@ export class ManagedStore {
     const at = `${type.name}/${name}`;
     this.evidence.measured("a relationship property is a resource of its own: its links are read, queried, created, patched and deleted there", RELATIONSHIPS);
     const by = relation(type, name);
-    if (!by) throw new IdmError(404, `Resource '${key}/${name}' not found`, undefined, undefined, true);
+    if (!by) throw new IdmError(404, `Resource '${key}/${name}' not found`, undefined, undefined, true).causedBy(null);
     checkRelationship(type.schema.properties[name]!, at, this.evidence);
     if (![undefined, "*"].includes(revision(request))) missing(this.evidence, `managed relationship: ${at}: a revision on a link's own route`, "idm-relationship/route");
     if (by.kind === "one" && edge !== undefined) missing(this.evidence, `managed relationship: ${at}: a link id below a has-one relationship`, "idm-relationship/route");
@@ -1294,7 +1295,8 @@ export class ManagedStore {
       const name = op.request.query?._action;
       if (["patch", "triggerSyncCheck", "updateLastSync"].includes(String(name))) missing(this.evidence, `managed collection action: ${String(name)}`);
       this.evidence.measured("unknown managed collection action rejection");
-      throw new IdmError(400, "Expecting String containing one of: patch triggerSyncCheck updateLastSync");
+      const cause = "java.lang.IllegalArgumentException", message = "Expecting String containing one of: patch triggerSyncCheck updateLastSync";
+      throw new IdmError(400, message).causedBy({ class: cause, message, text: `${cause}: ${message}`, cause: null });
     }
     const name = op.request.query?._action;
     const script = typeof name === "string" ? own(type.actions, name) : undefined;
@@ -1304,7 +1306,7 @@ export class ManagedStore {
     }
     if (!script) {
       const known = typeof name !== "string" || ["bind", "unbind", "patch", "triggerSyncCheck", "updateLastSync"].includes(name);
-      if (known || !this.records.has(this.key(type, id))) missing(this.evidence, `managed object action: ${String(name)}`);
+      if (known) missing(this.evidence, `managed object action: ${String(name)}`);
       if (op.internal) this.evidence.measured("an action a managed record does not have is refused 400, with no cause", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
       else this.evidence.assumed("an action a managed record does not have is refused over REST as it is from a script");
       throw new IdmError(400, `Action ${name} is not supported.`).causedBy(null);
@@ -1359,11 +1361,11 @@ export class ManagedStore {
     const kinds = ["_queryId", "_queryExpression", "_queryFilter"].filter((key) => own(query, key) !== undefined);
     if (kinds.length !== 1) {
       this.evidence.measured("query requires exactly one query selector");
-      throw new IdmError(400, "Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected");
+      throw new IdmError(400, "Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected").causedBy(null);
     }
     if (query._queryExpression !== undefined) {
       this.evidence.measured("DS query expressions are unsupported");
-      throw new IdmError(405, "Query Expressions are not supported when using DS as the repo");
+      throw new IdmError(501, "Query Expressions are not supported when using DS as the repo").causedBy(null);
     }
     if (query._queryId !== undefined) missing(this.evidence, `named _queryId: ${String(query._queryId)}`);
     // One grammar for both lanes (src/bindings/rhino/crest-filter.cjs): a catchable 400 only where
@@ -1372,7 +1374,8 @@ export class ManagedStore {
     if ("error" in classified) {
       if (classified.error === "parse") {
         this.evidence.measured("CREST filter syntax and documented parse failures", "docs/api/10-managed-objects.md");
-        throw new IdmError(400, "A value could not be parsed as a valid query filter").causedBy(null);
+        if (op.internal) this.evidence.measured("a script is told which query filter did not parse, and REST is not", "docs/api/12-script-bindings-matrix.md");
+        throw new IdmError(400, `${op.internal ? `The value '${String(query._queryFilter)}' for parameter '_queryFilter'` : "A value"} could not be parsed as a valid query filter`).causedBy(null);
       }
       if (classified.error === "ne" && !op.internal) {
         this.evidence.measured("ne is refused with an operator-specific 400 over REST", "docs/api/10-managed-objects.md");

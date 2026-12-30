@@ -193,6 +193,8 @@ export class IdmEmulator {
         if (!(error instanceof IdmError)) return this.failure({ kind: "internal", message: String(error) });
         if (error.assumption) this.evidence.assumed(error.assumption);
         if (error.escapeHttp) this.evidence.measured("endpoint HTTP error strings are HTML escaped recursively", "docs/api/11-idm-endpoints.md");
+        // HTTP has no such status: AIC fails to write the error (measured for an endpoint's own).
+        if (error.status <= 0) return { status: 500, body: null, rawBody: "" };
         return { status: error.status, body: error.rawBody === undefined ? error.escapeHttp ? escapeError(error.body) : error.body : null,
           ...(error.rawBody === undefined ? {} : { rawBody: error.rawBody }) };
       }
@@ -219,12 +221,14 @@ export class IdmEmulator {
     const result = await this.hostRequest(call, journey);
     if (result.emulation) throw new EmulationFailure(result.emulation);
     const absent = result.provenance.filter((entry) => entry.kind === "missing").map((entry) => entry.behavior);
-    if (result.status >= 400 || absent.length > 0) {
+    // A script can throw a code below 400, and its caller still catches it.
+    if (result.status >= 400 || result.javaClass !== undefined || absent.length > 0) {
       const body = document(result.body);
       const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass);
       if (absent.length === 0) error.javaCause = result.javaCause;
+      error.noDetail = result.noDetail === true;
       const host = error.host();
-      throw new HostCallError({ class: host.class, code: host.code, message: host.message, detail: host.detail,
+      throw new HostCallError({ class: host.class, code: host.code, message: host.message, detail: host.detail, ...(host.noDetail && { noDetail: true as const }),
         ...(host.reason === undefined ? {} : { reason: host.reason }), ...(host.javaCause === undefined ? {} : { cause: host.javaCause }),
         ...(absent.length > 0 ? { missing: absent } : {}) });
     }
@@ -242,12 +246,13 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }),
+        if (error instanceof IdmError) return { status: error.status, body: error.body, javaClass: error.host().class, ...(error.noDetail && { noDetail: true as const }),
           ...(error.javaCause !== undefined && { javaCause: error.javaCause }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
           return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
-            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }),
+            ...(typeof error.class === "string" && { javaClass: error.class }),
+            ...(error instanceof HostCallError && error.noDetail && { noDetail: true as const }),
             ...(error instanceof HostCallError && error.javaCause !== undefined && { javaCause: error.javaCause }) };
         }
         return this.failure({ kind: "internal", message: String(error) });
@@ -327,7 +332,7 @@ export class IdmEmulator {
     }
     if (parts[0] === "managed") {
       const type = this.config.managedType(parts[1] ?? "");
-      if (!type) return this.knownAbsent("managed", path, parts.slice(0, 2).join("/"), op, forcedMethod);
+      if (!type) return this.knownAbsent("managed", path, path, op, forcedMethod);
       if (parts.length > 5) missing(this.evidence, "managed subresource routing");
       if (parts.length > 3) return this.managed.relationshipRoute(type, parts[2]!, parts[3]!, parts[4], op);
       return this.managed.dispatch(type, parts[2], op);
@@ -356,8 +361,9 @@ export class IdmEmulator {
       if (namespace === "managed") this.evidence.measured("unconfigured managed query throws NotFoundException", "orchestrator p24, 2026-11-02");
       else this.evidence.assumed("unconfigured endpoint query uses the managed NotFoundException diagnostic");
     }
-    if (!op.internal) this.evidence.assumed("authoritative namespace absence uses REST 404");
-    throw new IdmError(404, `Resource '${resource}' not found`);
+    if (!op.internal && namespace === "managed") this.evidence.measured("a GET of an undeclared managed type is a 404 that names the whole path", "docs/api/10-managed-objects.md");
+    else if (!op.internal) this.evidence.assumed("authoritative namespace absence uses REST 404");
+    throw new IdmError(404, `Resource '${resource}' not found`, undefined, undefined, true).causedBy(null);
   }
 
   private async host(call: HostCall, journey = false): Promise<JsonValue> {
