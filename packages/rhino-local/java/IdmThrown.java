@@ -38,6 +38,18 @@ final class IdmThrown {
 
   /** {@code tenantName} null: the place the script runs in was not measured, so no cause is named. */
   static Map<String, Object> of(RhinoException e, String sourceName, String tenantName) {
+    try {
+      return read(e, sourceName, tenantName);
+    } catch (RhinoException unreadable) {
+      // The value contains itself, has no text, or a getter of its own throws: what AIC makes of it was not read.
+      Map<String, Object> result = new LinkedHashMap<String, Object>();
+      result.put("kind", "unreadable");
+      result.put("message", unreadable.details());
+      return result;
+    }
+  }
+
+  private static Map<String, Object> read(RhinoException e, String sourceName, String tenantName) {
     Map<String, Object> result = new LinkedHashMap<String, Object>();
     String file = sourceName.equals(e.sourceName()) && tenantName != null ? tenantName : e.sourceName();
     HostCalls.HostException host = e instanceof JavaScriptException ? uncaught((JavaScriptException) e) : null;
@@ -114,6 +126,7 @@ final class IdmThrown {
       HostCalls.HostException host = (HostCalls.HostException) ((Wrapper) value).unwrap();
       result.put("kind", "javaException");
       host(result, host);
+      result.put("rethrown", Boolean.TRUE);
       if (host.caused()) result.put("cause", host.causeOnTheWire());
       return;
     }
@@ -127,17 +140,8 @@ final class IdmThrown {
       result.put("cause", exception(THROWN, message, null, exception(failure, message, null, null)));
       return;
     }
-    Object plain;
-    String message;
-    try {
-      plain = IdmValues.javaValue(value);
-      message = Context.toString(value);
-    } catch (RhinoException unreadable) {
-      // It contains itself, or has no text: what AIC makes of it was not read.
-      result.put("kind", "unreadable");
-      result.put("message", unreadable.details());
-      return;
-    }
+    Object plain = IdmValues.javaValue(value);
+    String message = Context.toString(value);
     boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());
     result.put("kind", value instanceof Scriptable ? (error ? "error" : "object") : value instanceof CharSequence ? "string" : "primitive");
     result.put("value", plain);

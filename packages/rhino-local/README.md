@@ -2594,7 +2594,8 @@ It maps all seven host operations into the same core, returns null for missing
 reads, and throws `HostCallError` with CREST class/code/detail otherwise.
 `idm.hostRequest(call)` exposes a standalone call's body/status/provenance when
 the host needs to retain its evidence; `onCall` returns only the script value.
-Its `javaClass` is set for every failure. Test that as well as the status: a script may throw a code of 200.
+`hostRequest` sets `javaClass` for every failure except the emulator's own, which has `emulation`. Test it as
+well as the status: a script may throw a code of 200.
 Evaluation results now retain host-side evidence too: `provenance` preserves
 kind, behavior and source, while `assumed` and `measured` include host behavior
 summaries alongside JVM runtime evidence. This covers successful and caught-error

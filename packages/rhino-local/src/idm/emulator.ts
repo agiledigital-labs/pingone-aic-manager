@@ -328,7 +328,7 @@ export class IdmEmulator {
     }
     if (parts[0] === "managed") {
       const type = this.config.managedType(parts[1] ?? "");
-      if (!type) return this.knownAbsent("managed", path, parts.slice(0, 2).join("/"), op, forcedMethod);
+      if (!type) return this.knownAbsent("managed", path, path, op, forcedMethod);
       if (parts.length > 5) missing(this.evidence, "managed subresource routing");
       if (parts.length > 3) return this.managed.relationshipRoute(type, parts[2]!, parts[3]!, parts[4], op);
       return this.managed.dispatch(type, parts[2], op);
@@ -357,8 +357,9 @@ export class IdmEmulator {
       if (namespace === "managed") this.evidence.measured("unconfigured managed query throws NotFoundException", "orchestrator p24, 2026-11-02");
       else this.evidence.assumed("unconfigured endpoint query uses the managed NotFoundException diagnostic");
     }
-    if (!op.internal) this.evidence.assumed("authoritative namespace absence uses REST 404");
-    throw new IdmError(404, `Resource '${resource}' not found`).causedBy(null);
+    if (!op.internal && namespace === "managed") this.evidence.measured("a GET of an undeclared managed type is a 404 that names the whole path", "docs/api/10-managed-objects.md");
+    else if (!op.internal) this.evidence.assumed("authoritative namespace absence uses REST 404");
+    throw new IdmError(404, `Resource '${resource}' not found`, undefined, undefined, true).causedBy(null);
   }
 
   private async host(call: HostCall, journey = false): Promise<JsonValue> {

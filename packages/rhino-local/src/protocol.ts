@@ -219,6 +219,8 @@ export interface ThrownValue {
   text?: string;
   /** What a caller's `getCause()` gives; absent where it was not measured. */
   cause?: HostCause | null;
+  /** The script threw `e.javaException`, rather than leaving the failure uncaught. */
+  rethrown?: boolean;
   class?: string;
   value?: JsonValue;
   code?: JsonValue;

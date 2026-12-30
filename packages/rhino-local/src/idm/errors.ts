@@ -137,6 +137,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     evidence.measured("endpoint with invalid source is unroutable", "docs/api/11-idm-endpoints.md");
     throw new IdmError(404, "Not Found");
   }
+  if (thrown?.kind === "unreadable") missing(evidence, "a thrown value that does not print, such as one that contains itself", "idm-exception/unmeasured");
   if (context === "property onValidate") {
     evidence.measured("property onValidate: any throw is a 403 whose message is the thrown value as Java prints it, with no cause", THROWS);
     throw new IdmError(403, thrown?.text ?? `javax.script.ScriptException: ${String(thrown?.message ?? diagnostic)}`).causedBy(null);
@@ -147,12 +148,12 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
   }
   if (endpoint || READ_HOOKS.includes(context)) evidence.measured(`${context}: what a throw becomes`, THROWS);
   else evidence.assumed(`${context}: a throw becomes what it does from another hook`);
-  if (thrown?.kind === "unreadable") missing(evidence, "a thrown value that does not print, such as one that contains itself", "idm-exception/unmeasured");
   const generic = "Internal Server Error";
   if (thrown?.kind === "javaException") {
     if (typeof thrown.code !== "number") throw failure(500, endpoint ? String(thrown.message) : generic);
     const own = typeof thrown.class === "string" && thrown.class !== className(thrown.code) ? thrown.class : undefined;
     if (own) evidence.assumed("an uncaught exception whose class is not its status's own keeps that class");
+    if (thrown.rethrown && thrown.detail !== null && thrown.detail !== undefined) evidence.assumed("a failure with a detail keeps it when a script throws `e.javaException`, as an uncaught one does");
     throw failure(thrown.code, String(thrown.message ?? diagnostic), thrown.detail, undefined, own);
   }
   if (thrown?.kind === "object" || thrown?.kind === "error") {
@@ -173,9 +174,10 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
       throw new IdmError(500, `/${member}: Expecting a java.lang.${wanted} but got ${got}`, undefined, "", endpoint, undefined, "org.forgerock.json.JsonValueException").causedBy(null);
     }
     if (typeof thrown.code === "number") {
-      if (!READ_CODES.includes(Math.trunc(thrown.code)) || (!endpoint && !Number.isInteger(thrown.code))) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
+      if (!READ_CODES.includes(thrown.code) && !(endpoint && thrown.code === 400.5)) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
       throw failure(Math.trunc(thrown.code), typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail);
     }
   }
+  if (!endpoint && thrown?.value === "") evidence.assumed(`${context}: an empty string no probe threw is handled as the others are`);
   throw failure(500, endpoint ? String(thrown?.message ?? diagnostic) : generic);
 }

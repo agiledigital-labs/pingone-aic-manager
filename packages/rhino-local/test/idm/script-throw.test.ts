@@ -145,11 +145,13 @@ describe("an endpoint's throw, to the script that called it", () => {
   });
 });
 
+const calling = (source: string) => () => emulator(one(), source);
 describe("a throw no probe made", () => {
   const evidence = async (emu: IdmEmulator, args: [string, string | null, object] = ["endpoint/x", null, {}]) =>
     (await emu.hostRequest({ type: "call", id: "t", seq: 0, method: "create", args: args as never }));
   it.each([
     ["{ code: 404, message: 'm' }", false], ["{ code: 299, message: 'm' }", true], ["{ code: 400, message: 7 }", false], ["{ code: 400, message: true }", true], ["{ code: true }", true],
+    ["{ code: 400.5, message: 'm' }", false], ["{ code: 400.1, message: 'm' }", true], ["''", false],
   ])("throw %s is assumed: %s", async (value, assumed) => {
     const { provenance } = await evidence(emulator(one(), `throw ${value};`));
     expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("no probe threw"))).toBe(assumed);
@@ -159,10 +161,32 @@ describe("a throw no probe made", () => {
     expect((await evidence(emulator(one(), "throw { code: 400, message: 12345678901 };"))).body).toMatchObject({ message: "/message: Expecting a java.lang.String but got java.lang.Long" });
   });
 
-  it("faults by name on a value that contains itself", async () => {
+  it.each([
+    ["{ code: 400, message: 'm' }", false], ["{ code: 400.5, message: 'm' }", true], ["''", true],
+  ])("a hook's throw %s is assumed: %s", async (value, assumed) => {
+    const { provenance } = await evidence(emulator(one({ onCreate: js(`throw ${value};`) })), ["managed/one", null, {}]);
+    expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("no probe threw"))).toBe(assumed);
+  });
+
+  it.each([[false, false], [true, true]])("a policy refusal's detail kept by a rethrow (%s) is assumed: %s", async (rethrow, assumed) => {
+    const refused = "openidm.create('managed/one', null, { need: 5 });";
+    const emu = emulator(one({}, { need: { type: "string" } }), rethrow ? `try { ${refused} } catch (e) { throw e.javaException; }` : refused);
+    const result = await evidence(emu);
+    expect(result.body).toMatchObject({ detail: { failedPolicyRequirements: [{ property: "need" }] } });
+    expect(result.provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("`e.javaException`"))).toBe(assumed);
+  });
+
+  const LOOP = "var x = {}; x.self = x; throw x;";
+  it.each([
+    ["an endpoint", calling(LOOP)],
+    ["a hidden member", calling("var x = {}, l = {}; l.self = l; Object.defineProperty(x, 'detail', { value: l }); throw x;")],
+    ["a getter that throws", calling("throw Object.defineProperty({}, 'javaException', { get: function () { throw 'no'; } });")],
+    ["a property's onValidate", () => emulator(one({}, { p: { type: "string", onValidate: js(LOOP) } }))],
+    ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],
+  ])("faults by name on a value that does not print: %s", async (name, make) => {
     expectHarnessFault("idm-exception/unmeasured");
-    const result = await evidence(emulator(one(), "var x = {}; x.self = x; throw x;"));
-    expect(JSON.stringify(result)).toContain("contains itself");
+    const result = await evidence(make(), name.startsWith("a property") ? ["managed/one", null, { p: "v" }] : undefined);
+    expect(JSON.stringify(result)).toContain("does not print");
   });
 
   it("does not let a journey node take a thrown 200 for a success", async () => {
@@ -205,7 +229,7 @@ describe("a failure a script did not make itself", () => {
     const seen = { class: "ForbiddenException", code: 403, message: "Policy validation failed", detail: expect.stringContaining("failedPolicyRequirements") };
     const emu = emulator(one({}, need), refused);
     expect(await caught(emu, VERBS[0]![1])).toMatchObject(seen);
-    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 403, body: { detail: { result: false } } });
+    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 403, body: { detail: { result: false, failedPolicyRequirements: [{ property: "need" }] } } });
     expect(await caught(emulator(one({ onUpdate: js(refused) }, need)), HOOKED)).toMatchObject(seen);
   });
 
