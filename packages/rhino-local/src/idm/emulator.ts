@@ -226,8 +226,9 @@ export class IdmEmulator {
       const body = document(result.body);
       const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass);
       if (absent.length === 0) error.javaCause = result.javaCause;
+      error.noDetail = result.noDetail === true;
       const host = error.host();
-      throw new HostCallError({ class: host.class, code: host.code, message: host.message, detail: host.detail,
+      throw new HostCallError({ class: host.class, code: host.code, message: host.message, detail: host.detail, ...(host.noDetail && { noDetail: true as const }),
         ...(host.reason === undefined ? {} : { reason: host.reason }), ...(host.javaCause === undefined ? {} : { cause: host.javaCause }),
         ...(absent.length > 0 ? { missing: absent } : {}) });
     }
@@ -245,12 +246,13 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body, javaClass: error.host().class,
+        if (error instanceof IdmError) return { status: error.status, body: error.body, javaClass: error.host().class, ...(error.noDetail && { noDetail: true as const }),
           ...(error.javaCause !== undefined && { javaCause: error.javaCause }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
           return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
             ...(typeof error.class === "string" && { javaClass: error.class }),
+            ...(error instanceof HostCallError && error.noDetail && { noDetail: true as const }),
             ...(error instanceof HostCallError && error.javaCause !== undefined && { javaCause: error.javaCause }) };
         }
         return this.failure({ kind: "internal", message: String(error) });

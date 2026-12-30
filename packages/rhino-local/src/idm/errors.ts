@@ -46,6 +46,8 @@ export class IdmError extends Error {
   readonly javaClass: string | undefined;
   /** What a script's `getCause()` gives; undefined where it was not measured, which faults. */
   javaCause: HostCause | null | undefined;
+  /** The empty detail stands for none: an endpoint's throw without one (see HostError). */
+  noDetail = false;
 
   constructor(status: number, message: string, detail?: JsonValue, rawBody?: string, escapeHttp = false, assumption?: string, javaClass?: string) {
     super(message);
@@ -70,6 +72,7 @@ export class IdmError extends Error {
       class: this.javaClass ?? className(this.status),
       message: this.message, code: this.status, reason: String(this.body.reason),
       detail: this.body.detail ?? null,
+      ...(this.noDetail && { noDetail: true as const }),
       ...(this.javaCause === undefined ? {} : { cause: this.javaCause }),
     });
   }
@@ -125,6 +128,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
   /** `detail`, when the throw has none: an endpoint's error gets `{}` and a hook's gets no detail at all. */
   const failure = (status: number, message: string, detail?: JsonValue, rawBody?: string, javaClass?: string): IdmError => {
     const error = new IdmError(status, message, detail ?? (endpoint ? {} : undefined), rawBody, endpoint, undefined, javaClass);
+    error.noDetail = endpoint && (detail ?? null) === null;
     if (thrown?.cause !== undefined) error.causedBy(thrown.cause);
     return error;
   };
@@ -149,6 +153,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     if (typeof thrown.code !== "number") throw failure(500, endpoint ? String(thrown.message) : generic);
     const own = typeof thrown.class === "string" && thrown.class !== className(thrown.code) ? thrown.class : undefined;
     if (own) evidence.assumed("an uncaught exception whose class is not its status's own keeps that class");
+    if (isDocument(thrown.detail) && Object.keys(thrown.detail).length === 0) evidence.assumed("an empty detail that a script lets through is held as one a script threw");
     if (thrown.rethrown && thrown.detail !== null && thrown.detail !== undefined) evidence.assumed("a failure with a detail keeps it when a script throws `e.javaException`, as an uncaught one does");
     throw failure(thrown.code, String(thrown.message ?? diagnostic), thrown.detail, undefined, own);
   }

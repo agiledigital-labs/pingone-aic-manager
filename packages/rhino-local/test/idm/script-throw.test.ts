@@ -176,7 +176,10 @@ describe("an endpoint's throw, to the script that called it", () => {
     ["[1, { q: 2 }]", [["d", '[ 1, { "q": 2 } ]'], ["JSON.stringify(d)", JSON.stringify('[ 1, { "q": 2 } ]')], ["d.get(1).get('q').asInteger()", "2"]]],
     ["{ toJSON: 'a' }", [["JSON.stringify(d)", JSON.stringify('{ "toJSON": "a" }')]]],
     ["'d'", [["d.asString()", "d"], ["d", '"d"']]],
-    ["null", [["d.isNull()", "false"], ["d", "{  }"], ["d.size()", "0"]]],
+    ["null", [["d.isNull()", "false"], ["d", "{  }"], ["d.size()", "0"], ["d.getObject().getClass().getName()", "java.util.LinkedHashMap"], ["d.asString()", "/: Expecting a java.lang.String but got java.util.LinkedHashMap"], ["d.get('zz').get(-1)", "/zz: List index out of range: -1"]]],
+    ["{}", [["d.isNull()", "false"], ["d", "{  }"], ["d.getObject().getClass().getName()", "java.util.HashMap"], ["d.asString()", "/detail: Expecting a java.lang.String but got java.util.HashMap"], ["d.get('zz').get(-1)", "/detail/zz: List index out of range: -1"]]],
+    ["[]", [["d", "[  ]"], ["d.asMap()", "/detail: Expecting a java.util.Map but got java.util.ArrayList"]]],
+    ["7", [["d", "7"], ["d.asString()", "/detail: Expecting a java.lang.String but got java.lang.Integer"]]],
   ] as [string, [string, string][]][])("reads the detail %s as a JsonValue", async (detail, reads) => {
     const list = reads.map(([read]) => `(function () { try { return String(${read}); } catch (x) { return String(x.message).replace(/^.*JsonValueException: /, ""); } })()`);
     expect(await caught(emulator(one(), `throw { code: 400, message: 'm', detail: ${detail} };`), VERBS[0]![1], `(function (d) { return [${list.join()}]; })(e.javaException.getDetail())`)).toEqual(reads.map(([, seen]) => seen));
@@ -185,6 +188,11 @@ describe("an endpoint's throw, to the script that called it", () => {
   it("reads each member as often as AIC, and an Error's message first as the script throws it", async () => {
     const counting = "var n = 0, x = new Error(); x.code = 400; Object.defineProperty(x, 'message', { enumerable: true, get: function () { return 'm' + (++n); } }); throw x;";
     expect(await caught(emulator(one(), counting), VERBS[0]![1], "[String(e.javaException.getMessage()), String(e.javaException.getCause())]")).toEqual(["m2", `${THROWN}: Error: m1 {code=400, message=m2}`]);
+    for (const [text, seen] of [["'t' + (++n)", "t1"], ["'[object ' + (++n) + ']'", "[object 1]"]] as const)
+      expect(await caught(emulator(one(), `var n = 0; throw { code: 400, get n() { return n; }, toString: function () { return ${text}; } };`), VERBS[0]![1], "[String(e.javaException.getMessage()), String(e.javaException.getCause())]"))
+        .toEqual([seen, `${THROWN}: ${seen} {code=400, toString={}, n=1}`]);
+    expect(await caught(emulator(one(), "throw { code: 400, toString: function () { throw 'no'; } };"), VERBS[0]![1], "[String(e.javaException.getMessage()), String(e.javaException.getCause())]"))
+      .toEqual(["[object Object]", `${THROWN}: [object Object] {code=400, toString={}}`]);
     const once = "var n = 0; throw Object.defineProperty({ code: 401 }, 'javaException', { enumerable: true, get: function () { return ++n; } });";
     expect(await caught(emulator(one(), once), VERBS[0]![1], "[Number(e.javaException.getCode()), String(e.javaException.getCause())]")).toEqual([401, `${THROWN}: [object Object] {code=401, javaException=1}`]);
   });
@@ -249,7 +257,6 @@ describe("a throw no probe made", () => {
     ["a Java object", calling("throw { code: 400, detail: new java.lang.Object() };")],
     ["a record that holds itself", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.self = x; throw { code: 400, detail: x };")],
     ["a record that holds itself through another object", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.child = { parent: x }; throw { code: 400, detail: x };")],
-    ["a toString that throws", calling("throw { code: 400, toString: function () { throw 'no'; } };")],
     ["a getter that throws", calling("throw { get a() { throw 'no'; } };")],
     ["a property's onValidate", () => emulator(one({}, { p: { type: "string", onValidate: js(LOOP) } }))],
     ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],

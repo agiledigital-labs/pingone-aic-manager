@@ -8,6 +8,8 @@ export class HostCallError extends Error {
   readonly code: number;
   readonly reason: string | undefined;
   readonly detail: JsonValue;
+  /** The empty detail stands for none (see HostError). */
+  readonly noDetail: boolean;
   readonly emulation: HostError["emulation"];
   readonly missing: string[] | undefined;
   /** The exception this one wraps; null for none, undefined where that is not known. */
@@ -19,6 +21,7 @@ export class HostCallError extends Error {
     this.code = error.code;
     this.reason = error.reason;
     this.detail = error.detail;
+    this.noDetail = error.noDetail === true;
     this.javaCause = error.cause;
     this.missing = error.missing;
     this.emulation = error.emulation;
@@ -40,6 +43,7 @@ export function hostError(error: unknown): HostError {
     ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
     // A null detail stays null: a script reads it as a Java null (measured for a 404).
     detail: (record.detail === undefined ? {} : record.detail) as JsonValue,
+    ...(error instanceof HostCallError && error.noDetail ? { noDetail: true as const } : {}),
     ...(error instanceof HostCallError && error.javaCause !== undefined ? { cause: error.javaCause } : {}),
     ...(error instanceof HostCallError && error.missing ? { missing: error.missing } : {}),
     ...(fatal ? { emulation: fatal } : {}),

@@ -73,12 +73,12 @@ final class IdmDetailView extends NativeJavaObject {
     }
 
     /**
-     * The place is the root where there is no detail, and not known where it is empty: an endpoint's
-     * throw without one has an empty one at the root, and a thrown empty one is at {@code /detail}.
+     * The place is the root where there is no detail: null, or, with {@code none}, the empty map of an
+     * endpoint's throw without one, which AIC holds in a class of its own.
      */
-    static Detail of(HostCalls.HostException owner, Object value) {
+    static Detail of(HostCalls.HostException owner, Object value, boolean none) {
       if (value == null) return new Detail(owner, null, "");
-      if (value instanceof Map && ((Map<?, ?>) value).isEmpty()) return new Detail(owner, value, null);
+      if (none) return new Detail(owner, new LinkedHashMap<Object, Object>(), "");
       return new Detail(owner, value instanceof Integer ? value : held(value), "/detail");
     }
 
@@ -103,7 +103,6 @@ final class IdmDetailView extends NativeJavaObject {
     EmulationFailure unmeasured(String member) { return owner.unmeasured("e.javaException.getDetail(): " + member); }
 
     private RuntimeException refused(String message) {
-      if (pointer == null) throw unmeasured("a refusal in an empty detail, whose place is not known");
       HostCalls.HostException refusal = owner.jsonValueException((pointer.isEmpty() ? "/" : pointer) + ": " + message);
       return IdmThrown.HostFailure.of(new WrappedException(refusal), refusal, ScriptRuntime.getTopCallScope(Context.getCurrentContext()));
     }
@@ -115,7 +114,7 @@ final class IdmDetailView extends NativeJavaObject {
 
     private Detail child(String key, Object member) {
       if (key.indexOf('/') >= 0 || key.indexOf('~') >= 0) throw unmeasured("a key with a / or a ~");
-      return new Detail(owner, member, pointer == null ? null : pointer + "/" + key);
+      return new Detail(owner, member, pointer + "/" + key);
     }
 
     /** Null where the key names no index: only digits do, leading zeros included. */

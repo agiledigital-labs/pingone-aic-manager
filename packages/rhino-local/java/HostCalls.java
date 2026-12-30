@@ -187,7 +187,7 @@ public final class HostCalls {
       reason = Json.optionalString(error, "reason");
       code = error.get("code");
       detail = error.get("detail");
-      view = IdmDetailView.Detail.of(this, detail);
+      view = IdmDetailView.Detail.of(this, detail, Boolean.TRUE.equals(error.get("noDetail")));
       caused = error.containsKey("cause");
       cause = error.get("cause");
       wrapped = IdmCauseView.Cause.of(host, error.get("cause"));

@@ -173,9 +173,7 @@ final class IdmThrown {
       result.put("cause", exception(THROWN, message, null, exception(failure, message, null, null)));
       return;
     }
-    String message = thrown.details(); // Rhino read the text as the script threw: a getter counts that read first, as on AIC
-    // Rhino gives this same text where toString failed, so ask again: that throw says the value does not print.
-    if (value instanceof Scriptable && message.startsWith("[object ")) Context.toString(value);
+    String message = thrown.details(); // Rhino read the text as the script threw: a getter counts that read first, and a toString that throws gives [object Object], as on AIC
     Object plain = IdmValues.javaValue(value);
     readable(plain);
     boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());

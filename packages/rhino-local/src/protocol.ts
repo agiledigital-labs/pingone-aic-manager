@@ -181,6 +181,8 @@ export interface HostError {
   /** CREST's reason phrase, for a script's `getReason()`; absent, that call faults. */
   reason?: string;
   detail: JsonValue;
+  /** The empty detail stands for none at all, which AIC holds in another class and place than an empty one that was thrown. */
+  noDetail?: true;
   /** The exception this one wraps, for a script's `getCause()`; null for none, and absent, that call faults. */
   cause?: HostCause | null;
 }

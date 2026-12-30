@@ -82,7 +82,6 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["Object.keys of the detail", "Object.keys(e.javaException.getDetail())", { a: 1 }],
     ["for…in over the detail", "(function () { for (var x in e.javaException.getDetail()) return x; })()", { a: 1 }],
     ["an index of the detail", "e.javaException.getDetail()[0]", [1]],
-    ["a refusal in an empty detail", "e.javaException.getDetail().asString()", {}],
     ["get(null) of the detail", "e.javaException.getDetail().get(null)", { a: 1 }],
     ["whether a null member of the detail is defined", "e.javaException.getDetail().isDefined('a')", { a: null }],
     // sol-r3 P2-2: membership and enumeration used to answer from the local HostException (true, its

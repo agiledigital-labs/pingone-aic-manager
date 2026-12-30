@@ -186,7 +186,8 @@ nothing. Read in a custom endpoint, with `d = j.getDetail()` for a thrown
 - **No detail is a `JsonValue` that holds null** (a failed `delete`, or a hook's throw without one): `isNull()` is
   `true`, it prints `null`, `getObject()` and every `as…` are `null`, the other `is…` are `false`, `size()` is 0.
   An endpoint's throw without a detail, or with `detail: null`, holds an empty map, so `isNull()` is
-  `false` and a refusal names `/`.
+  `false`. That map is a `java.util.LinkedHashMap`, and a refusal names `/`; a thrown `detail: {}` is a
+  `java.util.HashMap` at `/detail`.
 - A string, a number, a boolean or an array for a `detail` is kept as it is, in the REST body too.
 - `isNull`, `isMap`, `isList`, `isString`, `isNumber`, `isBoolean`, `notNull`, `map`, `list`, `string`, `number`,
   `boolean`, `null` and `object` read as properties also work. A policy failure's
@@ -290,7 +291,7 @@ same), and with a throwaway managed type whose `onCreate`, `onUpdate`, `onDelete
 - AIC reads `code`, `message` and `detail` from the thrown value as converted to Java. A hidden
   (`enumerable: false`) or inherited member is not there, and a getter runs once. The engine reads an
   `Error`'s `message` once before that, as it is thrown: a getter that counts gives `m1` in the cause's text and
-  `m2` in `j.getMessage()`.
+  `m2` in `j.getMessage()`. A `toString` runs once, then too; one that throws gives `[object Object]`.
 - The members print in Java's hash order, not the script's: `{code=500, detail={a=1, b=x}, message=m}`.
   Functions and dates print as `{}`, and `undefined` as `null`.
 - `openidm.read` of an endpoint whose script throws a 404 returns `null`, as for a missing record; so does a
