@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
+import { Evidence } from "../../src/idm/provenance.ts";
+import { idmCall } from "../../src/journey/shared.ts";
 import { RhinoRunner } from "../../src/runner.ts";
 
 const CREST = "org.forgerock.json.resource.";
@@ -143,6 +145,33 @@ describe("an endpoint's throw, to the script that called it", () => {
   });
 });
 
+describe("a throw no probe made", () => {
+  const evidence = async (emu: IdmEmulator, args: [string, string | null, object] = ["endpoint/x", null, {}]) =>
+    (await emu.hostRequest({ type: "call", id: "t", seq: 0, method: "create", args: args as never }));
+  it.each([
+    ["{ code: 404, message: 'm' }", false], ["{ code: 299, message: 'm' }", true], ["{ code: 400, message: 7 }", false], ["{ code: 400, message: true }", true], ["{ code: true }", true],
+  ])("throw %s is assumed: %s", async (value, assumed) => {
+    const { provenance } = await evidence(emulator(one(), `throw ${value};`));
+    expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("no probe threw"))).toBe(assumed);
+  });
+
+  it("does not call a large number an Integer", async () => {
+    expect((await evidence(emulator(one(), "throw { code: 400, message: 12345678901 };"))).body).toMatchObject({ message: "/message: Expecting a java.lang.String but got java.lang.Long" });
+  });
+
+  it("faults by name on a value that contains itself", async () => {
+    expectHarnessFault("idm-exception/unmeasured");
+    const result = await evidence(emulator(one(), "var x = {}; x.self = x; throw x;"));
+    expect(JSON.stringify(result)).toContain("contains itself");
+  });
+
+  it("does not let a journey node take a thrown 200 for a success", async () => {
+    const emu = emulator(one({ onCreate: js("throw { code: 200, message: 'm' };") }));
+    const evidence = new Evidence();
+    await expect(evidence.run(() => idmCall(emu, evidence, "create", ["managed/one", null, {}], true))).rejects.toThrow("fails with a code of 200");
+  });
+});
+
 describe("a failure a script did not make itself", () => {
   const MISSING = "openidm['delete']('managed/one/none', null);";
   const GONE = "No Such Entry: The search base entry 'uid=none,ou=one,ou=managed,dc=openidm,dc=example,dc=com' does not exist";
@@ -166,8 +195,18 @@ describe("a failure a script did not make itself", () => {
 
   it("survives when the script throws the Java exception instead", async () => {
     const source = `${DEEP} deep(false, function () { ${MISSING} });`;
-    for (const [emu, call] of [[emulator(one(), source), VERBS[0]![1]], [hook(source), HOOKED]] as const)
-      expect(await caught(emu, call)).toMatchObject({ class: "NotFoundException", code: 404, message: GONE });
+    const causes = [GONE]; // the directory's own exception, which prints without its class
+    for (const [emu, call, detail] of [[emulator(one(), source), VERBS[0]![1], "{  }"], [hook(source), HOOKED, null]] as const)
+      expect(await caught(emu, call)).toEqual({ class: "NotFoundException", code: 404, message: GONE, detail, causes });
+  });
+
+  it("keeps the detail of a policy refusal, over REST as well", async () => {
+    const refused = "openidm.create('managed/one', null, { need: 5 });", need = { need: { type: "string" } };
+    const seen = { class: "ForbiddenException", code: 403, message: "Policy validation failed", detail: expect.stringContaining("failedPolicyRequirements") };
+    const emu = emulator(one({}, need), refused);
+    expect(await caught(emu, VERBS[0]![1])).toMatchObject(seen);
+    expect(await emu.request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 403, body: { detail: { result: false } } });
+    expect(await caught(emulator(one({ onUpdate: js(refused) }, need)), HOOKED)).toMatchObject(seen);
   });
 
   it("answers REST with the 500 too", async () => {
@@ -187,6 +226,9 @@ describe("a managed hook's throw, to the script that wrote the record", () => {
     ["onUpdate", `(${seed}, openidm.patch('managed/one/r', null, [{ operation: 'replace', field: '/a', value: 'b' }]))`],
     ["postUpdate", `(${seed}, openidm.update('managed/one/r', null, { a: 'b' }))`],
     ["onDelete", `(${seed}, openidm['delete']('managed/one/r', null))`],
+    ["postDelete", `(${seed}, openidm['delete']('managed/one/r', null))`],
+    ["onRead", `(${seed}, openidm.read('managed/one/r'))`],
+    ["onValidate", seed],
   ];
   it.each(HOOKS)("%s keeps its causes, and a detail of null when it threw none: %s", async (name, call) => {
     const source = "throw { code: 500, message: 'Internal Service Error' };";

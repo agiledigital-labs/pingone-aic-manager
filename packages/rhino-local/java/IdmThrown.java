@@ -127,8 +127,17 @@ final class IdmThrown {
       result.put("cause", exception(THROWN, message, null, exception(failure, message, null, null)));
       return;
     }
-    Object plain = IdmValues.javaValue(value);
-    String message = Context.toString(value);
+    Object plain;
+    String message;
+    try {
+      plain = IdmValues.javaValue(value);
+      message = Context.toString(value);
+    } catch (RhinoException unreadable) {
+      // It contains itself, or has no text: what AIC makes of it was not read.
+      result.put("kind", "unreadable");
+      result.put("message", unreadable.details());
+      return;
+    }
     boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());
     result.put("kind", value instanceof Scriptable ? (error ? "error" : "object") : value instanceof CharSequence ? "string" : "primitive");
     result.put("value", plain);

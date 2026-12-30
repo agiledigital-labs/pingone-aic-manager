@@ -197,7 +197,7 @@ Added 2026-12-30:
 | a managed type, an endpoint or a route that does not exist (404 `Resource '…' not found`) | none: `null`                                                      |
 | a query with no selector, or with two (400)                                               | none: `null`                                                      |
 | `_queryExpression` (**501** `NotSupportedException`)                                      | none: `null`                                                      |
-| an action a **type** does not have (400 `Action zznope is not supported.`)                | `java.lang.IllegalArgumentException`, with the same message       |
+| an action a **type** does not have (400 `Expecting String containing one of: …`)          | `java.lang.IllegalArgumentException`, with the same message       |
 | an endpoint or hook that threw                                                            | [What a script throws](#what-a-script-throws-verified-2026-12-30) |
 
 All of these have a Java `null` for a detail. A record action is refused as unknown before the record is
@@ -288,8 +288,9 @@ java.lang.String`, and a number for `message` names `/message` the same way. A s
 | `catch (e) { throw e; }`               | **a 500**: `JavaException: org.forgerock.json.resource.NotFoundException: …` from an endpoint, `Internal Server Error` from a hook                                        |
 | `catch (e) { throw e.javaException; }` | the same class, code, message **and cause** as the first failure                                                                                                          |
 
-So a script that wants to pass a failure on throws `e.javaException`, not `e`. Its own detail is lost either
-way when an endpoint leaves it uncaught (`{  }`); a hook leaves `null`.
+So a script that wants to pass a failure on throws `e.javaException`, not `e`. A failure that has a detail
+keeps it on the way out (read for a policy refusal, uncaught in an endpoint and in a hook). One that has
+none gets `{  }` from an endpoint and stays `null` from a hook.
 
 A property's hooks differ. `onValidate` is always a 403 whose message is the thrown value as printed
 above (`{code=500, message=m}`), with no cause and a `null` detail. `onStore` and `onRetrieve` are a 500

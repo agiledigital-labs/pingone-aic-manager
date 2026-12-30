@@ -2035,7 +2035,7 @@ try {
         // This may await runner.eval(...) to run a hook that itself calls out.
         if (call.method === "read") return { label: "example" };
         throw new HostCallError({
-          class: "org.forgerock.json.resource.NotSupportedException",
+          class: "org.forgerock.json.resource.PermanentException",
           message: "example handler only supports read",
           code: 405,
           detail: {},
@@ -2074,7 +2074,8 @@ class you named, with `javaException.getCode()`, `getReason()` and
 `getDetail()`, including in joined shell `spawn` threads. `getClass()`
 answers as the tenant's does for what was measured of it (`getName()`,
 `getSimpleName()`, `getPackage().getName()`, `getSuperclass()`, `isInstance`;
-docs/api/24; the superclass of every class a status gives, and of a cause's). Its name is a Java string, so compare it with `==` or `String(…)`. `getCause()`
+docs/api/24; the superclass of every class a status gives, and of a cause's, but not of a class you
+name yourself or of `DuplicateRelationshipException`, which fault). Its name is a Java string, so compare it with `==` or `String(…)`. `getCause()`
 answers with the directory's exception, or the throw of the policy script, endpoint or hook that failed,
 or `null`, as measured for each kind of failure (docs/api/24, "The cause of `e.javaException`" and "What a
 script throws"). A hook read from a `file` has no measured name, so its throw's cause faults. A `HostCallError` says what its own is with
@@ -2593,6 +2594,7 @@ It maps all seven host operations into the same core, returns null for missing
 reads, and throws `HostCallError` with CREST class/code/detail otherwise.
 `idm.hostRequest(call)` exposes a standalone call's body/status/provenance when
 the host needs to retain its evidence; `onCall` returns only the script value.
+Its `javaClass` is set for every failure. Test that as well as the status: a script may throw a code of 200.
 Evaluation results now retain host-side evidence too: `provenance` preserves
 kind, behavior and source, while `assumed` and `measured` include host behavior
 summaries alongside JVM runtime evidence. This covers successful and caught-error

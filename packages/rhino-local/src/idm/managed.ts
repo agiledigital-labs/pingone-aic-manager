@@ -716,7 +716,7 @@ export class ManagedStore {
         const fatal = emulationFailure(error);
         if (fatal) throw new EmulationFailure(fatal);
         if (error instanceof HostCallError) {
-          const refused = new IdmError(error.code, error.message, error.detail);
+          const refused = new IdmError(error.code, error.message, error.detail, undefined, false, undefined, error.class);
           refused.javaCause = error.javaCause;
           throw refused;
         }
@@ -1112,7 +1112,7 @@ export class ManagedStore {
     const at = `${type.name}/${name}`;
     this.evidence.measured("a relationship property is a resource of its own: its links are read, queried, created, patched and deleted there", RELATIONSHIPS);
     const by = relation(type, name);
-    if (!by) throw new IdmError(404, `Resource '${key}/${name}' not found`, undefined, undefined, true);
+    if (!by) throw new IdmError(404, `Resource '${key}/${name}' not found`, undefined, undefined, true).causedBy(null);
     checkRelationship(type.schema.properties[name]!, at, this.evidence);
     if (![undefined, "*"].includes(revision(request))) missing(this.evidence, `managed relationship: ${at}: a revision on a link's own route`, "idm-relationship/route");
     if (by.kind === "one" && edge !== undefined) missing(this.evidence, `managed relationship: ${at}: a link id below a has-one relationship`, "idm-relationship/route");
@@ -1306,7 +1306,7 @@ export class ManagedStore {
     }
     if (!script) {
       const known = typeof name !== "string" || ["bind", "unbind", "patch", "triggerSyncCheck", "updateLastSync"].includes(name);
-      if (known || !this.records.has(this.key(type, id))) missing(this.evidence, `managed object action: ${String(name)}`);
+      if (known) missing(this.evidence, `managed object action: ${String(name)}`);
       if (op.internal) this.evidence.measured("an action a managed record does not have is refused 400, with no cause", "docs/api/24-idm-script-runtime.md (The cause of e.javaException, 2026-12-29)");
       else this.evidence.assumed("an action a managed record does not have is refused over REST as it is from a script");
       throw new IdmError(400, `Action ${name} is not supported.`).causedBy(null);

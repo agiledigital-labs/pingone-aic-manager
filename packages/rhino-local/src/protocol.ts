@@ -214,7 +214,7 @@ export interface JobLog {
 
 /** Raw throw classification; the emulator applies hook/endpoint-specific HTTP policy. */
 export interface ThrownValue {
-  kind: "object" | "error" | "string" | "primitive" | "javaException" | "java";
+  kind: "object" | "error" | "string" | "primitive" | "javaException" | "java" | "unreadable";
   /** The thrown value as Java prints it. */
   text?: string;
   /** What a caller's `getCause()` gives; absent where it was not measured. */

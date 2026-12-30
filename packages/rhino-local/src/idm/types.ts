@@ -106,7 +106,7 @@ export type Provenance = {
   source?: string;
 };
 export type RestResult = {
-  /** The exception class a script sees, where it is not the status's own. */
+  /** The exception class a script sees. Set for every failure, so it tells a thrown 200 from a success. */
   javaClass?: string;
   /** What a script's `getCause()` gives, where it was measured. */
   javaCause?: HostCause | null;

@@ -2,6 +2,7 @@
 import { EmulationFailure } from "../emulation.ts";
 import { isDocument } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
+import { missing } from "../idm/errors.ts";
 import type { Evidence } from "../idm/provenance.ts";
 import type { Document, RestResult } from "../idm/types.ts";
 import type { HostCall, JsonValue } from "../protocol.ts";
@@ -65,6 +66,8 @@ export async function idmCall(
   const response = await idm.hostRequest({ type: "call", id: "journey-node", seq: 0, method, args }, journey);
   for (const entry of response.provenance) evidence.add(entry.kind, entry.behavior, entry.source);
   if (response.emulation) throw new EmulationFailure(response.emulation);
+  // A hook may throw a code of 200: a script catches that, and what a node makes of it was not read.
+  if (response.javaClass !== undefined && response.status < 400) missing(evidence, `journey node: an IDM call that fails with a code of ${response.status}`);
   return response;
 }
 

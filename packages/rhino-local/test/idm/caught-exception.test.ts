@@ -228,6 +228,20 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     }
   });
 
+  it("a policy evaluator's own class reaches the script", async () => {
+    const policy = () => { throw new HostCallError({ class: "example.Policy", code: 412, message: "no", detail: {}, cause: null }); };
+    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner, { policy });
+    const response = await runner.eval({ engine: "idm", source: "try { openidm.create('managed/zzemu_pol', null, {}); } catch (e) { String(e.javaException.getClass().getName()); }" }, { onCall: emu.onCall });
+    expect(response).toMatchObject({ error: null, value: "example.Policy" });
+  });
+
+  it.each([
+    ["an unknown action on a record that is not there", "openidm.action('managed/zzemu_pol/none', 'zznope', {})", "Action zznope is not supported."],
+    ["a route below a record that is not a relationship", "openidm['delete']('managed/zzemu_pol/none/nope', null)", "Resource 'managed/zzemu_pol/none/nope' not found"],
+  ])("getCause() is null for %s", async (_name, call, message) => {
+    expect(await seen(TAKE, call, ["j.getMessage()", "j.getCause()"])).toEqual([`object:${message}`, "object:null"]);
+  });
+
   it("names a patch's policy failure in the words AIC uses", async () => {
     expect(await seen(TAKE, "openidm.patch('managed/zzemu_pol/taken', null, [{operation: 'replace', field: '/text', value: 5}])", ["j.getMessage()"])).toEqual(["object:Failed policy validation"]);
   });

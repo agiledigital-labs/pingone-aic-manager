@@ -111,12 +111,14 @@ export function missing(evidence: Evidence, behavior: string, id?: string): neve
 
 /** The class of a thrown member's value on the JVM. */
 function javaType(value: JsonValue): string {
-  if (typeof value === "number") return Number.isInteger(value) ? "java.lang.Integer" : "java.lang.Double";
+  if (typeof value === "number") return !Number.isInteger(value) ? "java.lang.Double" : Math.abs(value) < 2 ** 31 ? "java.lang.Integer" : "java.lang.Long";
   return typeof value === "string" ? "java.lang.String" : typeof value === "boolean" ? "java.lang.Boolean" : Array.isArray(value) ? "java.util.ArrayList" : "java.util.HashMap";
 }
 
 /** Hooks whose throws were read in a caller on 2026-12-30; the others are taken to be alike. */
-const READ_HOOKS = ["onCreate", "onRead", "onUpdate", "onDelete", "onValidate", "postCreate", "postUpdate"];
+const READ_HOOKS = ["onCreate", "onRead", "onUpdate", "onDelete", "onValidate", "postCreate", "postUpdate", "postDelete"];
+/** The codes thrown on 2026-12-30. */
+const READ_CODES = [200, 400, 401, 403, 404, 405, 409, 410, 412, 418, 429, 500, 501, 502, 503, 504];
 const THROWS = "docs/api/24-idm-script-runtime.md (What a script throws, 2026-12-30)";
 
 export function scriptError(response: JobResponse, context: string, evidence: Evidence, property?: string): never {
@@ -145,6 +147,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
   }
   if (endpoint || READ_HOOKS.includes(context)) evidence.measured(`${context}: what a throw becomes`, THROWS);
   else evidence.assumed(`${context}: a throw becomes what it does from another hook`);
+  if (thrown?.kind === "unreadable") missing(evidence, "a thrown value that does not print, such as one that contains itself", "idm-exception/unmeasured");
   const generic = "Internal Server Error";
   if (thrown?.kind === "javaException") {
     if (typeof thrown.code !== "number") throw failure(500, endpoint ? String(thrown.message) : generic);
@@ -163,12 +166,14 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
       : code !== undefined && own !== undefined && own !== null && typeof own !== "string" ? ["message", "String", javaType(own)] : null;
     if (mistyped) {
       const [member, wanted, got] = mistyped;
-      evidence.measured("a throw whose code or message has the wrong type is a JsonValueException to a calling script", THROWS);
+      if (got === (member === "code" ? "java.lang.String" : "java.lang.Integer")) evidence.measured("a throw whose code or message has the wrong type is a JsonValueException to a calling script", THROWS);
+      else evidence.assumed(`a thrown ${member} of a type no probe threw is a JsonValueException that names ${got}`);
       if (endpoint && member === "code" && typeof code === "string") evidence.measured("endpoint: string code throw yields empty 500");
       else evidence.assumed(`${context}: a throw whose code or message has the wrong type answers REST as an endpoint's string code does`);
       throw new IdmError(500, `/${member}: Expecting a java.lang.${wanted} but got ${got}`, undefined, "", endpoint, undefined, "org.forgerock.json.JsonValueException").causedBy(null);
     }
     if (typeof thrown.code === "number") {
+      if (!READ_CODES.includes(Math.trunc(thrown.code)) || (!endpoint && !Number.isInteger(thrown.code))) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
       throw failure(Math.trunc(thrown.code), typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail);
     }
   }
