@@ -121,7 +121,9 @@ describe("an endpoint's throw, to the script that called it", () => {
 
   it.each([
     ["code", "{ code: '404' }", "/code: Expecting a java.lang.Number but got java.lang.String"],
-    ["message", "{ code: 400, message: 7 }", "/message: Expecting a java.lang.String but got java.lang.Integer"],
+    ["code", "{ code: true, message: 'm' }", "/code: Expecting a java.lang.Number but got java.lang.Boolean"],
+    ...([["7", "lang.Integer"], ["NaN", "lang.Double"], ["1.5", "lang.Double"], ["12345678901", "lang.Long"], ["true", "lang.Boolean"], ["[1]", "util.ArrayList"], ["{ a: 1 }", "util.HashMap"]] as const)
+      .map(([value, name]): [string, string, string] => ["message", `{ code: 400, message: ${value} }`, `/message: Expecting a java.lang.String but got java.${name}`]),
   ])("a %s of the wrong type is not a ResourceException", async (_member, value, message) => {
     expect(await caught(emulator(one(), `throw ${value};`), VERBS[0]![1], "(function (j) { return [String(j.getClass().getName()), String(j.getMessage()), j.getCause(), typeof j.getCode, 'detail' in j]; })(e.javaException)"))
       .toEqual(["org.forgerock.json.JsonValueException", message, null, "undefined", false]);
@@ -138,10 +140,40 @@ describe("an endpoint's throw, to the script that called it", () => {
     expect(seen.causes[2]).toBe(`org.mozilla.javascript.EcmaError: ${text} (${at})`);
   });
 
-  it("faults on a thrown `cause` member, which AIC takes for a Java exception", async () => {
+  it.each(["throw { code: 500, message: 'm', cause: 'x' };", "var e = new Error('oops'); e.code = 400; e.cause = 'x'; throw e;"])("faults on a code with a `cause` member, which AIC takes for a Java exception: %s", async (source) => {
     expectHarnessFault("idm-exception/unmeasured");
-    const response = await runner.eval({ engine: "idm", source: VERBS[0]![1] }, { onCall: emulator(one(), "throw { code: 500, message: 'm', cause: 'x' };").onCall });
+    const response = await runner.eval({ engine: "idm", source: VERBS[0]![1] }, { onCall: emulator(one(), source).onCall });
     expect(JSON.stringify(response)).toContain("`cause` member");
+  });
+
+  const hidden = (value: string, members: string) => `throw Object.defineProperties(${value}, ${members});`;
+  it.each([
+    ["a detail without a code", "throw { message: 'm', detail: { a: 1 } };", 500, "[object Object]", "{  }", "{detail={a=1}, message=m}"],
+    ["a cause without a code", "throw { message: 'm', cause: 'x' };", 500, "[object Object]", "{  }", "{cause=x, message=m}"],
+    ["a hidden cause", hidden("{ code: 400, message: 'm' }", "{ cause: { value: 'x' } }"), 400, "m", "{  }", "{code=400, message=m}"],
+    ["a hidden code and detail", hidden("{ message: 'm' }", "{ code: { value: 404 }, detail: { value: { a: 1 } } }"), 500, "[object Object]", "{  }", "{message=m}"],
+    ["a hidden message", hidden("{ code: 404 }", "{ message: { value: 'm' } }"), 404, "[object Object]", "{  }", "{code=404}"],
+    ["inherited members", "throw Object.create({ code: 404, message: 'm', detail: { a: 1 } });", 500, "[object Object]", "{  }", "{}"],
+    ["a getter, once", "var n = 400; throw { get code() { return ++n; }, message: 'm' };", 401, "m", "{  }", "{code=401, message=m}"],
+    ["a getter for a detail, once", "var n = 400; throw { code: 400, message: 'm', get detail() { return { n: ++n }; } };", 400, "m", '{ "n": 401 }', "{code=400, detail={n=401}, message=m}"],
+    ["a code that is not a number", "throw { code: NaN, message: 'm' };", 0, "m", "{  }", "{code=NaN, message=m}"],
+    ["an infinite code", "throw { code: Infinity, message: 'm' };", -1, "m", "{  }", "{code=9223372036854775807, message=m}"],
+  ])("reads %s", async (_name, source, code, message, detail, printed) => {
+    expect(await caught(emulator(one(), source), VERBS[0]![1])).toMatchObject({ code, message, detail, causes: chain(source, ENDPOINT, "[object Object]", printed) });
+  });
+
+  it("stringifies a detail as the text it prints", async () => {
+    expect(await caught(emulator(one(), "throw { code: 400, message: 'm', detail: { a: 1 } };"), VERBS[0]![1], "JSON.stringify({ d: e.javaException.getDetail() }) + JSON.stringify(e.javaException.getDetail())"))
+      .toBe(JSON.stringify({ d: '{ "a": 1 }' }) + JSON.stringify('{ "a": 1 }'));
+  });
+
+  it.each(["{ code: NaN, message: 'm' }", "{ code: 400, message: NaN }"])("answers REST with an empty 500 for %s", async (value) => {
+    expect(await emulator(one(), `throw ${value};`).request({ method: "POST", path: "endpoint/x", query: { _action: "go" }, body: {} })).toMatchObject({ status: 500, body: null, rawBody: "" });
+  });
+
+  it.each([[503, [true, true, false]], [400, [true, false, true]]])("a thrown %i is an instance of what is above it", async (code, seen) => {
+    const READS = "(function () { var one = {}, k = e.javaException.getClass(); [503, 504, 400].forEach(function (c) { try { openidm.action('endpoint/x', 'go', { c: c }); } catch (o) { one[c] = o.javaException.getClass(); } }); return [k.getSuperclass().isInstance(e.javaException), one[504].isInstance(e.javaException), one[400].isInstance(e.javaException)]; })()";
+    expect(await caught(emulator(one(), "throw { code: request.content.c, message: 'm' };"), `openidm.action('endpoint/x', 'go', { c: ${code} })`, READS)).toEqual(seen);
   });
 });
 
@@ -150,19 +182,15 @@ describe("a throw no probe made", () => {
   const evidence = async (emu: IdmEmulator, args: [string, string | null, object] = ["endpoint/x", null, {}]) =>
     (await emu.hostRequest({ type: "call", id: "t", seq: 0, method: "create", args: args as never }));
   it.each([
-    ["{ code: 404, message: 'm' }", false], ["{ code: 299, message: 'm' }", true], ["{ code: 400, message: 7 }", false], ["{ code: 400, message: true }", true], ["{ code: true }", true],
-    ["{ code: 400.5, message: 'm' }", false], ["{ code: 400.1, message: 'm' }", true], ["''", false],
+    ["{ code: 404, message: 'm' }", false], ["{ code: 298, message: 'm' }", true], ["{ code: 400, message: 7 }", false], ["{ code: 400, message: true }", false], ["{ code: [] }", true],
+    ["{ code: 400.5, message: 'm' }", false], ["{ code: 400.1, message: 'm' }", false], ["{ code: Infinity }", true], ["''", false],
   ])("throw %s is assumed: %s", async (value, assumed) => {
     const { provenance } = await evidence(emulator(one(), `throw ${value};`));
     expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("no probe threw"))).toBe(assumed);
   });
 
-  it("does not call a large number an Integer", async () => {
-    expect((await evidence(emulator(one(), "throw { code: 400, message: 12345678901 };"))).body).toMatchObject({ message: "/message: Expecting a java.lang.String but got java.lang.Long" });
-  });
-
   it.each([
-    ["{ code: 400, message: 'm' }", false], ["{ code: 400.5, message: 'm' }", true], ["''", true],
+    ["{ code: 400, message: 'm' }", false], ["{ code: 400.5, message: 'm' }", true], ["{ code: 400, message: true }", true], ["''", true],
   ])("a hook's throw %s is assumed: %s", async (value, assumed) => {
     const { provenance } = await evidence(emulator(one({ onCreate: js(`throw ${value};`) })), ["managed/one", null, {}]);
     expect(provenance.some((entry) => entry.kind === "assumed" && entry.behavior.includes("no probe threw"))).toBe(assumed);
@@ -179,7 +207,9 @@ describe("a throw no probe made", () => {
   const LOOP = "var x = {}; x.self = x; throw x;";
   it.each([
     ["an endpoint", calling(LOOP)],
-    ["a hidden member", calling("var x = {}, l = {}; l.self = l; Object.defineProperty(x, 'detail', { value: l }); throw x;")],
+    ["a hook's own object", () => emulator(one({ onCreate: js("object.self = object; throw { code: 400, detail: object };") }, { p: { type: "string" } }))],
+    ["a Java map with a key that is not a string", calling("var m = new java.util.HashMap(); m.put(java.lang.Integer.valueOf(5), 'v'); throw { code: 400, detail: m };")],
+    ["a Java object", calling("throw { code: 400, detail: new java.lang.Object() };")],
     ["a record that holds itself", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.self = x; throw { code: 400, detail: x };")],
     ["a record that holds itself through another object", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.child = { parent: x }; throw { code: 400, detail: x };")],
     ["a getter that throws", calling("throw Object.defineProperty({}, 'javaException', { get: function () { throw 'no'; } });")],
@@ -187,7 +217,7 @@ describe("a throw no probe made", () => {
     ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],
   ])("faults by name on a value that does not print: %s", async (name, make) => {
     expectHarnessFault("idm-exception/unmeasured");
-    const result = await evidence(make(), name.startsWith("a property") ? ["managed/one", null, { p: "v" }] : undefined);
+    const result = await evidence(make(), /^a (property|hook)/.test(name) ? ["managed/one", null, { p: "v" }] : undefined);
     expect(JSON.stringify(result)).toContain("does not print");
   });
 

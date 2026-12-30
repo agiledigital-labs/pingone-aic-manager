@@ -2,6 +2,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.EcmaError;
@@ -42,8 +43,8 @@ final class IdmThrown {
       Map<String, Object> result = read(e, sourceName, tenantName);
       IdmValues.wireValue(result); // a record IDM returned may hold itself, which only this finds
       return result;
-    } catch (RhinoException | StackOverflowError unreadable) {
-      // The value contains itself, has no text, or a getter of its own throws: what AIC makes of it was not read.
+    } catch (RhinoException | ClassCastException | StackOverflowError unreadable) {
+      // The value contains itself or a Java object, has no text, or a getter of its own throws: what AIC makes of it was not read.
       Map<String, Object> result = new LinkedHashMap<String, Object>();
       result.put("kind", "unreadable");
       result.put("message", String.valueOf(unreadable.getMessage()));
@@ -122,6 +123,22 @@ final class IdmThrown {
     result.put("detail", host.detail());
   }
 
+  /** The class AIC names for a member of the wrong type (measured 2026-12-30). */
+  private static String javaType(Object member) {
+    if (member instanceof Map) return "java.util.HashMap";
+    if (member instanceof List) return "java.util.ArrayList";
+    if (member instanceof Long && ((Long) member).longValue() == ((Long) member).intValue()) return "java.lang.Integer";
+    return member.getClass().getName();
+  }
+
+  /** A Java object of the script's own prints as this JVM's, not as AIC's. */
+  private static void readable(Object plain) {
+    if (plain instanceof Map) for (Object member : ((Map<?, ?>) plain).values()) readable(member);
+    else if (plain instanceof List) for (Object member : (List<?>) plain) readable(member);
+    else if (plain != null && !(plain instanceof CharSequence || plain instanceof Number || plain instanceof Boolean))
+      throw Context.reportRuntimeError("rhino-local: a thrown " + plain.getClass().getName());
+  }
+
   private static void value(Map<String, Object> result, Object value, String sourceName, String file, int line) {
     if (value instanceof Wrapper && ((Wrapper) value).unwrap() instanceof HostCalls.HostException) {
       // `throw e.javaException`: the caller gets that exception itself, with the cause it had.
@@ -143,16 +160,20 @@ final class IdmThrown {
       return;
     }
     Object plain = IdmValues.javaValue(value);
+    readable(plain);
     String message = Context.toString(value);
     boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());
     result.put("kind", value instanceof Scriptable ? (error ? "error" : "object") : value instanceof CharSequence ? "string" : "primitive");
     result.put("value", plain);
     result.put("message", message);
-    if (value instanceof Scriptable) {
-      for (String key : new String[] {"code", "detail"}) {
-        Object member = ScriptableObject.getProperty((Scriptable) value, key);
-        if (member != Scriptable.NOT_FOUND) result.put(key, IdmValues.javaValue(member));
-      }
+    if (plain instanceof Map) {
+      // AIC reads the members of the converted value: a hidden or inherited one is not there, and a getter ran once.
+      Map<String, Object> members = Json.asObject(plain, "thrown value"), types = new LinkedHashMap<String, Object>();
+      for (String key : new String[] {"code", "message"}) if (members.get(key) != null) types.put(key, javaType(members.get(key)));
+      result.put("types", types);
+      Object code = members.get("code");
+      if (code != null) result.put("code", code instanceof Number ? Integer.valueOf(((Number) code).intValue()) : code);
+      if (members.get("detail") != null) result.put("detail", members.get("detail"));
     }
     String type = "org.mozilla.javascript.JavaScriptException";
     Map<String, Object> cause = exception(type, message + at(file, line), null, null);

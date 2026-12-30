@@ -83,7 +83,7 @@ describe("queryFilter grammar", () => {
         return;
       }
       expect(response.outcome, JSON.stringify(response.error)).toBe("ok");
-      if (row.script === "parse") expect(String(response.value), row.why).toMatch(/The value '[^]*' for parameter '_queryFilter' could not be parsed as a valid query filter/);
+      if (row.script === "parse") expect(String(response.value), row.why).toContain(`The value '${String(row.filter)}' for parameter '_queryFilter' could not be parsed as a valid query filter`);
       else expect(response.value, row.why).toBe(JSON.stringify(row.script));
     });
   });

@@ -223,7 +223,10 @@ export interface ThrownValue {
   rethrown?: boolean;
   class?: string;
   value?: JsonValue;
+  /** A number is already the integer AIC makes of it (`NaN` is 0). */
   code?: JsonValue;
+  /** The JVM class of the thrown object's `code` and `message`, where it has them. */
+  types?: { code?: string; message?: string };
   message?: JsonValue;
   detail?: JsonValue;
 }

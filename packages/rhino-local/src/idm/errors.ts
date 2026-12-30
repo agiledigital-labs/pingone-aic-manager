@@ -1,4 +1,4 @@
-import { EmulationFailure, responseFailure } from "../emulation.ts";
+import { EmulationFailure } from "../emulation.ts";
 /** CREST response and host error projection; throw policy is context-dependent. */
 import type { HostCause, JobResponse, JsonValue } from "../protocol.ts";
 import { HostCallError } from "../host-error.ts";
@@ -109,27 +109,22 @@ export function missing(evidence: Evidence, behavior: string, id?: string): neve
     ...(id ? { faults: [{ id, message: behavior }] } : {}) });
 }
 
-/** The class of a thrown member's value on the JVM. */
-function javaType(value: JsonValue): string {
-  if (typeof value === "number") return !Number.isInteger(value) ? "java.lang.Double" : Math.abs(value) < 2 ** 31 ? "java.lang.Integer" : "java.lang.Long";
-  return typeof value === "string" ? "java.lang.String" : typeof value === "boolean" ? "java.lang.Boolean" : Array.isArray(value) ? "java.util.ArrayList" : "java.util.HashMap";
-}
-
 /** Hooks whose throws were read in a caller on 2026-12-30; the others are taken to be alike. */
 const READ_HOOKS = ["onCreate", "onRead", "onUpdate", "onDelete", "onValidate", "postCreate", "postUpdate", "postDelete"];
+/** Classes read for a `code` or `message` of the wrong type, on 2026-12-30. */
+const READ_TYPES = ["code java.lang.String", "message java.lang.Integer"];
+const READ_ENDPOINT_TYPES = [...READ_TYPES, "code java.lang.Boolean", ...["lang.Boolean", "lang.Double", "lang.Long", "util.ArrayList", "util.HashMap"].map((name) => `message java.${name}`)];
 /** The codes thrown on 2026-12-30. */
-const READ_CODES = [200, 400, 401, 403, 404, 405, 409, 410, 412, 418, 429, 500, 501, 502, 503, 504];
+const READ_CODES = [0, 200, 299, 400, 401, 403, 404, 405, 409, 410, 412, 418, 429, 500, 501, 502, 503, 504];
 const THROWS = "docs/api/24-idm-script-runtime.md (What a script throws, 2026-12-30)";
 
 export function scriptError(response: JobResponse, context: string, evidence: Evidence, property?: string): never {
-  const fatal = responseFailure(response);
-  if (fatal) throw new EmulationFailure(fatal);
   const thrown = response.thrown;
   const endpoint = context === "endpoint";
   const diagnostic = response.error?.message ?? "Internal Server Error";
   /** `detail`, when the throw has none: an endpoint's error gets `{}` and a hook's gets no detail at all. */
   const failure = (status: number, message: string, detail?: JsonValue, rawBody?: string, javaClass?: string): IdmError => {
-    const error = new IdmError(status, message, detail ?? (endpoint && rawBody === undefined ? {} : undefined), rawBody, endpoint, undefined, javaClass);
+    const error = new IdmError(status, message, detail ?? (endpoint ? {} : undefined), rawBody, endpoint, undefined, javaClass);
     if (thrown?.cause !== undefined) error.causedBy(thrown.cause);
     return error;
   };
@@ -137,7 +132,7 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     evidence.measured("endpoint with invalid source is unroutable", "docs/api/11-idm-endpoints.md");
     throw new IdmError(404, "Not Found");
   }
-  if (thrown?.kind === "unreadable") missing(evidence, "a thrown value that does not print, such as one that contains itself", "idm-exception/unmeasured");
+  if (thrown?.kind === "unreadable") missing(evidence, "a thrown value that does not print, such as one that contains itself or a Java object", "idm-exception/unmeasured");
   if (context === "property onValidate") {
     evidence.measured("property onValidate: any throw is a 403 whose message is the thrown value as Java prints it, with no cause", THROWS);
     throw new IdmError(403, thrown?.text ?? `javax.script.ScriptException: ${String(thrown?.message ?? diagnostic)}`).causedBy(null);
@@ -157,26 +152,25 @@ export function scriptError(response: JobResponse, context: string, evidence: Ev
     throw failure(thrown.code, String(thrown.message ?? diagnostic), thrown.detail, undefined, own);
   }
   if (thrown?.kind === "object" || thrown?.kind === "error") {
-    const value = isDocument(thrown.value) ? thrown.value : {}, own = value.message;
-    if (thrown.kind === "object" && value.cause !== undefined && value.cause !== null) {
-      // AIC takes the member for the exception's own cause: with a string there the caller gets a ClassCastException.
-      missing(evidence, "a thrown object with a `cause` member, which AIC takes for a Java exception", "idm-exception/unmeasured");
-    }
-    const code = thrown.code ?? undefined;
-    const mistyped = code !== undefined && typeof code !== "number" ? ["code", "Number", javaType(code)]
-      : code !== undefined && own !== undefined && own !== null && typeof own !== "string" ? ["message", "String", javaType(own)] : null;
+    const value = isDocument(thrown.value) ? thrown.value : {}, own = value.message, types = thrown.types ?? {};
+    const mistyped = types.code !== undefined && typeof thrown.code !== "number" ? ["code", "Number", types.code] as const
+      : types.code !== undefined && types.message !== undefined && types.message !== "java.lang.String" ? ["message", "String", types.message] as const : null;
     if (mistyped) {
       const [member, wanted, got] = mistyped;
-      if (got === (member === "code" ? "java.lang.String" : "java.lang.Integer")) evidence.measured("a throw whose code or message has the wrong type is a JsonValueException to a calling script", THROWS);
-      else evidence.assumed(`a thrown ${member} of a type no probe threw is a JsonValueException that names ${got}`);
-      if (endpoint && member === "code" && typeof code === "string") evidence.measured("endpoint: string code throw yields empty 500");
-      else evidence.assumed(`${context}: a throw whose code or message has the wrong type answers REST as an endpoint's string code does`);
+      if ((endpoint ? READ_ENDPOINT_TYPES : READ_TYPES).includes(`${member} ${got}`)) evidence.measured("a throw whose code or message has the wrong type is a JsonValueException to a calling script", THROWS);
+      else evidence.assumed(`${context}: a thrown ${member} of a type no probe threw is a JsonValueException that names ${got}`);
+      if (endpoint) evidence.measured("endpoint: a throw whose code or message has the wrong type answers REST with an empty 500", THROWS);
+      else evidence.assumed(`${context}: a throw whose code or message has the wrong type answers REST as an endpoint's does`);
       throw new IdmError(500, `/${member}: Expecting a java.lang.${wanted} but got ${got}`, undefined, "", endpoint, undefined, "org.forgerock.json.JsonValueException").causedBy(null);
     }
     if (typeof thrown.code === "number") {
-      if (!READ_CODES.includes(thrown.code) && !(endpoint && thrown.code === 400.5)) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
-      throw failure(Math.trunc(thrown.code), typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail);
+      // AIC takes the member for the exception's own cause: with a string there the caller gets a ClassCastException.
+      if (value.cause !== undefined && value.cause !== null) missing(evidence, "a thrown code with a `cause` member, which AIC takes for a Java exception", "idm-exception/unmeasured");
+      // Any fraction is dropped (read from an endpoint). HTTP has no status 0 or below, so REST answers an empty 500.
+      if (!READ_CODES.includes(thrown.code) || !endpoint && value.code !== thrown.code) evidence.assumed(`${context}: a thrown code no probe threw is handled as the others are`);
+      throw failure(thrown.code, typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail, thrown.code <= 0 ? "" : undefined);
     }
+    if (!endpoint && thrown.detail !== undefined) evidence.assumed(`${context}: a detail thrown without a code is dropped, as an endpoint's is`);
   }
   if (!endpoint && thrown?.value === "") evidence.assumed(`${context}: an empty string no probe threw is handled as the others are`);
   throw failure(500, endpoint ? String(thrown?.message ?? diagnostic) : generic);

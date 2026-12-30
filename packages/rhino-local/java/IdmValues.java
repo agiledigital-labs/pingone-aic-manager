@@ -233,7 +233,8 @@ final class IdmValues {
       this.className = className;
       toJson = new BaseFunction(scope, ScriptableObject.getFunctionPrototype(scope)) {
         @Override public Object call(Context cx, Scriptable s, Scriptable self, Object[] args) {
-          return nativeValue(snapshot(map));
+          // An exception's detail is a Java object to JSON.stringify, which writes what it prints (measured 2026-12-30).
+          return detailOwner == null ? nativeValue(snapshot(map)) : MapValue.this.getDefaultValue(null);
         }
       };
     }

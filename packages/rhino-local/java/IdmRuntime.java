@@ -126,7 +126,7 @@ final class IdmRuntime {
     }
     if (calls != null && !calls.unanswered.isEmpty()) response.put("unanswered", new ArrayList<Integer>(calls.unanswered));
     response.put("logs", runtime == null ? new ArrayList<Object>() : runtime.logSnapshot());
-    response.put("bindings", runtime == null ? new LinkedHashMap<String, Object>() : runtime.bindings);
+    response.put("bindings", runtime == null || unreadable(response) ? new LinkedHashMap<String, Object>() : runtime.bindings);
     List<String> absent = runtime == null ? new ArrayList<String>() : new ArrayList<String>(runtime.missing);
     if (calls != null) for (String name : calls.missing) if (!absent.contains(name)) absent.add(name);
     for (String name : factory.missing) if (!absent.contains(name)) absent.add(name);
@@ -154,9 +154,15 @@ final class IdmRuntime {
     Map<String, Object> serialized = Json.asObject(IdmValues.wireValue(response), "response");
     if (Boolean.TRUE.equals(job.get("internalValues"))) {
       if ("ok".equals(response.get("outcome"))) serialized.put("internalValue", internalResult);
-      serialized.put("bindings", runtime == null ? new LinkedHashMap<String, Object>() : IdmValues.snapshot(runtime.bindings));
+      serialized.put("bindings", runtime == null || unreadable(response) ? new LinkedHashMap<String, Object>() : IdmValues.snapshot(runtime.bindings));
     }
     return serialized;
+  }
+
+  /** The value thrown may be a binding, such as a hook's {@code object}, which then cannot be sent either. */
+  private static boolean unreadable(Map<String, Object> response) {
+    Object thrown = response.get("thrown");
+    return thrown instanceof Map && "unreadable".equals(((Map<?, ?>) thrown).get("kind"));
   }
 
   private void install() {

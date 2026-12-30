@@ -139,16 +139,16 @@ field names. `null` and `[]` mean every field. A string, an object or a number i
 
 #### `e.javaException` (verified 2026-12-27)
 
-| Call                        | Result                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------ |
-| `getMessage()`, `.message`  | the message without the class name                                                               |
-| `toString()`                | `<class>: <message>`, the same as `e.message`                                                    |
-| `getReason()`, `getCode()`  | the HTTP reason and status                                                                       |
-| `getDetail()`               | prints `null` when there is none, `{  }` for an empty object                                     |
-| `getCause()`                | the exception it wraps, or `null`: see [below](#the-cause-of-ejavaexception-verified-2026-12-29) |
-| `toJsonValue()`             | `{code, reason, message}`, plus `detail` (`{  }` when empty) and `cause: {message}` when set     |
-| `includeCauseInJsonValue()` | the exception itself                                                                             |
-| `isServerError()`           | `true` from 500 up, `false` below (200, 400 to 429, 500 to 504 tried, 2026-12-30)                |
+| Call                        | Result                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `getMessage()`, `.message`  | the message without the class name                                                                     |
+| `toString()`                | `<class>: <message>`, the same as `e.message`                                                          |
+| `getReason()`, `getCode()`  | the HTTP reason and status                                                                             |
+| `getDetail()`               | prints `null` when there is none, `{  }` for an empty object; `JSON.stringify` gives that text, quoted |
+| `getCause()`                | the exception it wraps, or `null`: see [below](#the-cause-of-ejavaexception-verified-2026-12-29)       |
+| `toJsonValue()`             | `{code, reason, message}`, plus `detail` (`{  }` when empty) and `cause: {message}` when set           |
+| `includeCauseInJsonValue()` | the exception itself                                                                                   |
+| `isServerError()`           | `true` from 500 up, `false` below (200, 400 to 429, 500 to 504 tried, 2026-12-30)                      |
 
 #### The class of `e.javaException` (verified 2026-12-29)
 
@@ -200,7 +200,7 @@ Added 2026-12-30:
 | an action a **type** does not have (400 `Expecting String containing one of: …`)          | `java.lang.IllegalArgumentException`, with the same message       |
 | an endpoint or hook that threw                                                            | [What a script throws](#what-a-script-throws-verified-2026-12-30) |
 
-All of these have a Java `null` for a detail. A record action is refused as unknown before the record is
+All but the last have a Java `null` for a detail. A record action is refused as unknown before the record is
 looked for: on an id that is not there it is still the 400.
 
 So a 412 alone does not have a cause: test `getCause() !== null` before reading it. The three
@@ -243,7 +243,10 @@ same), and with a throwaway managed type whose `onCreate`, `onUpdate`, `onDelete
   `org.forgerock.openidm.customendpoint` for every endpoint, `managed:<type>:<hook>`, or
   `schema:<property>:<hook>`.
 - **A thrown `detail`** is `j.getDetail()`, the REST body's `detail`, and one more member in
-  `c.toString()`. Nothing else changes.
+  `c.toString()`. Nothing else changes. Without a `code` it is only the last of these: the error is a 500
+  whose detail is `{  }` (read from an endpoint).
+- AIC reads `code`, `message` and `detail` from the thrown value as converted to Java. A hidden
+  (`enumerable: false`) or inherited member is not there, and a getter runs once.
 - The members print in Java's hash order, not the script's: `{code=500, detail={a=1, b=x}, message=m}`.
   Functions and dates print as `{}`, and `undefined` as `null`.
 - `openidm.read` of an endpoint whose script throws a 404 returns `null`, as for a missing record; so does a
@@ -258,7 +261,10 @@ The class goes by the code:
 | 503                     | `ServiceUnavailableException`, whose superclass is `RetryableException`                                              |
 | 504                     | `RetryableException`                                                                                                 |
 | 401, 405, 410, 502      | `PermanentException`                                                                                                 |
-| 200, 418, 429           | `UncategorizedException` (a thrown 200 is still caught by the calling script)                                        |
+| 0, 200, 299, 418, 429   | `UncategorizedException` (a thrown 200 is still caught by the calling script)                                        |
+
+Each of these but `ServiceUnavailableException` has `ResourceException` for its superclass, and
+`j.getClass().getSuperclass().isInstance(j)` is `true` for all of them.
 
 What else a script may throw. `Internal Server Error` is the hook's message whenever the throw gives none:
 
@@ -277,8 +283,12 @@ What else a script may throw. `Internal Server Error` is the hook's message when
   `ScriptThrownException`, `ScriptException`, then `org.mozilla.javascript.EcmaError`.
 - **A thrown member of the wrong type** is not a CREST exception to the caller, so `getCode` is absent:
   `{code: "404"}` is `org.forgerock.json.JsonValueException: /code: Expecting a java.lang.Number but got
-java.lang.String`, and a number for `message` names `/message` the same way. A string for `cause` is a
-  `java.lang.ClassCastException`.
+java.lang.String`, and a `message` that is not a string names `/message` and `Integer`, `Long`, `Double`
+  (`NaN` too), `Boolean`, `java.util.ArrayList` or `java.util.HashMap`. REST answers an empty 500. A string for
+  `cause` beside a `code` is a `java.lang.ClassCastException`, on an `Error` too; without a `code` it is only
+  printed.
+- **A fraction in a `code`** is dropped. `NaN` is 0 and `Infinity` is -1, both `UncategorizedException`. For
+  `NaN` REST answers an empty 500.
 
 **A failure a script did not make** (a `delete` of a missing record, say), leaving that script:
 
@@ -294,7 +304,7 @@ none gets `{  }` from an endpoint and stays `null` from a hook.
 
 A property's hooks differ. `onValidate` is always a 403 whose message is the thrown value as printed
 above (`{code=500, message=m}`), with no cause and a `null` detail. `onStore` and `onRetrieve` are a 500
-`<property> onStore script encountered exception` with the causes above and a `null` detail.
+`<property> <hook> script encountered exception` (`p onStore …`) with the causes above and a `null` detail.
 
 A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
 is `false`).

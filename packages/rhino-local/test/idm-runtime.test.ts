@@ -404,7 +404,7 @@ describe("IDM Java host surfaces", () => {
     );
     expect(response).toMatchObject({
       outcome: "ok",
-      value: `JavaException;${crest}ForbiddenException: denied;fileName,lineNumber;403;{"failedPolicyRequirements":[{"name":"example"}]}`,
+      value: `JavaException;${crest}ForbiddenException: denied;fileName,lineNumber;403;${JSON.stringify('{ "failedPolicyRequirements": [ { "name": "example" } ] }')}`,
     });
   });
   it("query callback runs once per wrapped row and removes result/resultCount", async () => {
