@@ -1,0 +1,157 @@
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.mozilla.javascript.Context;
+import org.mozilla.javascript.EcmaError;
+import org.mozilla.javascript.JavaScriptException;
+import org.mozilla.javascript.RhinoException;
+import org.mozilla.javascript.Scriptable;
+import org.mozilla.javascript.ScriptableObject;
+import org.mozilla.javascript.Undefined;
+import org.mozilla.javascript.WrappedException;
+import org.mozilla.javascript.Wrapper;
+
+/**
+ * What an IDM script threw, for the emulator's error policy (src/idm/errors.ts), and the exception
+ * that a caller's {@code e.javaException.getCause()} then gives. AIC wraps every throw in one
+ * {@code ScriptThrownException}, which holds the thrown value and prints as its message and that
+ * value (measured 2026-12-30, docs/api/24, "What a script throws").
+ */
+final class IdmThrown {
+  private static final String THROWN = "org.forgerock.openidm.script.ScriptThrownException";
+  private static final String SCRIPT = "javax.script.ScriptException";
+
+  private IdmThrown() {}
+
+  /** The name AIC compiles a script under: the SHA-1 of its source and type, and what runs it. Null without the latter. */
+  static String tenantName(String source, String script) {
+    if (script == null) return null;
+    try {
+      StringBuilder name = new StringBuilder();
+      for (byte one : MessageDigest.getInstance("SHA-1").digest((source + "text/javascript").getBytes(StandardCharsets.UTF_8)))
+        name.append(String.format("%02x", Integer.valueOf(one & 0xff)));
+      return name.append(':').append(script).toString();
+    } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+  }
+
+  /** {@code tenantName} null: the place the script runs in was not measured, so no cause is named. */
+  static Map<String, Object> of(RhinoException e, String sourceName, String tenantName) {
+    Map<String, Object> result = new LinkedHashMap<String, Object>();
+    String file = sourceName.equals(e.sourceName()) && tenantName != null ? tenantName : e.sourceName();
+    HostCalls.HostException host = e instanceof JavaScriptException ? uncaught((JavaScriptException) e) : null;
+    if (host != null) wrapped(result, host);
+    else if (e instanceof WrappedException) wrapped(result, ((WrappedException) e).getWrappedException());
+    else if (e instanceof JavaScriptException) value(result, ((JavaScriptException) e).getValue(), sourceName, file, e.lineNumber());
+    else {
+      String message = e.details(), type = "org.mozilla.javascript." + e.getClass().getSimpleName();
+      result.put("kind", "error");
+      result.put("class", e instanceof EcmaError ? ((EcmaError) e).getName() : e.getClass().getName());
+      result.put("message", message);
+      result.put("text", SCRIPT + ": " + message);
+      result.put("cause", exception(THROWN, message, THROWN + ": " + message,
+          exception(SCRIPT, message, null, exception(type, message + at(file, e.lineNumber()), null, null))));
+    }
+    if (tenantName == null) result.remove("cause");
+    return result;
+  }
+
+  /** The failure of a host call that {@code e} is, unless the script caught it and threw it again. */
+  private static HostCalls.HostException uncaught(JavaScriptException e) {
+    if (!(e.getValue() instanceof Scriptable)) return null;
+    Object java = ScriptableObject.getProperty((Scriptable) e.getValue(), "javaException");
+    Object host = java instanceof Wrapper ? ((Wrapper) java).unwrap() : null;
+    return host instanceof HostCalls.HostException && ((HostCalls.HostException) host).raised == e ? (HostCalls.HostException) host : null;
+  }
+
+  private static String at(String file, int line) { return " (" + file + "#" + line + ")"; }
+
+  /** {@code text} null: it prints as Java's own do, the class and the message. */
+  private static Map<String, Object> exception(String type, String message, String text, Map<String, Object> cause) {
+    Map<String, Object> result = new LinkedHashMap<String, Object>();
+    result.put("class", type);
+    result.put("message", message);
+    result.put("text", text == null ? type + ": " + message : text);
+    result.put("cause", cause);
+    return result;
+  }
+
+  /** An exception no script caught. */
+  private static void wrapped(Map<String, Object> result, Throwable thrown) {
+    result.put("kind", "javaException");
+    if (!(thrown instanceof HostCalls.HostException)) {
+      String type = thrown.getClass().getName(), message = "Wrapped " + type + ": " + thrown.getMessage(), text = type + ": " + thrown.getMessage();
+      result.put("class", type);
+      result.put("message", message);
+      result.put("text", text);
+      result.put("cause", exception(THROWN, message, THROWN + ": " + message + " " + text, exception(type, thrown.getMessage(), null, null)));
+      return;
+    }
+    HostCalls.HostException host = (HostCalls.HostException) thrown;
+    host(result, host);
+    Map<String, Object> value = new LinkedHashMap<String, Object>();
+    value.put("code", Integer.valueOf(host.getCode()));
+    value.put("reason", host.reason());
+    value.put("message", host.getMessage());
+    if (host.detail() != null) value.put("detail", host.detail());
+    result.put("text", String.valueOf(value));
+    if (!host.caused() || host.reason() == null) return;
+    String message = host.wrapped() == null ? "Wrapped " + host : host.wrapped().getMessage();
+    result.put("cause", exception(THROWN, message, THROWN + ": " + message + " " + value, null));
+  }
+
+  private static void host(Map<String, Object> result, HostCalls.HostException host) {
+    result.put("class", host.exceptionClass());
+    result.put("message", host.getMessage());
+    result.put("code", Integer.valueOf(host.getCode()));
+    result.put("detail", host.detail());
+  }
+
+  private static void value(Map<String, Object> result, Object value, String sourceName, String file, int line) {
+    if (value instanceof Wrapper && ((Wrapper) value).unwrap() instanceof HostCalls.HostException) {
+      // `throw e.javaException`: the caller gets that exception itself, with the cause it had.
+      HostCalls.HostException host = (HostCalls.HostException) ((Wrapper) value).unwrap();
+      result.put("kind", "javaException");
+      host(result, host);
+      if (host.caused()) result.put("cause", host.causeOnTheWire());
+      return;
+    }
+    if (value instanceof CharSequence && value.toString().isEmpty()) {
+      // AIC's own failure on an empty string.
+      String failure = "java.lang.ArrayIndexOutOfBoundsException", message = "Index 0 out of bounds for length 0";
+      result.put("kind", "string");
+      result.put("value", "");
+      result.put("text", "");
+      result.put("message", message);
+      result.put("cause", exception(THROWN, message, null, exception(failure, message, null, null)));
+      return;
+    }
+    Object plain = IdmValues.javaValue(value);
+    String message = Context.toString(value);
+    boolean error = value instanceof Scriptable && "Error".equals(((Scriptable) value).getClassName());
+    result.put("kind", value instanceof Scriptable ? (error ? "error" : "object") : value instanceof CharSequence ? "string" : "primitive");
+    result.put("value", plain);
+    result.put("message", message);
+    if (value instanceof Scriptable) {
+      for (String key : new String[] {"code", "detail"}) {
+        Object member = ScriptableObject.getProperty((Scriptable) value, key);
+        if (member != Scriptable.NOT_FOUND) result.put(key, IdmValues.javaValue(member));
+      }
+    }
+    String type = "org.mozilla.javascript.JavaScriptException";
+    Map<String, Object> cause = exception(type, message + at(file, line), null, null);
+    if (value == null || Undefined.isUndefined(value)) {
+      result.put("text", cause.get("text"));
+      result.put("cause", exception(THROWN, message, THROWN + ": " + message, cause));
+      return;
+    }
+    if (plain instanceof Map) {
+      Map<String, Object> members = Json.asObject(plain, "thrown value");
+      if (error && sourceName.equals(members.get("fileName"))) members.put("fileName", file);
+    }
+    String text = String.valueOf(plain);
+    result.put("text", text);
+    result.put("cause", exception(THROWN, message, THROWN + ": " + message + " " + text, cause));
+  }
+}

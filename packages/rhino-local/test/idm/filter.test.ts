@@ -83,7 +83,7 @@ describe("queryFilter grammar", () => {
         return;
       }
       expect(response.outcome, JSON.stringify(response.error)).toBe("ok");
-      if (row.script === "parse") expect(String(response.value), row.why).toContain("A value could not be parsed as a valid query filter");
+      if (row.script === "parse") expect(String(response.value), row.why).toMatch(/The value '[^]*' for parameter '_queryFilter' could not be parsed as a valid query filter/);
       else expect(response.value, row.why).toBe(JSON.stringify(row.script));
     });
   });
@@ -238,7 +238,7 @@ describe("queryFilter grammar", () => {
 
   it("query expressions return the measured DS refusal; named query ids fail as missing", async () => {
     expectEmulationFailure("named _queryId: query-all-ids");
-    const expression = await send(seeded, { method: "GET", path: "managed/widget", query: { _queryExpression: "select *" } }, 405);
+    const expression = await send(seeded, { method: "GET", path: "managed/widget", query: { _queryExpression: "select *" } }, 501);
     expect(expression.message).toBe("Query Expressions are not supported when using DS as the repo");
     const result = await seeded.request({ method: "GET", path: "managed/widget", query: { _queryId: "query-all-ids" } });
     expect(result.status).toBe(501);

@@ -1,0 +1,235 @@
+// What a script throws, as the script that called it reads it: docs/api/24-idm-script-runtime.md
+// (What a script throws, 2026-12-30). Every expectation is a reading from the tenant, with the
+// source hash recomputed for the script the test runs.
+import { createHash } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
+import { IdmConfig, IdmEmulator } from "../../src/idm/index.ts";
+import { RhinoRunner } from "../../src/runner.ts";
+
+const CREST = "org.forgerock.json.resource.";
+const THROWN = "org.forgerock.openidm.script.ScriptThrownException";
+const JS = "org.mozilla.javascript.JavaScriptException";
+const ENDPOINT = "org.forgerock.openidm.customendpoint";
+const js = (source: string) => ({ type: "text/javascript", source }) as never;
+/** The name AIC compiles a script under. */
+const named = (source: string, script: string) => `${createHash("sha1").update(`${source}text/javascript`).digest("hex")}:${script}`;
+/** The two exceptions behind a thrown value: `message` is it as text, `value` as the wrapper prints it. */
+const chain = (source: string, script: string, message: string, value: string) =>
+  [`${THROWN}: ${message}${value && ` ${value}`}`, `${JS}: ${message} (${named(source, script)}#1)`];
+
+let runner: RhinoRunner;
+beforeAll(async () => { runner = await RhinoRunner.spawn(); });
+afterAll(() => runner.close());
+
+type Seen = { class: string; code: number; message: string; detail: string | null; causes: string[] };
+const READ = `function read(e) {
+  var j = e.javaException, causes = [];
+  for (var c = j.getCause(); c !== null; c = c.getCause()) causes.push(String(c));
+  var detail = j.getDetail();
+  return { "class": String(j.getClass().getName()).replace("${CREST}", ""), code: Number(j.getCode()), message: String(j.getMessage()), detail: detail === null ? null : String(detail), causes: causes };
+}`;
+
+async function caught(emu: IdmEmulator, call: string, read = "read(e)"): Promise<unknown> {
+  const response = await runner.eval({ engine: "idm", source: `${READ} var r = "no throw"; try { r = ${call}; } catch (e) { r = ${read}; } r;` }, { onCall: emu.onCall });
+  expect(response.error).toBeNull();
+  return response.value;
+}
+
+const DEEP = `function deep(k, f) { try { f(); } catch (e) { if (k) throw e; throw e.javaException; } }`;
+const one = (hooks: Record<string, unknown> = {}, properties: Record<string, unknown> = {}) => ({ name: "one", schema: { properties: { a: { type: "string" }, ...properties } }, ...hooks });
+const emulator = (type: object, endpoint = "null") =>
+  new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [type] }, endpoints: { x: { type: "text/javascript", source: endpoint } } } as never), runner);
+
+const VERBS: [string, string][] = [
+  ["action", "openidm.action('endpoint/x', 'go', {})"],
+  ["create", "openidm.create('endpoint/x', null, {})"],
+  ["read", "openidm.read('endpoint/x')"],
+  ["query", "openidm.query('endpoint/x', { _queryFilter: 'true' })"],
+  ["update", "openidm.update('endpoint/x', null, {})"],
+  ["patch", "openidm.patch('endpoint/x', null, [])"],
+  ["delete", "openidm['delete']('endpoint/x', null)"],
+];
+/** What a caller reads of each throw: the exception's class, code and message, then its two causes' text. */
+const THROWS: [string, string, number, { endpoint: string; hook: string }, string, string][] = [
+  ["{ code: 500, message: 'Internal Service Error' }", "InternalServerErrorException", 500, { endpoint: "Internal Service Error", hook: "Internal Service Error" }, "[object Object]", "{code=500, message=Internal Service Error}"],
+  ["{ code: 400, message: 'm' }", "BadRequestException", 400, { endpoint: "m", hook: "m" }, "[object Object]", "{code=400, message=m}"],
+  ["{ code: 403, message: 'm' }", "ForbiddenException", 403, { endpoint: "m", hook: "m" }, "[object Object]", "{code=403, message=m}"],
+  ["{ code: 400 }", "BadRequestException", 400, { endpoint: "[object Object]", hook: "Internal Server Error" }, "[object Object]", "{code=400}"],
+  ["{ message: 'm' }", "InternalServerErrorException", 500, { endpoint: "[object Object]", hook: "Internal Server Error" }, "[object Object]", "{message=m}"],
+  ["'text'", "InternalServerErrorException", 500, { endpoint: "text", hook: "Internal Server Error" }, "text", "text"],
+  ["7", "InternalServerErrorException", 500, { endpoint: "7", hook: "Internal Server Error" }, "7", "7"],
+  ["[1, 'a']", "InternalServerErrorException", 500, { endpoint: "1,a", hook: "Internal Server Error" }, "1,a", "[1, a]"],
+  ["new Error('oops')", "InternalServerErrorException", 500, { endpoint: "Error: oops", hook: "Internal Server Error" }, "Error: oops", "{}"],
+  ["null", "InternalServerErrorException", 500, { endpoint: "null", hook: "Internal Server Error" }, "null", ""],
+];
+
+describe("an endpoint's throw, to the script that called it", () => {
+  it.each(VERBS)("keeps its causes through %s", async (_verb, call) => {
+    const source = "throw { code: 500, message: 'Internal Service Error' };";
+    expect(await caught(emulator(one(), source), call)).toEqual({
+      class: "InternalServerErrorException", code: 500, message: "Internal Service Error", detail: "{  }",
+      causes: chain(source, ENDPOINT, "[object Object]", "{code=500, message=Internal Service Error}"),
+    } satisfies Seen);
+  });
+
+  it.each(THROWS)("throw %s", async (value, name, code, message, text, printed) => {
+    const source = `throw ${value};`;
+    expect(await caught(emulator(one(), source), VERBS[0]![1])).toEqual({
+      class: name, code, message: message.endpoint, detail: "{  }", causes: chain(source, ENDPOINT, text, printed),
+    } satisfies Seen);
+  });
+
+  it("answers the reads the client asked for on each cause", async () => {
+    const source = "throw { code: 404, message: 'm' };";
+    const at = `[object Object] (${named(source, ENDPOINT)}#1)`;
+    expect(await caught(emulator(one(), source), VERBS[0]![1], `(function (c) { var d = c.getCause(), n = function (x) { return String(x.getClass().getName()); }; return [
+      n(c), String(c.getClass().getSuperclass().getName()), String(c.getMessage()), String(c.message), n(d), String(d.getClass().getSuperclass().getName()), String(d.getMessage()), d.getCause(), "getValue" in c, typeof c.getCode]; })(e.javaException.getCause())`))
+      .toEqual([THROWN, "javax.script.ScriptException", "[object Object]", "[object Object]", JS, "org.mozilla.javascript.RhinoException", at, null, true, "undefined"]);
+  });
+
+  it("gives null for a read of an endpoint that throws a 404", async () => {
+    expect(await caught(emulator(one(), "throw { code: 404, message: 'm' };"), VERBS[2]![1])).toBeNull();
+  });
+
+  it("carries a thrown detail in getDetail() and the printed value, and nowhere else", async () => {
+    const source = "throw { code: 500, message: 'm', detail: { a: 1, b: 'x' } };";
+    expect(await caught(emulator(one(), source), VERBS[0]![1])).toEqual({
+      class: "InternalServerErrorException", code: 500, message: "m", detail: '{ "a": 1, "b": "x" }', causes: chain(source, ENDPOINT, "[object Object]", "{code=500, detail={a=1, b=x}, message=m}"),
+    } satisfies Seen);
+  });
+
+  it("prints a value in the order AIC holds it", async () => {
+    const source = "throw { code: 500, message: 'm', b: 1.5, a: 1, t: true, n: null, u: undefined, big: 12345678901, l: [1, 'x', { z: 2 }], o: { g: 1, h: 'i' } };";
+    expect(await caught(emulator(one(), source), VERBS[0]![1], "String(e.javaException.getCause())"))
+      .toBe(`${THROWN}: [object Object] {a=1, big=12345678901, b=1.5, code=500, t=true, u=null, message=m, l=[1, x, {z=2}], n=null, o={g=1, h=i}}`);
+  });
+
+  it.each([
+    [200, "UncategorizedException", "ResourceException", false], [400, "BadRequestException", "ResourceException", false], [401, "PermanentException", "ResourceException", false],
+    [403, "ForbiddenException", "ResourceException", false], [404, "NotFoundException", "ResourceException", false], [405, "PermanentException", "ResourceException", false],
+    [409, "ConflictException", "ResourceException", false], [410, "PermanentException", "ResourceException", false], [412, "PreconditionFailedException", "ResourceException", false],
+    [418, "UncategorizedException", "ResourceException", false], [429, "UncategorizedException", "ResourceException", false], [500, "InternalServerErrorException", "ResourceException", true],
+    [501, "NotSupportedException", "ResourceException", true], [502, "PermanentException", "ResourceException", true], [503, "ServiceUnavailableException", "RetryableException", true],
+    [504, "RetryableException", "ResourceException", true],
+  ])("a thrown %i is a %s", async (code, name, above, server) => {
+    expect(await caught(emulator(one(), `throw { code: ${code}, message: 'm' };`), VERBS[0]![1], `[Number(e.javaException.getCode()), String(e.javaException.getClass().getName()), String(e.javaException.getClass().getSuperclass().getName()), e.javaException.isServerError()]`))
+      .toEqual([code, CREST + name, CREST + above, server]);
+  });
+
+  it.each([
+    ["code", "{ code: '404' }", "/code: Expecting a java.lang.Number but got java.lang.String"],
+    ["message", "{ code: 400, message: 7 }", "/message: Expecting a java.lang.String but got java.lang.Integer"],
+  ])("a %s of the wrong type is not a ResourceException", async (_member, value, message) => {
+    expect(await caught(emulator(one(), `throw ${value};`), VERBS[0]![1], "(function (j) { return [String(j.getClass().getName()), String(j.getMessage()), j.getCause(), typeof j.getCode, 'detail' in j]; })(e.javaException)"))
+      .toEqual(["org.forgerock.json.JsonValueException", message, null, "undefined", false]);
+  });
+
+  it("reads an engine error through the script exception AIC puts between", async () => {
+    const source = "null.x;", at = `${named(source, ENDPOINT)}#1`;
+    const seen = await caught(emulator(one(), source), VERBS[0]![1]) as Seen;
+    const text = 'TypeError: Cannot read property "x" from null';
+    expect(seen).toMatchObject({ class: "InternalServerErrorException", code: 500, detail: "{  }" });
+    expect(seen.causes).toHaveLength(3);
+    expect(seen.causes[0]).toMatch(new RegExp(`^${THROWN.replaceAll(".", "\\.")}: ${text}`));
+    expect(seen.causes[1]).toMatch(/^javax\.script\.ScriptException: TypeError/);
+    expect(seen.causes[2]).toBe(`org.mozilla.javascript.EcmaError: ${text} (${at})`);
+  });
+
+  it("faults on a thrown `cause` member, which AIC takes for a Java exception", async () => {
+    expectHarnessFault("idm-exception/unmeasured");
+    const response = await runner.eval({ engine: "idm", source: VERBS[0]![1] }, { onCall: emulator(one(), "throw { code: 500, message: 'm', cause: 'x' };").onCall });
+    expect(JSON.stringify(response)).toContain("`cause` member");
+  });
+});
+
+describe("a failure a script did not make itself", () => {
+  const MISSING = "openidm['delete']('managed/one/none', null);";
+  const GONE = "No Such Entry: The search base entry 'uid=none,ou=one,ou=managed,dc=openidm,dc=example,dc=com' does not exist";
+  const hook = (source: string) => emulator(one({ onUpdate: js(source) }));
+  const HOOKED = "(openidm.create('managed/one', 'r', {}), openidm.update('managed/one/r', null, { a: 'b' }))";
+
+  it("keeps its class and message when uncaught, and names the wrapper as its cause", async () => {
+    const causes = [`${THROWN}: ${GONE} {code=404, reason=Not Found, message=${GONE}}`];
+    const seen = { class: "NotFoundException", code: 404, message: GONE };
+    expect(await caught(emulator(one(), MISSING), VERBS[0]![1])).toEqual({ ...seen, detail: "{  }", causes });
+    expect(await caught(hook(MISSING), HOOKED)).toEqual({ ...seen, detail: null, causes });
+  });
+
+  it("becomes a 500 when a script catches it and throws it again", async () => {
+    const source = `try { ${MISSING} } catch (e) { throw e; }`, text = `JavaException: ${CREST}NotFoundException: ${GONE}`;
+    const causes = (script: string) => chain(source, script, text, `{fileName=${named(source, script)}, lineNumber=1}`);
+    const seen = { class: "InternalServerErrorException", code: 500 };
+    expect(await caught(emulator(one(), source), VERBS[0]![1])).toEqual({ ...seen, message: text, detail: "{  }", causes: causes(ENDPOINT) });
+    expect(await caught(hook(source), HOOKED)).toEqual({ ...seen, message: "Internal Server Error", detail: null, causes: causes("managed:one:onUpdate") });
+  });
+
+  it("survives when the script throws the Java exception instead", async () => {
+    const source = `${DEEP} deep(false, function () { ${MISSING} });`;
+    for (const [emu, call] of [[emulator(one(), source), VERBS[0]![1]], [hook(source), HOOKED]] as const)
+      expect(await caught(emu, call)).toMatchObject({ class: "NotFoundException", code: 404, message: GONE });
+  });
+
+  it("answers REST with the 500 too", async () => {
+    const emu = hook(`try { ${MISSING} } catch (e) { throw e; }`);
+    await emu.request({ method: "PUT", path: "managed/one/r", headers: { "If-None-Match": "*" }, body: {} });
+    expect(await emu.request({ method: "PUT", path: "managed/one/r", body: { a: "b" } }))
+      .toMatchObject({ status: 500, body: { code: 500, reason: "Internal Server Error", message: "Internal Server Error" } });
+  });
+});
+
+describe("a managed hook's throw, to the script that wrote the record", () => {
+  const seed = "openidm.create('managed/one', 'r', { a: 'a' })";
+  const HOOKS: [string, string][] = [
+    ["onCreate", seed],
+    ["postCreate", seed],
+    ["onUpdate", `(${seed}, openidm.update('managed/one/r', null, { a: 'b' }))`],
+    ["onUpdate", `(${seed}, openidm.patch('managed/one/r', null, [{ operation: 'replace', field: '/a', value: 'b' }]))`],
+    ["postUpdate", `(${seed}, openidm.update('managed/one/r', null, { a: 'b' }))`],
+    ["onDelete", `(${seed}, openidm['delete']('managed/one/r', null))`],
+  ];
+  it.each(HOOKS)("%s keeps its causes, and a detail of null when it threw none: %s", async (name, call) => {
+    const source = "throw { code: 500, message: 'Internal Service Error' };";
+    expect(await caught(emulator(one({ [name]: js(source) })), call)).toEqual({
+      class: "InternalServerErrorException", code: 500, message: "Internal Service Error", detail: null,
+      causes: chain(source, `managed:one:${name}`, "[object Object]", "{code=500, message=Internal Service Error}"),
+    } satisfies Seen);
+  });
+
+  it.each(THROWS)("throw %s", async (value, name, code, message, text, printed) => {
+    const source = `throw ${value};`;
+    expect(await caught(emulator(one({ onCreate: js(source) })), seed)).toEqual({
+      class: name, code, message: message.hook, detail: null, causes: chain(source, "managed:one:onCreate", text, printed),
+    } satisfies Seen);
+  });
+
+  it("keeps a thrown detail, over REST as well", async () => {
+    const emu = emulator(one({ onCreate: js("throw { code: 400, message: 'm', detail: { a: 1 } };") }));
+    expect(await caught(emu, seed)).toMatchObject({ code: 400, detail: '{ "a": 1 }' });
+    expect((await emu.request({ method: "POST", path: "managed/one", query: { _action: "create" }, body: {} })).body).toEqual({ code: 400, reason: "Bad Request", message: "m", detail: { a: 1 } });
+  });
+
+  it("reaches the client's caller through an endpoint", async () => {
+    const inner = "throw { code: 500, message: 'Internal Service Error' };";
+    const emu = emulator(one({ onUpdate: js(inner) }), `openidm.update('managed/one/r', null, { a: 'b' });`);
+    expect(await caught(emu, `(${seed}, openidm.action('endpoint/x', 'go', {}))`)).toEqual({
+      class: "InternalServerErrorException", code: 500, message: "Internal Service Error", detail: "{  }",
+      causes: [`${THROWN}: [object Object] {code=500, reason=Internal Server Error, message=Internal Service Error}`],
+    } satisfies Seen);
+  });
+});
+
+describe("a property hook's throw", () => {
+  const source = "throw { code: 500, message: 'm' };";
+  const create = "openidm.create('managed/one', null, { p: 'v' })";
+  it("is a 403 with no cause from onValidate", async () => {
+    expect(await caught(emulator(one({}, { p: { type: "string", onValidate: js(source) } })), create))
+      .toEqual({ class: "ForbiddenException", code: 403, message: "{code=500, message=m}", detail: null, causes: [] } satisfies Seen);
+  });
+  it.each(["onStore", "onRetrieve"])("names %s, and keeps the throw below it", async (name) => {
+    expect(await caught(emulator(one({}, { p: { type: "string", [name]: js(source) } })), name === "onStore" ? create : "(openidm.create('managed/one', 'r', { p: 'v' }), openidm.read('managed/one/r'))")).toEqual({
+      class: "InternalServerErrorException", code: 500, message: `p ${name} script encountered exception`, detail: null,
+      causes: chain(source, `schema:p:${name}`, "[object Object]", "{code=500, message=m}"),
+    } satisfies Seen);
+  });
+});

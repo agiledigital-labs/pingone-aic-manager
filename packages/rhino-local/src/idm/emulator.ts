@@ -219,7 +219,8 @@ export class IdmEmulator {
     const result = await this.hostRequest(call, journey);
     if (result.emulation) throw new EmulationFailure(result.emulation);
     const absent = result.provenance.filter((entry) => entry.kind === "missing").map((entry) => entry.behavior);
-    if (result.status >= 400 || absent.length > 0) {
+    // A script can throw a code below 400, and its caller still catches it.
+    if (result.status >= 400 || result.javaClass !== undefined || absent.length > 0) {
       const body = document(result.body);
       const error = new IdmError(absent.length > 0 ? 501 : result.status, String(body.message), body.detail, undefined, false, undefined, absent.length > 0 ? undefined : result.javaClass);
       if (absent.length === 0) error.javaCause = result.javaCause;
@@ -242,12 +243,12 @@ export class IdmEmulator {
       catch (error) {
         const fatal = emulationFailure(error);
         if (fatal) return this.failure(fatal);
-        if (error instanceof IdmError) return { status: error.status, body: error.body, ...(error.javaClass !== undefined && { javaClass: error.javaClass }),
+        if (error instanceof IdmError) return { status: error.status, body: error.body, javaClass: error.host().class,
           ...(error.javaCause !== undefined && { javaCause: error.javaCause }) };
         // host() projects errors for the JVM. Recover that shape for this REST result.
         if (isDocument(error) && typeof error.code === "number" && typeof error.message === "string") {
           return { status: error.code, body: new IdmError(error.code, error.message, error.detail).body,
-            ...(typeof error.class === "string" && error.class.startsWith("org.forgerock.openidm.relationship.") && { javaClass: error.class }),
+            ...(typeof error.class === "string" && { javaClass: error.class }),
             ...(error instanceof HostCallError && error.javaCause !== undefined && { javaCause: error.javaCause }) };
         }
         return this.failure({ kind: "internal", message: String(error) });
@@ -357,7 +358,7 @@ export class IdmEmulator {
       else this.evidence.assumed("unconfigured endpoint query uses the managed NotFoundException diagnostic");
     }
     if (!op.internal) this.evidence.assumed("authoritative namespace absence uses REST 404");
-    throw new IdmError(404, `Resource '${resource}' not found`);
+    throw new IdmError(404, `Resource '${resource}' not found`).causedBy(null);
   }
 
   private async host(call: HostCall, journey = false): Promise<JsonValue> {

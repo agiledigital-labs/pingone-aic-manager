@@ -751,8 +751,9 @@ export class ManagedStore {
     for (const behavior of verdict.measured) this.evidence.measured(behavior, POLICY_SOURCE);
     for (const behavior of verdict.assumed) this.evidence.assumed(behavior);
     if (verdict.kind === "refuse") {
-      const refused = new IdmError(403, patching ? "Failed policy validation" : "Policy validation failed", policyRefusalDetail(verdict.failed), undefined, true);
-      throw patching ? refused.causedBy(null) : creating ? refused.causedBy(policyCause()) : refused;
+      const message = patching ? "Failed policy validation" : "Policy validation failed", detail = policyRefusalDetail(verdict.failed);
+      const refused = new IdmError(403, message, detail, undefined, true);
+      throw patching ? refused.causedBy(null) : creating ? refused.causedBy(policyCause(message, detail)) : refused;
     }
     this.evidence.assumed(ASSUMED_POLICY);
   }
@@ -1294,7 +1295,8 @@ export class ManagedStore {
       const name = op.request.query?._action;
       if (["patch", "triggerSyncCheck", "updateLastSync"].includes(String(name))) missing(this.evidence, `managed collection action: ${String(name)}`);
       this.evidence.measured("unknown managed collection action rejection");
-      throw new IdmError(400, "Expecting String containing one of: patch triggerSyncCheck updateLastSync");
+      const cause = "java.lang.IllegalArgumentException", message = "Expecting String containing one of: patch triggerSyncCheck updateLastSync";
+      throw new IdmError(400, message).causedBy({ class: cause, message, text: `${cause}: ${message}`, cause: null });
     }
     const name = op.request.query?._action;
     const script = typeof name === "string" ? own(type.actions, name) : undefined;
@@ -1359,11 +1361,11 @@ export class ManagedStore {
     const kinds = ["_queryId", "_queryExpression", "_queryFilter"].filter((key) => own(query, key) !== undefined);
     if (kinds.length !== 1) {
       this.evidence.measured("query requires exactly one query selector");
-      throw new IdmError(400, "Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected");
+      throw new IdmError(400, "Only one of [_queryId, _queryExpression, _queryFilter] is supported; multiple detected").causedBy(null);
     }
     if (query._queryExpression !== undefined) {
       this.evidence.measured("DS query expressions are unsupported");
-      throw new IdmError(405, "Query Expressions are not supported when using DS as the repo");
+      throw new IdmError(501, "Query Expressions are not supported when using DS as the repo").causedBy(null);
     }
     if (query._queryId !== undefined) missing(this.evidence, `named _queryId: ${String(query._queryId)}`);
     // One grammar for both lanes (src/bindings/rhino/crest-filter.cjs): a catchable 400 only where
@@ -1372,7 +1374,8 @@ export class ManagedStore {
     if ("error" in classified) {
       if (classified.error === "parse") {
         this.evidence.measured("CREST filter syntax and documented parse failures", "docs/api/10-managed-objects.md");
-        throw new IdmError(400, "A value could not be parsed as a valid query filter").causedBy(null);
+        if (op.internal) this.evidence.measured("a script is told which query filter did not parse, and REST is not", "docs/api/12-script-bindings-matrix.md");
+        throw new IdmError(400, `${op.internal ? `The value '${String(query._queryFilter)}' for parameter '_queryFilter'` : "A value"} could not be parsed as a valid query filter`).causedBy(null);
       }
       if (classified.error === "ne" && !op.internal) {
         this.evidence.measured("ne is refused with an operator-specific 400 over REST", "docs/api/10-managed-objects.md");

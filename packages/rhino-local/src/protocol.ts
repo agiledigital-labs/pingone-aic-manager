@@ -47,6 +47,8 @@ export interface JobRequest {
    * emulator sets it; it answers from its runtime-script provider (E15).
    */
   idmRequire?: boolean;
+  /** What AIC names the script after its hash (`managed:alpha_user:onUpdate`), for the cause of what it throws; absent, that cause is not known. */
+  tenantScript?: string;
   /** Author's file path; becomes Rhino's source name (not `<eval>`). Part of the compile cache key. */
   sourceName?: string;
   /**
@@ -213,6 +215,10 @@ export interface JobLog {
 /** Raw throw classification; the emulator applies hook/endpoint-specific HTTP policy. */
 export interface ThrownValue {
   kind: "object" | "error" | "string" | "primitive" | "javaException" | "java";
+  /** The thrown value as Java prints it. */
+  text?: string;
+  /** What a caller's `getCause()` gives; absent where it was not measured. */
+  cause?: HostCause | null;
   class?: string;
   value?: JsonValue;
   code?: JsonValue;

@@ -522,7 +522,7 @@ describe("IDM throw classification for emulator HTTP policy", () => {
   it.each([
     [
       "throw {code:418,message:'tea',detail:{a:1}}",
-      { kind: "object", code: 418, message: "tea", detail: { a: 1 } },
+      { kind: "object", code: 418, message: "[object Object]", value: { code: 418, message: "tea", detail: { a: 1 } }, detail: { a: 1 } },
     ],
     ["throw {code:400}", { kind: "object", code: 400, message: "[object Object]" }],
     ["throw {code:'404'}", { kind: "object", code: "404" }],
@@ -549,6 +549,7 @@ describe("IDM throw classification for emulator HTTP policy", () => {
       message: "denied",
       code: 403,
       detail: { a: 1 },
+      text: "{code=403, reason=null, message=denied, detail={a=1}}",
     });
   });
   it("keeps author source locations and distinguishes compile errors", async () => {

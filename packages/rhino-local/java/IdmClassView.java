@@ -109,10 +109,13 @@ final class IdmClassView extends NativeJavaObject {
     public String getTypeName() { return name; }
     public CrestPackage getPackage() { return host.crestPackage(packageName()); }
 
-    /** Both measured as direct subclasses of ResourceException. */
-    private static boolean placed(String type) {
-      return (CREST + ".NotFoundException").equals(type) || (CREST + ".PreconditionFailedException").equals(type);
+    /** Each measured as a direct subclass of ResourceException, and none of another in the list. */
+    private static final Set<String> PLACED = new HashSet<String>();
+    static {
+      for (String one : new String[] {"BadRequest", "Conflict", "Forbidden", "InternalServerError", "NotFound", "NotSupported", "Permanent", "PreconditionFailed", "Retryable", "Uncategorized"})
+        PLACED.add(CREST + "." + one + "Exception");
     }
+    private static boolean placed(String type) { return PLACED.contains(type); }
 
     /** What is above a cause's class, each measured; what is above another class is not known. */
     private static final Map<String, String> ABOVE = new HashMap<String, String>();
@@ -121,6 +124,13 @@ final class IdmClassView extends NativeJavaObject {
         ABOVE.put("org.forgerock.opendj.ldap." + cause, "org.forgerock.opendj.ldap.LdapException");
       ABOVE.put("org.forgerock.openidm.script.ScriptThrownException", "javax.script.ScriptException");
       ABOVE.put("java.lang.IllegalArgumentException", "java.lang.RuntimeException");
+      ABOVE.put("java.lang.NoSuchMethodException", "java.lang.ReflectiveOperationException");
+      ABOVE.put("java.lang.ArrayIndexOutOfBoundsException", "java.lang.IndexOutOfBoundsException");
+      ABOVE.put("org.forgerock.json.JsonValueException", "org.forgerock.json.JsonException");
+      ABOVE.put("javax.script.ScriptException", "java.lang.Exception");
+      ABOVE.put("org.mozilla.javascript.JavaScriptException", "org.mozilla.javascript.RhinoException");
+      ABOVE.put("org.mozilla.javascript.EcmaError", "org.mozilla.javascript.RhinoException");
+      ABOVE.put(CREST + ".ServiceUnavailableException", CREST + ".RetryableException");
     }
 
     public CrestType getSuperclass() {

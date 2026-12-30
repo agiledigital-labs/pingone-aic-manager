@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.WrappedException;
 
 /** Reader-to-worker reply routing. A blocked call never owns the stdin reader. */
@@ -178,7 +179,10 @@ public final class HostCalls {
     private final Object code;
     private final Object detail;
     private final boolean caused;
+    private final Object cause;
     private final IdmCauseView.Cause wrapped;
+    /** What the failed call threw into the script. A script that catches it and throws it again throws another. */
+    RhinoException raised;
 
     HostException(Map<String, Object> error, IdmValues values, HostCalls host) {
       super(Json.optionalString(error, "message"));
@@ -189,6 +193,7 @@ public final class HostCalls {
       code = error.get("code");
       detail = error.get("detail");
       caused = error.containsKey("cause");
+      cause = error.get("cause");
       wrapped = IdmCauseView.Cause.of(host, error.get("cause"));
     }
 
@@ -202,13 +207,13 @@ public final class HostCalls {
       if (reason == null) throw unmeasured("getReason() of an exception that carries no reason phrase");
       return reason;
     }
-    /** Measured false for a 403 and a 404; no probe caught a 5xx. */
-    public boolean isServerError() {
-      if (getCode() >= 500) throw unmeasured("isServerError() of a 5xx exception");
-      return false;
-    }
+    /** Measured on 200, 400 to 429, and 500 to 504 (2026-12-30). */
+    public boolean isServerError() { return getCode() >= 500; }
     String exceptionClass() { return exceptionClass; }
     Object detail() { return detail; }
+    String reason() { return reason; }
+    boolean caused() { return caused; }
+    Object causeOnTheWire() { return cause; }
     @Override public String toString() { return exceptionClass + ": " + getMessage(); }
 
     /** The exception this one wraps, or null; whether another error has one is not known. */

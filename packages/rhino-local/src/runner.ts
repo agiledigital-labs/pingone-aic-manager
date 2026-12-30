@@ -299,6 +299,7 @@ export class RhinoRunner {
     if (job.internalValues !== undefined) payload.internalValues = job.internalValues;
     if (job.crestBindings !== undefined) payload.crestBindings = job.crestBindings;
     if (job.idmRequire !== undefined) payload.idmRequire = job.idmRequire;
+    if (job.tenantScript !== undefined) payload.tenantScript = job.tenantScript;
     if (job.sourceName !== undefined) {
       payload.sourceName = job.sourceName;
     }

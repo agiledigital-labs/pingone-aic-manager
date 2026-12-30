@@ -86,7 +86,7 @@ it("A2 #4 malformed declarations still precede the measured unknown-action rejec
 });
 it.each(["{}", "{_queryExpression:'x'}"])("A2 #4 query rejection %s precedes storage capabilities", async (params) => {
   const result = await runner.eval({ engine: "idm", source: `try {openidm.query('managed/widget',${params})} catch(e) {e.javaException.getCode()}` }, { onCall: make({ properties: { text: { type: "string", viewable: false } } }).onCall });
-  expect(result).toMatchObject({ outcome: "ok", value: params === "{}" ? 400 : 405 });
+  expect(result).toMatchObject({ outcome: "ok", value: params === "{}" ? 400 : 501 });
 });
 it("A2 #3 declaration validation precedes host argument normalization", async () => {
   expectEmulationFailure("schema declaration shape: widget/box/items (expected object)");

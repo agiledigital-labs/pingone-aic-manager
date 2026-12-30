@@ -144,11 +144,11 @@ field names. `null` and `[]` mean every field. A string, an object or a number i
 | `getMessage()`, `.message`  | the message without the class name                                                               |
 | `toString()`                | `<class>: <message>`, the same as `e.message`                                                    |
 | `getReason()`, `getCode()`  | the HTTP reason and status                                                                       |
-| `getDetail()`               | prints `null` when there is none                                                                 |
+| `getDetail()`               | prints `null` when there is none, `{  }` for an empty object                                     |
 | `getCause()`                | the exception it wraps, or `null`: see [below](#the-cause-of-ejavaexception-verified-2026-12-29) |
-| `toJsonValue()`             | `{code, reason, message}`, plus `detail` and `cause: {message}` when set                         |
+| `toJsonValue()`             | `{code, reason, message}`, plus `detail` (`{  }` when empty) and `cause: {message}` when set     |
 | `includeCauseInJsonValue()` | the exception itself                                                                             |
-| `isServerError()`           | `false` for the 4xx failures tried                                                               |
+| `isServerError()`           | `true` from 500 up, `false` below (200, 400 to 429, 500 to 504 tried, 2026-12-30)                |
 
 #### The class of `e.javaException` (verified 2026-12-29)
 
@@ -190,6 +190,19 @@ custom type:
 | a create that policy refuses                                                       | `org.forgerock.openidm.script.ScriptThrownException`, message `[object Object]` |
 | a patch with an unknown `operation`                                                | `java.lang.IllegalArgumentException`, message `Invalid patch operation type zz` |
 
+Added 2026-12-30:
+
+| The call that failed                                                                      | Cause                                                             |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| a managed type, an endpoint or a route that does not exist (404 `Resource '…' not found`) | none: `null`                                                      |
+| a query with no selector, or with two (400)                                               | none: `null`                                                      |
+| `_queryExpression` (**501** `NotSupportedException`)                                      | none: `null`                                                      |
+| an action a **type** does not have (400 `Action zznope is not supported.`)                | `java.lang.IllegalArgumentException`, with the same message       |
+| an endpoint or hook that threw                                                            | [What a script throws](#what-a-script-throws-verified-2026-12-30) |
+
+All of these have a Java `null` for a detail. A record action is refused as unknown before the record is
+looked for: on an id that is not there it is still the 400.
+
 So a 412 alone does not have a cause: test `getCause() !== null` before reading it. The three
 directory exceptions repeat the message of the exception that wraps them, `toString()` gives that
 message without a class name, their superclass is `org.forgerock.opendj.ldap.LdapException`, and
@@ -200,6 +213,87 @@ create has the superclass `javax.script.ScriptException` and a cause itself,
 The superclass of the unknown operation's is `java.lang.RuntimeException`, and its cause `null`.
 That patch's own message is `The request could not be processed because the provided content is not a
 valid JSON patch.`
+
+The refused create's cause prints as
+`…ScriptThrownException: [object Object] {code=403, detail={…}, message=Policy validation failed}`.
+
+#### What a script throws (verified 2026-12-30)
+
+A script calls an endpoint, or writes a record whose hook runs, and that script throws. Read with a
+throwaway endpoint, through `action`, `create`, `read`, `query`, `update`, `patch` and `delete` (all the
+same), and with a throwaway managed type whose `onCreate`, `onUpdate`, `onDelete`, `onRead`, `onValidate`,
+`postCreate`, `postUpdate` and `postDelete` threw. For
+`throw { code: 500, message: "Internal Service Error" }`, with `j = e.javaException` and `c = j.getCause()`:
+
+| Expression                          | Result                                                                                                           |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `j.getClass().getName()`            | `org.forgerock.json.resource.InternalServerErrorException`                                                       |
+| `j.getMessage()`                    | `Internal Service Error`                                                                                         |
+| `j.getDetail()`                     | `{  }` from an endpoint, `null` from a hook                                                                      |
+| `c.getClass().getName()`            | `org.forgerock.openidm.script.ScriptThrownException` (superclass `javax.script.ScriptException`)                 |
+| `c.getMessage()`                    | `[object Object]`                                                                                                |
+| `c.toString()`                      | `org.forgerock.openidm.script.ScriptThrownException: [object Object] {code=500, message=Internal Service Error}` |
+| `c.getCause().getClass().getName()` | `org.mozilla.javascript.JavaScriptException` (superclass `org.mozilla.javascript.RhinoException`)                |
+| `c.getCause().getMessage()`         | `[object Object] (<hash>:<script>#<line>)`                                                                       |
+| `c.getCause().getCause()`           | `null`                                                                                                           |
+
+- **The cause is the same whatever the code**, and does not repeat the thrown message: only `c.toString()`
+  shows it, among the thrown members. `c` has `getValue()`; it has no `getCode()` or `getDetail()`.
+- `<hash>` is the SHA-1 of the script's source followed by `text/javascript`. `<script>` is
+  `org.forgerock.openidm.customendpoint` for every endpoint, `managed:<type>:<hook>`, or
+  `schema:<property>:<hook>`.
+- **A thrown `detail`** is `j.getDetail()`, the REST body's `detail`, and one more member in
+  `c.toString()`. Nothing else changes.
+- The members print in Java's hash order, not the script's: `{code=500, detail={a=1, b=x}, message=m}`.
+  Functions and dates print as `{}`, and `undefined` as `null`.
+- `openidm.read` of an endpoint whose script throws a 404 returns `null`, as for a missing record; so does a
+  read of a record whose `onRead` throws one. An `onRead` that throws while a query runs does not fail the query.
+
+The class goes by the code:
+
+| Code                    | Class                                                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 400, 403, 404, 409, 412 | `BadRequestException`, `ForbiddenException`, `NotFoundException`, `ConflictException`, `PreconditionFailedException` |
+| 500, 501                | `InternalServerErrorException`, `NotSupportedException`                                                              |
+| 503                     | `ServiceUnavailableException`, whose superclass is `RetryableException`                                              |
+| 504                     | `RetryableException`                                                                                                 |
+| 401, 405, 410, 502      | `PermanentException`                                                                                                 |
+| 200, 418, 429           | `UncategorizedException` (a thrown 200 is still caught by the calling script)                                        |
+
+What else a script may throw. `Internal Server Error` is the hook's message whenever the throw gives none:
+
+| Throw                                      | From an endpoint                         | From a hook                              | `c.toString()` after the class                                        |
+| ------------------------------------------ | ---------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------- |
+| `{code: 400}`                              | 400 `[object Object]`                    | 400 `Internal Server Error`              | `[object Object] {code=400}`                                          |
+| `{code: 400.5, message: "m"}`              | 400 `m`                                  | not read                                 | `[object Object] {code=400.5, message=m}`                             |
+| `{message: "m"}`                           | 500 `[object Object]`                    | 500 `Internal Server Error`              | `[object Object] {message=m}`                                         |
+| `"text"`, `7`, `[1, "a"]`                  | 500 `text`, `7`, `1,a`                   | 500 `Internal Server Error`              | `text text`, `7 7`, `1,a [1, a]`                                      |
+| `null`                                     | 500 `null`                               | 500 `Internal Server Error`              | `null`                                                                |
+| `new Error("oops")`                        | 500 `Error: oops`                        | 500 `Internal Server Error`              | `Error: oops {}`                                                      |
+| an `Error` given `code` 400 and a `detail` | 400 `Error: …`, that detail              | 400 `Internal Server Error`, that detail | `Error: … {…}`                                                        |
+| `""`                                       | 500 `Index 0 out of bounds for length 0` | not read                                 | that message; its cause is `java.lang.ArrayIndexOutOfBoundsException` |
+
+- **An error of the engine itself** (`null.x`) puts a `javax.script.ScriptException` between:
+  `ScriptThrownException`, `ScriptException`, then `org.mozilla.javascript.EcmaError`.
+- **A thrown member of the wrong type** is not a CREST exception to the caller, so `getCode` is absent:
+  `{code: "404"}` is `org.forgerock.json.JsonValueException: /code: Expecting a java.lang.Number but got
+java.lang.String`, and a number for `message` names `/message` the same way. A string for `cause` is a
+  `java.lang.ClassCastException`.
+
+**A failure a script did not make** (a `delete` of a missing record, say), leaving that script:
+
+| The script                             | What its caller catches                                                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| does not catch it                      | the same class, code and message. The cause is a `ScriptThrownException` that prints the message, then `{code=404, reason=Not Found, message=…}`; its own cause is `null` |
+| `catch (e) { throw e; }`               | **a 500**: `JavaException: org.forgerock.json.resource.NotFoundException: …` from an endpoint, `Internal Server Error` from a hook                                        |
+| `catch (e) { throw e.javaException; }` | the same class, code, message **and cause** as the first failure                                                                                                          |
+
+So a script that wants to pass a failure on throws `e.javaException`, not `e`. Its own detail is lost either
+way when an endpoint leaves it uncaught (`{  }`); a hook leaves `null`.
+
+A property's hooks differ. `onValidate` is always a 403 whose message is the thrown value as printed
+above (`{code=500, message=m}`), with no cause and a `null` detail. `onStore` and `onRetrieve` are a 500
+`<property> onStore script encountered exception` with the causes above and a `null` detail.
 
 A Java string has `typeof` `"object"`. A member it lacks is absent (`"nope" in e.javaException`
 is `false`).
@@ -292,6 +386,8 @@ is absent, with `property === null`: a server-id create without the field stored
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `onCreate`: `throw {code: 418, message: "tea", detail: {a: 1}}` | `418`, `{"code":418,"reason":"Resource Exception","message":"tea","detail":{"a":1}}`; nothing stored, no later hook ran |
 | `onCreate`: `throw new Error("plain error")`                    | `500`, message `Internal Server Error`                                                                                  |
+| `onCreate`: `throw {code: 400}`                                 | `400`, message `Internal Server Error`, no `detail` (2026-12-30)                                                        |
+| property `onStore`: any throw                                   | `500`, message `<property> onStore script encountered exception` (2026-12-30)                                           |
 | property `onValidate`: `throw "bad pval"`                       | `403`, message `bad pval`                                                                                               |
 | property `onValidate`: a `ReferenceError`                       | `403`, message `javax.script.ScriptException: ReferenceError: …`                                                        |
 
@@ -330,8 +426,8 @@ Measured with a throwaway `config/endpoint/zzemu-probe`.
 | `throw {code: 400}`                               | `400`, message `[object Object]`, `detail: {}`                                                    |
 | `throw {code: 409, message: "…", detail: {k: 1}}` | `409` with that message and detail                                                                |
 | `throw {code: "404"}`                             | `500` with an **empty body**                                                                      |
-| `throw new Error("x")`                            | `500`, message `Error: x`                                                                         |
-| `throw "x"`                                       | `500`, message `x`                                                                                |
+| `throw new Error("x")`                            | `500`, message `Error: x`, `detail: {}`                                                           |
+| `throw "x"`                                       | `500`, message `x`, `detail: {}`                                                                  |
 
 ## Not yet measured
 

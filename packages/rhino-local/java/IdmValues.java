@@ -186,7 +186,7 @@ final class IdmValues {
   static String crest(Object value, HostCalls.HostException owner) {
     if (value instanceof Map) {
       Map<String, Object> map = Json.asObject(value, "detail");
-      if (map.isEmpty()) throw owner.unmeasured("the string form of an empty object in getDetail()");
+      if (map.isEmpty()) return "{  }"; // measured 2026-12-30
       StringBuilder out = new StringBuilder("{ ");
       String separator = "";
       for (Map.Entry<String, Object> entry : map.entrySet()) {

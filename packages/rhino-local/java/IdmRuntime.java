@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Map;
 import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.Context;
-import org.mozilla.javascript.EcmaError;
 import org.mozilla.javascript.Function;
 import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.NativeJavaObject;
@@ -94,7 +93,7 @@ final class IdmRuntime {
       response.put("value", IdmValues.javaValue(result));
     } catch (RhinoException e) {
       response = Runner.errorFromRhino(id, compiling ? "compile_error" : "runtime_error", e);
-      response.put("thrown", thrown(e));
+      response.put("thrown", IdmThrown.of(e, sourceName, IdmThrown.tenantName(source, Json.optionalString(job, "tenantScript"))));
       if (HarnessFaults.isStackOverflow(e)) {
         response.put("outcome", "runtime_error");
         response.put("emulation", HarnessFaults.stackOverflowEmulation());
@@ -158,54 +157,6 @@ final class IdmRuntime {
       serialized.put("bindings", runtime == null ? new LinkedHashMap<String, Object>() : IdmValues.snapshot(runtime.bindings));
     }
     return serialized;
-  }
-
-  private static Map<String, Object> thrown(RhinoException e) {
-    Map<String, Object> result = new LinkedHashMap<String, Object>();
-    if (e instanceof WrappedException) {
-      Throwable cause = ((WrappedException) e).getWrappedException();
-      result.put("kind", "javaException");
-      result.put("class", cause.getClass().getName());
-      result.put("message", cause.getMessage());
-      if (cause instanceof HostCalls.HostException) {
-        HostCalls.HostException host = (HostCalls.HostException) cause;
-        result.put("class", host.exceptionClass());
-        result.put("code", host.getCode());
-        result.put("detail", host.detail());
-      }
-    } else if (e instanceof JavaScriptException) {
-      Object value = ((JavaScriptException) e).getValue();
-      result.put("kind", value instanceof Scriptable ? ("Error".equals(((Scriptable) value).getClassName()) ? "error" : "object")
-          : value instanceof CharSequence ? "string" : "primitive");
-      result.put("value", IdmValues.javaValue(value));
-      result.put("message", Context.toString(value));
-      if (value instanceof Scriptable) {
-        Object javaException = ScriptableObject.getProperty((Scriptable) value, "javaException");
-        if (javaException instanceof org.mozilla.javascript.Wrapper
-            && ((org.mozilla.javascript.Wrapper) javaException).unwrap() instanceof HostCalls.HostException) {
-          HostCalls.HostException host = (HostCalls.HostException) ((org.mozilla.javascript.Wrapper) javaException).unwrap();
-          result.put("kind", "javaException");
-          result.put("class", host.exceptionClass());
-          result.put("message", host.getMessage());
-          result.put("code", host.getCode());
-          result.put("detail", host.detail());
-          result.remove("value");
-          return result;
-        }
-      }
-      if (value instanceof Scriptable) {
-        Scriptable obj = (Scriptable) value;
-        for (String key : new String[] {"code", "message", "detail"}) {
-          Object member = ScriptableObject.getProperty(obj, key);
-          if (member != Scriptable.NOT_FOUND && (!"message".equals(key) || !"error".equals(result.get("kind")))) result.put(key, IdmValues.javaValue(member));
-        }
-      }
-    } else {
-      result.put("kind", "error");
-      result.put("class", e instanceof EcmaError ? ((EcmaError) e).getName() : e.getClass().getName());
-      result.put("message", e.details());
-    }
-    return result;
   }
 
   private void install() {
@@ -278,7 +229,8 @@ final class IdmRuntime {
       Scriptable error = org.mozilla.javascript.ScriptRuntime.wrapException(e, scope, Context.getCurrentContext());
       ScriptableObject.putProperty(error, "message", host.toString());
       ((ScriptableObject) error).setAttributes("name", ScriptableObject.DONTENUM);
-      throw new JavaScriptException(error, e.sourceName(), e.lineNumber());
+      host.raised = new JavaScriptException(error, e.sourceName(), e.lineNumber());
+      throw host.raised;
     }
     if ("query".equals(method) && callback != null && reply instanceof Map) {
       Map<String, Object> query = new LinkedHashMap<String, Object>(Json.asObject(reply, "query response"));

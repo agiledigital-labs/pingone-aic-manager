@@ -116,13 +116,13 @@ describe("nested hooks and host entry point", () => {
   it.each([
     ["openidm.delete('managed/widget/missing',null)", "NotFoundException", 404],
     ["openidm.query('managed/widget',{})", "BadRequestException", 400],
-    ["openidm.query('managed/widget',{_queryExpression:'x'})", "NotSupportedException", 405],
+    ["openidm.query('managed/widget',{_queryExpression:'x'})", "NotSupportedException", 501],
     ["openidm.query('managed/widget',{_queryFilter:'true',_fields:'text'},['_id'])", "BadRequestException", 400],
   ] as const)("maps %s errors into real JavaException objects", async (source, type, code) => {
     const emu = emulator(runner);
     const response = await runner.eval({ engine: "idm", source: `try {${source};} catch(e) {({code:e.javaException.getCode(),message:e.message,detail:e.javaException.getDetail()});}` }, { onCall: emu.onCall });
     expect(response.outcome).toBe("ok");
-    expect(response.value).toMatchObject({ code, detail: {} });
+    expect(response.value).toMatchObject({ code, detail: null });
     expect((response.value as Document).message).toContain(`org.forgerock.json.resource.${type}`);
   });
 });

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectEmulationFailure, expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { IdmConfig, IdmEmulator, type ManagedType } from "../../src/idm/index.ts";
 import { HostCallError, RhinoRunner } from "../../src/runner.ts";
+import type { JsonValue } from "../../src/protocol.ts";
 
 const ERR = `function err(e) {
   var o = {name: String(e.name), message: String(e.message), str: String(e)};
@@ -74,7 +75,7 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   it.each([
     ["a Java member the emulator does not reproduce", "e.javaException.getStackTrace()"],
     ["its bean property", "e.javaException.stackTrace"],
-    ["an empty detail container", "String(e.javaException.getDetail())"],
+    ["an empty list in the detail", "String(e.javaException.getDetail())", { list: [] }],
     // sol-r3 P2-2: membership and enumeration used to answer from the local HostException (true, its
     // whole member list) or from the shim's empty inventory (false), with no fault.
     ["`in` for an index", "0 in e.javaException"],
@@ -86,14 +87,14 @@ describe("a caught emulated CREST error matches the captured observation", () =>
     ["a member of its package", "String(e.javaException.getClass().getPackage())"],
     ["Object.keys of the class", "Object.keys(e.javaException.getClass())"],
     ["JSON.stringify of the class", "JSON.stringify(e.javaException['class'])"],
-    ["the class above a class no probe read", "e.javaException.getClass().getSuperclass()"],
+    ["the class above a class no probe read", "e.javaException.getClass().getSuperclass()", {}, "org.forgerock.json.resource.ZzException"],
     ["the class above ResourceException", "e.javaException.getClass().getSuperclass().getSuperclass()"],
-  ])("%s faults idm-exception/unmeasured", async (_name, read) => {
+    ["a cause no probe read", "e.javaException.getCause()"],
+    ["its bean property", "e.javaException.cause"],
+  ] as [string, string, JsonValue?, string?][])("%s faults idm-exception/unmeasured", async (_name, read, detail = {}, name = "org.forgerock.json.resource.BadRequestException") => {
     expectHarnessFault("idm-exception/unmeasured");
-    const emu = new IdmEmulator(new IdmConfig({ sync: { mappings: [] }, managed: { objects: [pol] } }), runner);
-    // A 400 on an unknown action carries `{}` as its detail, whose one-line spelling no probe showed.
-    const call = read.includes("getDetail") ? "openidm.action('managed/zzemu_pol', 'unknown', {})" : "openidm.create('managed/zzemu_pol', null, {text: 5})";
-    const response = await runner.eval({ engine: "idm", source: `${ERR} var out; try { ${call}; } catch (e) { out = ${read}; } out;` }, { onCall: emu.onCall });
+    const onCall = () => { throw new HostCallError({ class: name, code: 400, message: "no", detail }); };
+    const response = await runner.eval({ engine: "idm", source: `${ERR} var out; try { openidm.read('x'); } catch (e) { out = ${read}; } out;` }, { onCall });
     expect(response.outcome).not.toBe("ok");
     expect(JSON.stringify(response)).toContain("idm-exception/unmeasured");
   });
@@ -232,10 +233,9 @@ describe("a caught emulated CREST error matches the captured observation", () =>
   });
 
   it.each([
-    ["a cause no probe read", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.getCause()"],
-    ["its bean property", "openidm.action('managed/zzemu_pol', 'unknown', {})", "j.cause"],
     ["a member of a cause no probe read", "openidm['delete']('managed/zzemu_pol/one', null)", "j.getCause().getStackTrace()"],
-    ["the text of a policy script's throw", "openidm.create('managed/zzemu_pol', null, {text: 5})", "String(j.getCause())"],
+    ["the value of a policy script's throw", "openidm.create('managed/zzemu_pol', null, {text: 5})", "j.getCause().getValue()"],
+    ["the value of the exception below it", "openidm.create('managed/zzemu_pol', null, {text: 5})", "j.getCause().getCause().value"],
     ["JSON.stringify of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "JSON.stringify(j.getCause())"],
     ["Object.keys of a cause", "openidm['delete']('managed/zzemu_pol/one', null)", "Object.keys(j.getCause())"],
   ])("%s faults idm-exception/unmeasured, and typeof getCause does not", async (_name, call, read) => {

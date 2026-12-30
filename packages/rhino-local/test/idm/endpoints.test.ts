@@ -101,8 +101,8 @@ describe("per-context throws", () => {
   it.each([
     ["throw {code:400}", 400, { code: 400, reason: "Bad Request", message: "[object Object]", detail: {} }],
     ["throw {code:409,message:'conflict',detail:{k:1}}", 409, { code: 409, reason: "Conflict", message: "conflict", detail: { k: 1 } }],
-    ["throw new Error('x')", 500, { code: 500, reason: "Internal Server Error", message: "Error: x" }],
-    ["throw 'x'", 500, { code: 500, reason: "Internal Server Error", message: "x" }],
+    ["throw new Error('x')", 500, { code: 500, reason: "Internal Server Error", message: "Error: x", detail: {} }],
+    ["throw 'x'", 500, { code: 500, reason: "Internal Server Error", message: "x", detail: {} }],
   ])("endpoint %s", async (source, status, expected) => {
     expect(await send(endpoint(String(source)), { method: "GET", path: "endpoint/example" }, Number(status))).toEqual(expected);
   });
@@ -131,11 +131,11 @@ describe("per-context throws", () => {
     else expect(body.message).toContain("javax.script.ScriptException: ReferenceError:");
   });
 
-  it("unmeasured onStore Error mapping is marked assumed", async () => {
-    const emu = emulator(runner, { ...simple, onStore: js("throw new Error('unmeasured');") });
+  it("an onStore throw at the type level is marked assumed", async () => {
+    const emu = emulator(runner, { ...simple, onStore: js("throw new Error('oops');") });
     const result = await emu.request({ method: "POST", path: "managed/widget", query: { _action: "create" }, body: {} });
     expect(result.status).toBe(500);
-    expect(result.provenance).toContainEqual({ kind: "assumed", behavior: "onStore: unmeasured throw yields generic 500" });
+    expect(result.provenance).toContainEqual({ kind: "assumed", behavior: "onStore: a throw becomes what it does from another hook" });
   });
 
   it("endpoint fault strings are HTML escaped recursively at the HTTP seam", async () => {

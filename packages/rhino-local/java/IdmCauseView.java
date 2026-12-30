@@ -1,5 +1,6 @@
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,17 @@ final class IdmCauseView extends NativeJavaObject implements IdmClassView.Thrown
   private static final Set<String> MEMBERS = IdmClassView.members(Throwable.class);
   private static final Set<String> LDAP_MEMBERS = names("getMessageObject", "getResult", "getResultCode", "messageObject", "result", "resultCode");
 
+  /** The members a script's exceptions add; none was read but to see that they are there. */
+  private static final Map<String, Set<String>> SCRIPT_MEMBERS = new HashMap<String, Set<String>>();
+  static {
+    for (Class<?> one : new Class<?>[] {javax.script.ScriptException.class, org.mozilla.javascript.JavaScriptException.class, org.mozilla.javascript.EcmaError.class})
+      SCRIPT_MEMBERS.put(one.getName(), IdmClassView.members(one));
+    Set<String> thrown = new HashSet<String>(SCRIPT_MEMBERS.get("javax.script.ScriptException"));
+    thrown.add("getValue");
+    thrown.add("value");
+    SCRIPT_MEMBERS.put("org.forgerock.openidm.script.ScriptThrownException", thrown);
+  }
+
   private final transient Cause object;
 
   IdmCauseView(Scriptable scope, Cause object) {
@@ -39,7 +51,8 @@ final class IdmCauseView extends NativeJavaObject implements IdmClassView.Thrown
   private boolean exists(String name) {
     if ("__iterator__".equals(name)) throw object.unmeasured("enumeration");
     if ("toJSON".equals(name)) throw object.unmeasured("JSON.stringify");
-    return MEMBERS.contains(name) || (object.type.startsWith("org.forgerock.opendj.ldap.") && LDAP_MEMBERS.contains(name));
+    Set<String> script = SCRIPT_MEMBERS.get(object.type);
+    return MEMBERS.contains(name) || (script != null && script.contains(name)) || (object.type.startsWith("org.forgerock.opendj.ldap.") && LDAP_MEMBERS.contains(name));
   }
 
   @Override

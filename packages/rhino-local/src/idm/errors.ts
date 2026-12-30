@@ -3,6 +3,7 @@ import { EmulationFailure, responseFailure } from "../emulation.ts";
 import type { HostCause, JobResponse, JsonValue } from "../protocol.ts";
 import { HostCallError } from "../host-error.ts";
 import type { Evidence } from "./provenance.ts";
+import { isDocument } from "./document.ts";
 import type { Document } from "./types.ts";
 
 /** The HTTP error serializer escapes strings, including nested detail members. */
@@ -26,13 +27,14 @@ export const reasons: Record<number, string> = {
   500: "Internal Server Error", 501: "Not Implemented", 503: "Service Unavailable",
 };
 const classes: Record<number, string> = {
-  400: "BadRequestException", 401: "UnauthorizedException", 403: "ForbiddenException",
-  404: "NotFoundException", 405: "NotSupportedException", 409: "ConflictException",
+  400: "BadRequestException", 401: "PermanentException", 403: "ForbiddenException",
+  404: "NotFoundException", 405: "PermanentException", 409: "ConflictException", 410: "PermanentException",
   412: "PreconditionFailedException", 500: "InternalServerErrorException",
-  501: "NotSupportedException", 503: "ServiceUnavailableException",
+  501: "NotSupportedException", 502: "PermanentException", 503: "ServiceUnavailableException", 504: "RetryableException",
 };
 
-const className = (status: number): string => `org.forgerock.json.resource.${classes[status] ?? "ResourceException"}`;
+/** Measured 2026-12-30 for each status listed, and for 200, 418 and 429, which have no class of their own. */
+const className = (status: number): string => `org.forgerock.json.resource.${classes[status] ?? "UncategorizedException"}`;
 
 export class IdmError extends Error {
   readonly status: number;
@@ -62,12 +64,12 @@ export class IdmError extends Error {
     return this;
   }
 
-  /** A 404 or 412 with no detail carries a Java null, measured 2026-11-08 and 2026-12-29 (`String(getDetail())` is "null"); other statuses, and a class of its own, keep `{}`. */
+  /** One with no detail carries a Java null (`String(getDetail())` is "null"), measured on 400, 404, 412, 500 and 501. */
   host(): HostCallError {
     return new HostCallError({
       class: this.javaClass ?? className(this.status),
       message: this.message, code: this.status, reason: String(this.body.reason),
-      detail: this.body.detail ?? (!this.javaClass && (this.status === 404 || this.status === 412) ? null : {}),
+      detail: this.body.detail ?? null,
       ...(this.javaCause === undefined ? {} : { cause: this.javaCause }),
     });
   }
@@ -78,10 +80,18 @@ export function directoryCause(name: "EntryNotFound" | "AssertionFailure" | "Con
   return { class: `org.forgerock.opendj.ldap.${name}Exception`, message, text: message, cause: null };
 }
 
+/** A JSON value as Java prints the maps and lists that hold it. */
+function printed(value: JsonValue): string {
+  if (Array.isArray(value)) return `[${value.map(printed).join(", ")}]`;
+  if (value !== null && typeof value === "object") return `{${Object.entries(value).map(([key, child]) => `${key}=${printed(child)}`).join(", ")}}`;
+  return String(value);
+}
+
 /** What a create refused by policy wraps: the policy script's throw. */
-export function policyCause(): HostCause {
+export function policyCause(message: string, detail: JsonValue): HostCause {
   const thrown = "[object Object] (/opt/openidm/bin/defaults/script/policyFilter.js#69)", type = "org.mozilla.javascript.JavaScriptException";
-  return { class: "org.forgerock.openidm.script.ScriptThrownException", message: "[object Object]", cause: { class: type, message: thrown, text: `${type}: ${thrown}`, cause: null } };
+  const wrapper = "org.forgerock.openidm.script.ScriptThrownException", text = `${wrapper}: [object Object] ${printed({ code: 403, detail, message })}`;
+  return { class: wrapper, message: "[object Object]", text, cause: { class: type, message: thrown, text: `${type}: ${thrown}`, cause: null } };
 }
 
 export function invalidInput(message: string): IdmError {
@@ -99,50 +109,68 @@ export function missing(evidence: Evidence, behavior: string, id?: string): neve
     ...(id ? { faults: [{ id, message: behavior }] } : {}) });
 }
 
-export function scriptError(response: JobResponse, context: string, evidence: Evidence): never {
+/** The class of a thrown member's value on the JVM. */
+function javaType(value: JsonValue): string {
+  if (typeof value === "number") return Number.isInteger(value) ? "java.lang.Integer" : "java.lang.Double";
+  return typeof value === "string" ? "java.lang.String" : typeof value === "boolean" ? "java.lang.Boolean" : Array.isArray(value) ? "java.util.ArrayList" : "java.util.HashMap";
+}
+
+/** Hooks whose throws were read in a caller on 2026-12-30; the others are taken to be alike. */
+const READ_HOOKS = ["onCreate", "onRead", "onUpdate", "onDelete", "onValidate", "postCreate", "postUpdate"];
+const THROWS = "docs/api/24-idm-script-runtime.md (What a script throws, 2026-12-30)";
+
+export function scriptError(response: JobResponse, context: string, evidence: Evidence, property?: string): never {
   const fatal = responseFailure(response);
   if (fatal) throw new EmulationFailure(fatal);
   const thrown = response.thrown;
   const endpoint = context === "endpoint";
-  const failure = (status: number, message: string, detail?: JsonValue, rawBody?: string) =>
-    new IdmError(status, message, detail, rawBody, endpoint);
   const diagnostic = response.error?.message ?? "Internal Server Error";
+  /** `detail`, when the throw has none: an endpoint's error gets `{}` and a hook's gets no detail at all. */
+  const failure = (status: number, message: string, detail?: JsonValue, rawBody?: string, javaClass?: string): IdmError => {
+    const error = new IdmError(status, message, detail ?? (endpoint && rawBody === undefined ? {} : undefined), rawBody, endpoint, undefined, javaClass);
+    if (thrown?.cause !== undefined) error.causedBy(thrown.cause);
+    return error;
+  };
   if (endpoint && response.outcome === "compile_error") {
     evidence.measured("endpoint with invalid source is unroutable", "docs/api/11-idm-endpoints.md");
     throw new IdmError(404, "Not Found");
   }
-  if (thrown?.kind === "object" && typeof thrown.code === "number") {
-    if (endpoint || context === "onCreate") evidence.measured(`${context}: numeric object throw`);
-    else evidence.assumed(`${context}: numeric object throw uses CREST status`);
-    const message = typeof thrown.message === "string" ? thrown.message : "[object Object]";
-    throw failure(thrown.code, message, thrown.detail ?? {});
-  }
-  if (endpoint && thrown?.kind === "object" && typeof thrown.code === "string") {
-    evidence.measured("endpoint: string code throw yields empty 500");
-    throw failure(500, "", undefined, "");
-  }
   if (context === "property onValidate") {
-    if (thrown?.kind === "string" || (thrown?.kind === "error" && String(thrown.message).startsWith("ReferenceError:"))) {
-      evidence.measured("property onValidate: string and script errors are forbidden");
-    } else evidence.assumed("property onValidate: other throws are forbidden");
-    const message = thrown?.kind === "string" ? String(thrown.value) :
-      `javax.script.ScriptException: ${String(thrown?.message ?? diagnostic)}`;
-    throw failure(403, message);
+    evidence.measured("property onValidate: any throw is a 403 whose message is the thrown value as Java prints it, with no cause", THROWS);
+    throw new IdmError(403, thrown?.text ?? `javax.script.ScriptException: ${String(thrown?.message ?? diagnostic)}`).causedBy(null);
   }
-  if (endpoint && (thrown?.kind === "string" || thrown?.kind === "error")) {
-    if (thrown.kind === "string" || String(thrown.message).startsWith("Error:")) {
-      evidence.measured("endpoint: string and Error throws yield 500 with message");
-    } else evidence.assumed("endpoint: other script errors yield 500 with message");
-    throw failure(500, String(thrown.message ?? thrown.value ?? diagnostic));
+  if (property !== undefined) {
+    evidence.measured("property onStore and onRetrieve: any throw is a 500 that names the property and the hook", THROWS);
+    throw failure(500, `${property} ${context.replace("property ", "")} script encountered exception`);
   }
-  if (thrown?.kind === "javaException" && typeof thrown.code === "number") {
-    evidence.assumed(`${context}: host CREST exception preserves class, status and detail`);
+  if (endpoint || READ_HOOKS.includes(context)) evidence.measured(`${context}: what a throw becomes`, THROWS);
+  else evidence.assumed(`${context}: a throw becomes what it does from another hook`);
+  const generic = "Internal Server Error";
+  if (thrown?.kind === "javaException") {
+    if (typeof thrown.code !== "number") throw failure(500, endpoint ? String(thrown.message) : generic);
     const own = typeof thrown.class === "string" && thrown.class !== className(thrown.code) ? thrown.class : undefined;
-    // `host()` gives a missing detail back as the null it was.
-    throw new IdmError(thrown.code, String(thrown.message ?? diagnostic), thrown.detail ?? undefined, undefined, endpoint, undefined, own);
+    if (own) evidence.assumed("an uncaught exception whose class is not its status's own keeps that class");
+    throw failure(thrown.code, String(thrown.message ?? diagnostic), thrown.detail, undefined, own);
   }
-  if (context === "onCreate" && thrown?.kind === "error" && String(thrown.message).startsWith("Error:")) {
-    evidence.measured("onCreate: Error throw yields generic 500");
-  } else evidence.assumed(`${context}: unmeasured throw yields generic 500`);
-  throw failure(500, "Internal Server Error");
+  if (thrown?.kind === "object" || thrown?.kind === "error") {
+    const value = isDocument(thrown.value) ? thrown.value : {}, own = value.message;
+    if (thrown.kind === "object" && value.cause !== undefined && value.cause !== null) {
+      // AIC takes the member for the exception's own cause: with a string there the caller gets a ClassCastException.
+      missing(evidence, "a thrown object with a `cause` member, which AIC takes for a Java exception", "idm-exception/unmeasured");
+    }
+    const code = thrown.code ?? undefined;
+    const mistyped = code !== undefined && typeof code !== "number" ? ["code", "Number", javaType(code)]
+      : code !== undefined && own !== undefined && own !== null && typeof own !== "string" ? ["message", "String", javaType(own)] : null;
+    if (mistyped) {
+      const [member, wanted, got] = mistyped;
+      evidence.measured("a throw whose code or message has the wrong type is a JsonValueException to a calling script", THROWS);
+      if (endpoint && member === "code" && typeof code === "string") evidence.measured("endpoint: string code throw yields empty 500");
+      else evidence.assumed(`${context}: a throw whose code or message has the wrong type answers REST as an endpoint's string code does`);
+      throw new IdmError(500, `/${member}: Expecting a java.lang.${wanted} but got ${got}`, undefined, "", endpoint, undefined, "org.forgerock.json.JsonValueException").causedBy(null);
+    }
+    if (typeof thrown.code === "number") {
+      throw failure(Math.trunc(thrown.code), typeof own === "string" ? own : endpoint ? String(thrown.message) : generic, thrown.detail);
+    }
+  }
+  throw failure(500, endpoint ? String(thrown?.message ?? diagnostic) : generic);
 }
