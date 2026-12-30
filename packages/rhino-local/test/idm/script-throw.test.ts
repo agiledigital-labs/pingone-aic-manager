@@ -181,6 +181,7 @@ describe("a throw no probe made", () => {
     ["an endpoint", calling(LOOP)],
     ["a hidden member", calling("var x = {}, l = {}; l.self = l; Object.defineProperty(x, 'detail', { value: l }); throw x;")],
     ["a record that holds itself", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.self = x; throw { code: 400, detail: x };")],
+    ["a record that holds itself through another object", calling("openidm.create('managed/one', 'r', {}); var x = openidm.read('managed/one/r'); x.child = { parent: x }; throw { code: 400, detail: x };")],
     ["a getter that throws", calling("throw Object.defineProperty({}, 'javaException', { get: function () { throw 'no'; } });")],
     ["a property's onValidate", () => emulator(one({}, { p: { type: "string", onValidate: js(LOOP) } }))],
     ["a property's onStore", () => emulator(one({}, { p: { type: "string", onStore: js(LOOP) } }))],
