@@ -2591,7 +2591,7 @@ The completion value becomes the node's `objectAttributes`.
 | a plain object, `{}` included, or `normalizedProfile`         | accepted                                               |
 | `undefined`, `null`, a string, a number, a boolean, an array  | 401 `Login failure`                                    |
 | an uncaught `throw`                                           | 401                                                    |
-| `userName` a list or a number                                 | 401                                                    |
+| `userName` a script array or a number                         | 401                                                    |
 | `aliasList` a string, or a Java list from `normalizedProfile` | 401                                                    |
 | `nodeState.putShared`/`putTransient("objectAttributes", …)`   | 401                                                    |
 | `nodeState.mergeShared({ zz: 1, objectAttributes: … })`       | accepted; `zz` is kept, `objectAttributes` overwritten |

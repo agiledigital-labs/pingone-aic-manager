@@ -295,6 +295,10 @@ describe("SelectIdPNode", () => {
       { name: "providers", value: [{ provider: "idp", uiConfig: {} }, { provider: "idp2", uiConfig: {} }, { provider: "localAuthentication" }] }, { name: "value", value: "" },
     ] }]);
   });
+  it("offers local authentication when the node does not say", async () => {
+    const { body } = await post(await build({ select: {}, providers: two, before: BEFORE }));
+    expect(out(body, "providers")).toContainEqual({ provider: "localAuthentication" });
+  });
   it("a chosen provider is where the user is sent; local authentication is not kept as selectedIdp", async () => {
     const emu = await select({}), first = await post(emu);
     expect(out((await post(emu, choose(first.body, "idp2"))).body, "redirectUrl")).toBeDefined();
@@ -317,6 +321,7 @@ describe("SelectIdPNode", () => {
 describe("what is not emulated is named", () => {
   it.each<[string, Setup, string]>([
     ["a native client", { node: { clientType: "NATIVE" } }, "clientType: NATIVE"],
+    ["another subject attribute", { node: { subjectAttribute: "uid" } }, "subjectAttribute: uid"],
     ["a form-post answer", { provider: { responseMode: "FORM_POST" } }, "responseMode: FORM_POST"],
     ["a provider type's request object", { provider: { jwtRequestParameterOption: "VALUE" } }, "jwtRequestParameterOption: VALUE"],
   ])("%s, before the redirect", async (_name, setup, message) => {
@@ -334,6 +339,7 @@ describe("what is not emulated is named", () => {
     ["a third visit", { to: { NO_ACCOUNT: "social", SOCIAL_AUTH_INTERRUPTED: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["a second visit for another provider", { handler: 'nodeState.putShared("selectedIdp", "idp2"); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["a transient selectedIdp at a second visit", { handler: 'nodeState.putTransient("selectedIdp", "idp2"); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
+    ["a transient expectProfileInformation at a second visit", { handler: 'nodeState.putTransient("expectProfileInformation", true); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["a copy of claims_set under a key that only prints like it", { provider: OIDC, show: 'nodeState.putShared("claims_set.foo", nodeState.get("claims_set")); action.goTo("true");' }, "host object"],
     ["an alias two accounts hold", { users: [alias("00000000-0000-4000-8000-000000000001", "a"), alias("00000000-0000-4000-8000-000000000002", "b")] }, "several accounts"],
   ])("%s, on the return", async (_name, setup, message) => {

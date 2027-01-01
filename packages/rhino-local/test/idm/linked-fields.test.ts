@@ -104,11 +104,11 @@ it("a has-many's named field adds only _rev and _id, whatever it names, and /* t
     }
   }
   expect(added(((await get("a/a1", "many/*,many/bo")).many as Document[])[0])).toEqual({ name: "B1", txts: ["x"], ob: OB, vF: C12, vT: C12, csD: [plain("c/c2")], bod: null });
-  // Another relationship's /* gives this one's records whole as well; not measured for a type with computed properties kept out of a default read.
-  await make("t/t1", { us: [ref("c/c1")], w: ref("c/c2") });
-  expect(added(((await get("t/t1", "w/*,us/nosuch")).us as Document[])[0])).toEqual({ name: "C1" });
-  expectEmulationFailure(/^.*by another relationship's \/\*.*$/);
-  expect((await call("GET", "a/a1", undefined, { _fields: "o1/*,many/bo" })).status).toBe(501);
+  // Another relationship's /* gives this one's records whole as well, when it is named with a path.
+  const whole = { name: "B1", txts: ["x"], ob: OB, vF: C12, vT: C12, csD: [plain("c/c2")], bod: null }, { vF: _late, ...swept } = whole;
+  for (const [fields, want] of [["o1/*,many/bo", whole], ["o1/*,*_ref/*", whole], ["many/bo,*_ref/*", swept], ["many,*_ref/*", swept], ["many/bo,o1/*_ref", {}]] as const)
+    expect(added(((await get("a/a1", fields)).many as Document[])[0]), fields).toEqual(want);
+  for (const fields of ["many,o1/*", "*_ref,o1/*"]) expect((await get("a/a1", fields)).many, fields).toEqual([plain("b/b1"), plain("b/b2")]);
   expect(added((await get("a/a1", "many/*,o1/name")).o1)).toEqual({ name: "B1" });
 });
 
@@ -161,6 +161,12 @@ describe("on a link's own route", () => {
     expect(added(own)).toEqual(want);
     const rows = (await call("GET", "a/a1/many", undefined, { _queryFilter: "true", _fields: fields })).body.result as Document[];
     expect(added(rows[0])).toEqual(want.aMany ? { ...want, aMany: [plain("a/a1")] } : want);
+  });
+  it("a member of an object keeps the object's own _id and _rev, here only", async () => {
+    const ob = { _id: "inner", _rev: "7", k: "v", j: "w" };
+    await call("PATCH", "b/b1", [{ operation: "replace", field: "/ob", value: ob }]);
+    expect(added(await get("a/a1/o1", "ob/k"))).toEqual({ ob: { _id: "inner", _rev: "7", k: "v" } });
+    expect(added((await get("a/a1", "o1/ob/k")).o1)).toEqual({ ob });
   });
   it("_ref or _id alone returns no other reference key", async () => {
     const own = await get("a/a1/o1", "bo");

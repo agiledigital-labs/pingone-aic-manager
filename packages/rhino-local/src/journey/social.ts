@@ -133,7 +133,7 @@ export class SocialNodes {
   }
 
   select(config: NodeDocument, { shared }: SocialState, submitted: readonly CallbackEffect[]): SocialResult {
-    const { includeLocalAuthentication: local, filteredProviders: filter = [], offerOnlyExisting } = config;
+    const { includeLocalAuthentication: local = true, filteredProviders: filter = [], offerOnlyExisting } = config;
     if (offerOnlyExisting) this.o.missing(`${SELECT_IDP} offerOnlyExisting`);
     if (!Array.isArray(filter)) this.o.missing(`${SELECT_IDP} filteredProviders configuration`);
     const names = (filter.length ? filter.map(String) : Object.keys(this.providers())).filter((name) => this.provider(name));
@@ -160,7 +160,7 @@ export class SocialNodes {
 
   async handle(at: HandlerVisit): Promise<SocialResult> {
     const { id, config, state, visit, request } = at;
-    for (const [key, only] of [["clientType", "BROWSER"], ["usernameAttribute", "userName"]] as const)
+    for (const [key, only] of [["clientType", "BROWSER"], ["usernameAttribute", "userName"], ["subjectAttribute", "iplanet-am-user-alias-list"]] as const)
       if (config[key] !== undefined && config[key] !== only) this.o.missing(`${SOCIAL_HANDLER} ${key}: ${String(config[key])}`);
     if (at.inner) this.o.evidence.assumed("a social login in an inner tree runs as in an outer one");
     if (visit?.phase === "sent" && visit.node === id) {
@@ -172,7 +172,7 @@ export class SocialNodes {
     }
     if (visit && visit.phase !== "sent") {
       if (visit.node !== id) this.o.missing("a second social login in one journey, at another node");
-      if (visit.phase !== "done" || visit.provider !== state.shared.selectedIdp || Object.hasOwn(state.transient, "selectedIdp"))
+      if (visit.phase !== "done" || visit.provider !== state.shared.selectedIdp || ["selectedIdp", "expectProfileInformation"].some((key) => Object.hasOwn(state.transient, key)))
         this.o.missing("a second social login in one journey, other than one visit straight after NO_ACCOUNT with the same selectedIdp");
       this.measured(`a second visit in the request that took NO_ACCOUNT takes ${INTERRUPTED} at once`);
       delete state.shared.expectProfileInformation;
@@ -218,6 +218,7 @@ export class SocialNodes {
       `state=${state}`,
     ].join("&")}`;
     this.measured("a social login starts with one RedirectCallback to the provider's authorizationEndpoint, a tracking cookie asked for; the state and PKCE verifier it used are in shared state");
+    if (!oidc && Object.hasOwn(shared, "nonce")) this.o.evidence.assumed("the nonce of an abandoned OpenID Connect login stays in shared state when an OAuth 2.0 provider is tried next");
     Object.assign(shared, { provider: name, state, code_verifier: verifier, ...(oidc ? { nonce } : {}), data: null, landingPage: null });
     return { outcome: null, callbacks: [{ type: "RedirectCallback", redirectUrl, redirectMethod: "GET", trackingCookie: true }], visit: { node: id, phase: "sent" } };
   }

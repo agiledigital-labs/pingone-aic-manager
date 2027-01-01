@@ -376,8 +376,14 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   if (raw.request !== undefined) {
     given.request = parseTokenRequestSeed(raw.request, `${path}.request`);
   }
+  const grant = given.request?.params?.grant_type;
+  const codeExchange = (given.request?.uri === undefined || /^[^?#]*\/access_token([?#]|$)/.test(given.request.uri)) &&
+    (given.request?.params === undefined || grant?.length === 1 && grant[0] === "authorization_code");
+  if (given.accessToken?.sessionProperties && !codeExchange)
+    throw new Error(
+      `rhino-local: ${path}.accessToken.sessionProperties needs ${path}.request, if given, to be a code exchange: params.grant_type ["authorization_code"] and a uri that ends in /access_token`
+    );
   if (context === "OAUTH2_MAY_ACT") {
-    const grant = given.request?.params?.grant_type;
     if (grant !== undefined && (grant.length !== 1 || grant[0] !== "client_credentials")) {
       throw new Error(
         `rhino-local: ${path}.request.params.grant_type must be ["client_credentials"] until another grant is measured`
@@ -386,9 +392,7 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   }
   if (raw.oidc !== undefined) {
     given.oidc = parseOidcClaimsSeed(raw.oidc, `${path}.oidc`);
-    const grant = given.request?.params?.grant_type;
-    const atToken = given.request?.uri === undefined || /^[^?#]*\/access_token([?#]|$)/.test(given.request.uri);
-    if (given.oidc.sessionProperties && (!atToken || given.request?.params && !(grant?.length === 1 && grant[0] === "authorization_code")))
+    if (given.oidc.sessionProperties && !codeExchange)
       throw new Error(
         `rhino-local: ${path}.oidc.sessionProperties needs ${path}.request.params.grant_type to be ["authorization_code"] and ${path}.request.uri, if given, to end in /access_token; no other request's script has session`
       );

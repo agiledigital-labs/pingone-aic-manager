@@ -3,7 +3,7 @@
 Status: design note, 2026-11-11, updated 2026-11-12 when the legacy (V1) engine
 was removed: every context is next-gen only. Implemented: the selector and
 `OAUTH2_ACCESS_TOKEN_MODIFICATION`, `OIDC_CLAIMS`,
-`SOCIAL_IDP_PROFILE_TRANSFORMATION`, `CONFIG_PROVIDER_NODE`,
+`SOCIAL_IDP_PROFILE_TRANSFORMATION`, `SOCIAL_PROVIDER_HANDLER_NODE`, `CONFIG_PROVIDER_NODE`,
 `OAUTH2_VALIDATE_SCOPE`, `OAUTH2_MAY_ACT` and `SAML2_NAMEID_MAPPER`. `LIBRARY` is implemented too.
 
 ## The problem

@@ -108,13 +108,16 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     } else if (/^\/?\*_ref\//.test(selector)) {
       evidence.measured("_fields *_ref/<field> reads as <relationship>/<field> of every relationship property", RELATIONSHIPS);
       const below = selector.slice(selector.indexOf("*_ref") + 5);
-      swept.push(...properties.filter(([, config]) => relationship(config)).map(([name]) => name + below));
-      named.push(...swept);
+      const each = properties.filter(([, config]) => relationship(config)).map(([name]) => name + below);
+      swept.push(...each);
+      named.push(...each);
       if (platformProperties(type).length > 0) platform(type, selector, evidence);
     } else named.push(selector);
   }
   const heads = new Set(named.map(head));
-  const starred = named.some((selector) => pointerParts(selector).length === 2 && pointerParts(selector)[1] === "*" && relationship(type.schema.properties[head(selector)]) !== undefined);
+  // `named` holds what `*_ref/` swept up as well.
+  const own = named.filter((selector) => !swept.includes(selector) || selectors.includes(selector));
+  const starred = own.some((selector) => pointerParts(selector).length === 2 && pointerParts(selector)[1] === "*" && relationship(type.schema.properties[head(selector)]) !== undefined);
   for (const name of platformProperties(type)) if (heads.has(name) && !Object.hasOwn(type.schema.properties, name)) platform(type, name, evidence);
 
   const hidden = new Set<string>();
@@ -147,8 +150,6 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     if (kind && Object.hasOwn(source, name)) {
       const below = (from: readonly string[], sweep: boolean): Child[] => from.filter((selector) => head(selector) === name)
         .map((selector) => ({ path: pointerParts(selector).slice(1), swept: sweep })).filter(({ path }) => path.some((part) => part !== ""));
-      // `named` holds what `*_ref/` swept up as well.
-      const own = named.filter((selector) => !swept.includes(selector) || selectors.includes(selector));
       const children = [...below(own, false), ...below(swept, true)];
       if (children.length > 0) source[name] = expanded(name, kind, source[name] as JsonValue, children, starred, options, evidence);
       continue;
@@ -198,7 +199,8 @@ type Child = { readonly path: readonly string[]; readonly swept: boolean };
 function expanded(through: string, kind: "one" | "many", value: JsonValue, children: readonly Child[], starred: boolean, options: View, evidence: Evidence): JsonValue {
   const stars = children.filter(({ path }) => path.length === 1 && (path[0] === "*" || kind === "one" && path[0] === "*_ref"));
   const whole = stars.length > 0 || kind === "many" && starred;
-  const late = stars.some((one) => !one.swept);
+  // Measured: `/*` on any relationship does for every has-many with a path below it what its own would.
+  const late = stars.some((one) => !one.swept) || kind === "many" && starred;
   // A has-many list answers a named field of its records with their _id and _rev alone.
   const named = kind === "one" ? children.filter((one) => !stars.includes(one)).map((one) => one.path) : [];
   const one = (item: JsonValue): JsonValue => {
@@ -206,8 +208,8 @@ function expanded(through: string, kind: "one" | "many", value: JsonValue, child
     const far = options.far?.(item._ref, through);
     if (!far) return item;
     decided(far, named.map((path) => path[0]!), whole, evidence);
-    if (whole && stars.length === 0 && far.late.size > 0)
-      missing(evidence, `_fields that expand ${through} by another relationship's /*, where the linked record has computed properties that are not returnByDefault`, "idm-relationship/read");
+    if (whole && !late && starred && far.late.size > 0)
+      evidence.assumed("*_ref/* beside another relationship's /* leaves a has-one's computed properties that are not returnByDefault out, as it does alone");
     const merged: Document = { ...item };
     if (far.revision) merged._refResourceRev = far.fields._rev ?? null;
     for (const [name, held] of Object.entries(far.fields)) {

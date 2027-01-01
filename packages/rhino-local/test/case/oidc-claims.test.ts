@@ -68,10 +68,13 @@ describe("OIDC_CLAIMS case validation", () => {
     const at = (route: string) => () => validateCase(oidcCase({}, { ...session, request: { uri: `https://am.example.com/am/oauth2/alpha/${route}` } }));
     for (const route of ["userinfo", "userinfo?x=1", "userinfo?redirect=/access_token", "authorize"]) expect(at(route)).toThrow(/request\.uri/);
     expect(at("access_token?x=1")).not.toThrow();
-    const token = (grantType: string) => ({
+    const token = (grantType: string, request?: JsonObject) => ({
       name: "at", script: "x.js", context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
-      given: { accessToken: { grantType, sessionProperties: {} } }, expect: {},
+      given: { accessToken: { grantType, sessionProperties: {} }, ...(request ? { request } : {}) }, expect: {},
     });
+    for (const request of [{ params: { grant_type: ["password"] } }, { uri: "https://am.example.com/am/oauth2/alpha/authorize" }])
+      expect(() => validateCase(token("authorization_code", request))).toThrow(/accessToken\.sessionProperties needs/);
+    expect(() => validateCase(token("authorization_code", { params: { grant_type: ["authorization_code"] } }))).not.toThrow();
     expect(() => validateCase(token("password"))).toThrow(/authorization_code/);
     expect(() => validateCase(token("authorization_code"))).not.toThrow();
   });

@@ -282,6 +282,20 @@ describe("OIDC claims scripts that write", () => {
     expect(verdict.pass, verdict.summary).toBe(true);
   }, 60_000);
 
+  it.each<[string, string, number]>([
+    ["displayName", '["a", "b"]', 65], ["fr-attr-str1", '["a", "b"]', 65], ["fr-attr-int1", '["abc"]', 21], ["fr-idm-custom-attrs", '["{", "{"]', 21],
+  ])("identity.store() of %s %s throws as the directory refuses it, and writes nothing", async (name, values, code) => {
+    const attributes = { ...identity.attributes, sn: ["S"], [name]: ["was"] };
+    const { verdict } = await run(`
+      var said = "";
+      identity.setAttribute("description", ["new"]);
+      identity.setAttribute("${name}", ${values});
+      try { identity.store(); } catch (e) { said = String(e).replace(/^.*errorcode=/, ""); }
+      ({ values: { said: said, left: String(identity.getAttributeValues("description")) + identity.getAttributeValues("${name}") } });`,
+    { identity: { ...identity, attributes } }, { oidc: { userinfo: { said: String(code), left: "[old][was]" } } });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
   it("fails a case that does not declare a stored write", async () => {
     const { verdict } = await run(`identity.setAttribute("description", ["x"]); identity.store(); ({ values: {} });`, { identity }, {});
     expect(verdict.mismatches.map((m) => m.channel)).toEqual(["identityWrites"]);
@@ -291,6 +305,8 @@ describe("OIDC claims scripts that write", () => {
     ["identity.addAttribute()", `identity.addAttribute("mail", "b@example.com");`],
     ["identity.setAttribute()", `identity.setAttribute("frUnindexedString1", ["x"]);`],
     ["identity.setAttribute()", `identity.setAttribute("sn", []);`],
+    ["identity.store()", `identity.setAttribute("fr-attr-int1", ["042"]); identity.store();`],
+    ["identity.store()", `identity.setAttribute("fr-attr-int1", ["x"]); identity.setAttribute("fr-attr-str1", ["a", "b"]); try { identity.store(); } catch (e) {}`],
     ...["zzNoSuch", "fr-attr-str999", "fr-idm-zzNoSuch"].map((name): [string, string] => ["identity.store()", `identity.setAttribute("${name}", ["v"]); try { identity.store(); } catch (e) {}`]),
   ])("%s faults where AIC's answer is not known: %s", async (what, script) => {
     expectHarnessFault(`oidc-claims-unmeasured/${what}`);

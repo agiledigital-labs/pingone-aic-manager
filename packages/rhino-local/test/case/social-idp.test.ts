@@ -67,6 +67,15 @@ describe("SOCIAL_IDP_PROFILE_TRANSFORMATION case validation", () => {
     }
   });
 
+  it.each([SOCIAL, HANDLER])("refuses state that differs from what AIC sets for a %s script", (context) => {
+    const validate = (state: JsonObject) => () => validateCase({ name: "n", script: "s", context, given: { socialIdp: { ...(context === HANDLER ? handed : {}), selectedIdp: "idp" }, ...state }, expect: {} });
+    for (const channel of ["sharedState", "transientState"]) {
+      expect(validate({ [channel]: { selectedIdp: "other" } })).toThrow(/selectedIdp must be "idp".*socialIdp\.selectedIdp/);
+      expect(validate({ [channel]: { expectProfileInformation: false } })).toThrow(/expectProfileInformation must be true/);
+    }
+    expect(validate({ sharedState: { selectedIdp: "idp", expectProfileInformation: true } })).not.toThrow();
+  });
+
   it("takes each hook's own profile only", () => {
     const kase = (context: string, socialIdp: JsonObject) => ({ name: "n", script: "s", context, given: { socialIdp }, expect: {} });
     expect(() => validateCase(kase(SOCIAL, handed))).toThrow(/socialIdp\.normalizedProfile does not apply to SOCIAL_IDP/);

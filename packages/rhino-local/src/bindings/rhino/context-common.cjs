@@ -509,6 +509,48 @@ function __rhinoLocalCtxCopy(value) {
 // in the access-token and OIDC claims contexts (2026-11-10); where a member
 // was measured in only one, the caller's `opts` says so.
 
+// The directory's rules for what a user's store() writes, as the decision
+// node's identity applies them (docs/api/14, "What store() writes"): all of it
+// is checked before any is applied.
+function __rhinoLocalCtxCheckStore(pending, names) {
+  var codes = [];
+  var add = function (code) {
+    if (codes.indexOf(code) === -1) { codes.push(code); }
+  };
+  names.forEach(function (name) {
+    var layout = __rhinoLocalIdentityLayout(name);
+    var given = pending[name];
+    if (layout === null) {
+      return;
+    }
+    var rule = given.length === 0 ? layout.none : given.length === 1 ? layout.one : layout.many;
+    if (rule === "null error") {
+      throw new InternalError("null");
+    }
+    if (rule === "unmeasured") {
+      throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + given.length + " values of " + JSON.stringify(name));
+    }
+    var before = codes.length;
+    given.forEach(function (value) {
+      var result = __rhinoLocalIdentityConvert(layout.syntax, value);
+      if (result.unmeasured) {
+        throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + JSON.stringify(value) + " in " + JSON.stringify(name) + " (" + result.unmeasured + ")");
+      }
+      if (result.code !== undefined) { add(result.code); }
+    });
+    // Malformed text in the custom attributes' JSON wins over its cardinality.
+    if (rule === "violation" && !(layout.syntax === "bag" && codes.length > before)) {
+      add(65);
+    }
+  });
+  if (codes.length > 1) {
+    throw __rhinoLocalCtxUnmeasured("identity.store()", "of values that break two directory rules at once (ldap errorcodes " + codes.join(" and ") + ")");
+  }
+  if (codes.length === 1) {
+    throw __rhinoLocalIdentityUpdateError(codes[0]);
+  }
+}
+
 // `opts.tag`: the measured Object.prototype.toString tag (`"JavaObject"` for
 // may-act, 2026-11-10). Absent, the tag stays unmeasured and faults, as it
 // did before that option existed. `opts.writes`: setAttribute and store are
@@ -623,6 +665,7 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
             ": AM throws an IdentityUpdateException for an attribute it does not know; for one the tenant has, give it in given.identity.attributes, [] when it has no value");
         }
       }
+      __rhinoLocalCtxCheckStore(pending, names);
       for (i = 0; i < names.length; i += 1) {
         stored = pending[names[i]].slice();
         Object.defineProperty(attrs, names[i], {

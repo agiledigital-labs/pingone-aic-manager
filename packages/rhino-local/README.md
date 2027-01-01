@@ -1199,8 +1199,9 @@ custom `fields`, nonce, auth level, claims); by default it is a
 whose custom fields are AM's `subname` and `expires_in`. `identity` is the
 identity fixture (name, universal id, `exists`, attributes). Its persistence
 kind comes from `accessToken.grantType`: `client_credentials` (the default)
-is the client/agent; `password` and `authorization_code` are the
-resource-owner user. A fixture name or
+is the client/agent; `password`, `authorization_code`, `refresh_token`, `token`
+(implicit), device code and JWT bearer are the resource-owner user, and a token
+exchange is what `accessToken.exchangeSubject` says. A fixture name or
 universal id does not override the grant's kind. Other grants have unmeasured
 persistence and `store()` raises `oauth2-token-unmeasured/identity.store()`
 even if the script catches it. For a user write, seed e.g.
@@ -1408,7 +1409,7 @@ unless `allowUndeclared: { socialIdp: true }`. Numbers reach the node as doubles
 (`4` arrives as `4.0`), which JSON cannot tell apart, and `undefined` arrives as
 `null`. When the script evaluates to anything but a map, AM fails the journey
 with 401 Login failure. So it does when the handler returns a `userName` that is
-a list or a number, an `aliasList` that is a string or a Java list, or puts
+a script array or a number, an `aliasList` that is a string or a Java list, or puts
 `objectAttributes` in the node state itself. The run records that refusal;
 declare `accepted: false` to expect it. An uncaught throw fails the run with
 `CaseRunError`, as it fails the journey. `expect.outcome` is refused.

@@ -454,6 +454,15 @@ export function checkSocialHook(context: ScriptContext, given: Given, path: stri
     }
   }
   const seed = given.socialIdp ?? {};
+  // AM fills both keys itself, so a seed may only repeat what it puts there.
+  const fixed = { selectedIdp: seed.selectedIdp ?? "rhino-local-idp", expectProfileInformation: true };
+  for (const channel of ["sharedState", "transientState"] as const) {
+    for (const [key, value] of Object.entries(fixed)) {
+      const seeded = given[channel]?.[key];
+      if (seeded !== undefined && seeded !== value)
+        throw new Error(`rhino-local: ${path}.${channel}.${key} must be ${JSON.stringify(value)}, as AIC sets it${key === "selectedIdp" ? `; name the provider in ${path}.socialIdp.selectedIdp` : ""}`);
+    }
+  }
   const handler = context === "SOCIAL_PROVIDER_HANDLER_NODE";
   const foreign = handler ? (["rawProfile"] as const) : (["normalizedProfile", "normalizedProfileType"] as const);
   for (const key of foreign) {

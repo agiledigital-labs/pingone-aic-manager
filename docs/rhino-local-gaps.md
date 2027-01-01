@@ -994,7 +994,10 @@ leaves out:
   `IdentityUpdateException` for an attribute it does not know. The harness cannot
   tell that from one your tenant added, so `store()` faults for a name that is
   none of: a standard attribute, a general-purpose one of docs/api/14 (`fr-attr-str1` to `fr-attr-str5` and so on), `cn`, `userPassword`, `fr-idm-custom-attrs`, `fr-idm-kbaInfo`, or one in `given.identity.attributes`. `setAttribute` and `store` still fault in the other
-  contexts that share this identity view.
+  contexts that share this identity view. The
+  values follow the rules a decision node's `store()` was measured to apply
+  (`docs/api/14`): two values in `displayName` throw LDAP error 65, `"abc"` in an
+  integer 21, and nothing is written.
 - **The AIC lane** runs only decision-node scripts, so a token-context case is
   reported unsupported there and runs locally only.
 
@@ -1078,7 +1081,7 @@ login. What they approximate or leave out:
   profile. AIC stores a function or a `Date` as the script engine's object,
   which the emulator does not carry, so those fault too. Numbers reach the node
   as doubles, which JSON cannot tell apart.
-- **Names holding `/`** in the handler's result fault in a standalone case. AIC
+- **Names holding `/`** in the handler's result fault, in a case and in a journey. AIC
   stores them as a path; only a two-level name was measured.
 - **State.** `nodeState.remove`, and reading `selectedIdp` or
   `expectProfileInformation` after the script wrote it, fault. So do a
@@ -1094,7 +1097,8 @@ login. What they approximate or leave out:
 **In a journey** (`packages/rhino-local/src/journey/social.ts`) the two nodes
 run both scripts on a login the case supplies. Not emulated, each a named fault:
 the provider's token and userinfo endpoints, legacy scripts, `clientType:
-NATIVE`, a `usernameAttribute` other than `userName`, `offerOnlyExisting`,
+NATIVE`, a `usernameAttribute` other than `userName`, another `subjectAttribute`
+than `iplanet-am-user-alias-list`, a `userName` that is a Java list, `offerOnlyExisting`,
 `SelectIdPNode` as a page's child, `responseMode: FORM_POST`, request objects,
 `pkceMethod: PLAIN`, an alias several users hold, a handler with no
 `selectedIdp`, and a second social login in one journey other than the two

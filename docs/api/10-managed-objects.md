@@ -2412,11 +2412,11 @@ So `manager/manager`, `manager/reports` and `manager/roles` add nothing, and
   that are **not** `returnByDefault` as well. `*_ref/*` leaves those last ones out. On a has-one,
   `<f>/*_ref` acts as `<f>/*`.
 - On a has-many, `<f>/<anything but *>` adds only `_rev` and `_id`, whatever it names, unless **any**
-  relationship in the same `_fields` has `/*`. Then every has-many named there is expanded as with
-  `/*`: `aMany/name,aMany2/*` over REST and `many/name`, `o1/*` in an IDM script's read both gave it
-  (measured 2026-12-27). A has-one named beside a `/*` gives only what it names.
-  Whether such a has-many also gives the computed properties that are not `returnByDefault` was not
-  measured.
+  relationship in the same `_fields` has `/*`. Then every has-many named with a path is expanded as
+  with its own `/*`, the computed properties that are not `returnByDefault` included:
+  `many/name,o1/*` and `*_ref/*,o1/*` both gave them. A bare `many` beside `o1/*` stays plain
+  references, `o1/*_ref` and `*,o1/*` expand no has-many, and a has-one beside a `/*` gives only what
+  it names.
 - `*_ref/<name>` acts as `<f>/<name>` on every relationship.
 - The answers to `PATCH`, `PUT` and `POST` with `_fields`, a query, and an IDM script's read agree,
   apart from the next point.
@@ -2433,7 +2433,8 @@ was not measured.
 **On the link's own route** (`managed/T/<id>/<f>`, `…/<f>/<edge id>`, and a query of `<f>`) every
 relationship named is returned, `returnByDefault` or not, as plain references (`null` or `[]` when
 unset). `<name>/<more>` of a relationship or a computed property gives the same as `<name>`, and
-`<name>/<more>` of an object gives **only that member**. `*` gives the default fields without the
+`<name>/<more>` of an object gives **only that member**, and the object's own `_id` and `_rev` when
+it has them. `*` gives the default fields without the
 computed properties that are not `returnByDefault`; `*,<name>` adds those it names; `*_ref` gives
 every relationship. A scripted virtual property that is not `returnByDefault`, a private property
 and an unknown name add nothing. `_refResourceRev` is added, except where `_fields` is `_id` or
