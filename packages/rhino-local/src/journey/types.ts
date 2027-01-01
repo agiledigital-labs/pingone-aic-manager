@@ -44,6 +44,8 @@ export type JourneyConfigInput = {
   readonly oauthClients?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** The realm's OAuth2 provider (`realm-config/services/oauth-oidc`), whose `pluginsConfig` names the scripts an exchange runs. */
   readonly oauthProvider?: Readonly<Record<string, unknown>>;
+  /** The realm's social identity providers by name, each as the tenant stores it (`realm-config/services/SocialIdentityProviders/<type>/<name>`). */
+  readonly socialProviders?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 };
 /**
  * A request to the realm's `/oauth2/…/authorize`, `/access_token` or `/userinfo`, by either path AM takes

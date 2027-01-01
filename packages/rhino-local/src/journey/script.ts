@@ -52,6 +52,8 @@ export type ScriptState = {
   configProvider?: { resumed: boolean };
   /** A script an OAuth2 exchange runs: its context, the seed of its bindings, its user's `_id`, and whether AM binds `session`. */
   oauth?: { context: "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION" | "OAUTH2_MAY_ACT"; given: Document; user: string; session: boolean };
+  /** One of a social login's two scripts, and what its bindings are made from. */
+  social?: { context: keyof typeof SOCIAL_SEED; given: Document };
 };
 
 /*
@@ -162,6 +164,12 @@ const overlay = (maps: { shared: boolean; transient: boolean }) => `
     var value = __rhinoLocal[bucket].objectAttributes;
     if (maps[bucket] && value !== null && typeof value === 'object' && !Array.isArray(value))
       __rhinoLocal[bucket].objectAttributes = __rhinoLocalAsJavaMap(value);
+    // What a social login keeps of the provider's answer.
+    ['claims_set', 'socialOAuthData'].forEach(function (key) {
+      var kept = __rhinoLocal[bucket][key];
+      if (kept !== null && typeof kept === 'object' && !Array.isArray(kept))
+        __rhinoLocal[bucket][key] = __rhinoLocalJavaJson(kept, true);
+    });
   });
 
   // Every generated stub calls this global.
@@ -221,12 +229,16 @@ const overlay = (maps: { shared: boolean; transient: boolean }) => `
 /**
  * The bindings of a script an OAuth2 exchange runs. `identity` is the user's own record, live, as
  * `idRepository.getIdentity` gives it, and `session` reads and writes the journey's session: both are
- * set after the context's seed, which binds a fixture identity and no session (docs/api/12, "OIDC claims").
+ * set after the context's seed and replace the fixtures it binds (docs/api/12, "OIDC claims").
  */
 const OAUTH_SEED = {
   OIDC_CLAIMS: "__rhinoLocalSeedOidcClaims",
   OAUTH2_ACCESS_TOKEN_MODIFICATION: "__rhinoLocalSeedAccessToken",
   OAUTH2_MAY_ACT: "__rhinoLocalSeedMayAct",
+} as const;
+const SOCIAL_SEED = {
+  SOCIAL_IDP_PROFILE_TRANSFORMATION: "__rhinoLocalSeedSocialIdp",
+  SOCIAL_PROVIDER_HANDLER_NODE: "__rhinoLocalSeedSocialHandler",
 } as const;
 const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptState["oauth"]>): string => `
 (function (host) {
@@ -234,37 +246,8 @@ const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptStat
   ${OAUTH_SEED[context]}(${JSON.stringify(given)});
   identity = user;
   if (!${session}) return;
-  var held = {}, label = 'org.forgerock.openam.scripting.api.ScriptedSession', call = host('method', 'session');
-  var unmeasured = function (what) { return __rhinoLocalCtxUnmeasured('session.' + what); };
-  var named = function (method, name) {
-    if (typeof name === 'string') return name;
-    // A one-element list reads as its element's text.
-    if (method === 'getProperty' && Array.isArray(name) && name.length === 1 && typeof name[0] === 'string') return name[0];
-    throw unmeasured(method + '() with a name that is not a string');
-  };
-  // What for...in lists, in its order (measured 2026-12-27). Each is defined below.
-  var listed = ['getClass', 'wait', 'getProperty', 'hashCode', 'setProperty', 'equals', 'notifyAll', 'property', 'toString', 'class', 'notify'];
-  listed.forEach(function (name) { held[name] = undefined; });
-  var text = function () { return label + '@5e5510a1'; };
-  __rhinoLocalCtxMethod(held, 'session', label, 'getProperty', 1, function (name) {
-    return call('get', named('getProperty', name));
-  }, true);
-  __rhinoLocalCtxMethod(held, 'session', label, 'setProperty', 2, function (name, value) {
-    if (typeof value !== 'string' && !(typeof value === 'number' && isFinite(value) && value % 1 === 0))
-      throw unmeasured('setProperty() with a value that is neither a string nor a whole number');
-    call('set', named('setProperty', name), String(value));
-    return undefined;
-  }, true);
-  __rhinoLocalCtxTag(held, 'JavaObject', 'session');
-  __rhinoLocalCtxFaulting(held, 'session', ['getClass', 'wait', 'hashCode', 'equals', 'notifyAll', 'notify']);
-  __rhinoLocalHide(held, 'toString', text);
-  Object.defineProperty(held, 'class', { get: function () { throw unmeasured('class'); } });
-  listed.forEach(function (name) { Object.defineProperty(held, name, { enumerable: true }); });
-  __rhinoLocalHide(held, 'toJSON', text);
-  // The Java object has no Object prototype (measured 2026-12-27).
-  __rhinoLocalHide(held, 'hasOwnProperty', undefined);
-  // Assigning to one or deleting one is a fault, found when the script ends.
-  session = __rhinoLocalCtxWatch(held, 'session');
+  var call = host('method', 'session');
+  session = __rhinoLocalCtxBuildSession(function (name) { return call('get', name); }, function (name, value) { call('set', name, value); });
 })(__rhinoLocalJourneyHost);
 `;
 
@@ -307,7 +290,8 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
   };
   const base = casePreamble(given);
   const provider = state.configProvider;
-  const context = provider ? "CONFIG_PROVIDER_NODE" : state.oauth?.context;
+  const { social } = state;
+  const context = provider ? "CONFIG_PROVIDER_NODE" : (state.oauth?.context ?? social?.context);
   return {
     ...base,
     ...(context ? { prelude: casePreamble({}, { context }).prelude } : {}),
@@ -323,7 +307,8 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
             resumed: provider.resumed,
           })});\n`
         : "") +
-      (state.oauth ? oauthBindings(state.oauth) : ""),
+      (state.oauth ? oauthBindings(state.oauth) : "") +
+      (social ? `\n${SOCIAL_SEED[social.context]}(${JSON.stringify({ realm: state.realm, socialIdp: social.given })});\n` : ""),
   };
 }
 /** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */

@@ -73,10 +73,11 @@ import {
   parseLibraryExpect,
   parseLibrarySeed,
   parseSocialIdpSeed,
+  checkSocialHook,
   parseTokenRequestSeed,
   scopeSet,
 } from "./context.ts";
-import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseCallbackEffect, parseJsonObject, parseJsonValue, unknownKeyError } from "./util.ts";
+import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseCallbackEffect, parseJsonObject, parseJsonValue, parseStringMap, unknownKeyError } from "./util.ts";
 
 const GIVEN_BINDING_SEED_SET: ReadonlySet<string> = new Set(GIVEN_BINDING_SEEDS);
 const OPENIDM_METHOD_SET: ReadonlySet<string> = new Set(OPENIDM_METHODS);
@@ -168,6 +169,7 @@ function checkCase(input: unknown): Case {
   }
   const given =
     input.given === undefined ? {} : parseGiven(input.given, "case.given", context);
+  checkSocialHook(context, given, "case.given");
   if (!("expect" in input)) {
     throw new Error("rhino-local: case.expect is required");
   }
@@ -374,8 +376,14 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   if (raw.request !== undefined) {
     given.request = parseTokenRequestSeed(raw.request, `${path}.request`);
   }
+  const grant = given.request?.params?.grant_type;
+  const codeExchange = (given.request?.uri === undefined || /^[^?#]*\/access_token([?#]|$)/.test(given.request.uri)) &&
+    (given.request?.params === undefined || grant?.length === 1 && grant[0] === "authorization_code");
+  if (given.accessToken?.sessionProperties && !codeExchange)
+    throw new Error(
+      `rhino-local: ${path}.accessToken.sessionProperties needs ${path}.request, if given, to be a code exchange: params.grant_type ["authorization_code"] and a uri that ends in /access_token`
+    );
   if (context === "OAUTH2_MAY_ACT") {
-    const grant = given.request?.params?.grant_type;
     if (grant !== undefined && (grant.length !== 1 || grant[0] !== "client_credentials")) {
       throw new Error(
         `rhino-local: ${path}.request.params.grant_type must be ["client_credentials"] until another grant is measured`
@@ -384,6 +392,10 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   }
   if (raw.oidc !== undefined) {
     given.oidc = parseOidcClaimsSeed(raw.oidc, `${path}.oidc`);
+    if (given.oidc.sessionProperties && !codeExchange)
+      throw new Error(
+        `rhino-local: ${path}.oidc.sessionProperties needs ${path}.request.params.grant_type to be ["authorization_code"] and ${path}.request.uri, if given, to end in /access_token; no other request's script has session`
+      );
   }
   if (raw.socialIdp !== undefined) {
     given.socialIdp = parseSocialIdpSeed(raw.socialIdp, `${path}.socialIdp`);
@@ -954,20 +966,6 @@ function parseArray<T>(
   }
   assertDenseArray(raw, path);
   return raw.map((value, index) => item(value, `${path}[${index}]`));
-}
-
-function parseStringMap(raw: unknown, path: string): Record<string, string> {
-  if (!isPlainObject(raw)) {
-    throw new Error(`rhino-local: ${path} is not an object`);
-  }
-  const map: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value !== "string") {
-      throw new Error(`rhino-local: ${path}.${key} must be a string`);
-    }
-    map[key] = value;
-  }
-  return map;
 }
 
 function parseStringArrayMap(

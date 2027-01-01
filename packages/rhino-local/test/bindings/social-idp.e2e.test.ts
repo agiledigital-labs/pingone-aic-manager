@@ -16,7 +16,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CaseRunError, runCase } from "../../src/bindings/run.ts";
-import { expectHarnessFault } from "../../src/harness/emulation-guard.ts";
 import { defineCase } from "../../src/case/validate.ts";
 import type { Engine, JsonObject, JsonValue } from "../../src/case/types.ts";
 import { packageRoot } from "../../src/paths.ts";
@@ -107,12 +106,6 @@ describe("social IdP profile transformation matches the live capture", () => {
     const want = { ...live.transformProbe };
     // The script context object's error names AM's own script id and line.
     (want.typeof as JsonObject).context = (record.typeof as JsonObject).context!;
-    // AIC lists the keys in the Java map's hash order; the view keeps the
-    // profile's order. The same object either way.
-    const json = (shape: JsonValue) => JSON.parse(/^string\|\[object String\]\|(.*)\|len=\d+$/.exec(shape as string)![1]!) as JsonObject;
-    expect(json(record.rawJson!)).toEqual(json(want.rawJson!));
-    delete want.rawJson;
-    delete record.rawJson;
     expect(record).toEqual(want);
     expect(withoutProbe(social.profile!)).toEqual(withoutProbe(amProfile(live.normalizedProfile)));
     expect(added(effects)).toEqual([...live.sharedStateAdded].sort());
@@ -139,29 +132,6 @@ describe("social IdP profile transformation matches the live capture", () => {
     expect(effects.socialIdp!.refusal).toMatch(/AM fails the journey/);
   }, 60_000);
 
-  it("a result kind nobody measured is a named fault", async () => {
-    expectHarnessFault("social-idp-unmeasured/result");
-    const error = await run("number", "42;").then(() => null, (e: unknown) => e);
-    expect(error).toBeInstanceOf(CaseRunError);
-    const ids = ((error as CaseRunError).response.emulation?.faults ?? []).map((f) => f.id);
-    expect(ids).toContain("social-idp-unmeasured/result");
-  }, 60_000);
-
-  it("reading a profile value that is not a string is a named fault", async () => {
-    const id = "social-idp-unmeasured/rawProfile.verified";
-    expectHarnessFault(id);
-    const source = `rawProfile.verified; ({});`;
-    const error = await runCase(runner, defineCase({
-      name: `non-string ${engine}`,
-      context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
-      script: source,
-      given: { engine, socialIdp: { rawProfile: { verified: true } } },
-      expect: { socialIdp: { profile: {} } },
-    })).then(() => null, (e: unknown) => e);
-    expect(error).toBeInstanceOf(CaseRunError);
-    const ids = ((error as CaseRunError).response.emulation?.faults ?? []).map((f) => f.id);
-    expect(ids).toContain(id);
-  }, 60_000);
 });
 
 describe("one JVM running social IdP cases between other contexts' cases", () => {

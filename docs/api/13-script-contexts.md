@@ -60,8 +60,10 @@ upgraded** — but can't help legacy-only contexts yet.
 Next-gen (binding metadata captured under `docs/api/bindings/`):
 
 `SCRIPTED_DECISION_NODE` was re-exported on 2026-09-29 (25 → 27 bindings; the
-delta is in `12-script-bindings-matrix.md`, open question 4). The other rows are
-still the 2026-06-04 captures. Runtime behaviour of `SAML2_NAMEID_MAPPER` was
+delta is in `12-script-bindings-matrix.md`, open question 4).
+`SOCIAL_PROVIDER_HANDLER_NODE` was re-exported on 2027-01-01 (17 → 20:
+`cacheManager`, `emailService`, `systemEnv`). The other rows are still the
+2026-06-04 captures. Runtime behaviour of `SAML2_NAMEID_MAPPER` was
 measured on 2026-11-14 (`12-script-bindings-matrix.md`); that row's artifact
 was not re-exported.
 
@@ -70,7 +72,7 @@ was not re-exported.
 | `SCRIPTED_DECISION_NODE`                  | 27       | `scripted-decision-next.json`         |
 | `DEVICE_MATCH_NODE`                       | 25       | `device-match-next.json`              |
 | `OIDC_CLAIMS_NEXT_GEN`                    | 18       | `oidc-claims-next.json`               |
-| `SOCIAL_PROVIDER_HANDLER_NODE`            | 17       | `social-provider-handler-next.json`   |
+| `SOCIAL_PROVIDER_HANDLER_NODE`            | 20       | `social-provider-handler-next.json`   |
 | `SAML2_NAMEID_MAPPER`                     | 16       | `saml2-nameid-mapper-next.json`       |
 | `OAUTH2_DYNAMIC_CLIENT_REGISTRATION`      | 15       | `oauth2-dcr-next.json`                |
 | `SAML2_SP_ACCOUNT_MAPPER`                 | 14       | `saml2-sp-account-mapper-next.json`   |

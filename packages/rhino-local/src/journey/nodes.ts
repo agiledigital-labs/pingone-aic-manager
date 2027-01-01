@@ -47,6 +47,8 @@ export type NodeResult = {
    * records it in shared `pageNodeCallbacks` once it has numbered the callbacks.
    */
   pageChildren?: number[];
+  /** The callbacks go out without the `_id` AM gives every other. */
+  unnumbered?: true;
   abort?: Omit<AuthenticateResult, "provenance">;
   /**
    * The script's `auditEntryDetail` (string or map), for the node's completion record. A Page's

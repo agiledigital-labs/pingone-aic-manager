@@ -169,6 +169,7 @@ For tests of user persistence, set `given.accessToken.grantType` to `"password"`
 `"urn:ietf:params:oauth:grant-type:jwt-bearer"`, which persist the same way;
 these are the strings AIC's `getGrantType()` returns) and set `given.accessToken.resourceOwnerId` and `given.identity.name` to the
 same user ID. Seed that user's starting attributes in `given.identity.attributes`.
+`store()` of an attribute your tenant added needs it there too, `[]` when it has no value.
 
 For token exchange (`"urn:ietf:params:oauth:grant-type:token-exchange"`), the
 identity belongs to whoever owns the subject token, so also set
@@ -507,8 +508,9 @@ until `store()`. For a user (`given.accessToken.grantType: "password"`),
 `{ identity, attribute, values }`, where `identity` is `identity.getName()`
 (the fixture's `given.identity.name`) and `values` are the strings the script
 passed. Starting values are `given.identity.attributes`. `addAttribute` on
-that binding is unmeasured and faults. This path does not use the IDM layouts
-below. Client/agent persistence and the grant selection rules are described
+that binding is unmeasured and faults. `OIDC_CLAIMS` records it too, for every
+request, and there `addAttribute` works on an attribute with no value. This path
+does not use the IDM layouts below. Client/agent persistence and the grant selection rules are described
 in the access-token context below.
 
 `store()` lays each attribute out in IDM as measured on AIC
@@ -1197,8 +1199,9 @@ custom `fields`, nonce, auth level, claims); by default it is a
 whose custom fields are AM's `subname` and `expires_in`. `identity` is the
 identity fixture (name, universal id, `exists`, attributes). Its persistence
 kind comes from `accessToken.grantType`: `client_credentials` (the default)
-is the client/agent; `password` and `authorization_code` are the
-resource-owner user. A fixture name or
+is the client/agent; `password`, `authorization_code`, `refresh_token`, `token`
+(implicit), device code and JWT bearer are the resource-owner user, and a token
+exchange is what `accessToken.exchangeSubject` says. A fixture name or
 universal id does not override the grant's kind. Other grants have unmeasured
 persistence and `store()` raises `oauth2-token-unmeasured/identity.store()`
 even if the script catches it. For a user write, seed e.g.
@@ -1214,8 +1217,8 @@ with params, headers and the request URI.
 `act`, `mayAct` and `permissions` (each a value or a matcher), and `issued`.
 `aud` is a field on that map. It starts as the client id when the audience has
 one element (the default), as the audience array when it has several, and
-absent when the audience is empty. `setField("aud", value)` sets a string or a
-non-empty array of strings, and `null` removes the claim. Declare that change
+absent when the audience is empty. `setField("aud", value)` sets a string or an
+array of strings, and `null` removes the claim. Declare that change
 in `fields`. `getAudience()` reads the claim back (a string is a one-element
 list, an array is its elements, a missing claim is empty). `getCustomFields()`
 does not list `aud`. There is no `removeField`.
@@ -1242,7 +1245,10 @@ now fails. User persistence was measured on 2026-11-14 and rechecked alongside
 the agent failure on 2026-11-15; see `docs/api/12-script-bindings-matrix.md`.
 
 **Bindings.** Only measured members are emulated (2026-08-27 and 2026-11-10,
-`docs/api/12-script-bindings-matrix.md`). There is no `session` (reading it is a `ReferenceError`).
+`docs/api/12-script-bindings-matrix.md`). `session` is bound for
+`grantType: "authorization_code"` only; `accessToken.sessionProperties` gives its
+properties, as strings, and `expect.sessionProperties` judges what
+`setProperty` changes. On any other grant reading it is a `ReferenceError`.
 Decision-node bindings such as `nodeState`, `action` and `callbacksBuilder` are
 not defined. Every member
 nobody measured raises a harness fault, `oauth2-token-unmeasured/<binding>.<member>`,
@@ -1288,7 +1294,10 @@ password-grant token request, with AM's filtering applied: no `password` and
 no `client_secret`. To model the userinfo endpoint, which runs the same script
 a second time, give the userinfo URI with empty params. `oidc` holds the
 `claims` binding's seed (`sub` and `subname`, both defaulting to the identity's
-name) and `claimsLocales`.
+name) and `claimsLocales`. `oidc.sessionProperties` holds the properties of the
+session behind an authorization-code exchange, as strings. Giving it makes the
+default request a code exchange, the one grant whose script has `session`; on
+any other `grant_type`, `session` is unbound.
 
 **Assertions.** `expect.oidc` judges what AM would emit:
 
@@ -1314,6 +1323,12 @@ An uncaught throw fails the run with
 declare `issued: false` to expect it.
 `expect.outcome` is refused.
 
+`identity.store()` records `expect.identityWrites`, one per attribute, as
+described under
+[identity writes](#breaking-change-access-token-identity-persistence-follows-the-grant);
+`session.setProperty` changes show in the `expect.sessionProperties` diff. Either
+fails the verdict when the case does not declare it.
+
 **Bindings.** Only measured members are emulated (2026-11-10,
 `docs/api/12-script-bindings-matrix.md`):
 
@@ -1331,13 +1346,17 @@ An OIDC case runs locally only. The types are exported from `./case`:
 `OidcClaimsCaseInit`, `OidcClaimsSeed`, `OidcClaimsExpect` and the recorded
 `OidcClaimsEffect`.
 
-### Social IdP profile transformation scripts
+### Social login scripts: the provider's transform and the handler node's
 
-`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` runs a social identity
-provider's `transform` script (next-gen,
-`SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN`). The script turns the provider's
-raw profile into the normalised profile that `SocialProviderHandlerNodeV2`
-reads. Its result is its **completion value**: a plain object.
+Two contexts cover the two scripts a social login runs (both next-gen). Each
+script's result is its **completion value**, a map.
+
+- `context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` is a social identity provider's
+  `transform` (`SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN`): `rawProfile` in, the
+  normalised profile out.
+- `context: "SOCIAL_PROVIDER_HANDLER_NODE"` is the script on
+  `SocialProviderHandlerNodeV2`: `normalizedProfile` in, the node's
+  `objectAttributes` out.
 
 ```ts
 defineCase({
@@ -1345,7 +1364,6 @@ defineCase({
   context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
   script, // ...; ({ id: rawProfile.sub, mail: rawProfile.get("email") });
   given: {
-    engine: "next-gen",
     socialIdp: {
       selectedIdp: "my-idp",
       rawProfile: { sub: "abc", email: "user@example.com" },
@@ -1353,45 +1371,66 @@ defineCase({
   },
   expect: { socialIdp: { profile: { id: "abc", mail: "user@example.com" } } },
 });
+
+defineCase({
+  name: "builds the managed user",
+  context: "SOCIAL_PROVIDER_HANDLER_NODE",
+  script, // ...; ({ mail: normalizedProfile.mail });
+  given: {
+    socialIdp: {
+      normalizedProfile: { id: "abc", mail: "user@example.com" },
+      normalizedProfileType: "object",
+    },
+  },
+  expect: { socialIdp: { profile: { mail: "user@example.com" } } },
+});
 ```
 
-**Fixtures.** `socialIdp.rawProfile` is the provider's profile (default `{}`)
-and `socialIdp.selectedIdp` the provider's name (default `rhino-local-idp`),
-which also seeds `nodeState.get("selectedIdp")` unless the case seeds that
-key. The node state comes from `sharedState` / `transientState`, as on the
-decision node. `requestHeaders`, `requestParameters`, `cookieName` and
-`loggerScriptId` are accepted too.
+**Fixtures.** `socialIdp.rawProfile` is the provider's profile (default `{}`).
+The handler's case needs `socialIdp.normalizedProfile` and
+`normalizedProfileType`: `"object"` when a next-gen transform returned a script
+object, `"map"` when it returned `rawProfile` itself or is a legacy script. AIC
+hands over a plain object in the first case and a Java map in the second, and a
+script that calls `normalizedProfile.get(…)` works only with the map.
+`socialIdp.selectedIdp` is the provider's name (default `rhino-local-idp`).
+`requestHeaders`, `requestParameters`, `cookieName` and `loggerScriptId` are
+accepted too.
 
-**Assertions.** `expect.socialIdp.profile` is the profile the handler node
-receives, as a value or a matcher. A returned profile the case does not
-declare fails the verdict unless `allowUndeclared: { socialIdp: true }`.
-Numbers reach the node as doubles (`4` arrives as `4.0`), which JSON cannot
-tell apart. A top-level `undefined` property arrives as `null`. If the script
-evaluates to `undefined`, `null` or a string, AM fails the journey with 401
-Login failure. The run records that refusal; declare `accepted: false` to
-expect it. An uncaught throw fails the run with `CaseRunError`, as it fails
-the journey. Node-state writes (`nodeState.putShared`/`putTransient`) persist to later nodes and are judged through
-`expect.sharedState` / `expect.transientState`, fail-closed.
-`expect.outcome` is refused.
+**Node state.** On AIC either script's `nodeState` sees only `selectedIdp` and
+`expectProfileInformation`. A case that seeds any other key in `sharedState` or
+`transientState` (`claims_set`, `id_token`, `access_token`, …) is refused, naming
+the key. A key the script puts persists for later nodes and is judged through
+`expect.sharedState` / `expect.transientState`, fail-closed, but the script
+cannot read it back.
 
-**Bindings.** Only measured members are emulated (2026-11-10,
-`docs/api/12-script-bindings-matrix.md`):
+**Assertions.** `expect.socialIdp.profile` is the map the script returned, as a
+value or a matcher. A returned map the case does not declare fails the verdict
+unless `allowUndeclared: { socialIdp: true }`. Numbers reach the node as doubles
+(`4` arrives as `4.0`), which JSON cannot tell apart, and `undefined` arrives as
+`null`. When the script evaluates to anything but a map, AM fails the journey
+with 401 Login failure. So it does when the handler returns a `userName` that is
+a script array or a number, an `aliasList` that is a string or a Java list, or puts
+`objectAttributes` in the node state itself. The run records that refusal;
+declare `accepted: false` to expect it. An uncaught throw fails the run with
+`CaseRunError`, as it fails the journey. `expect.outcome` is refused.
 
-- `rawProfile` is a Java map with map access: `rawProfile.sub`
-  and `rawProfile.get("sub")` are JS strings, a missing key reads `undefined`
-  by dot and `null` by `get`, and `keys()`/`size()` work. `nodeState.keys()`
-  fails with AIC's class-shutter error. `httpClient`, `openidm`, `secrets`,
-  `utils`, `require` and the other next-gen shared bindings are the decision
-  node's. `sharedState`, `transientState` and `callbacks` are not bound.
-- `existingSession` (a `ReferenceError`, although the
-  descriptor lists it), `normalizedProfile`, `action` and `outcome` are not bound.
+**Bindings** (`docs/api/12-script-bindings-matrix.md`):
 
-Only string profile values were measured, so reading any other value raises
-the harness fault `social-idp-unmeasured/rawProfile.<key>`. Every other
-unmeasured member raises `social-idp-unmeasured/<binding>.<member>`, as does a
-result of any other kind.
+- `rawProfile`, and a `normalizedProfile` of type `"map"`, are Java maps. A
+  missing key reads `undefined` by dot and `null` by `get`; an array inside is a
+  Java list (`Array.isArray` is false; no `map`, `filter` or `includes`) and an
+  object a Java map. `JSON.parse(JSON.stringify(rawProfile))` is a plain copy
+  with every type kept.
+- `nodeState.keys()` fails with AIC's class-shutter error. `httpClient`,
+  `openidm`, `secrets`, `utils`, `require` and the other next-gen shared bindings
+  are the decision node's.
+- `sharedState`, `transientState`, `callbacks`, `action`, `outcome`,
+  `existingSession` and the other hook's profile are not bound.
 
-A social IdP case runs locally only. The types are exported from `./case`:
+An unmeasured member raises `social-idp-unmeasured/<binding>.<member>` or
+`social-handler-unmeasured/…`, and so does a result of any other kind.
+
+A social case runs locally only. The types are exported from `./case`:
 `SocialIdpCaseInit`, `SocialIdpSeed`, `SocialIdpExpect` and the recorded
 `SocialIdpEffect`.
 
@@ -3120,8 +3159,35 @@ session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
 
-A node type the emulator does not run (`SocialProviderHandlerNodeV2`, the PingOne
-Protect nodes, any other) is a fault until
+**A social login** runs end to end. The case says what the provider knows of the
+user, and the provider's own endpoints are never called:
+
+```ts
+const config = new JourneyConfig({
+  ...readExportedJourneys(root, "alpha"),
+  // as the tenant stores it; an export holds no providers
+  socialProviders: { "my-idp": provider },
+});
+const journey = new JourneyEmulator(config, jvm.runner, idm, {
+  socialLogins: { "my-idp": { profile: { sub: "s1", name: "Ada" } } },
+});
+```
+
+`SelectIdPNode` offers the enabled providers, or a script puts the name in shared
+`selectedIdp`. `SocialProviderHandlerNodeV2` answers with its `RedirectCallback`. To
+come back from the provider, send that response again with `code` (any text) and the
+`state` from `redirectUrl` in the **query**; send `error` instead, or the whole
+response with no `code`, for a login the user abandoned. The response's `authId` alone,
+with no `code`, sends the user out again. The provider's `transform` then runs on `profile`, the node's
+`script` on its result, and the node takes `ACCOUNT_EXISTS` when an IDM user's
+`aliasList` holds `<provider>-<subject>` (doc 09, "Social login nodes"). A login
+may also give `claims` (an OpenID Connect provider's ID token, kept as `claims_set`,
+and the profile when the provider has no `userInfoEndpoint`),
+`accessToken` and `idToken`. Both scripts must be next-gen. `clientType: NATIVE`,
+`offerOnlyExisting`, a `SelectIdPNode` in a page, and request objects are faults.
+To skip all this, declare the node's outcome as below.
+
+A node type the emulator does not run (the PingOne Protect nodes, for example) is a fault until
 `declaredOutcomes` says what it did: its outcome, or `{ outcome, shared,
 transient }` with the state it left. Each key given replaces the whole value that
 was there, `objectAttributes` included. The node sends no callbacks, and the
@@ -3132,7 +3198,7 @@ For a Protect evaluation, that is the outcome plus whatever your later scripts r
 the risk result.
 
 A list of these gives one for each time a journey reaches the node, in order, which is what a
-journey that retries needs: a social login interrupted, then completed. Each journey starts the list
+journey that retries needs: an evaluation that fails, then passes. Each journey starts the list
 again, and a visit past its end is a fault. A captcha counts as visited when its answer is accepted.
 
 `JourneyOptions.esv` takes an ESV's full name (`esv.my.flag`) or, as `defineSuite`

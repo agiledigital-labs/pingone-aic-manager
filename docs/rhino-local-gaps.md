@@ -922,6 +922,10 @@ leaves out:
   named fault
   `oauth2-token-unmeasured/Object.prototype.toString.call(<binding>)` (Sol ctx
   r1 P2-5); the conformance test compares the captured tags unchanged.
+- **Assigning to `session` faults on purpose.** AM throws an `InternalError` for
+  `session.foo = …` and ignores `delete session.getProperty` (measured
+  2026-12-27). Here either fails the run even if the script catches it: a script
+  that does this has a mistake to fix.
 - **Mutating a binding is unmeasured, and faults.** Assigning a map entry or a
   `HashSet` index faults at once. Adding, deleting or redefining a member of a
   map, set, `accessToken` or `identity` cannot be intercepted in this Rhino (no
@@ -969,8 +973,8 @@ leaves out:
   next-gen `getResourceOwner`), Object methods on the views, `JSON.stringify` of
   any view, set iterators and streams,
   next-gen `clientProperties.redirectUris`, overwriting a reserved claim other
-  than `setField("aud", …)` (a string, a non-empty array of strings, or `null`,
-  measured 2026-11-14; `setFields` of `aud` is still unmeasured, and there is
+  than `setField("aud", …)` (a string, an array of strings, or `null`,
+  measured 2026-11-14 and 2027-01-01; `setFields` of `aud` is still unmeasured, and there is
   no `removeField`), and
   `identity.addAttribute`.
   `identity.getAttributes()` is a fault on purpose: it
@@ -981,9 +985,19 @@ leaves out:
   `IdentityUpdateException` without persisting the client identity write
   (measured 2026-11-15). See the
   [identity persistence probes](api/12-script-bindings-matrix.md#clientagent-identity-persistence-verified-2026-11-15).
-  For other grants, `store()` raises `oauth2-token-unmeasured/identity.store()`
-  even if caught. `setAttribute` and `store` still fault in the other contexts
-  that share this identity view.
+  `authorization_code`, `refresh_token` and the other user grants the README lists
+  persist as `password` does, and a token exchange as its subject's kind does. For
+  any other grant `store()` raises `oauth2-token-unmeasured/identity.store()` even
+  if caught. The OIDC claims context persists on a code exchange, a password grant,
+  a refresh and a userinfo call (measured 2027-01-01), and also takes `addAttribute` on an attribute with no value; on one
+  that has a value it faults. AM's `store()` throws a catchable
+  `IdentityUpdateException` for an attribute it does not know. The harness cannot
+  tell that from one your tenant added, so `store()` faults for a name that is
+  none of: a standard attribute, a general-purpose one of docs/api/14 (`fr-attr-str1` to `fr-attr-str5` and so on), `cn`, `fr-idm-custom-attrs`, or one in `given.identity.attributes`. It faults for `userPassword` even then: AM reads a stored password back as a hash. `setAttribute` and `store` still fault in the other
+  contexts that share this identity view. The
+  values follow the rules a decision node's `store()` was measured to apply
+  (`docs/api/14`): two values in `displayName` throw LDAP error 65, `"abc"` in an
+  integer 21, and nothing is written.
 - **The AIC lane** runs only decision-node scripts, so a token-context case is
   reported unsupported there and runs locally only.
 
@@ -1052,41 +1066,45 @@ claims.<key>` answers false on AIC and keeps the key; this Rhino cannot do
 - **The AIC lane** runs only decision-node scripts, so an OIDC case runs
   locally only.
 
-## Social IdP profile transformation context (listed 2026-11-10)
+## Social login hook contexts (listed 2026-11-10, updated 2027-01-01)
 
-`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` runs from the
-overlay `packages/rhino-local/src/bindings/rhino/context-social-idp.cjs`, on
-the same `context-common.cjs` views, so the view-level gaps above apply here
-too, with the prefix `social-idp-unmeasured/`. The conformance test
-(`test/bindings/social-idp.e2e.test.ts`) replays the surface probe captured
-during a headless social login, plus one-line result scripts. What it approximates or leaves out:
+`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` and
+`"SOCIAL_PROVIDER_HANDLER_NODE"` run from the overlay
+`packages/rhino-local/src/bindings/rhino/context-social-idp.cjs`, with the fault
+prefixes `social-idp-unmeasured/` and `social-handler-unmeasured/`. The
+conformance tests (`test/bindings/social-idp.e2e.test.ts`,
+`social-hooks.e2e.test.ts`) replay what was captured during a headless social
+login. What they approximate or leave out:
 
-- **The transform only.** The context id is shared with
-  `SocialProviderHandlerNodeV2`'s own `script`, which binds
-  `normalizedProfile` (a JsonValue) and returns a JsonValue. That invocation
-  was measured but is not emulated.
-- **Next-gen `JSON.stringify(rawProfile)` key order.** AIC lists the keys in
-  the Java map's hash order, while String conversion and `keys()` keep the
-  provider's order. The view keeps the provider's order everywhere. A
-  Java-binding candidate.
-- **Only string profile values were measured.** Reading any other value faults
-  as `social-idp-unmeasured/rawProfile.<key>`. So does a seeded key named like
-  a Java map method.
-- **Seeded node state.** `selectedIdp` is seeded into the shared state, as the
-  SelectIdPNode leaves it. AM also holds `expectProfileInformation` there.
-  Its value was not read, so it is not seeded.
-- **Results AM was not measured with fault.** Measured: `undefined`, `null`
-  and a string (each a 401), a plain object, . A top-level `undefined` or `null` property is
-  kept as `null`. A nested null or undefined, a non-finite number, a function
-  or Java object in a plain result, a top-level number, boolean or array all fault. Numbers reach the node as
-  doubles, which JSON cannot tell apart.
-- **Shared bindings are the decision node's.** `requestHeaders` and
-  `requestParameters` were measured by key count only. The next-gen
+- **Results AM was not measured with fault**: a non-finite number, and any
+  object that is not a plain one or a Java list or map from the hook's own
+  profile. AIC stores a function or a `Date` as the script engine's object,
+  which the emulator does not carry, so those fault too. Numbers reach the node
+  as doubles, which JSON cannot tell apart.
+- **Names holding `/`** in the handler's result fault, in a case and in a journey. AIC
+  stores them as a path; only a two-level name was measured.
+- **State.** `nodeState.remove`, and reading `selectedIdp` or
+  `expectProfileInformation` after the script wrote it, fault. So do a
+  transform's own write to `objectAttributes` and a `mergeTransient` of it.
+- **Shared bindings are the decision node's.** `requestHeaders` was measured by
+  key count only in the transform. The
   `httpClient`, `openidm`, `secrets`, `utils`, `require`, `jwtAssertion`,
   `jwtValidator`, `policy`, `emailService` and `systemEnv` were measured as
-  present only (`typeof`). `logger.getName()` was measured.
-- **The AIC lane** runs only decision-node scripts, so a social IdP case runs
+  present only (`typeof`), and so was the handler's `cacheManager`.
+- **The AIC lane** runs only decision-node scripts, so a social case runs
   locally only.
+
+**In a journey** (`packages/rhino-local/src/journey/social.ts`) the two nodes
+run both scripts on a login the case supplies. Not emulated, each a named fault:
+the provider's token and userinfo endpoints, legacy scripts, `clientType:
+NATIVE`, a `usernameAttribute` other than `userName`, another `subjectAttribute`
+than `iplanet-am-user-alias-list`, a `userName` that is a Java list, `offerOnlyExisting`,
+`SelectIdPNode` as a page's child, `responseMode: FORM_POST`, request objects,
+`pkceMethod: PLAIN`, an alias several users hold, a handler with no
+`selectedIdp`, and a second social login in one journey other than the two
+measured loops. Assumed: the order of a `SelectIdPCallback`'s providers, types
+other than generic OAuth 2.0 and OpenID Connect, a login in an inner tree, and
+the exact keys of `socialOAuthData`.
 
 ## Config provider node context (listed 2026-11-10)
 

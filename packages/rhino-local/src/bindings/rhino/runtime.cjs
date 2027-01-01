@@ -862,7 +862,7 @@ function __rhinoLocalAssignPlain(target, source) {
   if (!__rhinoLocalIsPlainObject(source)) {
     return;
   }
-  source = __rhinoLocalEntries(source);
+  source = __rhinoLocalEntries(__rhinoLocalFromJavaJson(source));
   var keys = Object.keys(source);
   var i;
   for (i = 0; i < keys.length; i += 1) {
@@ -905,6 +905,7 @@ function __rhinoLocalMergeBucket(bucketName, object) {
   if (!__rhinoLocalIsPlainObject(object)) {
     throw __rhinoLocalMergeRefusal(bucketName === "shared" ? "mergeShared" : "mergeTransient", object);
   }
+  object = __rhinoLocalFromJavaJson(object);
   var bucket = __rhinoLocal[bucketName];
   var keys = Object.keys(object);
   var i;
@@ -913,7 +914,8 @@ function __rhinoLocalMergeBucket(bucketName, object) {
   var existing;
   var merged;
   // Both merges refuse a nested plain object (measured), except inside
-  // objectAttributes (measured for mergeShared). Arrays were not measured.
+  // objectAttributes (measured for mergeShared), and take a list (measured,
+  // docs/api/12, a string built with `+`).
   for (i = 0; i < keys.length; i += 1) {
     if (
       keys[i] !== "objectAttributes" &&
@@ -1014,6 +1016,8 @@ var __rhinoLocalJavaListHost = (function (hostOp) {
     list: function (items, immutable) { return hostOp("javaList", items, immutable === true); },
     items: function (value) { return hostOp("javaListItems", value); },
     set: function (items) { return hostOp("javaSet", items); },
+    json: function (text, whole) { return hostOp("javaJson", text, whole === true); },
+    entries: function (value) { return hostOp("javaMapEntries", value); },
   };
 })(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null);
 
@@ -1096,6 +1100,66 @@ function __rhinoLocalListItems(value) {
   }
   own = Object.getOwnPropertyDescriptor(value, __rhinoLocalListKey);
   return own !== undefined && own.value === value ? Array.prototype.slice.call(value) : null;
+}
+
+// JSON as the Java maps and lists AIC hands over (java/MapFacade.java), every
+// object and array inside included. Without a JVM it is the map stand-in
+// nodeState.getObject uses. With `whole` a whole number prints as one.
+function __rhinoLocalJavaJson(value, whole) {
+  var out;
+  var keys;
+  var i;
+  if (__rhinoLocalJavaListHost !== null) {
+    return __rhinoLocalJavaListHost.json(JSON.stringify(value), whole);
+  }
+  if (Array.isArray(value)) {
+    return __rhinoLocalListView(value.map(function (item) { return __rhinoLocalJavaJson(item, whole); }));
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  out = {};
+  keys = Object.keys(value);
+  for (i = 0; i < keys.length; i += 1) {
+    __rhinoLocalSetOwn(out, keys[i], __rhinoLocalJavaJson(value[keys[i]], whole));
+  }
+  return __rhinoLocalAsJavaMap(out);
+}
+
+// A map __rhinoLocalJavaJson made as plain objects and arrays again, at every
+// depth; anything else as it is.
+function __rhinoLocalFromJavaJson(value) {
+  var entries = __rhinoLocalJavaListHost === null ? null : __rhinoLocalJavaEntries(value);
+  var items;
+  var out = {};
+  var i;
+  if (entries === null) {
+    items = __rhinoLocalJavaListHost === null ? null : __rhinoLocalListItems(value);
+    return items === null ? value : items.map(__rhinoLocalFromJavaJson);
+  }
+  for (i = 0; i < entries.length; i += 1) {
+    __rhinoLocalSetOwn(out, entries[i][0], __rhinoLocalFromJavaJson(entries[i][1]));
+  }
+  return out;
+}
+
+// The [key, value] pairs of a map __rhinoLocalJavaJson made, as it is now, or
+// null when `value` is not one.
+function __rhinoLocalJavaEntries(value) {
+  var entries;
+  if (value === null || value === undefined || typeof value !== "object") {
+    return null;
+  }
+  if (__rhinoLocalJavaListHost !== null) {
+    return __rhinoLocalJavaListHost.entries(value);
+  }
+  if (typeof value.__rhinoLocalMapEntries !== "function") {
+    return null;
+  }
+  entries = value.__rhinoLocalMapEntries();
+  return Object.keys(entries).map(function (key) {
+    return [key, entries[key]];
+  });
 }
 
 

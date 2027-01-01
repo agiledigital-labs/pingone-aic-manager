@@ -97,9 +97,10 @@ export function oidcClaimsClassAllowList(): string[] {
 let cachedSocialIdp: string[] | undefined;
 
 /**
- * The next-gen social IdP profile transformation context's allow-list, from
- * its own descriptor (`docs/api/bindings/social-idp-profile-transformation-next.json`,
- * captured 2026-11-10) plus the same `OBSERVED_BASE`. It names no `java.util`
+ * The next-gen social login hooks' allow-list, from the profile transformation's
+ * descriptor; the handler node's (`social-provider-handler-next.json`) lists the
+ * same classes. From `docs/api/bindings/social-idp-profile-transformation-next.json`
+ * (captured 2026-11-10) plus the same `OBSERVED_BASE`. It names no `java.util`
  * class: `nodeState.keys()` there fails with `Access to Java class
  * "java.util.HashSet" is prohibited` (measured the same day).
  */

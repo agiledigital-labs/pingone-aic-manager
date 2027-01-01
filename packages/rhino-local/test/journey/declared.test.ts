@@ -44,7 +44,8 @@ const seen = (body: unknown) => (body as { callbacks: { output: { name: string; 
 
 describe("declared outcomes with state", () => {
   it.each([
-    ["a node type the emulator has no code for", "SocialProviderHandlerNodeV2", {}],
+    ["a node type the emulator has no code for", "PingOneProtectEvaluationNode", {}],
+    ["a social login", "SocialProviderHandlerNodeV2", {}],
     ["a node type it knows only by its outcomes", "PushWaitNode", {}],
     ["a validated username", "ValidatedUsernameNode", { usernameAttribute: "userName", validateInput: true }],
   ])("%s leaves the declared state for the next node, transient until callbacks go out", async (_name, type, node) => {
@@ -134,8 +135,8 @@ describe("declared outcomes with state", () => {
     expect(same).toBe("function");
   });
   it("an undeclared node names itself and the option", async () => {
-    expectEmulationFailure("node type: SocialProviderHandlerNodeV2");
-    expect(await post(make("SocialProviderHandlerNodeV2", {}, ["x"], {}))).toMatchObject({
+    expectEmulationFailure("node type: PingOneProtectEvaluationNode");
+    expect(await post(make("PingOneProtectEvaluationNode", {}, ["x"], {}))).toMatchObject({
       status: 501,
       emulation: { message: expect.stringContaining("declare what n does in JourneyOptions.declaredOutcomes") },
     });
@@ -155,7 +156,7 @@ describe("declared outcomes with state", () => {
 
 describe("declared outcomes for each visit", () => {
   // A journey that tries again: the script shows the state, then goes back to the node.
-  const loop = (visits: DeclaredOutcomes, type = "SocialProviderHandlerNodeV2", node: Record<string, JsonValue> = {}, [back, on]: string[] = ["again", "done"]) => new JourneyEmulator(new JourneyConfig({
+  const loop = (visits: DeclaredOutcomes, type = "PingOneProtectEvaluationNode", node: Record<string, JsonValue> = {}, [back, on]: string[] = ["again", "done"]) => new JourneyEmulator(new JourneyConfig({
     realm: "alpha",
     trees: { t: { entryNodeId: "n", nodes: {
       n: { nodeType: type, connections: { [back!]: "show", ...(on ? { [on]: "end" } : {}) } },
@@ -187,7 +188,7 @@ describe("declared outcomes for each visit", () => {
     expect(await post(emu, (await post(emu)).body)).toMatchObject({ status: 501, emulation: { message: expect.stringContaining("lists 1") } });
   });
   it.each(["constructor", "toString"])("counts from the first visit to a node called %s", async (id) => {
-    const type = "SocialProviderHandlerNodeV2";
+    const type = "PingOneProtectEvaluationNode";
     const emu = new JourneyEmulator(new JourneyConfig({
       realm: "alpha", trees: { t: { entryNodeId: "a", nodes: {
         a: { nodeType: type, connections: { next: id } }, [id]: { nodeType: type, connections: { next: "show" } },

@@ -61,6 +61,28 @@ final class JavaCollections {
     return value;
   }
 
+  /** HostOps "javaJson". */
+  static Object json(Context cx, Scriptable scope, String text, boolean whole) {
+    Object value = MapFacade.present(Json.parse(text), whole);
+    return value == null ? null : Context.javaToJS(value, ScriptableObject.getTopLevelScope(scope));
+  }
+
+  /** HostOps "javaMapEntries". */
+  static Object entries(Context cx, Scriptable scope, Object value) {
+    Object raw = value instanceof Wrapper ? ((Wrapper) value).unwrap() : null;
+    if (!(raw instanceof MapFacade)) {
+      return null;
+    }
+    java.util.Map<String, Object> map = ((MapFacade) raw).delegate();
+    Scriptable top = ScriptableObject.getTopLevelScope(scope);
+    List<Object> out = new ArrayList<Object>();
+    for (java.util.Map.Entry<String, Object> entry : map.entrySet()) {
+      Object item = entry.getValue();
+      out.add(cx.newArray(top, new Object[] {entry.getKey(), item == null ? null : Context.javaToJS(item, top)}));
+    }
+    return cx.newArray(top, out.toArray());
+  }
+
   /** HostOps "javaListItems". */
   static Object items(Context cx, Scriptable scope, Object value) {
     Object raw = value instanceof Wrapper ? ((Wrapper) value).unwrap() : null;

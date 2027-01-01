@@ -183,6 +183,20 @@ export function parseJsonObject(raw: unknown, path: string): JsonObject {
   return value;
 }
 
+export function parseStringMap(raw: unknown, path: string): Record<string, string> {
+  if (!isPlainObject(raw)) {
+    throw new Error(`rhino-local: ${path} is not an object`);
+  }
+  const map: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== "string") {
+      throw new Error(`rhino-local: ${path}.${key} must be a string`);
+    }
+    map[key] = value;
+  }
+  return map;
+}
+
 function describeType(value: unknown): string {
   if (value === null) {
     return "null";

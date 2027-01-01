@@ -244,6 +244,123 @@ describe("OIDC claims matches the live capture", () => {
   }, 60_000);
 });
 
+/** Measured on next-gen scripts, 2027-01-01 (identity) and 2026-12-27 (session). */
+describe("OIDC claims scripts that write", () => {
+  let runner: RhinoRunner;
+  beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);
+  afterAll(async () => { await runner?.close(); }, 30_000);
+  const run = (script: string, given: Record<string, unknown>, expected: Record<string, unknown>) =>
+    runCase(runner, defineCase({
+      name: "writes", context: "OIDC_CLAIMS", script,
+      given: { engine: "next-gen", ...given }, expect: expected,
+    } as never));
+  const faults = async (script: string, given: Record<string, unknown>) => {
+    const error = await run(script, given, {}).then(() => null, (e: unknown) => e);
+    return ((error as CaseRunError).response.emulation?.faults ?? []).map((f) => f.id);
+  };
+  const identity = { name: "user-1", attributes: { mail: ["a@example.com"], description: ["old"] } };
+
+  it("identity.store() persists what setAttribute and addAttribute hold, and only then", async () => {
+    const { verdict } = await run(`
+      var read = function (name) { return String(identity.getAttributeValues(name)); };
+      var seen = [];
+      seen.push(typeof identity.setAttribute("description", ["new"]), read("description"));
+      seen.push(typeof identity.addAttribute("street", "s" + seen.length), read("street"));
+      seen.push(typeof identity.store(), read("description"), read("street"));
+      identity.store();
+      identity.setAttribute("description", []);
+      identity.store();
+      seen.push(read("description"));
+      ({ values: { seen: seen.join("|") } });`, { identity }, {
+      oidc: { userinfo: { seen: "undefined|[old]|undefined|[]|undefined|[new]|[s2]|[]" } },
+      identityWrites: [
+        { identity: "user-1", attribute: "description", values: ["new"] },
+        { identity: "user-1", attribute: "street", values: ["s2"] },
+        { identity: "user-1", attribute: "description", values: [] },
+      ],
+    });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
+  it.each<[string, string, number]>([
+    ["displayName", '["a", "b"]', 65], ["fr-attr-str1", '["a", "b"]', 65], ["fr-attr-int1", '["abc"]', 21], ["fr-idm-custom-attrs", '["{", "{"]', 21],
+    ["sn", "[]", 65], ["cn", "[]", 65],
+  ])("identity.store() of %s %s throws as the directory refuses it, and writes nothing", async (name, values, code) => {
+    const attributes = { ...identity.attributes, sn: ["S"], [name]: ["was"] };
+    const { verdict } = await run(`
+      var said = "";
+      identity.setAttribute("description", ["new"]);
+      identity.setAttribute("${name}", ${values});
+      try { identity.store(); } catch (e) { said = String(e).replace(/^.*errorcode=/, ""); }
+      ({ values: { said: said, left: String(identity.getAttributeValues("description")) + identity.getAttributeValues("${name}") } });`,
+    { identity: { ...identity, attributes } }, { oidc: { userinfo: { said: String(code), left: "[old][was]" } } });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
+  it("identity.store() clears no inetUserStatus, and error 21 on two attributes is one error", async () => {
+    const { verdict } = await run(`
+      var said = [], store = function () { try { identity.store(); } catch (e) { said.push(String(e).replace(/^.*errorcode=/, "")); } };
+      identity.setAttribute("inetUserStatus", []); store();
+      identity.setAttribute("inetUserStatus", ["Active"]);
+      identity.setAttribute("fr-attr-int1", ["abc"]); identity.setAttribute("fr-idm-custom-attrs", ["{", "{"]); store();
+      ({ values: { said: said.join("|") } });`, { identity }, { oidc: { userinfo: { said: "InternalError: null|21" } } });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
+  it("fails a case that does not declare a stored write", async () => {
+    const { verdict } = await run(`identity.setAttribute("description", ["x"]); identity.store(); ({ values: {} });`, { identity }, {});
+    expect(verdict.mismatches.map((m) => m.channel)).toEqual(["identityWrites"]);
+  }, 60_000);
+
+  it.each([
+    ["identity.addAttribute()", `identity.addAttribute("mail", "b@example.com");`],
+    ["identity.setAttribute()", `identity.setAttribute("frUnindexedString1", ["x"]);`],
+    ["identity.store()", `identity.setAttribute("cn", ["a", "b"]); identity.store();`],
+    ["identity.store()", `identity.setAttribute("fr-attr-int1", ["042"]); identity.store();`],
+    ["identity.store()", `identity.setAttribute("fr-attr-int1", ["x"]); identity.setAttribute("fr-attr-str1", ["a", "b"]); try { identity.store(); } catch (e) {}`],
+    ...["zzNoSuch", "userPassword", "fr-idm-kbaInfo", "fr-attr-str999", "fr-idm-zzNoSuch"].map((name): [string, string] => ["identity.store()", `identity.setAttribute("${name}", ["v"]); try { identity.store(); } catch (e) {}`]),
+  ])("%s faults where AIC's answer is not known: %s", async (what, script) => {
+    expectHarnessFault(`oidc-claims-unmeasured/${what}`);
+    expect(await faults(`${script} ({ values: {} });`, { identity })).toContain(`oidc-claims-unmeasured/${what}`);
+  }, 60_000);
+
+  it("faults on a userPassword write even when the case seeds the attribute", async () => {
+    const id = "oidc-claims-unmeasured/identity.store()";
+    expectHarnessFault(id);
+    expect(await faults(`identity.setAttribute("userPassword", ["v"]); identity.store(); ({ values: {} });`,
+      { identity: { ...identity, attributes: { userPassword: [] } } })).toContain(id);
+  }, 60_000);
+
+  it("seeds the session of a code exchange", async () => {
+    const { verdict } = await run(`
+      var was = [typeof session, session.getProperty("tier"), session.getProperty("zz"), String(requestProperties.requestParams.grant_type)];
+      session.setProperty("tier", "silver");
+      session.setProperty("AuthLevel", 7);
+      ({ values: { was: was.join("|"), now: session.getProperty("tier") } });`,
+    { oidc: { sessionProperties: { tier: "gold", UserId: "user-1" } } }, {
+      oidc: { userinfo: { was: "object|gold||[authorization_code]", now: "silver" } },
+      sessionProperties: { changed: { tier: "silver" }, added: { AuthLevel: "7" } },
+    });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
+  it("has no session on another grant, and faults on a property only AM knows", async () => {
+    const none = await run(`({ values: { s: typeof session } });`, {}, { oidc: { userinfo: { s: "undefined" } } });
+    expect(none.verdict.pass, none.verdict.summary).toBe(true);
+    const userinfo = { params: { grant_type: ["authorization_code"] }, uri: "https://am.example.com/am/oauth2/alpha/userinfo?redirect=/access_token" };
+    const there = await run(`({ values: { s: typeof session } });`, { request: userinfo }, { oidc: { userinfo: { s: "undefined" } } });
+    expect(there.verdict.pass, there.verdict.summary).toBe(true);
+    const two = await run(`({ values: { s: typeof session } });`, { request: { params: { grant_type: ["authorization_code", "password"] } } }, { oidc: { userinfo: { s: "undefined" } } });
+    expect(two.verdict.pass, two.verdict.summary).toBe(true);
+    const code = { request: { params: { grant_type: ["authorization_code"] } } };
+    for (const [given, name] of [[{ oidc: { sessionProperties: {} } }, "UserId"], [code, "tier"]] as const) {
+      const id = `oidc-claims-unmeasured/session.getProperty("${name}")`;
+      expectHarnessFault(id);
+      expect(await faults(`session.getProperty("${name}"); ({ values: {} });`, given)).toContain(id);
+    }
+  }, 60_000);
+});
+
 describe("one JVM running OIDC claims cases between other contexts' cases", () => {
   let runner: RhinoRunner;
   beforeAll(async () => { runner = await RhinoRunner.spawn(); }, 60_000);

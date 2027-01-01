@@ -2323,7 +2323,9 @@ in `docs/api/18-internal-roles.md`, "Links from managed objects".
 reference keys. `<f>/<name>` on a has-one gives `<name>`, `_rev` and `_id`. On the throwaway
 has-many it gave only `_rev` and `_id`. On a mapped relationship, such as the stock ones, both
 selectors add `_refResourceRev`; `<f>/<name>` gives the field on a has-one and still leaves it
-out on a has-many. `*_ref` selects every relationship. Queries and script reads agree.
+out on a has-many. `*_ref` selects every relationship. Queries and script reads agree. What
+`<name>` gives when it is itself a relationship or a virtual property is in
+"Fields of a linked record" below.
 
 **Subresource routes** (`managed/T/<id>/<f>`):
 
@@ -2384,6 +2386,59 @@ returns 200, the link change stays, and the notified record's computed values st
 | `PATCH` naming one             | `object` and `oldObject` hold only that one (`null` in `oldObject` when it was unset)                          |
 | `PUT` naming one               | `onUpdate`'s `object` is the content; `oldObject` holds that one with its old value                            |
 | `DELETE`                       | `onDelete`, `postDelete` and `onSync` get **every** relationship property, `null` or `[]` when empty           |
+
+### Fields of a linked record (verified 2027-01-01)
+
+`_fields=<f>/<name>`, where `<name>` is a relationship or a virtual property of the linked record.
+Measured on three throwaway types linked A → B → C, and on `alpha_user`'s `manager` and `reports`.
+
+**Through the parent, on a has-one.** `_rev` and `_id` are always added. Besides them:
+
+| `<name>` in the linked record                                            | Adds                                                                  |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| a relationship that is not `returnByDefault`, set or unset               | nothing                                                               |
+| a `returnByDefault` relationship                                         | its plain references; `null` or `[]` when unset                       |
+| a property computed by `queryConfig`, `returnByDefault` or not           | its value; with none, `[]` on a generic type, `null` on a mapped one  |
+| a virtual property with an `onRetrieve`                                  | its value when `returnByDefault`, otherwise nothing                   |
+| an unknown name, or a private property over REST (an IDM script sees it) | nothing                                                               |
+| `<name>/<more>` of a relationship or a computed property                 | the same as `<name>`: a path never goes through a second relationship |
+| `<name>/<more>` of an object                                             | the whole object                                                      |
+| `<name>/<index>` of an array, `_id`, `_ref`, `_refProperties`            | nothing                                                               |
+
+So `manager/manager`, `manager/reports` and `manager/roles` add nothing, and
+`manager/effectiveRoles` gives the value.
+
+- `<f>/*` gives the default fields, the `returnByDefault` relationships, and the computed properties
+  that are **not** `returnByDefault` as well. `*_ref/*` leaves those last ones out. On a has-one,
+  `<f>/*_ref` acts as `<f>/*`.
+- On a has-many, `<f>/<anything but *>` adds only `_rev` and `_id`, whatever it names, unless **any**
+  relationship in the same `_fields` has `/*`. Then every has-many named with a path is expanded as
+  with its own `/*`, the computed properties that are not `returnByDefault` included:
+  `many/name,o1/*` and `*_ref/*,o1/*` both gave them. A bare `many` beside `o1/*` stays plain
+  references, `o1/*_ref` and `*,o1/*` expand no has-many, and a has-one beside a `/*` gives only what
+  it names.
+- `*_ref/<name>` acts as `<f>/<name>` on every relationship.
+- The answers to `PATCH`, `PUT` and `POST` with `_fields`, a query, and an IDM script's read agree,
+  apart from the next point.
+
+**A has-one can come back as an array.** When the value of an expanded has-one includes a
+`returnByDefault` has-one that is set, a REST response for a single record gives the has-one as a
+JSON **array of its values, without their names**: `_ref`, `_refResourceCollection`,
+`_refResourceId`, `_refProperties`, the linked record's own fields in schema order, `_rev`, `_id`,
+then its `returnByDefault` relationships. `GET`, `PATCH`, `PUT` and a create do it. A query, an IDM
+script's read, a has-many, and a has-one whose inner has-one is unset don't. No stock `alpha_user`
+relationship is `returnByDefault`, so the stock links never show it. An AM script's `openidm.read`
+was not measured.
+
+**On the link's own route** (`managed/T/<id>/<f>`, `…/<f>/<edge id>`, and a query of `<f>`) every
+relationship named is returned, `returnByDefault` or not, as plain references (`null` or `[]` when
+unset). `<name>/<more>` of a relationship or a computed property gives the same as `<name>`, and
+`<name>/<more>` of an object gives **only that member**, and the object's own `_id` and `_rev` when
+it has them. `*` gives the default fields without the
+computed properties that are not `returnByDefault`; `*,<name>` adds those it names; `*_ref` gives
+every relationship. A scripted virtual property that is not `returnByDefault`, a private property
+and an unknown name add nothing. `_refResourceRev` is added, except where `_fields` is `_id` or
+`_ref` alone.
 
 ### Computed properties (verified 2026-12-27)
 

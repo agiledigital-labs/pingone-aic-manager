@@ -163,7 +163,7 @@ export function judgeSocialIdp(
   if (effect === undefined) {
     return [
       miss("socialIdp", "socialIdp", "a recorded result", "<none>",
-        "socialIdp: the runner recorded no result for a social IdP profile transformation case"),
+        "socialIdp: the runner recorded no result for a social hook case"),
     ];
   }
   const want = expect.socialIdp ?? {};

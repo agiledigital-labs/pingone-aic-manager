@@ -111,7 +111,7 @@ final class AmClassShutter implements ClassShutter {
    * script cannot name it, exactly as it cannot name an engine class.
    */
   private static boolean presentation(String fullClassName) {
-    return fullClassName.equals("SequenceFacade");
+    return fullClassName.equals("SequenceFacade") || fullClassName.equals("MapFacade");
   }
 
   @Override

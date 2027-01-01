@@ -454,6 +454,24 @@ function __rhinoLocalCtxJsonSafe(value, nested, path) {
   return ok;
 }
 
+// A script's own object, whatever its values are: Object.prototype (or no
+// prototype) and enumerable data properties only.
+function __rhinoLocalCtxIsPlainRecord(value) {
+  var proto;
+  if (value === null || typeof value !== "object" || Array.isArray(value) || __rhinoLocalListItems(value) !== null) {
+    return false;
+  }
+  try {
+    proto = Object.getPrototypeOf(value);
+    return (proto === Object.prototype || proto === null) && Object.getOwnPropertyNames(value).every(function (name) {
+      var own = Object.getOwnPropertyDescriptor(value, name);
+      return "value" in own && own.enumerable;
+    });
+  } catch (e) {
+    return false;
+  }
+}
+
 // A JSON object (not array) by the same rule.
 function __rhinoLocalCtxIsJsonObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) && __rhinoLocalCtxPlainJson(value);
@@ -491,14 +509,82 @@ function __rhinoLocalCtxCopy(value) {
 // in the access-token and OIDC claims contexts (2026-11-10); where a member
 // was measured in only one, the caller's `opts` says so.
 
+// The directory's rules for what a user's store() writes, as the decision
+// node's identity applies them (docs/api/14, "What store() writes"): all of it
+// is checked before any is applied.
+function __rhinoLocalCtxCheckStore(pending, names) {
+  var codes = [];
+  var add = function (code) {
+    if (codes.indexOf(code) === -1) { codes.push(code); }
+  };
+  names.forEach(function (name) {
+    if (/^userPassword$/i.test(name)) {
+      throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + name + ", which AM keeps and reads back as a hash,");
+    }
+    // IDM holds no cn, so the layouts leave it out; the directory requires one.
+    var layout = __rhinoLocalIdentityLayout(name) ||
+      (/^cn$/i.test(name) ? { none: "violation", one: "scalar", many: "unmeasured", syntax: null } : null);
+    var given = pending[name];
+    if (layout === null) {
+      return;
+    }
+    var rule = given.length === 0 ? layout.none : given.length === 1 ? layout.one : layout.many;
+    if (rule === "null error") {
+      throw new InternalError("null");
+    }
+    if (rule === "unmeasured") {
+      throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + given.length + " values of " + JSON.stringify(name));
+    }
+    var refused = false;
+    given.forEach(function (value) {
+      var result = __rhinoLocalIdentityConvert(layout.syntax, value);
+      if (result.unmeasured) {
+        throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + JSON.stringify(value) + " in " + JSON.stringify(name) + " (" + result.unmeasured + ")");
+      }
+      if (result.code !== undefined) {
+        refused = true;
+        add(result.code);
+      }
+    });
+    // Malformed text in the custom attributes' JSON wins over its cardinality.
+    if (rule === "violation" && !(layout.syntax === "bag" && refused)) {
+      add(65);
+    }
+  });
+  if (codes.length > 1) {
+    throw __rhinoLocalCtxUnmeasured("identity.store()", "of values that break two directory rules at once (ldap errorcodes " + codes.join(" and ") + ")");
+  }
+  if (codes.length === 1) {
+    throw __rhinoLocalIdentityUpdateError(codes[0]);
+  }
+}
+
 // `opts.tag`: the measured Object.prototype.toString tag (`"JavaObject"` for
 // may-act, 2026-11-10). Absent, the tag stays unmeasured and faults, as it
 // did before that option existed. `opts.writes`: setAttribute and store are
 // measured (access-token modification, 2026-11-14). setAttribute is not
 // visible until store(); user store records one identityWrites entry per attribute.
 // opts.kind distinguishes the measured agent refusal from user persistence.
-// addAttribute stays unmeasured.
+// A list of none clears the attribute (docs/api/14), and `opts.adds`: so does
+// addAttribute of an attribute with no value (OIDC claims, 2027-01-01).
 function __rhinoLocalCtxBuildIdentity(seed, opts) {
+  // store() throws for a name AM does not know, and these are IDM's names.
+  // Which others a tenant's AM knows is not here, so the case says.
+  var known = function (name) {
+    return Object.prototype.hasOwnProperty.call(seed.attributes, name) ||
+      Object.keys(__rhinoLocalIdentityPolicy.standard).indexOf(__rhinoLocalIdentityPolicy.canonicalName(name)) !== -1 ||
+      __rhinoLocalIdentityPolicy.families.some(function (family) { return family[0].test(name); }) ||
+      /^(cn|fr-idm-custom-attrs)$/i.test(name);
+  };
+  var amName = function (method, name) {
+    if (typeof name !== "string") {
+      throw __rhinoLocalCtxUnmeasured("identity." + method + "()", "with a " + typeof name + " attribute name");
+    }
+    if (name === "userName" || /^(custom_|fr(Unindexed|Indexed)(String|Multivalued|Integer|Date)[0-9]+$)/.test(name)) {
+      throw __rhinoLocalCtxUnmeasured("identity." + method + "()",
+        "of " + JSON.stringify(name) + ", an IDM property name; use the AM attribute's name (docs/api/14)");
+    }
+  };
   // Measured 2026-11-10: String(identity) is the wrapper's Java toString
   // (class@hash) while identity.toString() is "Cannot find function
   // toString", so the view has no toString at all and converts through
@@ -528,12 +614,9 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
     __rhinoLocalCtxMethod(identity, "identity", ngCls, "setAttribute", 2, function (name, values) {
       var copy = [];
       var i;
-      if (typeof name !== "string") {
-        throw __rhinoLocalCtxUnmeasured("identity.setAttribute()", "with a " + typeof name + " attribute name");
-      }
-      if (!Array.isArray(values) || values.length === 0) {
-        throw __rhinoLocalCtxUnmeasured("identity.setAttribute()",
-          "with a value that is not a non-empty array of strings");
+      amName("setAttribute", name);
+      if (!Array.isArray(values)) {
+        throw __rhinoLocalCtxUnmeasured("identity.setAttribute()", "with a value that is not an array of strings");
       }
       for (i = 0; i < values.length; i += 1) {
         // Measured on this wrapper class in a journey (2026-12-27, docs/api/14).
@@ -550,6 +633,22 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
       });
       return undefined;
     });
+    if (opts.adds) {
+      __rhinoLocalCtxMethod(identity, "identity", ngCls, "addAttribute", 2, function (name, value) {
+        amName("addAttribute", name);
+        if (typeof value !== "string") {
+          throw __rhinoLocalCtxUnmeasured("identity.addAttribute(" + __rhinoLocalArgShape(arguments) + ")");
+        }
+        if (Object.prototype.hasOwnProperty.call(pending, name) ||
+          (Object.prototype.hasOwnProperty.call(attrs, name) && attrs[name].length > 0)) {
+          throw __rhinoLocalCtxUnmeasured("identity.addAttribute()", "to an attribute that has a value or a write waiting");
+        }
+        Object.defineProperty(pending, name, {
+          value: [String(value)], enumerable: true, configurable: true, writable: true,
+        });
+        return undefined;
+      });
+    }
     __rhinoLocalCtxMethod(identity, "identity", ngCls, "store", 0, function () {
       // Measured 2026-11-15: client_credentials resolves an agent identity.
       // AM accepts pending attributes but its Agents plugin refuses store().
@@ -564,6 +663,13 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
       var names = Object.keys(pending);
       var i;
       var stored;
+      for (i = 0; i < names.length; i += 1) {
+        if (!known(names[i])) {
+          throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + JSON.stringify(names[i]) +
+            ": AM throws an IdentityUpdateException for an attribute it does not know; for one the tenant has, give it in given.identity.attributes, [] when it has no value");
+        }
+      }
+      __rhinoLocalCtxCheckStore(pending, names);
       for (i = 0; i < names.length; i += 1) {
         stored = pending[names[i]].slice();
         Object.defineProperty(attrs, names[i], {
@@ -583,11 +689,104 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
     return ngCls + "@rhino-local";
   });
   __rhinoLocalCtxFaulting(identity, "identity", (writes ? [] : ["setAttribute", "store"]).concat(
-    ["addAttribute", "getClass", "hashCode", "equals", "wait", "notify", "notifyAll"]));
+    writes && opts.adds ? [] : ["addAttribute"], ["getClass", "hashCode", "equals", "wait", "notify", "notifyAll"]));
   __rhinoLocalCtxToJSON(identity, "identity");
   // The tag is unmeasured except where the caller measured one (Sol ctx r2 P2-5).
   __rhinoLocalCtxTag(identity, opts && opts.tag ? opts.tag : null, "identity");
   return __rhinoLocalCtxWatch(identity, "identity");
+}
+
+// The `session` of a script an authorization-code exchange runs (measured
+// 2026-12-27, docs/api/12). `read(name)` answers a string or null and
+// `write(name, text)` keeps one: the journey emulator's are its live session's.
+function __rhinoLocalCtxBuildSession(read, write) {
+  var held = {};
+  var label = "org.forgerock.openam.scripting.api.ScriptedSession";
+  var unmeasured = function (what) {
+    return __rhinoLocalCtxUnmeasured("session." + what);
+  };
+  var named = function (method, name) {
+    if (typeof name === "string") {
+      return name;
+    }
+    // A one-element list reads as its element's text.
+    if (method === "getProperty" && Array.isArray(name) && name.length === 1 && typeof name[0] === "string") {
+      return name[0];
+    }
+    throw unmeasured(method + "() with a name that is not a string");
+  };
+  // What for...in lists, in its order. Each is defined below.
+  var listed = [
+    "getClass", "wait", "getProperty", "hashCode", "setProperty", "equals", "notifyAll", "property", "toString",
+    "class", "notify",
+  ];
+  var text = function () {
+    return label + "@5e5510a1";
+  };
+  listed.forEach(function (name) {
+    held[name] = undefined;
+  });
+  __rhinoLocalCtxMethod(held, "session", label, "getProperty", 1, function (name) {
+    return read(named("getProperty", name));
+  }, true);
+  __rhinoLocalCtxMethod(held, "session", label, "setProperty", 2, function (name, value) {
+    if (typeof value !== "string" && !(typeof value === "number" && isFinite(value) && value % 1 === 0)) {
+      throw unmeasured("setProperty() with a value that is neither a string nor a whole number");
+    }
+    write(named("setProperty", name), String(value));
+    return undefined;
+  }, true);
+  __rhinoLocalCtxTag(held, "JavaObject", "session");
+  __rhinoLocalCtxFaulting(held, "session", ["getClass", "wait", "hashCode", "equals", "notifyAll", "notify"]);
+  __rhinoLocalHide(held, "toString", text);
+  Object.defineProperty(held, "class", {
+    get: function () {
+      throw unmeasured("class");
+    },
+  });
+  listed.forEach(function (name) {
+    Object.defineProperty(held, name, { enumerable: true });
+  });
+  __rhinoLocalHide(held, "toJSON", text);
+  // The Java object has no Object prototype.
+  __rhinoLocalHide(held, "hasOwnProperty", undefined);
+  // Assigning to one or deleting one is a fault, found when the script ends.
+  return __rhinoLocalCtxWatch(held, "session");
+}
+
+// A case's session: `properties` is the fixture, or undefined when the case
+// gives none. `where` names the key that gives it, and `owned` lists the
+// properties AM itself sets, whose values only the case can know.
+function __rhinoLocalCtxSeedSession(properties, owned, where) {
+  var held = __rhinoLocalClone(properties || {});
+  __rhinoLocal.sessionProperties = held;
+  __rhinoLocal.initialSessionProperties = __rhinoLocalClone(held);
+  return __rhinoLocalCtxBuildSession(function (name) {
+    if (Object.prototype.hasOwnProperty.call(held, name)) {
+      return held[name];
+    }
+    if (properties === undefined || owned.indexOf(name) !== -1) {
+      throw __rhinoLocalCtxUnmeasured("session.getProperty(" + JSON.stringify(name) + ")",
+        properties === undefined
+          ? "without a session fixture; give the session's properties in " + where
+          : "of a property AM sets itself; give its value in " + where);
+    }
+    return null;
+  }, function (name, value) {
+    if (name !== "AuthLevel" && owned.indexOf(name) !== -1) {
+      throw __rhinoLocalCtxUnmeasured("session.setProperty(" + JSON.stringify(name) + ", …)", "of a property AM owns");
+    }
+    Object.defineProperty(held, name, { value: value, enumerable: true, configurable: true, writable: true });
+  });
+}
+
+// The session's properties as the case asserts them. __rhinoLocalHarvest
+// drops them for a script that assigns `outcome`, which means nothing here.
+function __rhinoLocalCtxHarvestSession(effects) {
+  effects.sessionProperties = {
+    initial: __rhinoLocal.initialSessionProperties,
+    final: __rhinoLocalClone(__rhinoLocal.sessionProperties),
+  };
 }
 
 // The scopes binding: a real Java list of the scope strings.

@@ -19,7 +19,7 @@ import { comparesEqual, filterFields, integer, listedIds, positive, stringPolicy
 import type { Invocation, Scripts } from "./scripts.ts";
 import type { DeclaredSyncs } from "./sync.ts";
 import type { Document, ManagedType, PolicyEvaluator, RestRequest } from "./types.ts";
-import { computed, type Far, isPrivate, isVirtual, keptByPut, type Lane, unsetRelationship, view } from "./visibility.ts";
+import { besideLink, computed, type Far, isPrivate, isVirtual, keptByPut, type Lane, unsetRelationship, view } from "./visibility.ts";
 
 /** The encoded password body is unmeasured beyond its shape; its HMAC key is the id source, random unless seeded. */
 const PASSWORD_BODY_ASSUMED = "opaque password body uses 70 hex characters from an HMAC-SHA512 keyed by the IDM id source (random unless seeded); commit timing is unmeasured";
@@ -68,7 +68,9 @@ type Plan = { readonly record: string; readonly changes: readonly Change[] };
 type Touched = { readonly by: Relation; readonly link: Link };
 
 /** What the caller of an update sees of its relationships. */
-type Shown = { readonly named: boolean; readonly changedByPatch: boolean };
+type Shown = { readonly named?: boolean; readonly changedByPatch?: boolean;
+  /** One of a query's page. */
+  readonly page?: boolean };
 
 /** Where the errors of a missing, taken or changed record were measured. */
 /** The realm types every tenant has, whose records are directory identities. */
@@ -335,7 +337,7 @@ export class ManagedStore {
   }
 
   private async read(type: ManagedType, id: string, op: Operation, readHook = true, selectors = fields(op.request.query?._fields)): Promise<Document> {
-    return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op);
+    return this.projectVisible(type, await this.retrieve(type, id, op, readHook, selectors), selectors, op, { page: !readHook });
   }
 
   /** Whether a link to the record shows. One to a managed record that is not there does not. */
@@ -384,17 +386,37 @@ export class ManagedStore {
     return relations(type).filter((one) => heads.has(one.name) || heads.has("*_ref") || everything && one.byDefault);
   }
 
-  /** The default fields of a record at the other end of a link, without its own relationships. */
+  /** The record at the other end of a link, as `op`'s caller may see it. */
   private far(record: string, op: Operation, mapped: boolean): Far | undefined {
-    if (isInternalRole(record)) return { fields: { ...this.role(record), privileges: null, temporalConstraints: null }, revision: mapped, undecided: new Set([ROLE_MEMBERS]) };
+    if (isInternalRole(record)) {
+      return { fields: { ...this.role(record), privileges: null, temporalConstraints: null }, late: new Set(), computed: new Set(), links: [], revision: mapped,
+        undecided: new Map([[ROLE_MEMBERS, { why: "naming", byDefault: false }]]) };
+    }
     const stored = this.records.get(record);
     const type = this.typeOf(collectionOf(record).slice("managed/".length));
     if (!stored || !type) return undefined;
-    const fields = this.projectVisible(type, stored, [], op);
-    const links = relations(type).map((one) => one.name);
-    for (const name of links) delete fields[name];
-    const undecided = Object.entries(type.schema.properties).filter(([, config]) => isVirtual(config) && config.returnByDefault !== true).map(([name]) => name);
-    return { fields, revision: mapped, undecided: new Set([...undecided, ...links]) };
+    const late = new Set<string>(), derived = new Set<string>(), undecided = new Map<string, { why: string; byDefault: boolean }>();
+    for (const [name, config] of Object.entries(type.schema.properties)) {
+      const byDefault = config.returnByDefault === true;
+      if (computed(type, config)) {
+        derived.add(name);
+        if (!byDefault) late.add(name);
+      } else if (isVirtual(config)) {
+        // Measured: one with an onRetrieve is run where it is returnByDefault and adds nothing where it is not.
+        if (byDefault && config.onRetrieve !== undefined) undecided.set(name, { why: "returning the scripted property", byDefault });
+        else if (!byDefault && config.onRetrieve === undefined && (stored[name] ?? null) !== null) undecided.set(name, { why: "naming the stored virtual property", byDefault });
+      }
+    }
+    const visible = this.projectVisible(type, stored, [], op), named = late.size > 0 ? this.projectVisible(type, stored, [...late], op) : {};
+    const all = { ...visible, ...named }, fields: Document = {};
+    const links = relations(type).filter((one) => this.lane(op) === "script" || !isPrivate(type.schema.properties[one.name]));
+    for (const name of new Set([...Object.keys(type.schema.properties), ...Object.keys(all)])) {
+      if (!Object.hasOwn(all, name) || relation(type, name)) continue;
+      const value = all[name]!;
+      setOwn(fields, name, derived.has(name) && this.wide(type) && Array.isArray(value) && value.length === 0 ? null : value);
+    }
+    const attached = this.attach(record, {}, links);
+    return { fields, late, computed: derived, revision: mapped, undecided, links: links.map(({ name, byDefault }) => ({ name, byDefault, value: attached[name]! })) };
   }
 
   /** An internal role's own fields, as a read through a link shows them. */
@@ -628,7 +650,7 @@ export class ManagedStore {
   private projectVisible(type: ManagedType, object: Document, selectors: string[], op: Operation, shown?: Shown): Document {
     if (type.name === "bravo_user" && typeof object.password === "string") missing(this.evidence, "bravo_user password semantics");
     const result = view(type, object, selectors, { lane: this.lane(op), wide: this.wide(type), changedByPatch: shown?.changedByPatch === true,
-      attachedOnly: shown?.named === true, far: (record, through) => this.far(record, op, this.mapped(type, through)) }, this.evidence);
+      attachedOnly: shown?.named === true, single: shown?.page !== true, far: (record, through) => this.far(record, op, this.mapped(type, through)) }, this.evidence);
     if (type.name === "bravo_user") this.evidence.assumed("a bravo_user without a password reads as an alpha_user without one does");
     else if (type.name !== "alpha_user") return result;
     if (op.internal && op.journey) {
@@ -1225,25 +1247,23 @@ export class ManagedStore {
     for (const name of mistyped(by, properties)) missing(this.evidence, `managed relationship: ${by.type.name}/${by.name}: a _refProperties/${name} of the wrong type on a link's own route`, "idm-relationship/route");
   }
 
-  /** A link as its own route returns it. Any `_fields` adds `_refResourceRev`; those of the linked record add to it. */
+  /** A link as its own route returns it. `_fields` adds `_refResourceRev` and what it names of the linked record. */
   private ownShape(link: Link, selectors: readonly string[], op: Operation): Document {
     const { _id, _rev, _ref, _refProperties, ...ids } = reference(link, true) as Record<string, JsonValue>;
     const far = this.farShape(link.far, selectors, op);
     if (!far) return { _id: _id!, _rev: _rev!, _ref: _ref!, ...ids, _refProperties: _refProperties! };
+    const only = selectors.length === 1 ? selectors[0]!.replace(/^\//, "") : undefined;
+    if (only === "_id" || only === "_ref") {
+      this.evidence.measured("_fields naming _id alone, or _ref alone, on a link's own route returns no other reference key", RELATIONSHIPS);
+      return { _id: _id!, _rev: _rev!, ...(only === "_ref" ? { _ref: _ref! } : {}) };
+    }
     return { _id: _id!, _rev: _rev!, ...ids, ...far, _ref: _ref!, _refProperties: _refProperties! };
   }
 
   /** What `_fields` adds of the linked record to a link's own shape. */
   private farShape(record: string, selectors: readonly string[], op: Operation): Document | undefined {
     const far = selectors.length > 0 ? this.far(record, op, true) : undefined;
-    if (!far) return undefined;
-    this.evidence.measured("_fields on a link's own route adds _refResourceRev and the linked record's fields that it names", RELATIONSHIPS);
-    const picked: Document = {}, undecided = selectors.map((one) => pointerParts(one)[0]!).find((name) => far.undecided.has(name));
-    if (undecided !== undefined) missing(this.evidence, `_fields naming the virtual property or relationship ${undecided} of a linked record`, "idm-relationship/read");
-    for (const name of selectors.includes("*") ? Object.keys(far.fields) : selectors.map((one) => one.replace(/^\//, ""))) {
-      if (name !== "_id" && name !== "_rev" && Object.hasOwn(far.fields, name)) setOwn(picked, name, far.fields[name] as JsonValue);
-    }
-    return { _refResourceRev: far.fields._rev ?? null, ...picked };
+    return far && { _refResourceRev: far.fields._rev ?? null, ...besideLink(far, selectors, this.evidence) };
   }
 
   private queryLinks(type: ManagedType, key: string, by: Relation, op: Operation): Document {
@@ -1449,7 +1469,7 @@ export class ManagedStore {
     } else {
       this.evidence.measured("ordinary managed query runs no hooks");
       rows = rows.map((row) => {
-        return this.projectVisible(type, this.attach(this.key(type, String(row._id)), row, this.selected(type, selectors)), selectors, op);
+        return this.projectVisible(type, this.attach(this.key(type, String(row._id)), row, this.selected(type, selectors)), selectors, op, { page: true });
       });
     }
     const result: Document = { result: rows, resultCount: rows.length, pagedResultsCookie: cookie,

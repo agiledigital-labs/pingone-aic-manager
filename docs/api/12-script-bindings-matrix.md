@@ -2000,6 +2000,15 @@ and `getAudience()` is a JavaList of the same elements in the same order.
 After `null`, `getField` is `null` and `getAudience()` is an empty JavaList.
 `removeField` changes neither.
 
+**An empty array** (verified 2027-01-01, `client_credentials` and
+`authorization_code`): `setField("aud", [])` returns `undefined`; `getField`
+is then `[]` and `getAudience()` an empty JavaList. The token is issued with
+`"aud": []`, HTTP 200. A later string write replaces it, and `[]` after a
+two-element write leaves `[]`. `[""]` is issued as `[""]` and `""` as `""`.
+The refresh and id tokens keep the client id as their `aud`, userinfo accepts
+the token, a refresh starts again from the client id, and introspection answers
+active with no `aud`.
+
 A string is issued as a string, not wrapped in an array. An array is issued
 as an array. `null` removes the claim. There is no `removeField` method.
 
@@ -2328,6 +2337,25 @@ script returns it.
 `claimsParameterSupported: false`, and the client override block has no such
 field. Measuring a populated one needs a realm-wide change, which was not made.
 
+### OIDC claims: writing through `identity` (verified 2027-01-01)
+
+Next-gen claims scripts, on a code exchange, a password grant, a refresh and a
+userinfo call, which all behaved alike. Throwaway client, script and user, since
+deleted; the managed record was read back after each run.
+
+| Call                                                    | Result                                                                                                                                                       |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `setAttribute("description", ["v"])`                    | returns `undefined`; `getAttributeValues` still gives the old value                                                                                          |
+| then `store()`                                          | returns `undefined`; the wrapper and the managed record have the new value                                                                                   |
+| two attributes, one `store()`                           | both persist                                                                                                                                                 |
+| `store()` with nothing waiting                          | nothing changes                                                                                                                                              |
+| `setAttribute("description", [])`, `store()`            | the wrapper reads `[]`; the managed record has no `description`                                                                                              |
+| `addAttribute("description", "v")` when it has no value | `undefined`; not visible until `store()`, then `["v"]`                                                                                                       |
+| `setAttribute` of an unknown name, `store()`            | `store()` throws a catchable `IdentityUpdateException`: `Exception persisting attribute: Illegal arguments: One or more required arguments is null or empty` |
+| `store()`, then the script throws                       | 500 `server_error`, `Error running OIDC claims plugin`; the stored value stays                                                                               |
+
+Not measured: `addAttribute` on an attribute that has a value.
+
 ### `AMIdentity.getAttribute` returns a HashSet (verified 2026-09-10)
 
 The 2026-08-27 sweep proved the two getters **resolve**. It never asked what
@@ -2435,13 +2463,16 @@ engines except where noted.
 | ------------------------------------------------------------------------------ | ---------------------------------- |
 | a plain object (`{}` included)                                                 | accepted; the handler receives it  |
 | legacy: `new org.forgerock.json.JsonValue(m)`, `m` a `java.util.LinkedHashMap` | accepted                           |
-| `undefined`, `null`, a string                                                  | journey fails, 401 `Login failure` |
+| `undefined`, `null`, a string, a number, a boolean, an array                   | journey fails, 401 `Login failure` |
 | an uncaught `throw`                                                            | journey fails, 401                 |
 
 - **Numbers become doubles**: `4` reaches the handler as `4.0`, and
   `[1, "b"]` as `[1.0, "b"]`.
-- **A top-level `undefined` property** arrives as `null`. A `null` stays
+- **An `undefined` property**, at any depth, arrives as `null`. A `null` stays
   `null`.
+- **Java values are accepted** (next-gen, 2027-01-01): `rawProfile` itself, and
+  a list or map read from it inside a returned object. A result with no `id`,
+  or a numeric, empty or `null` one, is accepted too.
 - **Node-state writes persist** to later nodes: `nodeState.putShared`,
   `nodeState.putTransient`, and on legacy `sharedState.put`.
 - **Legacy `org.forgerock.json.JsonValue.json(...)`** fails with
@@ -2469,7 +2500,113 @@ transformation's result. `normalizedProfile.givenName` is `undefined`, and
 `sharedState` and `transientState` are bound. Returning
 `new JsonValue(LinkedHashMap)` sets the managed object's attributes: the
 captured `givenName` reached the handler's `objectAttributes`. The emulator
-does not run this invocation.
+does not run this legacy invocation; the next-gen one is the next section.
+
+#### Values in `rawProfile` that are not strings (next-gen, verified 2027-01-01)
+
+`rawProfile` is the userinfo body, or the ID token's claims when the provider's
+`userInfoEndpoint` is empty. A throwaway claims script on the provider's client
+gave it every JSON type.
+
+| Profile value   | What the script reads                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| array           | a Java list, `[object JavaList]`; `String` gives `[1.0, 2.5, -3.0]`; `Array.isArray` is `false`. `length`, `size()`, `get(i)`, `[i]`, `indexOf`, `contains`, `forEach`, `add` and assignment to an index work; an index past the end is `undefined`. `includes`, `map`, `filter`, `join` and `push` are `Cannot find function`. `[].concat(list)`, `Array.prototype.slice.call(list)` and `Array.from(list)` give a JS array; `for…in` lists the indexes |
+| object          | a Java map, `[object JavaMap]`; `String` gives `{ "a": 1.0, "b": { "c": [ "d" ] }, "n": null }`, and `{  }` when empty. Dot access, `in`, `Object.keys`, `keys()`, `size()` and `containsKey` work; a missing name is `undefined`; there is no `hasOwnProperty`                                                                                                                                                                                          |
+| boolean, number | a JS boolean or number: `7` prints `7`                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `null`          | `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+
+- **`JSON.stringify`** of the profile, or of a value in it, keeps every type,
+  integers included. The keys come in a Java hash set's order.
+- **The profile is writable.** `rawProfile.x = …`, `put` (returns `null` for a
+  new key) and `remove` (returns the old value) work. `delete rawProfile.x` has
+  no effect.
+- **`keySet()` and `entrySet()`** throw `Access to Java class
+"java.util.LinkedHashMap$LinkedKeySet" is prohibited.` and the same for
+  `"java.util.HashSet"`. `values()` is a Java list.
+
+### Social provider handler node (next-gen, verified 2027-01-01)
+
+`SOCIAL_PROVIDER_HANDLER_NODE`, evaluator `2.0`: the script on
+`SocialProviderHandlerNodeV2` itself, which runs after the provider's
+`transform`. AM refuses a `SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN` script
+there when the node is saved, with HTTP 400 `Data validation failed for the
+attribute, Transformation Script`.
+
+**Method.** The social login of the previous section, with throwaway OAuth 2.0
+and OIDC providers, a scripted decision node before the handler that put shared
+and transient markers, and one on each outcome that read the state. Every object
+was deleted and its deletion confirmed. The journey's side of it is in
+`docs/api/09-journeys.md`, "Social login nodes".
+
+#### Bindings
+
+- **Objects:** `normalizedProfile`, `nodeState`, `logger`, `httpClient`,
+  `requestParameters`, `requestHeaders`, `cacheManager`, `secrets`, `systemEnv`,
+  `openidm`, `utils`, `emailService`, `jwtAssertion`, `jwtValidator`, `policy`.
+- **Strings:** `selectedIdp`, `realm` (`/alpha`), `scriptName`, `cookieName`.
+  `require` is a function.
+- **Undefined:** `rawProfile`, `sharedState`, `transientState`,
+  `requestCookies`, `existingSession`, `callbacks`, `callbacksBuilder`,
+  `action`, `outcome`, `identity`, `session`, `idRepository`.
+- **`requestParameters`** has the query of the request that brought the user
+  back, without `code` and `state`: `authIndexType`, `authIndexValue`, the
+  provider's `client_id` and `iss`, AM's own `realm`, and a parameter the probe
+  added. Read in the transform.
+- **`logger.getName()`** is
+  `scripts.SOCIAL_PROVIDER_HANDLER_NODE.<script id>.(<script name>)`.
+- **`new java.util.HashMap()`** is a `TypeError`: `[JavaPackage
+java.util.HashMap] is not a function, it is object.`
+
+`normalizedProfile` is what the transform returned, and its type follows from
+that:
+
+- **A next-gen transform that returned a script object** gives a plain object
+  (`[object Object]`, real arrays, no `get`).
+- **A next-gen transform that returned `rawProfile`, or a legacy transform**,
+  gives a Java map (`[object JavaMap]`): `get(missing)` is `null`, `.missing` is
+  `undefined`, and there is no `hasOwnProperty`, `isDefined` or `asMap`.
+
+#### What either hook's `nodeState` sees
+
+Both next-gen hooks see two keys, `selectedIdp` and `expectProfileInformation`
+(`true`), whether the provider is OAuth 2.0 or OIDC. Everything else is
+`isDefined` false and `get`/`getObject` `null`: `claims_set`, `socialOAuthData`,
+`id_token`, `idToken`, `access_token`, `realm`, `provider`, `code_verifier`, and
+the shared and transient markers the node before had put. A key a hook puts is
+not readable later in that hook, nor in the handler script when the transform
+put it, but the next node has it.
+
+A legacy transform's `nodeState` sees the same two keys. Its `sharedState` is a
+Java map that also holds `id_token`, `access_token`, `realm`, `provider`,
+`state`, `code_verifier`, the earlier nodes' shared keys, and `claims_set` and
+`nonce` for an OIDC provider. `socialOAuthData` and `idToken` are not there, and
+`transientState` is empty.
+
+#### What AM does with the handler script's result
+
+The completion value becomes the node's `objectAttributes`.
+
+| Completion value, or what the script did                      | Outcome                                                |
+| ------------------------------------------------------------- | ------------------------------------------------------ |
+| a plain object, `{}` included, or `normalizedProfile`         | accepted                                               |
+| `undefined`, `null`, a string, a number, a boolean, an array  | 401 `Login failure`                                    |
+| an uncaught `throw`                                           | 401                                                    |
+| `userName` a script array or a number                         | 401                                                    |
+| `aliasList` a string, or a Java list from `normalizedProfile` | 401                                                    |
+| `nodeState.putShared`/`putTransient("objectAttributes", …)`   | 401                                                    |
+| `nodeState.mergeShared({ zz: 1, objectAttributes: … })`       | accepted; `zz` is kept, `objectAttributes` overwritten |
+
+- **Values** are kept as the transform's are: numbers become doubles and
+  `undefined` `null`, at any depth; Java lists and maps are accepted. A function
+  or a `Date` is stored as the script engine's own object.
+- **A name is stored as a path.** `"c/d": 2` becomes `"c": { "d": 2.0 }`. A dot
+  is an ordinary character: `"a.b"` stays one key.
+- **`userName`** is moved to the state's `username`. `""` is moved too; `null`
+  leaves the `username` an earlier node set.
+- **`aliasList`** gets the login's own entry, `<provider>-<subject>`, added to a
+  script array or created. The subject is the raw profile's
+  `authenticationIdKey` value, whatever the transform returned as `id`; a
+  numeric one prints as a double (`<provider>-7.0`).
 
 ### Config provider node on both engines: the emulator's probes (verified 2026-11-10)
 

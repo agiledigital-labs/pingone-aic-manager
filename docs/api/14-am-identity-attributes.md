@@ -491,7 +491,7 @@ side was read with `openidm.read(path, null, [field])` in the same pass.
 | `givenName`, `telephoneNumber`, `mail` | string                                                                   | **array**                                        | removed                                         | any string                                                                                                                                                                      |
 | `sn`                                   | string                                                                   | array                                            | **throws** 65 (required)                        | any string                                                                                                                                                                      |
 | `fr-idm-custom-attrs` (2026-10-02)     | whole-bag replace; object keys exposed in IDM, including unprefixed keys | **throws** 65 if all JSON is valid, otherwise 21 | all bag-owned properties removed; AM bag size 0 | one valid JSON string; malformed text **throws** 21; `["{}"]` reads one `{}`; string/number/array/boolean JSON breaks full IDM reads; string bags also block delete (see above) |
-| `displayName`                          | string                                                                   | unmeasured                                       | unmeasured                                      | any string                                                                                                                                                                      |
+| `displayName`                          | string                                                                   | **throws** 65                                    | removed                                         | any string                                                                                                                                                                      |
 | `cn`                                   | not in IDM at all                                                        | unmeasured                                       | **throws** 65 (required)                        | any string                                                                                                                                                                      |
 
 - **The thrown error** is a `JavaException` whose text is
@@ -514,8 +514,8 @@ side was read with `openidm.read(path, null, [field])` in the same pass.
   the full record has no `cn` key before or after.
 - `getAttributeValues(n).toArray()` supports `Array.prototype` methods:
   `.toArray().map(String)` ran in every row.
-- Not measured: several values on `displayName` or `cn`; `[]` on
-  `displayName`; signed or zero-padded integers.
+- Not measured: several values on `cn`; signed or zero-padded integers. `displayName` was first
+  measured with one value only; the other two cells are from 2026-12-27.
 
 #### Dates (verified 2026-12-29)
 
@@ -561,5 +561,4 @@ before 1583 other than the row above.
 The local lane follows this table. It throws the same `JavaException` for
 the measured refusals, refuses the unmeasured cases, and refuses a `cn` write
 — AM keeps it outside the IDM record, which is all the local lane holds.
-`displayName` is not given a layout locally on one measurement; the declared
-probe shows a suite declaring it agrees with the tenant.
+`displayName` has had a local layout since 2026-12-27.

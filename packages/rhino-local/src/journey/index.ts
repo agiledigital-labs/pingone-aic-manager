@@ -20,6 +20,7 @@ export type {
 } from "./types.ts";
 export { JourneyEmulator } from "./engine.ts";
 export type { JourneyOptions, SessionExchange } from "./engine.ts";
+export type { SocialLogin } from "./social.ts";
 export type { DeclaredOutcome, DeclaredOutcomes } from "./options.ts";
 export { SUCCESS_NODE_ID, FAILURE_NODE_ID } from "../aic/constants.ts";
 export type { DeviceProfile } from "./device-nodes.ts";

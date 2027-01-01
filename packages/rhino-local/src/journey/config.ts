@@ -26,6 +26,8 @@ export class JourneyConfig {
   /** Undefined when the configuration did not say what clients the realm has. */
   readonly oauthClients: JourneyConfigInput["oauthClients"];
   readonly oauthProvider: JourneyConfigInput["oauthProvider"];
+  /** Undefined when the configuration did not say what social providers the realm has. */
+  readonly socialProviders: JourneyConfigInput["socialProviders"];
   constructor(input: JourneyConfigInput) {
     record(input, "input");
     if (typeof input.realm !== "string" || !REALM_NAME.test(input.realm))
@@ -45,6 +47,10 @@ export class JourneyConfig {
     if (input.oauthClients !== undefined) {
       record(input.oauthClients, "oauthClients");
       for (const [id, client] of Object.entries(input.oauthClients)) record(client, `oauthClients/${id}`);
+    }
+    if (input.socialProviders !== undefined) {
+      record(input.socialProviders, "socialProviders");
+      for (const [name, provider] of Object.entries(input.socialProviders)) record(provider, `socialProviders/${name}`);
     }
     for (const [name, tree] of Object.entries(input.trees)) {
       record(tree, `trees/${name}`);
@@ -114,6 +120,7 @@ export class JourneyConfig {
     this.customNodeTypes = snapshot.customNodeTypes ?? {};
     this.oauthClients = snapshot.oauthClients;
     this.oauthProvider = snapshot.oauthProvider;
+    this.socialProviders = snapshot.socialProviders;
     Object.freeze(this);
   }
   tree(name: string): TreeDocument | undefined {

@@ -29,8 +29,8 @@ var __rhinoLocalAtUnbound = [
 var __rhinoLocalAtClass = "org.forgerock.oauth2.core.scripting.AccessTokenScriptWrapper";
 
 // Claims AM writes itself. Overwriting one is unmeasured, except
-// setField("aud"), measured 2026-11-14: a string, a non-empty array of
-// strings, or null (which removes the claim). setFields of aud stays
+// setField("aud"), measured 2026-11-14 and 2027-01-01: a string, an array of
+// strings (an empty one is issued as `[]`), or null (which removes the claim). setFields of aud stays
 // unmeasured, and there is no removeField.
 var __rhinoLocalAtReserved = [
   "aud", "auditTrackingId", "authGrantId", "auth_time", "client_id", "cts", "exp", "expires_in", "grant_type", "iat",
@@ -95,9 +95,9 @@ function __rhinoLocalAtSetAudience(value) {
     });
     return;
   }
-  if (!Array.isArray(value) || value.length === 0) {
+  if (!Array.isArray(value)) {
     throw __rhinoLocalCtxUnmeasured("accessToken.setField(\"aud\", …)",
-      "with a value that is not a string, a non-empty array of strings, or null");
+      "with a value that is not a string, an array of strings, or null");
   }
   for (i = 0; i < value.length; i += 1) {
     if (typeof value[i] !== "string") {
@@ -579,6 +579,10 @@ function __rhinoLocalSeedAccessToken(given) {
       : d.token.grantType === __rhinoLocalAtExchangeGrant && exchangeSubject === "client" ? "agent"
       : null,
   });
+  if (d.token.grantType === "authorization_code") {
+    session = __rhinoLocalCtxSeedSession((given.accessToken || {}).sessionProperties, given.sessionOwned || [],
+      "given.accessToken.sessionProperties");
+  }
   scopes = __rhinoLocalCtxBuildScopes(d.scopes);
   requestProperties = __rhinoLocalCtxBuildRequest(d.request, d.token.realm, null);
   clientProperties = __rhinoLocalCtxBuildClient(d.client, null);
@@ -595,6 +599,7 @@ function __rhinoLocalJourneyAccessToken() {
 function __rhinoLocalHarvestAccessToken() {
   __rhinoLocalCtxAudit();
   var effects = JSON.parse(__rhinoLocalHarvest());
+  __rhinoLocalCtxHarvestSession(effects);
   // The context decides no outcome; a script that assigns `outcome` assigns
   // an ordinary variable.
   effects.outcome = null;
@@ -609,6 +614,7 @@ function __rhinoLocalHarvestAccessToken() {
 
 var accessToken;
 var identity;
+var session;
 var scopes;
 var requestProperties;
 var clientProperties;
