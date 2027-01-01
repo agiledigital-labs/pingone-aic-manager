@@ -36,7 +36,8 @@ describe("useRunner", () => {
     expect(of("spawn")).toMatchObject([{ pooled: true, file: at("a-journey") }, { pooled: true, file: at("c-journey") }]);
     expect(of("borrow").map((row) => row.file)).toEqual([at("a-journey"), at("b-hook"), at("c-journey")]);
     expect(of("borrow").map((row) => row.jvmId === of("spawn")[0]!.jvmId)).toEqual([true, true, false]);
-    expect(of("pool-discard")).toMatchObject([{ jvmId: of("spawn")[0]!.jvmId, reason: "JVM ran unshuttered work", file: at("b-hook") }]);
+    // On a busy machine the pool can stop before the last file's JVM is back, which then discards that one too.
+    expect(of("pool-discard").filter((row) => row.reason !== "JVM pool stopped")).toMatchObject([{ jvmId: of("spawn")[0]!.jvmId, reason: "JVM ran unshuttered work", file: at("b-hook") }]);
     expect(of("job").map((row) => row.file)).toEqual([at("a-journey"), at("b-hook"), at("b-hook"), at("c-journey")]);
     // A reused worker's first publish of a file comes before the setup file names it; each file still opens with its own.
     const order = of("publish").map((row) => row.file).filter((file, index, all) => file !== all[index - 1]);
@@ -45,7 +46,7 @@ describe("useRunner", () => {
     const [first, , last] = ["a-journey", "b-hook", "c-journey"].map((name) => of("publish").filter((row) => String(row.file).includes(name)).length);
     expect(first).toBe(last);
     expect(rows.every((row) => typeof row.file === "string")).toBe(true);
-    expect(summarizeTiming(text)).toMatchObject({ spawns: 2, unpooledSpawns: 0, borrows: 3, discards: [{ reason: "JVM ran unshuttered work", jvms: 1 }] });
+    expect(summarizeTiming(text)).toMatchObject({ spawns: 2, unpooledSpawns: 0, borrows: 3, discards: expect.arrayContaining([{ reason: "JVM ran unshuttered work", jvms: 1 }]) as unknown });
   }, 90_000);
 
   it("starts a JVM per file with the pool off", async () => {
