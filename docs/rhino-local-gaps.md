@@ -993,7 +993,7 @@ leaves out:
   that has a value it faults. AM's `store()` throws a catchable
   `IdentityUpdateException` for an attribute it does not know. The harness cannot
   tell that from one your tenant added, so `store()` faults for a name that is
-  none of: a standard attribute, a general-purpose one of docs/api/14 (`fr-attr-str1` to `fr-attr-str5` and so on), `cn`, `fr-idm-custom-attrs`, or one in `given.identity.attributes`. `setAttribute` and `store` still fault in the other
+  none of: a standard attribute, a general-purpose one of docs/api/14 (`fr-attr-str1` to `fr-attr-str5` and so on), `cn`, `fr-idm-custom-attrs`, or one in `given.identity.attributes`. It faults for `userPassword` even then: AM reads a stored password back as a hash. `setAttribute` and `store` still fault in the other
   contexts that share this identity view. The
   values follow the rules a decision node's `store()` was measured to apply
   (`docs/api/14`): two values in `displayName` throw LDAP error 65, `"abc"` in an

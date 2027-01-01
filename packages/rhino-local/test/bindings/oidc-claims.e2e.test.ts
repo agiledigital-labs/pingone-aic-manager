@@ -324,6 +324,13 @@ describe("OIDC claims scripts that write", () => {
     expect(await faults(`${script} ({ values: {} });`, { identity })).toContain(`oidc-claims-unmeasured/${what}`);
   }, 60_000);
 
+  it("faults on a userPassword write even when the case seeds the attribute", async () => {
+    const id = "oidc-claims-unmeasured/identity.store()";
+    expectHarnessFault(id);
+    expect(await faults(`identity.setAttribute("userPassword", ["v"]); identity.store(); ({ values: {} });`,
+      { identity: { ...identity, attributes: { userPassword: [] } } })).toContain(id);
+  }, 60_000);
+
   it("seeds the session of a code exchange", async () => {
     const { verdict } = await run(`
       var was = [typeof session, session.getProperty("tier"), session.getProperty("zz"), String(requestProperties.requestParams.grant_type)];

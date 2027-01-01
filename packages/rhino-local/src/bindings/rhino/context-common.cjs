@@ -518,6 +518,9 @@ function __rhinoLocalCtxCheckStore(pending, names) {
     if (codes.indexOf(code) === -1) { codes.push(code); }
   };
   names.forEach(function (name) {
+    if (/^userPassword$/i.test(name)) {
+      throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + name + ", which AM keeps and reads back as a hash,");
+    }
     // IDM holds no cn, so the layouts leave it out; the directory requires one.
     var layout = __rhinoLocalIdentityLayout(name) ||
       (/^cn$/i.test(name) ? { none: "violation", one: "scalar", many: "unmeasured", syntax: null } : null);
