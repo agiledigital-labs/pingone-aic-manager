@@ -313,7 +313,7 @@ describe("OIDC claims scripts that write", () => {
   it("has no session on another grant, and faults on a property only AM knows", async () => {
     const none = await run(`({ values: { s: typeof session } });`, {}, { oidc: { userinfo: { s: "undefined" } } });
     expect(none.verdict.pass, none.verdict.summary).toBe(true);
-    const userinfo = { params: { grant_type: ["authorization_code"] }, uri: "https://am.example.com/am/oauth2/alpha/userinfo" };
+    const userinfo = { params: { grant_type: ["authorization_code"] }, uri: "https://am.example.com/am/oauth2/alpha/userinfo?redirect=/access_token" };
     const there = await run(`({ values: { s: typeof session } });`, { request: userinfo }, { oidc: { userinfo: { s: "undefined" } } });
     expect(there.verdict.pass, there.verdict.summary).toBe(true);
     const two = await run(`({ values: { s: typeof session } });`, { request: { params: { grant_type: ["authorization_code", "password"] } } }, { oidc: { userinfo: { s: "undefined" } } });

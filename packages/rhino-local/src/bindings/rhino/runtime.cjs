@@ -914,7 +914,8 @@ function __rhinoLocalMergeBucket(bucketName, object) {
   var existing;
   var merged;
   // Both merges refuse a nested plain object (measured), except inside
-  // objectAttributes (measured for mergeShared). Arrays were not measured.
+  // objectAttributes (measured for mergeShared), and take a list (measured,
+  // docs/api/12, a string built with `+`).
   for (i = 0; i < keys.length; i += 1) {
     if (
       keys[i] !== "objectAttributes" &&

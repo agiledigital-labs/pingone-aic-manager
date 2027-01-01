@@ -218,7 +218,7 @@ function __rhinoLocalOidcDefaults(given) {
   var grant = r.params !== undefined ? r.params.grant_type
     : [o.sessionProperties !== undefined ? "authorization_code" : "password"];
   var code = grant !== undefined && grant.length === 1 && String(grant[0]) === "authorization_code" &&
-    (r.uri === undefined || /\/access_token(\?|$)/.test(r.uri));
+    (r.uri === undefined || /^[^?#]*\/access_token([?#]|$)/.test(r.uri));
   return {
     realm: tokenRealm,
     // A code exchange is the one grant whose script has `session`.
