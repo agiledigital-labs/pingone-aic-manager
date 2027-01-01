@@ -45,6 +45,13 @@ export const AM_OWNED_SESSION_SET: ReadonlySet<string> = new Set(
   AM_OWNED_SESSION_KEYS
 );
 
+/**
+ * Every property AM itself puts on a session: the ones above and the three a
+ * journey session was also read to hold. Their values are AM's, so a script
+ * that reads one a fixture does not give faults rather than reading `null`.
+ */
+export const AM_SET_SESSION_KEYS: readonly string[] = [...AM_OWNED_SESSION_KEYS, "XUSRef", "logoutHooks", "webhooks"];
+
 /** Principal the session-minting mini journey authenticates as. */
 export const DEFAULT_SESSION_PRINCIPAL = "rl-session";
 

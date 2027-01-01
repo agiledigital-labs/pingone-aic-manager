@@ -76,7 +76,7 @@ import {
   parseTokenRequestSeed,
   scopeSet,
 } from "./context.ts";
-import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseCallbackEffect, parseJsonObject, parseJsonValue, unknownKeyError } from "./util.ts";
+import { assertDenseArray, defineOwn, isPlainObject, isStandardSchema, parseCallbackEffect, parseJsonObject, parseJsonValue, parseStringMap, unknownKeyError } from "./util.ts";
 
 const GIVEN_BINDING_SEED_SET: ReadonlySet<string> = new Set(GIVEN_BINDING_SEEDS);
 const OPENIDM_METHOD_SET: ReadonlySet<string> = new Set(OPENIDM_METHODS);
@@ -384,6 +384,11 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   }
   if (raw.oidc !== undefined) {
     given.oidc = parseOidcClaimsSeed(raw.oidc, `${path}.oidc`);
+    const grant = given.request?.params?.grant_type;
+    if (given.oidc.sessionProperties && given.request?.params && !(grant?.length === 1 && grant[0] === "authorization_code"))
+      throw new Error(
+        `rhino-local: ${path}.oidc.sessionProperties needs ${path}.request.params.grant_type to be ["authorization_code"]; no other request's script has session`
+      );
   }
   if (raw.socialIdp !== undefined) {
     given.socialIdp = parseSocialIdpSeed(raw.socialIdp, `${path}.socialIdp`);
@@ -954,20 +959,6 @@ function parseArray<T>(
   }
   assertDenseArray(raw, path);
   return raw.map((value, index) => item(value, `${path}[${index}]`));
-}
-
-function parseStringMap(raw: unknown, path: string): Record<string, string> {
-  if (!isPlainObject(raw)) {
-    throw new Error(`rhino-local: ${path} is not an object`);
-  }
-  const map: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value !== "string") {
-      throw new Error(`rhino-local: ${path}.${key} must be a string`);
-    }
-    map[key] = value;
-  }
-  return map;
 }
 
 function parseStringArrayMap(

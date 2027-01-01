@@ -32,7 +32,7 @@ import type {
   ScriptContext,
   TokenRequestSeed,
 } from "./types.ts";
-import { assertDenseArray, defineOwn, isPlainObject, parseJsonObject, parseJsonValue, unknownKeyError } from "./util.ts";
+import { assertDenseArray, defineOwn, isPlainObject, parseJsonObject, parseJsonValue, parseStringMap, unknownKeyError } from "./util.ts";
 
 export interface ContextDeclaration {
   id: ScriptContext;
@@ -98,16 +98,16 @@ export const CONTEXTS: { readonly [K in ScriptContext]: ContextDeclaration } = {
   OAUTH2_ACCESS_TOKEN_MODIFICATION: {
     id: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
     givenKeys: [...SHARED_GIVEN, "accessToken", "identity", "client", "scopes", "request"],
-    expectKeys: ["outcome", "accessToken", "openidm", "http", "logs", "identityWrites", "allowUndeclared"],
-    allowUndeclared: ["accessToken", "openidmWrites", "openidmReads", "http", "logs", "identityWrites"],
+    expectKeys: ["outcome", "accessToken", "openidm", "http", "logs", "identityWrites", "sessionProperties", "allowUndeclared"],
+    allowUndeclared: ["accessToken", "openidmWrites", "openidmReads", "http", "logs", "identityWrites", "sessionProperties"],
     hasOutcome: false,
   },
   OIDC_CLAIMS: {
     id: "OIDC_CLAIMS",
     givenKeys: [...SHARED_GIVEN, "identity", "client", "scopes", "request", "oidc"],
     // `outcome` only as the `null` a validated case carries (parseExpect).
-    expectKeys: ["outcome", "oidc", "openidm", "http", "logs", "allowUndeclared"],
-    allowUndeclared: ["oidc", "openidmWrites", "openidmReads", "http", "logs"],
+    expectKeys: ["outcome", "oidc", "openidm", "http", "logs", "identityWrites", "sessionProperties", "allowUndeclared"],
+    allowUndeclared: ["oidc", "openidmWrites", "openidmReads", "http", "logs", "identityWrites", "sessionProperties"],
     hasOutcome: false,
   },
   SOCIAL_IDP_PROFILE_TRANSFORMATION: {
@@ -245,6 +245,7 @@ const SEED_KEYS = [
   "tokenId",
   "auditTrackingId",
   "authGrantId",
+  "sessionProperties",
 ] as const;
 
 const MAY_ACT_TOKEN_KEYS = ["clientId", "grantType", "realm", "scope", "fields"] as const;
@@ -312,6 +313,12 @@ export function parseAccessTokenSeed(raw: unknown, path: string): AccessTokenSee
       throw new Error(`rhino-local: ${path}.exchangeSubject needs grantType "${TOKEN_EXCHANGE_GRANT}"`);
     }
     out.exchangeSubject = obj.exchangeSubject;
+  }
+  if (obj.sessionProperties !== undefined) {
+    if (out.grantType !== "authorization_code") {
+      throw new Error(`rhino-local: ${path}.sessionProperties needs grantType "authorization_code"; no other grant's script has session`);
+    }
+    out.sessionProperties = parseStringMap(obj.sessionProperties, `${path}.sessionProperties`);
   }
   return out;
 }
@@ -397,11 +404,12 @@ export function parseAccessTokenExpect(
 }
 
 export function parseOidcClaimsSeed(raw: unknown, path: string): OidcClaimsSeed {
-  const obj = plain(raw, path, ["sub", "subname", "claimsLocales"]);
+  const obj = plain(raw, path, ["sub", "subname", "claimsLocales", "sessionProperties"]);
   const out: OidcClaimsSeed = {};
   if (obj.sub !== undefined) out.sub = str(obj.sub, `${path}.sub`);
   if (obj.subname !== undefined) out.subname = str(obj.subname, `${path}.subname`);
   if (obj.claimsLocales !== undefined) out.claimsLocales = strings(obj.claimsLocales, `${path}.claimsLocales`);
+  if (obj.sessionProperties !== undefined) out.sessionProperties = parseStringMap(obj.sessionProperties, `${path}.sessionProperties`);
   return out;
 }
 

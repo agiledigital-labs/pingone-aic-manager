@@ -730,6 +730,15 @@ export interface OidcClaimsSeed {
   subname?: string;
   /** The `claims_locales` request parameter, split. Default `[]`. */
   claimsLocales?: string[];
+  /**
+   * The properties of the session behind an authorization-code exchange: what
+   * `session` reads and `setProperty` changes (assert that in
+   * `expect.sessionProperties`). Giving it makes the request a code exchange,
+   * the one grant whose script has `session`; `request.params.grant_type`, if
+   * given, must say so too. Only AM knows the values of its own properties
+   * (`UserId`, `AuthLevel`, …), so reading one the case does not give faults.
+   */
+  sessionProperties?: Record<string, string>;
 }
 
 /**
@@ -834,6 +843,11 @@ export interface AccessTokenSeed {
   tokenId?: string;
   auditTrackingId?: string;
   authGrantId?: string;
+  /**
+   * `grantType: "authorization_code"` only: the properties of the session the
+   * code came from, as {@link OidcClaimsSeed.sessionProperties} describes.
+   */
+  sessionProperties?: Record<string, string>;
 }
 
 /**
@@ -1079,7 +1093,7 @@ export interface AccessTokenCaseInit {
     | "scopes"
     | "request"
   >;
-  expect: Pick<Expect, "accessToken" | "openidm" | "http" | "logs" | "identityWrites" | "allowUndeclared">;
+  expect: Pick<Expect, "accessToken" | "openidm" | "http" | "logs" | "identityWrites" | "sessionProperties" | "allowUndeclared">;
 }
 
 /** An `OIDC_CLAIMS` case: the script's value is the claims AM emits. */
@@ -1107,7 +1121,7 @@ export interface OidcClaimsCaseInit {
     | "request"
     | "oidc"
   >;
-  expect: Pick<Expect, "oidc" | "openidm" | "http" | "logs" | "allowUndeclared">;
+  expect: Pick<Expect, "oidc" | "openidm" | "http" | "logs" | "identityWrites" | "sessionProperties" | "allowUndeclared">;
 }
 
 /** A `SOCIAL_IDP_PROFILE_TRANSFORMATION` case: the script's value is the normalised profile. */

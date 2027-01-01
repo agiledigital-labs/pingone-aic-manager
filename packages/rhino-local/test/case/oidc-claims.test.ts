@@ -60,6 +60,19 @@ describe("OIDC_CLAIMS case validation", () => {
     expect(kase.given.oidc).toEqual({ sub: "s", claimsLocales: ["en"] });
   });
 
+  it("takes session properties for a code exchange only", () => {
+    const session = { oidc: { sessionProperties: { a: "b" } } };
+    expect(validateCase(oidcCase({}, session)).given!.oidc).toEqual({ sessionProperties: { a: "b" } });
+    expect(() => validateCase(oidcCase({}, { oidc: { sessionProperties: { a: 1 } } }))).toThrow(/sessionProperties\.a must be a string/);
+    expect(() => validateCase(oidcCase({}, { ...session, request: { params: { grant_type: ["password"] } } }))).toThrow(/authorization_code/);
+    const token = (grantType: string) => ({
+      name: "at", script: "x.js", context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      given: { accessToken: { grantType, sessionProperties: {} } }, expect: {},
+    });
+    expect(() => validateCase(token("password"))).toThrow(/authorization_code/);
+    expect(() => validateCase(token("authorization_code"))).not.toThrow();
+  });
+
   it("runs locally only", () => {
     expect(aicUnsupportedReason(validateCase(oidcCase()) as never)).toMatch(/another script context runs locally only/);
   });

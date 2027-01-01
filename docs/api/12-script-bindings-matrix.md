@@ -2000,6 +2000,15 @@ and `getAudience()` is a JavaList of the same elements in the same order.
 After `null`, `getField` is `null` and `getAudience()` is an empty JavaList.
 `removeField` changes neither.
 
+**An empty array** (verified 2027-01-01, `client_credentials` and
+`authorization_code`): `setField("aud", [])` returns `undefined`; `getField`
+is then `[]` and `getAudience()` an empty JavaList. The token is issued with
+`"aud": []`, HTTP 200. A later string write replaces it, and `[]` after a
+two-element write leaves `[]`. `[""]` is issued as `[""]` and `""` as `""`.
+The refresh and id tokens keep the client id as their `aud`, userinfo accepts
+the token, a refresh starts again from the client id, and introspection answers
+active with no `aud`.
+
 A string is issued as a string, not wrapped in an array. An array is issued
 as an array. `null` removes the claim. There is no `removeField` method.
 
@@ -2327,6 +2336,25 @@ script returns it.
 `claims` request parameter is ignored because the realm has
 `claimsParameterSupported: false`, and the client override block has no such
 field. Measuring a populated one needs a realm-wide change, which was not made.
+
+### OIDC claims: writing through `identity` (verified 2027-01-01)
+
+Next-gen claims scripts, on a code exchange, a password grant, a refresh and a
+userinfo call, which all behaved alike. Throwaway client, script and user, since
+deleted; the managed record was read back after each run.
+
+| Call                                                    | Result                                                                                                                                                       |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `setAttribute("description", ["v"])`                    | returns `undefined`; `getAttributeValues` still gives the old value                                                                                          |
+| then `store()`                                          | returns `undefined`; the wrapper and the managed record have the new value                                                                                   |
+| two attributes, one `store()`                           | both persist                                                                                                                                                 |
+| `store()` with nothing waiting                          | nothing changes                                                                                                                                              |
+| `setAttribute("description", [])`, `store()`            | the wrapper reads `[]`; the managed record has no `description`                                                                                              |
+| `addAttribute("description", "v")` when it has no value | `undefined`; not visible until `store()`, then `["v"]`                                                                                                       |
+| `setAttribute` of an unknown name, `store()`            | `store()` throws a catchable `IdentityUpdateException`: `Exception persisting attribute: Illegal arguments: One or more required arguments is null or empty` |
+| `store()`, then the script throws                       | 500 `server_error`, `Error running OIDC claims plugin`; the stored value stays                                                                               |
+
+Not measured: `addAttribute` on an attribute that has a value.
 
 ### `AMIdentity.getAttribute` returns a HashSet (verified 2026-09-10)
 

@@ -969,8 +969,8 @@ leaves out:
   next-gen `getResourceOwner`), Object methods on the views, `JSON.stringify` of
   any view, set iterators and streams,
   next-gen `clientProperties.redirectUris`, overwriting a reserved claim other
-  than `setField("aud", …)` (a string, a non-empty array of strings, or `null`,
-  measured 2026-11-14; `setFields` of `aud` is still unmeasured, and there is
+  than `setField("aud", …)` (a string, an array of strings, or `null`,
+  measured 2026-11-14 and 2027-01-01; `setFields` of `aud` is still unmeasured, and there is
   no `removeField`), and
   `identity.addAttribute`.
   `identity.getAttributes()` is a fault on purpose: it
@@ -982,8 +982,10 @@ leaves out:
   (measured 2026-11-15). See the
   [identity persistence probes](api/12-script-bindings-matrix.md#clientagent-identity-persistence-verified-2026-11-15).
   For other grants, `store()` raises `oauth2-token-unmeasured/identity.store()`
-  even if caught. `setAttribute` and `store` still fault in the other contexts
-  that share this identity view.
+  even if caught. The OIDC claims context persists on every request (measured
+  2027-01-01) and also takes `addAttribute` on an attribute with no value; on one
+  that has a value it faults. `setAttribute` and `store` still fault in the other
+  contexts that share this identity view.
 - **The AIC lane** runs only decision-node scripts, so a token-context case is
   reported unsupported there and runs locally only.
 

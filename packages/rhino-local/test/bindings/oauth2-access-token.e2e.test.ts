@@ -326,6 +326,28 @@ describe("access-token modification matches the live capture", () => {
     expect(effects.accessToken!.final.fields.aud).toEqual(["one", "two"]);
   }, 60_000);
 
+  // Measured 2027-01-01 on client_credentials and authorization_code.
+  it("setField(\"aud\", []) issues an empty array", async () => {
+    const { effects, verdict } = await audCase("aud empty array", [
+      "var ret = accessToken.setField(\"aud\", []);",
+      "var field = accessToken.getField(\"aud\");",
+      "accessToken.setField(\"probe\", [typeof ret, Array.isArray(field), field.length, String(accessToken.getAudience())].join(\"|\"));",
+    ].join("\n"), { changed: { aud: [] }, added: { probe: "undefined|true|0|[]" } });
+    expect(verdict.pass, verdict.summary).toBe(true);
+    expect(effects.accessToken!.final.fields.aud).toEqual([]);
+  }, 60_000);
+
+  it("seeds the session of a code exchange", async () => {
+    const { verdict } = await runCase(runner, defineCase({
+      name: "session",
+      context: "OAUTH2_ACCESS_TOKEN_MODIFICATION",
+      script: `accessToken.setField("tier", session.getProperty("tier")); session.setProperty("seen", "1");`,
+      given: { engine, accessToken: { grantType: "authorization_code", sessionProperties: { tier: "gold" } } },
+      expect: { accessToken: { fields: { added: { tier: "gold" } } }, sessionProperties: { added: { seen: "1" } } },
+    }));
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
   it("setField(\"aud\", null) removes the claim and getAudience is empty", async () => {
     const { effects, verdict } = await audCase(
       "aud null",

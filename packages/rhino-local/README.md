@@ -507,8 +507,9 @@ until `store()`. For a user (`given.accessToken.grantType: "password"`),
 `{ identity, attribute, values }`, where `identity` is `identity.getName()`
 (the fixture's `given.identity.name`) and `values` are the strings the script
 passed. Starting values are `given.identity.attributes`. `addAttribute` on
-that binding is unmeasured and faults. This path does not use the IDM layouts
-below. Client/agent persistence and the grant selection rules are described
+that binding is unmeasured and faults. `OIDC_CLAIMS` records it too, for every
+request, and there `addAttribute` works on an attribute with no value. This path
+does not use the IDM layouts below. Client/agent persistence and the grant selection rules are described
 in the access-token context below.
 
 `store()` lays each attribute out in IDM as measured on AIC
@@ -1214,8 +1215,8 @@ with params, headers and the request URI.
 `act`, `mayAct` and `permissions` (each a value or a matcher), and `issued`.
 `aud` is a field on that map. It starts as the client id when the audience has
 one element (the default), as the audience array when it has several, and
-absent when the audience is empty. `setField("aud", value)` sets a string or a
-non-empty array of strings, and `null` removes the claim. Declare that change
+absent when the audience is empty. `setField("aud", value)` sets a string or an
+array of strings, and `null` removes the claim. Declare that change
 in `fields`. `getAudience()` reads the claim back (a string is a one-element
 list, an array is its elements, a missing claim is empty). `getCustomFields()`
 does not list `aud`. There is no `removeField`.
@@ -1242,7 +1243,10 @@ now fails. User persistence was measured on 2026-11-14 and rechecked alongside
 the agent failure on 2026-11-15; see `docs/api/12-script-bindings-matrix.md`.
 
 **Bindings.** Only measured members are emulated (2026-08-27 and 2026-11-10,
-`docs/api/12-script-bindings-matrix.md`). There is no `session` (reading it is a `ReferenceError`).
+`docs/api/12-script-bindings-matrix.md`). `session` is bound for
+`grantType: "authorization_code"` only; `accessToken.sessionProperties` gives its
+properties, as strings, and `expect.sessionProperties` judges what
+`setProperty` changes. On any other grant reading it is a `ReferenceError`.
 Decision-node bindings such as `nodeState`, `action` and `callbacksBuilder` are
 not defined. Every member
 nobody measured raises a harness fault, `oauth2-token-unmeasured/<binding>.<member>`,
@@ -1288,7 +1292,10 @@ password-grant token request, with AM's filtering applied: no `password` and
 no `client_secret`. To model the userinfo endpoint, which runs the same script
 a second time, give the userinfo URI with empty params. `oidc` holds the
 `claims` binding's seed (`sub` and `subname`, both defaulting to the identity's
-name) and `claimsLocales`.
+name) and `claimsLocales`. `oidc.sessionProperties` holds the properties of the
+session behind an authorization-code exchange, as strings. Giving it makes the
+default request a code exchange, the one grant whose script has `session`; on
+any other `grant_type`, `session` is unbound.
 
 **Assertions.** `expect.oidc` judges what AM would emit:
 
@@ -1313,6 +1320,12 @@ An uncaught throw fails the run with
 `sub`, a `jti` that is not a string) is recorded;
 declare `issued: false` to expect it.
 `expect.outcome` is refused.
+
+`identity.store()` records `expect.identityWrites`, one per attribute, as
+described under
+[identity writes](#breaking-change-access-token-identity-persistence-follows-the-grant);
+`session.setProperty` changes show in the `expect.sessionProperties` diff. Either
+fails the verdict when the case does not declare it.
 
 **Bindings.** Only measured members are emulated (2026-11-10,
 `docs/api/12-script-bindings-matrix.md`):

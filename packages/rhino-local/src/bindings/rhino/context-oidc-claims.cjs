@@ -215,8 +215,13 @@ function __rhinoLocalOidcDefaults(given) {
   var c = given.client || {};
   var clientId = c.clientId !== undefined ? c.clientId : "test-client";
   var r = given.request || {};
+  var grant = r.params !== undefined ? r.params.grant_type
+    : [o.sessionProperties !== undefined ? "authorization_code" : "password"];
+  var code = grant !== undefined && String(grant[0]) === "authorization_code";
   return {
     realm: tokenRealm,
+    // A code exchange is the one grant whose script has `session`.
+    session: code,
     oidc: {
       sub: sub,
       subname: o.subname !== undefined ? o.subname : sub,
@@ -245,7 +250,11 @@ function __rhinoLocalOidcDefaults(given) {
     },
     request: {
       // AM filters password and client_secret out before the script sees them.
-      params: r.params !== undefined ? __rhinoLocalCtxCopy(r.params) : {
+      params: r.params !== undefined ? __rhinoLocalCtxCopy(r.params) : code ? {
+        client_id: [clientId],
+        code: ["rhino-local-code"],
+        grant_type: ["authorization_code"],
+      } : {
         client_id: [clientId],
         grant_type: ["password"],
         scope: [scopes.join(" ")],
@@ -271,7 +280,13 @@ function __rhinoLocalSeedOidcClaims(given) {
   if (given.realm === undefined) {
     realm = d.realm;
   }
-  identity = __rhinoLocalCtxBuildIdentity(d.identity);
+  // Measured 2027-01-01 on a code exchange, password, refresh and userinfo:
+  // the identity is the user's, and store() persists even if the script then
+  // throws.
+  identity = __rhinoLocalCtxBuildIdentity(d.identity, { writes: true, kind: "user", adds: true });
+  if (d.session) {
+    session = __rhinoLocalCtxSeedSession((given.oidc || {}).sessionProperties, given.sessionOwned || [], "given.oidc.sessionProperties");
+  }
   scopes = __rhinoLocalCtxBuildScopes(d.scopes);
   requestProperties = __rhinoLocalCtxBuildRequest(d.request, d.realm, {
     paramsGetMissing: true,
@@ -471,6 +486,7 @@ function __rhinoLocalHarvestOidcClaims(completion) {
     throw __rhinoLocalCtxUnmeasured("result.values", "(which of several claims AM refuses it reports)");
   }
   var effects = JSON.parse(__rhinoLocalHarvest());
+  __rhinoLocalCtxHarvestSession(effects);
   // The context decides no outcome; a script that assigns `outcome` assigns
   // an ordinary variable.
   effects.outcome = null;
@@ -491,6 +507,7 @@ var claimsLocales;
 var requestedClaims;
 var requestedTypedClaims;
 var identity;
+var session;
 var scopes;
 var requestProperties;
 var clientProperties;

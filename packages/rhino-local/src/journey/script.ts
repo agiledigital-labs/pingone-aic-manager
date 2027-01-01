@@ -234,37 +234,8 @@ const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptStat
   ${OAUTH_SEED[context]}(${JSON.stringify(given)});
   identity = user;
   if (!${session}) return;
-  var held = {}, label = 'org.forgerock.openam.scripting.api.ScriptedSession', call = host('method', 'session');
-  var unmeasured = function (what) { return __rhinoLocalCtxUnmeasured('session.' + what); };
-  var named = function (method, name) {
-    if (typeof name === 'string') return name;
-    // A one-element list reads as its element's text.
-    if (method === 'getProperty' && Array.isArray(name) && name.length === 1 && typeof name[0] === 'string') return name[0];
-    throw unmeasured(method + '() with a name that is not a string');
-  };
-  // What for...in lists, in its order (measured 2026-12-27). Each is defined below.
-  var listed = ['getClass', 'wait', 'getProperty', 'hashCode', 'setProperty', 'equals', 'notifyAll', 'property', 'toString', 'class', 'notify'];
-  listed.forEach(function (name) { held[name] = undefined; });
-  var text = function () { return label + '@5e5510a1'; };
-  __rhinoLocalCtxMethod(held, 'session', label, 'getProperty', 1, function (name) {
-    return call('get', named('getProperty', name));
-  }, true);
-  __rhinoLocalCtxMethod(held, 'session', label, 'setProperty', 2, function (name, value) {
-    if (typeof value !== 'string' && !(typeof value === 'number' && isFinite(value) && value % 1 === 0))
-      throw unmeasured('setProperty() with a value that is neither a string nor a whole number');
-    call('set', named('setProperty', name), String(value));
-    return undefined;
-  }, true);
-  __rhinoLocalCtxTag(held, 'JavaObject', 'session');
-  __rhinoLocalCtxFaulting(held, 'session', ['getClass', 'wait', 'hashCode', 'equals', 'notifyAll', 'notify']);
-  __rhinoLocalHide(held, 'toString', text);
-  Object.defineProperty(held, 'class', { get: function () { throw unmeasured('class'); } });
-  listed.forEach(function (name) { Object.defineProperty(held, name, { enumerable: true }); });
-  __rhinoLocalHide(held, 'toJSON', text);
-  // The Java object has no Object prototype (measured 2026-12-27).
-  __rhinoLocalHide(held, 'hasOwnProperty', undefined);
-  // Assigning to one or deleting one is a fault, found when the script ends.
-  session = __rhinoLocalCtxWatch(held, 'session');
+  var call = host('method', 'session');
+  session = __rhinoLocalCtxBuildSession(function (name) { return call('get', name); }, function (name, value) { call('set', name, value); });
 })(__rhinoLocalJourneyHost);
 `;
 

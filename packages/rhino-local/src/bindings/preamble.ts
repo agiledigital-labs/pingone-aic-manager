@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { normaliseIdentitySeeds } from "../case/identity.ts";
+import { AM_SET_SESSION_KEYS } from "../case/session.ts";
 import type { Given } from "../case/types.ts";
 import { checkProfileObjects } from "../profile/normalise.ts";
 import type { EnvProfile } from "../profile/types.ts";
@@ -221,6 +222,8 @@ function seedAndOverrides(
       seed.accessToken = { ...token, authTimeSeconds: Math.floor(Date.now() / 1000) };
     }
   }
+  if (options.context === "OAUTH2_ACCESS_TOKEN_MODIFICATION" || options.context === "OIDC_CLAIMS")
+    seed.sessionOwned = AM_SET_SESSION_KEYS;
   if (options.libraries !== undefined) {
     seed.libraries = options.libraries;
   }

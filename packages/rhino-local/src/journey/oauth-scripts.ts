@@ -8,7 +8,7 @@ import type { JourneyConfig } from "./config.ts";
 import type { HostCalls } from "./host-calls.ts";
 import { OAUTH_SOURCE, type LiveSession, type OAuthScript } from "./oauth.ts";
 import type { ScriptRunner } from "./script-runner.ts";
-import { SYSTEM_SESSION_PROPERTIES } from "./shared.ts";
+import { AM_SET_SESSION_KEYS } from "../case/session.ts";
 
 /** How each context's script runs: what reads its result, and the classes it may name. */
 const OAUTH_RUN = {
@@ -78,12 +78,12 @@ export class OAuthScripts {
         this.evidence.measured("session.getProperty reads the journey's session properties as strings", OAUTH_SOURCE);
         return properties[name]!;
       }
-      if (name === "successURL" || SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
+      if (AM_SET_SESSION_KEYS.includes(name)) this.missing(`session.getProperty("${name}"): AM's own session property, whose value here is not known; a sessions fixture can hold it`);
       this.evidence.measured("session.getProperty of a property the session lacks is null", OAUTH_SOURCE);
       return null;
     }
     if (typeof value !== "string") this.missing("session binding call");
-    if (name !== "AuthLevel" && SYSTEM_SESSION_PROPERTIES.includes(name)) this.missing(`session.setProperty("${name}", …) of a property AM owns`);
+    if (name !== "AuthLevel" && AM_SET_SESSION_KEYS.includes(name)) this.missing(`session.setProperty("${name}", …) of a property AM owns`);
     this.evidence.measured("session.setProperty changes the session itself: later scripts and exchanges read it, AuthLevel included", OAUTH_SOURCE);
     setOwn(properties, name, value);
     return null;
