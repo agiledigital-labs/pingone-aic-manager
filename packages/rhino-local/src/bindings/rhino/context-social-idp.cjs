@@ -277,6 +277,15 @@ function __rhinoLocalSocialHandlerRefusal(result) {
   return null;
 }
 
+// The same result for a journey, whose bridge harvests the state. A transform's
+// Java map is a Java map to the handler script.
+function __rhinoLocalJourneySocialHook(completion) {
+  __rhinoLocalCtxAudit();
+  var result = __rhinoLocalSocialResult(completion);
+  result.map = result.profile !== null && __rhinoLocalJavaEntries(completion) !== null;
+  return JSON.stringify(result);
+}
+
 function __rhinoLocalHarvestSocialHook(completion) {
   __rhinoLocalCtxAudit();
   var result = __rhinoLocalSocialResult(completion);

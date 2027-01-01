@@ -52,6 +52,8 @@ export type ScriptState = {
   configProvider?: { resumed: boolean };
   /** A script an OAuth2 exchange runs: its context, the seed of its bindings, its user's `_id`, and whether AM binds `session`. */
   oauth?: { context: "OIDC_CLAIMS" | "OAUTH2_ACCESS_TOKEN_MODIFICATION" | "OAUTH2_MAY_ACT"; given: Document; user: string; session: boolean };
+  /** One of a social login's two scripts, and what its bindings are made from. */
+  social?: { context: keyof typeof SOCIAL_SEED; given: Document };
 };
 
 /*
@@ -162,6 +164,12 @@ const overlay = (maps: { shared: boolean; transient: boolean }) => `
     var value = __rhinoLocal[bucket].objectAttributes;
     if (maps[bucket] && value !== null && typeof value === 'object' && !Array.isArray(value))
       __rhinoLocal[bucket].objectAttributes = __rhinoLocalAsJavaMap(value);
+    // What a social login keeps of the provider's answer.
+    ['claims_set', 'socialOAuthData'].forEach(function (key) {
+      var kept = __rhinoLocal[bucket][key];
+      if (kept !== null && typeof kept === 'object' && !Array.isArray(kept))
+        __rhinoLocal[bucket][key] = __rhinoLocalAsJavaMap(kept);
+    });
   });
 
   // Every generated stub calls this global.
@@ -228,6 +236,10 @@ const OAUTH_SEED = {
   OAUTH2_ACCESS_TOKEN_MODIFICATION: "__rhinoLocalSeedAccessToken",
   OAUTH2_MAY_ACT: "__rhinoLocalSeedMayAct",
 } as const;
+const SOCIAL_SEED = {
+  SOCIAL_IDP_PROFILE_TRANSFORMATION: "__rhinoLocalSeedSocialIdp",
+  SOCIAL_PROVIDER_HANDLER_NODE: "__rhinoLocalSeedSocialHandler",
+} as const;
 const oauthBindings = ({ context, given, user, session }: NonNullable<ScriptState["oauth"]>): string => `
 (function (host) {
   var user = idRepository.getIdentity(${JSON.stringify(user)});
@@ -278,7 +290,8 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
   };
   const base = casePreamble(given);
   const provider = state.configProvider;
-  const context = provider ? "CONFIG_PROVIDER_NODE" : state.oauth?.context;
+  const { social } = state;
+  const context = provider ? "CONFIG_PROVIDER_NODE" : (state.oauth?.context ?? social?.context);
   return {
     ...base,
     ...(context ? { prelude: casePreamble({}, { context }).prelude } : {}),
@@ -294,7 +307,8 @@ export function journeyPreamble(state: ScriptState): CasePreamble {
             resumed: provider.resumed,
           })});\n`
         : "") +
-      (state.oauth ? oauthBindings(state.oauth) : ""),
+      (state.oauth ? oauthBindings(state.oauth) : "") +
+      (social ? `\n${SOCIAL_SEED[social.context]}(${JSON.stringify({ realm: state.realm, socialIdp: social.given })});\n` : ""),
   };
 }
 /** Why a LIBRARY script cannot be run here, as a decision script's checks say it. */

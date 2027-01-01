@@ -3157,8 +3157,33 @@ session, and the emulator treats the cookie as unknown to AM from there on.
 `fork()` before it if another case needs the same fixture. `staticNodes` holds the editor's coordinates (doc 09) and is
 ignored.
 
-A node type the emulator does not run (`SocialProviderHandlerNodeV2`, the PingOne
-Protect nodes, any other) is a fault until
+**A social login** runs end to end. The case says what the provider knows of the
+user, and the provider's own endpoints are never called:
+
+```ts
+const config = new JourneyConfig({
+  ...readExportedJourneys(root, "alpha"),
+  // as the tenant stores it; an export holds no providers
+  socialProviders: { "my-idp": provider },
+});
+const journey = new JourneyEmulator(config, jvm.runner, idm, {
+  socialLogins: { "my-idp": { profile: { sub: "s1", name: "Ada" } } },
+});
+```
+
+`SelectIdPNode` offers the enabled providers, or a script puts the name in shared
+`selectedIdp`. `SocialProviderHandlerNodeV2` answers with its `RedirectCallback`. To
+come back from the provider, send that response again with `code` (any text) and the
+`state` from `redirectUrl` in the **query**; send `error` instead, or no `code`, for a
+login the user abandoned. The provider's `transform` then runs on `profile`, the node's
+`script` on its result, and the node takes `ACCOUNT_EXISTS` when an IDM user's
+`aliasList` holds `<provider>-<subject>` (doc 09, "Social login nodes"). A login
+may also give `claims` (an OpenID Connect provider's ID token, kept as `claims_set`),
+`accessToken` and `idToken`. Both scripts must be next-gen. `clientType: NATIVE`,
+`offerOnlyExisting`, a `SelectIdPNode` in a page, and request objects are faults.
+To skip all this, declare the node's outcome as below.
+
+A node type the emulator does not run (the PingOne Protect nodes, for example) is a fault until
 `declaredOutcomes` says what it did: its outcome, or `{ outcome, shared,
 transient }` with the state it left. Each key given replaces the whole value that
 was there, `objectAttributes` included. The node sends no callbacks, and the
@@ -3169,7 +3194,7 @@ For a Protect evaluation, that is the outcome plus whatever your later scripts r
 the risk result.
 
 A list of these gives one for each time a journey reaches the node, in order, which is what a
-journey that retries needs: a social login interrupted, then completed. Each journey starts the list
+journey that retries needs: an evaluation that fails, then passes. Each journey starts the list
 again, and a visit past its end is a fault. A captcha counts as visited when its answer is accepted.
 
 `JourneyOptions.esv` takes an ESV's full name (`esv.my.flag`) or, as `defineSuite`

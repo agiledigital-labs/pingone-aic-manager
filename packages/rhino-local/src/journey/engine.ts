@@ -23,6 +23,7 @@ import { HostCalls } from "./host-calls.ts";
 import { OAuthScripts } from "./oauth-scripts.ts";
 import { customBlocked } from "./script.ts";
 import { ScriptRunner } from "./script-runner.ts";
+import { answersRedirect, SELECT_IDP, SOCIAL_HANDLER, SOCIAL_OUTCOMES, SocialNodes, socialLogins, type SocialLogin, type SocialVisit } from "./social.ts";
 import { SYSTEM_SESSION_PROPERTIES, localizedText } from "./shared.ts";
 import { DEFAULT_ORIGIN, JourneyLogs, type JourneyLogOptions, type RequestLog } from "./emit.ts";
 import { providedCookie, readableCookie } from "./custom-cookie.ts";
@@ -92,6 +93,8 @@ type State = {
   nextCallbackId?: number;
   /** How often this journey has taken a declared outcome of each node. */
   declaredVisits?: Record<string, number>;
+  /** Where the journey's social login stands. */
+  social?: SocialVisit;
   /** The transaction this journey is done for, when an advice asked for it. */
   transaction?: string;
   /** The journey's log identity (`trackingIds[0]`), kept across every round trip of it. */
@@ -105,6 +108,8 @@ export type JourneyOptions = {
    */
   declaredOutcomes?: Readonly<Record<string, DeclaredOutcomes>>;
   http?: HttpMock;
+  /** What each social identity provider says of the user who signs in there, by the provider's name. */
+  socialLogins?: Readonly<Record<string, SocialLogin>>;
   /** Complete existing-session snapshots supplied by cookie value; not fabricated from tokenId. */
   sessions?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   cookieName?: string;
@@ -177,6 +182,7 @@ const OUTCOMES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   IdentifyExistingUserNode: ["true", "false"],
   CreateObjectNode: ["CREATED", "FAILURE"],
   PatchObjectNode: ["PATCHED", "FAILURE"],
+  ...SOCIAL_OUTCOMES,
   ...EXTRA_OUTCOMES,
 });
 const PAGE_CHILDREN: readonly string[] = [
@@ -426,6 +432,7 @@ export class JourneyEmulator {
   private live = new Map<string, LiveSession>();
   private readonly tokens: OAuth;
   private readonly hostCalls: HostCalls;
+  private readonly social: SocialNodes;
   private logs: JourneyLogs | undefined;
   private readonly devices: DeviceProfiles = new Map();
   /** The device profiles AM holds for a user `_id`, oldest first: a copy. */
@@ -485,6 +492,10 @@ export class JourneyEmulator {
     const missing = (name: string): never => this.missing(name);
     this.hostCalls = new HostCalls({ realm: config.realm, idm, evidence: this.evidence, missing, http: options.http, idmIds: options.idmIds });
     this.scripts = new ScriptRunner({ config, runner, evidence: this.evidence, missing, esv: this.esv, settings: this.options });
+    this.social = new SocialNodes({
+      config, idm, scripts: this.scripts, evidence: this.evidence, calls: this.hostCalls, logins: socialLogins(options.socialLogins),
+      missing: (name, hint) => this.missing(name, hint), now: () => this.nowMs(), resolve: (provider) => resolveEsv(provider, this.esv, missing),
+    });
     const scripts = new OAuthScripts({ config, scripts: this.scripts, evidence: this.evidence, missing, calls: this.hostCalls });
     this.tokens = new OAuth({
       config, idm, evidence: this.evidence, secrets: options.oauthSecrets ?? {},
@@ -1025,6 +1036,12 @@ export class JourneyEmulator {
       return this.error(400, "Bad Request");
     }
     let submitted = fromWire(body.callbacks, (name) => this.missing(name), usernames);
+    if (state.social?.phase === "done") state.social.phase = "past";
+    if (state.pending && state.social?.phase === "sent" && body.callbacks === undefined) {
+      this.evidence.measured("an authId sent back alone finishes a social login when a code comes with it, and otherwise sends the user again, with a new state", "docs/api/09-journeys.md (Social login nodes, 2027-01-01)");
+      if (!answersRedirect(request)) delete state.social;
+      delete state.pending;
+    }
     const senders =
       state.pending && body.callbacks === undefined ? this.waitingAt(state) : undefined;
     if (state.pending && senders) {
@@ -1273,7 +1290,7 @@ export class JourneyEmulator {
             "an auditEntryDetail assigned by a script that queues callbacks is dropped, the node not having completed; unmeasured",
           );
         const callbacks = toWire(result.callbacks, (name) => this.missing(name));
-        this.numberCallbacks(state, callbacks, result.pageChildren);
+        if (!result.unnumbered) this.numberCallbacks(state, callbacks, result.pageChildren);
         state.pending = callbacks;
         return {
           status: 200,
@@ -1618,6 +1635,7 @@ export class JourneyEmulator {
         { def, properties: built.properties },
       );
     }
+    if (type in SOCIAL_OUTCOMES && !Object.hasOwn(this.declared, id)) return this.socialLogin(type, id, config, state, frame, submitted, request, log);
     if (EMULATED.includes(type)) {
       // A declared outcome stands in for the whole node, its configuration included.
       const stand = STANDABLE.includes(type) && Object.hasOwn(this.declared, id);
@@ -1647,6 +1665,49 @@ export class JourneyEmulator {
     this.declaredState(state, frame, id);
     wroteObjectAttributes(state, frame, before);
     return { outcome, callbacks: [] };
+  }
+  private async socialLogin(
+    type: string,
+    id: string,
+    config: NodeDocument,
+    state: State,
+    frame: Frame,
+    submitted: CallbackEffect[],
+    request: AuthenticateRequest,
+    log?: RequestLog,
+  ): Promise<NodeResult> {
+    const resolved = resolveEsv(config, this.esv, (name) => this.missing(name));
+    const before = [state.shared.objectAttributes, frame.transient.objectAttributes];
+    const at = { shared: state.shared, transient: frame.transient };
+    const inner = state.frames.length > 1;
+    const result =
+      type === SELECT_IDP
+        ? this.social.select(resolved, at, submitted)
+        : await this.social.handle({
+            id, config: resolved, state: at, visit: state.social, request, tree: frame.tree, inner,
+            resource: this.tree(frame.tree, inner).identityResource ?? `managed/${this.config.realm}_user`,
+            logs: (response, scriptId, scriptName) => log?.scriptLines(response.logs ?? [], scriptId, scriptName),
+          });
+    state.shared = at.shared;
+    frame.transient = at.transient;
+    wroteObjectAttributes(state, frame, before);
+    if (type === SOCIAL_HANDLER) {
+      if (result.visit) state.social = result.visit;
+      else delete state.social;
+    }
+    if (result.failed) {
+      this.innerFailure(state);
+      const thrown = result.failed === true ? undefined : result.failed;
+      log?.treeFailed(
+        state.frames[0]?.tree ?? frame.tree,
+        state.shared.authLevel,
+        ...(thrown
+          ? [log.scriptThrew({ scriptName: thrown.scriptName, thrown: thrownText(thrown.response), line: thrown.response.error?.line ?? 1, column: Math.max(thrown.response.error?.column ?? 0, 0) })]
+          : []),
+      );
+      return { outcome: null, callbacks: [], abort: this.error(401, "Login failure") };
+    }
+    return { outcome: result.outcome, callbacks: result.callbacks, ...(type === SOCIAL_HANDLER ? { unnumbered: true } : {}) };
   }
   /**
    * A Configuration Provider: its script builds, at runtime, the configuration of the node type it

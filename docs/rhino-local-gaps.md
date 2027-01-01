@@ -1082,6 +1082,17 @@ login. What they approximate or leave out:
 - **The AIC lane** runs only decision-node scripts, so a social case runs
   locally only.
 
+**In a journey** (`packages/rhino-local/src/journey/social.ts`) the two nodes
+run both scripts on a login the case supplies. Not emulated, each a named fault:
+the provider's token and userinfo endpoints, legacy scripts, `clientType:
+NATIVE`, a `usernameAttribute` other than `userName`, `offerOnlyExisting`,
+`SelectIdPNode` as a page's child, `responseMode: FORM_POST`, request objects,
+`pkceMethod: PLAIN`, an alias several users hold, a handler with no
+`selectedIdp`, and a second social login in one journey other than the two
+measured loops. Assumed: the order of a `SelectIdPCallback`'s providers, types
+other than generic OAuth 2.0 and OpenID Connect, a login in an inner tree, and
+the exact keys of `socialOAuthData`.
+
 ## Config provider node context (listed 2026-11-10)
 
 `context: "CONFIG_PROVIDER_NODE"` runs from the overlay

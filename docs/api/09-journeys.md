@@ -293,6 +293,84 @@ Three things in there are easy to get wrong:
   node.** AM drops the key rather than storing an empty string, so a client that
   treats "absent" as "unmodelled" will reject a perfectly ordinary node.
 
+### Social login nodes (verified 2027-01-01)
+
+Measured in `alpha` with throwaway OAuth 2.0 and OpenID Connect providers whose
+authorization server was a client in `bravo`. The two scripts' own bindings and
+return rules are in `12-script-bindings-matrix.md` ("Social IdP profile
+transformation …" and "Social provider handler node").
+
+| Type                          | Fields (template default)                                                                                                                                                                                                                | Outcomes                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `SelectIdPNode`               | `includeLocalAuthentication` (`true`), `filteredProviders` (`[]`), `identityAttribute` (`"mail"`), `passwordAttribute` (`"password"`), `offerOnlyExisting` (`false`)                                                                     | `socialAuthentication`, `localAuthentication`             |
+| `SocialProviderHandlerNodeV2` | `clientType` (`"BROWSER"`, or `NATIVE`), `usernameAttribute` (`"userName"`), `storeTokens` (`false`), `detectConnectionTimeOut` (`false`), `subjectAttribute` (`"iplanet-am-user-alias-list"`), `script` (required, no template default) | `ACCOUNT_EXISTS`, `NO_ACCOUNT`, `SOCIAL_AUTH_INTERRUPTED` |
+
+The older `SocialProviderHandlerNode` has only the first two outcomes and no
+`detectConnectionTimeOut`; it was not run. Providers are the documents under
+`realm-config/services/SocialIdentityProviders/<type>/<name>`.
+
+**Choosing a provider (`SelectIdPNode`).**
+
+- With several choices it sends one `SelectIdPCallback`: output `providers`, a
+  list of `{provider, uiConfig}` with `{provider: "localAuthentication"}` last
+  when local is on, and `value` `""`; input `IDToken1` `""`. The order of the
+  providers was not alphabetical and was not understood.
+- A provider's name is the answer. It goes to shared `selectedIdp`. The answer
+  `localAuthentication` takes that outcome and is not kept. A blank answer is
+  asked again. An unknown name, or `localAuthentication` when it is off, is the 401.
+- One choice is taken without asking: a single usable provider with local off,
+  or local with no usable provider (`selectedIdp` is then
+  `"localAuthentication"`). No choice at all is the 401. A disabled or unknown
+  name in `filteredProviders` is no choice.
+- As a page's child its callback moves to the front of the page's. A page whose
+  only provider needs no asking is not shown.
+
+**Sending the user (`SocialProviderHandlerNodeV2`).** It needs only shared
+`selectedIdp`, which a script may set. An unknown or disabled provider is the 401. Otherwise it sends one `RedirectCallback` with no `_id` and no inputs:
+`redirectMethod` `GET`, `trackingCookie` `true`, and `redirectUrl`
+
+```text
+<authorizationEndpoint>?response_type=code&client_id=…&redirect_uri=<as configured, not encoded>&scope=openid%20profile&code_challenge=…&code_challenge_method=S256&state=…
+```
+
+An OpenID Connect provider's has `nonce=…&` first. `pkceMethod: NONE` leaves out
+both challenge parameters, and `code_verifier` is still put in state.
+
+**The return.** The previous response is posted back with the provider's `code`
+and `state` in the **query string**; its `authId` alone is enough. An `authId`
+alone without a code sends the user again with a new `state`. A code with a wrong
+or missing `state`, or one the provider refuses, is the 401.
+
+An answer with `error`, or with no `code`, takes `SOCIAL_AUTH_INTERRUPTED` and
+runs neither script. Shared state then has `provider`, `selectedIdp`, `state`,
+`code_verifier`, null `data` and `landingPage`, and for OpenID Connect `nonce`.
+A journey that loops back to the node sends the user again and can finish. Going
+back to it in the request that took `NO_ACCOUNT` takes `SOCIAL_AUTH_INTERRUPTED`
+at once, and only `expectProfileInformation` is dropped.
+
+**A completed login** runs the provider's `transform`, then the node's `script`.
+Either one throwing or returning something that is not a map is the 401, as is a
+profile without the provider's `authenticationIdKey`. Afterwards:
+
+- **Alias.** `<provider>-<subject>`, where the subject is the raw profile's
+  `authenticationIdKey`, whatever the transform returned. A numeric subject is
+  written as a double (`<provider>-7.0`).
+- **Outcome.** `ACCOUNT_EXISTS` when a user's `aliasList` holds the alias, and
+  that user's `userName` becomes shared `username`. Otherwise `NO_ACCOUNT`, even
+  when the script named an existing user.
+- **`username`.** The script's `userName` for a new user; `null` or none leaves
+  an earlier username alone.
+- **Transient `objectAttributes`** is the script's map without `userName`, with
+  the alias added to `aliasList`. **Shared `objectAttributes`** is what was there
+  with `userName` added.
+- **Shared** also has `access_token`, `id_token`, `scope`, `token_type`,
+  `expires_in` (3599), `expireTime`, `expectProfileInformation` (`true`) and, for
+  OpenID Connect, `claims_set`, a Java map of the ID token's claims.
+- **Transient `socialOAuthData`** is `{<provider>: {…}}` with the shared keys
+  above and the earlier ones. `storeTokens: true` adds transient `access_token`.
+- What either script puts in state reaches the nodes after it, and not the other
+  script.
+
 ## Editing journeys — pull / edit / push workflow (verified 2026-06-14)
 
 Audience: AI coding agents editing tenant journeys from the workspace. Use this
@@ -999,6 +1077,13 @@ it in the confirming-read comparison rather than normalizing it away.
 
 ## Verified against
 
+- Date: 2027-01-01 — social login nodes, realm `alpha`: throwaway journeys,
+  scripts, OAuth 2.0 and OpenID Connect providers, and users, against a
+  throwaway client in `bravo`, driven headlessly through the provider's own
+  login. Covers the redirect, the return with right, wrong and missing
+  parameters, both loops, script results and throws, account matching, and
+  `SelectIdPNode` alone and in a page. Every object was deleted and read back as
+  `404`. No reproduce script — scratch files only.
 - Date: 2026-11-25 — page children, realm `alpha`: throwaway journey with a
   `PageNode` holding a username collector, a password collector and a scripted
   decision node. Page `PUT` before its children was a 400 naming the missing
