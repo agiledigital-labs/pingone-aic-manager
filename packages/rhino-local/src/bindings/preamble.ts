@@ -78,7 +78,14 @@ const CONTEXT_RUNTIME: {
   SOCIAL_IDP_PROFILE_TRANSFORMATION: {
     overlays: [bindingsContextCommonPath, bindingsSocialIdpPath],
     seed: "__rhinoLocalSeedSocialIdp",
-    harvest: "__rhinoLocalHarvestSocialIdp",
+    harvest: "__rhinoLocalHarvestSocialHook",
+    completion: true,
+  },
+  // The node's objectAttributes are the value the script evaluates to.
+  SOCIAL_PROVIDER_HANDLER_NODE: {
+    overlays: [bindingsContextCommonPath, bindingsSocialIdpPath],
+    seed: "__rhinoLocalSeedSocialHandler",
+    harvest: "__rhinoLocalHarvestSocialHook",
     completion: true,
   },
   // AM reads the `config` global after the script, not its completion value

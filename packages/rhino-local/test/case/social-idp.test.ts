@@ -48,11 +48,33 @@ describe("SOCIAL_IDP_PROFILE_TRANSFORMATION case validation", () => {
       name: "ok",
       script: "x.js",
       context: SOCIAL,
-      given: { engine: "next-gen", sharedState: { a: "b" }, socialIdp: { rawProfile: { sub: "s" }, selectedIdp: "idp" } },
+      given: { engine: "next-gen", sharedState: { expectProfileInformation: true }, socialIdp: { rawProfile: { sub: "s" }, selectedIdp: "idp" } },
       expect: { socialIdp: { profile: { id: "s" }, accepted: true }, sharedState: { added: { c: "d" } } },
     });
     expect(kase.given.socialIdp).toEqual({ rawProfile: { sub: "s" }, selectedIdp: "idp" });
     expect(kase.expect.socialIdp).toEqual({ profile: { id: "s" }, accepted: true });
+  });
+
+  const HANDLER = "SOCIAL_PROVIDER_HANDLER_NODE" as const;
+  const handed = { normalizedProfile: { id: "s" }, normalizedProfileType: "object" };
+  it.each([SOCIAL, HANDLER])("refuses state a %s script cannot see, naming the key", (context) => {
+    const socialIdp = context === HANDLER ? handed : {};
+    for (const key of ["claims_set", "socialOAuthData", "id_token", "idToken", "access_token", "marker"]) {
+      for (const channel of ["sharedState", "transientState"]) {
+        const kase = { name: "n", script: "s", context, given: { socialIdp, [channel]: { [key]: "v" } }, expect: {} };
+        expect(() => validateCase(kase), key).toThrow(new RegExp(`given\\.${channel} seeds "${key}", which a ${context} script cannot see`));
+      }
+    }
+  });
+
+  it("takes each hook's own profile only", () => {
+    const kase = (context: string, socialIdp: JsonObject) => ({ name: "n", script: "s", context, given: { socialIdp }, expect: {} });
+    expect(() => validateCase(kase(SOCIAL, handed))).toThrow(/socialIdp\.normalizedProfile does not apply to SOCIAL_IDP/);
+    expect(() => validateCase(kase(HANDLER, { ...handed, rawProfile: {} }))).toThrow(/socialIdp\.rawProfile does not apply to SOCIAL_PROVIDER/);
+    expect(() => validateCase(kase(HANDLER, { normalizedProfile: {} }))).toThrow(/needs normalizedProfile and normalizedProfileType/);
+    expect(() => validateCase({ name: "n", script: "s", context: HANDLER, expect: {} })).toThrow(/needs normalizedProfile/);
+    expect(() => validateCase(kase(HANDLER, { ...handed, normalizedProfileType: "java" }))).toThrow(/must be "object" or "map"/);
+    expect(validateCase(kase(HANDLER, handed)).given.socialIdp).toEqual(handed);
   });
 
   it("checks the seed and the expectation by shape", () => {

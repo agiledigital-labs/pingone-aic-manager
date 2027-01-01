@@ -1014,6 +1014,8 @@ var __rhinoLocalJavaListHost = (function (hostOp) {
     list: function (items, immutable) { return hostOp("javaList", items, immutable === true); },
     items: function (value) { return hostOp("javaListItems", value); },
     set: function (items) { return hostOp("javaSet", items); },
+    json: function (text) { return hostOp("javaJson", text); },
+    entries: function (value) { return hostOp("javaMapEntries", value); },
   };
 })(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null);
 
@@ -1096,6 +1098,49 @@ function __rhinoLocalListItems(value) {
   }
   own = Object.getOwnPropertyDescriptor(value, __rhinoLocalListKey);
   return own !== undefined && own.value === value ? Array.prototype.slice.call(value) : null;
+}
+
+// JSON as the Java maps and lists AIC hands over (java/MapFacade.java), every
+// object and array inside included. Without a JVM it is the map stand-in
+// nodeState.getObject uses.
+function __rhinoLocalJavaJson(value) {
+  var out;
+  var keys;
+  var i;
+  if (__rhinoLocalJavaListHost !== null) {
+    return __rhinoLocalJavaListHost.json(JSON.stringify(value));
+  }
+  if (Array.isArray(value)) {
+    return __rhinoLocalListView(value.map(__rhinoLocalJavaJson));
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  out = {};
+  keys = Object.keys(value);
+  for (i = 0; i < keys.length; i += 1) {
+    __rhinoLocalSetOwn(out, keys[i], __rhinoLocalJavaJson(value[keys[i]]));
+  }
+  return __rhinoLocalAsJavaMap(out);
+}
+
+// The [key, value] pairs of a map __rhinoLocalJavaJson made, as it is now, or
+// null when `value` is not one.
+function __rhinoLocalJavaEntries(value) {
+  var entries;
+  if (value === null || value === undefined || typeof value !== "object") {
+    return null;
+  }
+  if (__rhinoLocalJavaListHost !== null) {
+    return __rhinoLocalJavaListHost.entries(value);
+  }
+  if (typeof value.__rhinoLocalMapEntries !== "function") {
+    return null;
+  }
+  entries = value.__rhinoLocalMapEntries();
+  return Object.keys(entries).map(function (key) {
+    return [key, entries[key]];
+  });
 }
 
 

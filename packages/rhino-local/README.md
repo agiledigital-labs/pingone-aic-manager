@@ -1344,13 +1344,17 @@ An OIDC case runs locally only. The types are exported from `./case`:
 `OidcClaimsCaseInit`, `OidcClaimsSeed`, `OidcClaimsExpect` and the recorded
 `OidcClaimsEffect`.
 
-### Social IdP profile transformation scripts
+### Social login scripts: the provider's transform and the handler node's
 
-`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` runs a social identity
-provider's `transform` script (next-gen,
-`SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN`). The script turns the provider's
-raw profile into the normalised profile that `SocialProviderHandlerNodeV2`
-reads. Its result is its **completion value**: a plain object.
+Two contexts cover the two scripts a social login runs (both next-gen). Each
+script's result is its **completion value**, a map.
+
+- `context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` is a social identity provider's
+  `transform` (`SOCIAL_IDP_PROFILE_TRANSFORMATION_NEXT_GEN`): `rawProfile` in, the
+  normalised profile out.
+- `context: "SOCIAL_PROVIDER_HANDLER_NODE"` is the script on
+  `SocialProviderHandlerNodeV2`: `normalizedProfile` in, the node's
+  `objectAttributes` out.
 
 ```ts
 defineCase({
@@ -1358,7 +1362,6 @@ defineCase({
   context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
   script, // ...; ({ id: rawProfile.sub, mail: rawProfile.get("email") });
   given: {
-    engine: "next-gen",
     socialIdp: {
       selectedIdp: "my-idp",
       rawProfile: { sub: "abc", email: "user@example.com" },
@@ -1366,45 +1369,66 @@ defineCase({
   },
   expect: { socialIdp: { profile: { id: "abc", mail: "user@example.com" } } },
 });
+
+defineCase({
+  name: "builds the managed user",
+  context: "SOCIAL_PROVIDER_HANDLER_NODE",
+  script, // ...; ({ mail: normalizedProfile.mail });
+  given: {
+    socialIdp: {
+      normalizedProfile: { id: "abc", mail: "user@example.com" },
+      normalizedProfileType: "object",
+    },
+  },
+  expect: { socialIdp: { profile: { mail: "user@example.com" } } },
+});
 ```
 
-**Fixtures.** `socialIdp.rawProfile` is the provider's profile (default `{}`)
-and `socialIdp.selectedIdp` the provider's name (default `rhino-local-idp`),
-which also seeds `nodeState.get("selectedIdp")` unless the case seeds that
-key. The node state comes from `sharedState` / `transientState`, as on the
-decision node. `requestHeaders`, `requestParameters`, `cookieName` and
-`loggerScriptId` are accepted too.
+**Fixtures.** `socialIdp.rawProfile` is the provider's profile (default `{}`).
+The handler's case needs `socialIdp.normalizedProfile` and
+`normalizedProfileType`: `"object"` when a next-gen transform returned a script
+object, `"map"` when it returned `rawProfile` itself or is a legacy script. AIC
+hands over a plain object in the first case and a Java map in the second, and a
+script that calls `normalizedProfile.get(…)` works only with the map.
+`socialIdp.selectedIdp` is the provider's name (default `rhino-local-idp`).
+`requestHeaders`, `requestParameters`, `cookieName` and `loggerScriptId` are
+accepted too.
 
-**Assertions.** `expect.socialIdp.profile` is the profile the handler node
-receives, as a value or a matcher. A returned profile the case does not
-declare fails the verdict unless `allowUndeclared: { socialIdp: true }`.
-Numbers reach the node as doubles (`4` arrives as `4.0`), which JSON cannot
-tell apart. A top-level `undefined` property arrives as `null`. If the script
-evaluates to `undefined`, `null` or a string, AM fails the journey with 401
-Login failure. The run records that refusal; declare `accepted: false` to
-expect it. An uncaught throw fails the run with `CaseRunError`, as it fails
-the journey. Node-state writes (`nodeState.putShared`/`putTransient`) persist to later nodes and are judged through
-`expect.sharedState` / `expect.transientState`, fail-closed.
-`expect.outcome` is refused.
+**Node state.** On AIC either script's `nodeState` sees only `selectedIdp` and
+`expectProfileInformation`. A case that seeds any other key in `sharedState` or
+`transientState` (`claims_set`, `id_token`, `access_token`, …) is refused, naming
+the key. A key the script puts persists for later nodes and is judged through
+`expect.sharedState` / `expect.transientState`, fail-closed, but the script
+cannot read it back.
 
-**Bindings.** Only measured members are emulated (2026-11-10,
-`docs/api/12-script-bindings-matrix.md`):
+**Assertions.** `expect.socialIdp.profile` is the map the script returned, as a
+value or a matcher. A returned map the case does not declare fails the verdict
+unless `allowUndeclared: { socialIdp: true }`. Numbers reach the node as doubles
+(`4` arrives as `4.0`), which JSON cannot tell apart, and `undefined` arrives as
+`null`. When the script evaluates to anything but a map, AM fails the journey
+with 401 Login failure. So it does when the handler returns a `userName` that is
+a list or a number, an `aliasList` that is a string or a Java list, or puts
+`objectAttributes` in the node state itself. The run records that refusal;
+declare `accepted: false` to expect it. An uncaught throw fails the run with
+`CaseRunError`, as it fails the journey. `expect.outcome` is refused.
 
-- `rawProfile` is a Java map with map access: `rawProfile.sub`
-  and `rawProfile.get("sub")` are JS strings, a missing key reads `undefined`
-  by dot and `null` by `get`, and `keys()`/`size()` work. `nodeState.keys()`
-  fails with AIC's class-shutter error. `httpClient`, `openidm`, `secrets`,
-  `utils`, `require` and the other next-gen shared bindings are the decision
-  node's. `sharedState`, `transientState` and `callbacks` are not bound.
-- `existingSession` (a `ReferenceError`, although the
-  descriptor lists it), `normalizedProfile`, `action` and `outcome` are not bound.
+**Bindings** (`docs/api/12-script-bindings-matrix.md`):
 
-Only string profile values were measured, so reading any other value raises
-the harness fault `social-idp-unmeasured/rawProfile.<key>`. Every other
-unmeasured member raises `social-idp-unmeasured/<binding>.<member>`, as does a
-result of any other kind.
+- `rawProfile`, and a `normalizedProfile` of type `"map"`, are Java maps. A
+  missing key reads `undefined` by dot and `null` by `get`; an array inside is a
+  Java list (`Array.isArray` is false; no `map`, `filter` or `includes`) and an
+  object a Java map. `JSON.parse(JSON.stringify(rawProfile))` is a plain copy
+  with every type kept.
+- `nodeState.keys()` fails with AIC's class-shutter error. `httpClient`,
+  `openidm`, `secrets`, `utils`, `require` and the other next-gen shared bindings
+  are the decision node's.
+- `sharedState`, `transientState`, `callbacks`, `action`, `outcome`,
+  `existingSession` and the other hook's profile are not bound.
 
-A social IdP case runs locally only. The types are exported from `./case`:
+An unmeasured member raises `social-idp-unmeasured/<binding>.<member>` or
+`social-handler-unmeasured/…`, and so does a result of any other kind.
+
+A social case runs locally only. The types are exported from `./case`:
 `SocialIdpCaseInit`, `SocialIdpSeed`, `SocialIdpExpect` and the recorded
 `SocialIdpEffect`.
 

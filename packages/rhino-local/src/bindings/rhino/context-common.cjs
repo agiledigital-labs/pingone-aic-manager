@@ -455,6 +455,24 @@ function __rhinoLocalCtxJsonSafe(value, nested, path) {
 }
 
 // A JSON object (not array) by the same rule.
+// A script's own object, whatever its values are: Object.prototype (or no
+// prototype) and enumerable data properties only.
+function __rhinoLocalCtxIsPlainRecord(value) {
+  var proto;
+  if (value === null || typeof value !== "object" || Array.isArray(value) || __rhinoLocalListItems(value) !== null) {
+    return false;
+  }
+  try {
+    proto = Object.getPrototypeOf(value);
+    return (proto === Object.prototype || proto === null) && Object.getOwnPropertyNames(value).every(function (name) {
+      var own = Object.getOwnPropertyDescriptor(value, name);
+      return "value" in own && own.enumerable;
+    });
+  } catch (e) {
+    return false;
+  }
+}
+
 function __rhinoLocalCtxIsJsonObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) && __rhinoLocalCtxPlainJson(value);
 }

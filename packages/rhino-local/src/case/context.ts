@@ -29,6 +29,7 @@ import type {
   OidcClaimsSeed,
   SocialIdpExpect,
   SocialIdpSeed,
+  Given,
   ScriptContext,
   TokenRequestSeed,
 } from "./types.ts";
@@ -87,6 +88,26 @@ export const CONTEXT_ONLY_ALLOW: readonly AllowUndeclaredChannel[] = [
   "returns",
 ];
 
+/**
+ * The two social login hooks bind the same things but for the profile. The node
+ * state is bound as nodeState, so state seeds and diffs belong here.
+ */
+const SOCIAL_HOOK: Omit<ContextDeclaration, "id"> = {
+  givenKeys: [
+    ...SHARED_GIVEN,
+    "sharedState",
+    "transientState",
+    "requestHeaders",
+    "requestParameters",
+    "cookieName",
+    "loggerScriptId",
+    "socialIdp",
+  ],
+  expectKeys: ["outcome", "socialIdp", "sharedState", "transientState", "openidm", "http", "logs", "allowUndeclared"],
+  allowUndeclared: ["socialIdp", "sharedState", "transientState", "openidmWrites", "openidmReads", "http", "logs"],
+  hasOutcome: false,
+};
+
 export const CONTEXTS: { readonly [K in ScriptContext]: ContextDeclaration } = {
   SCRIPTED_DECISION_NODE: {
     id: "SCRIPTED_DECISION_NODE",
@@ -110,24 +131,8 @@ export const CONTEXTS: { readonly [K in ScriptContext]: ContextDeclaration } = {
     allowUndeclared: ["oidc", "openidmWrites", "openidmReads", "http", "logs", "identityWrites", "sessionProperties"],
     hasOutcome: false,
   },
-  SOCIAL_IDP_PROFILE_TRANSFORMATION: {
-    id: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
-    // The node state is bound as nodeState, so state seeds and diffs belong
-    // here.
-    givenKeys: [
-      ...SHARED_GIVEN,
-      "sharedState",
-      "transientState",
-      "requestHeaders",
-      "requestParameters",
-      "cookieName",
-      "loggerScriptId",
-      "socialIdp",
-    ],
-    expectKeys: ["outcome", "socialIdp", "sharedState", "transientState", "openidm", "http", "logs", "allowUndeclared"],
-    allowUndeclared: ["socialIdp", "sharedState", "transientState", "openidmWrites", "openidmReads", "http", "logs"],
-    hasOutcome: false,
-  },
+  SOCIAL_IDP_PROFILE_TRANSFORMATION: { id: "SOCIAL_IDP_PROFILE_TRANSFORMATION", ...SOCIAL_HOOK },
+  SOCIAL_PROVIDER_HANDLER_NODE: { id: "SOCIAL_PROVIDER_HANDLER_NODE", ...SOCIAL_HOOK },
   CONFIG_PROVIDER_NODE: {
     id: "CONFIG_PROVIDER_NODE",
     // nodeState is bound (sharedState and transientState are not), so state
@@ -433,10 +438,49 @@ export function parseOidcClaimsExpect(
   return out;
 }
 
+/** The only keys either social hook's `nodeState` answers for (measured 2027-01-01). */
+const SOCIAL_HOOK_STATE: readonly string[] = ["selectedIdp", "expectProfileInformation"];
+
+/** What holds only between a social hook's seeds. `given` has been parsed. */
+export function checkSocialHook(context: ScriptContext, given: Given, path: string): void {
+  if (context !== "SOCIAL_IDP_PROFILE_TRANSFORMATION" && context !== "SOCIAL_PROVIDER_HANDLER_NODE") return;
+  for (const channel of ["sharedState", "transientState"] as const) {
+    for (const key of Object.keys(given[channel] ?? {})) {
+      if (!SOCIAL_HOOK_STATE.includes(key)) {
+        throw new Error(
+          `rhino-local: ${path}.${channel} seeds ${JSON.stringify(key)}, which a ${context} script cannot see: its nodeState holds only ${SOCIAL_HOOK_STATE.map((k) => JSON.stringify(k)).join(" and ")} on AIC`
+        );
+      }
+    }
+  }
+  const seed = given.socialIdp ?? {};
+  const handler = context === "SOCIAL_PROVIDER_HANDLER_NODE";
+  const foreign = handler ? (["rawProfile"] as const) : (["normalizedProfile", "normalizedProfileType"] as const);
+  for (const key of foreign) {
+    if (seed[key] !== undefined) {
+      throw new Error(`rhino-local: ${path}.socialIdp.${key} does not apply to ${context}; that script does not have it`);
+    }
+  }
+  if (handler && (seed.normalizedProfile === undefined || seed.normalizedProfileType === undefined)) {
+    throw new Error(
+      `rhino-local: ${path}.socialIdp needs normalizedProfile and normalizedProfileType: "object" when a next-gen transform returned a script object, "map" when it returned rawProfile or is a legacy script`
+    );
+  }
+}
+
 export function parseSocialIdpSeed(raw: unknown, path: string): SocialIdpSeed {
-  const obj = plain(raw, path, ["rawProfile", "selectedIdp"]);
+  const obj = plain(raw, path, ["rawProfile", "normalizedProfile", "normalizedProfileType", "selectedIdp"]);
   const out: SocialIdpSeed = {};
   if (obj.rawProfile !== undefined) out.rawProfile = parseJsonObject(obj.rawProfile, `${path}.rawProfile`);
+  if (obj.normalizedProfile !== undefined) {
+    out.normalizedProfile = parseJsonObject(obj.normalizedProfile, `${path}.normalizedProfile`);
+  }
+  if (obj.normalizedProfileType !== undefined) {
+    if (obj.normalizedProfileType !== "object" && obj.normalizedProfileType !== "map") {
+      throw new Error(`rhino-local: ${path}.normalizedProfileType must be "object" or "map"`);
+    }
+    out.normalizedProfileType = obj.normalizedProfileType;
+  }
   if (obj.selectedIdp !== undefined) out.selectedIdp = str(obj.selectedIdp, `${path}.selectedIdp`);
   return out;
 }

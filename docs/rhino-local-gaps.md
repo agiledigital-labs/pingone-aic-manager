@@ -1054,40 +1054,32 @@ claims.<key>` answers false on AIC and keeps the key; this Rhino cannot do
 - **The AIC lane** runs only decision-node scripts, so an OIDC case runs
   locally only.
 
-## Social IdP profile transformation context (listed 2026-11-10)
+## Social login hook contexts (listed 2026-11-10, updated 2027-01-01)
 
-`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` runs from the
-overlay `packages/rhino-local/src/bindings/rhino/context-social-idp.cjs`, on
-the same `context-common.cjs` views, so the view-level gaps above apply here
-too, with the prefix `social-idp-unmeasured/`. The conformance test
-(`test/bindings/social-idp.e2e.test.ts`) replays the surface probe captured
-during a headless social login, plus one-line result scripts. What it approximates or leaves out:
+`context: "SOCIAL_IDP_PROFILE_TRANSFORMATION"` and
+`"SOCIAL_PROVIDER_HANDLER_NODE"` run from the overlay
+`packages/rhino-local/src/bindings/rhino/context-social-idp.cjs`, with the fault
+prefixes `social-idp-unmeasured/` and `social-handler-unmeasured/`. The
+conformance tests (`test/bindings/social-idp.e2e.test.ts`,
+`social-hooks.e2e.test.ts`) replay what was captured during a headless social
+login. What they approximate or leave out:
 
-- **The transform only.** The context id is shared with
-  `SocialProviderHandlerNodeV2`'s own `script`, which binds
-  `normalizedProfile` (a JsonValue) and returns a JsonValue. That invocation
-  was measured but is not emulated.
-- **Next-gen `JSON.stringify(rawProfile)` key order.** AIC lists the keys in
-  the Java map's hash order, while String conversion and `keys()` keep the
-  provider's order. The view keeps the provider's order everywhere. A
-  Java-binding candidate.
-- **Only string profile values were measured.** Reading any other value faults
-  as `social-idp-unmeasured/rawProfile.<key>`. So does a seeded key named like
-  a Java map method.
-- **Seeded node state.** `selectedIdp` is seeded into the shared state, as the
-  SelectIdPNode leaves it. AM also holds `expectProfileInformation` there.
-  Its value was not read, so it is not seeded.
-- **Results AM was not measured with fault.** Measured: `undefined`, `null`
-  and a string (each a 401), a plain object, . A top-level `undefined` or `null` property is
-  kept as `null`. A nested null or undefined, a non-finite number, a function
-  or Java object in a plain result, a top-level number, boolean or array all fault. Numbers reach the node as
-  doubles, which JSON cannot tell apart.
+- **Results AM was not measured with fault**: a non-finite number, and any
+  object that is not a plain one or a Java list or map from the hook's own
+  profile. AIC stores a function or a `Date` as the script engine's object,
+  which the emulator does not carry, so those fault too. Numbers reach the node
+  as doubles, which JSON cannot tell apart.
+- **Names holding `/`** in the handler's result fault in a standalone case. AIC
+  stores them as a path; only a two-level name was measured.
+- **State.** `nodeState.remove`, and reading `selectedIdp` or
+  `expectProfileInformation` after the script wrote it, fault. So do a
+  transform's own write to `objectAttributes` and a `mergeTransient` of it.
 - **Shared bindings are the decision node's.** `requestHeaders` and
-  `requestParameters` were measured by key count only. The next-gen
+  `requestParameters` were measured by key count only in the transform. The
   `httpClient`, `openidm`, `secrets`, `utils`, `require`, `jwtAssertion`,
   `jwtValidator`, `policy`, `emailService` and `systemEnv` were measured as
-  present only (`typeof`). `logger.getName()` was measured.
-- **The AIC lane** runs only decision-node scripts, so a social IdP case runs
+  present only (`typeof`), and so was the handler's `cacheManager`.
+- **The AIC lane** runs only decision-node scripts, so a social case runs
   locally only.
 
 ## Config provider node context (listed 2026-11-10)

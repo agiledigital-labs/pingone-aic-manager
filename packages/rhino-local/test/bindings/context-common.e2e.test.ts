@@ -17,15 +17,12 @@ interface Row {
   fault: string;
   given?: Record<string, unknown>;
   /** Default: the access-token context. */
-  context?: "OIDC_CLAIMS" | "SOCIAL_IDP_PROFILE_TRANSFORMATION";
+  context?: "OIDC_CLAIMS";
 }
 
 const caught = (body: string) => `try { ${body} } catch (e) { accessToken.setField("out", "caught"); }`;
 // An OIDC script that catches the fault and returns nothing AIC would refuse.
 const oidcCaught = (body: string) => `var zzCaught = false; try { ${body} } catch (e) { zzCaught = true; } undefined;`;
-
-// A social IdP transform that catches the fault and returns a profile AIC accepts.
-const socialCaught = (body: string) => `var zzCaught = false; try { ${body} } catch (e) { zzCaught = true; } ({ out: "ran" });`;
 
 const ROWS: Row[] = [
   // P2-1: non-JSON objects handed to a setter.
@@ -91,20 +88,6 @@ const ROWS: Row[] = [
   { name: "r2 P2-5 Object.prototype.toString.call(identity) (OIDC)", context: "OIDC_CLAIMS",
     script: oidcCaught(`Object.prototype.toString.call(identity);`),
     fault: "oidc-claims-unmeasured/Object.prototype.toString.call(identity)" },
-  // P2-6: the native surface of a real Java object.
-
-  // Sol ctx r3.
-  // P2-2: rendering a profile value nobody measured faults like reading it.
-  { name: "r3 P2-2 String(rawProfile) with a boolean value", context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
-    script: socialCaught(`String(rawProfile);`), fault: "social-idp-unmeasured/rawProfile.verified",
-    given: { socialIdp: { rawProfile: { sub: "s", verified: true } } } },
-  { name: "r3 P2-2 String(rawProfile) with a nested object", context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
-    script: socialCaught(`String(rawProfile);`), fault: "social-idp-unmeasured/rawProfile.address",
-    given: { socialIdp: { rawProfile: { sub: "s", address: { city: "c" } } } } },
-  // P2-3: a seeded key named like a context's own measured method is refused, not hidden.
-  { name: "r3 P2-3 a profile key named keys", context: "SOCIAL_IDP_PROFILE_TRANSFORMATION",
-    script: socialCaught(`rawProfile.get("keys");`), fault: "social-idp-unmeasured/rawProfile.keys",
-    given: { socialIdp: { rawProfile: { sub: "s", keys: "value" } } } },
 ];
 
 describe("shared context views fault what no capture measured (Sol ctx r1, r2, r3)", () => {
@@ -114,12 +97,7 @@ describe("shared context views fault what no capture measured (Sol ctx r1, r2, r
 
   it.each(ROWS)("$name", async ({ name, script, fault, given, context }) => {
     expectHarnessFault(fault);
-    const run = runCase(runner, context === "SOCIAL_IDP_PROFILE_TRANSFORMATION"
-      ? defineCase({
-        name, context, script, given: { ...given },
-        expect: { allowUndeclared: { socialIdp: true, sharedState: true, transientState: true, logs: true } },
-      })
-      : context === "OIDC_CLAIMS"
+    const run = runCase(runner, context === "OIDC_CLAIMS"
       ? defineCase({
         name, context, script, given: { ...given },
         expect: { allowUndeclared: { oidc: true, logs: true } },

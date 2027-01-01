@@ -73,6 +73,7 @@ import {
   parseLibraryExpect,
   parseLibrarySeed,
   parseSocialIdpSeed,
+  checkSocialHook,
   parseTokenRequestSeed,
   scopeSet,
 } from "./context.ts";
@@ -168,6 +169,7 @@ function checkCase(input: unknown): Case {
   }
   const given =
     input.given === undefined ? {} : parseGiven(input.given, "case.given", context);
+  checkSocialHook(context, given, "case.given");
   if (!("expect" in input)) {
     throw new Error("rhino-local: case.expect is required");
   }

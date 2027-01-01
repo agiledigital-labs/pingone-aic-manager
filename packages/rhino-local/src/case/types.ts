@@ -46,6 +46,7 @@ export const SCRIPT_CONTEXTS = [
   "OAUTH2_ACCESS_TOKEN_MODIFICATION",
   "OIDC_CLAIMS",
   "SOCIAL_IDP_PROFILE_TRANSFORMATION",
+  "SOCIAL_PROVIDER_HANDLER_NODE",
   "CONFIG_PROVIDER_NODE",
   "OAUTH2_VALIDATE_SCOPE",
   "OAUTH2_MAY_ACT",
@@ -464,7 +465,7 @@ export interface Given {
   request?: TokenRequestSeed;
   /** `OIDC_CLAIMS`: the `claims` binding's subject and `claimsLocales`. */
   oidc?: OidcClaimsSeed;
-  /** `SOCIAL_IDP_PROFILE_TRANSFORMATION`: the provider's raw profile and the selected provider. */
+  /** The two social hooks, `SOCIAL_IDP_PROFILE_TRANSFORMATION` and `SOCIAL_PROVIDER_HANDLER_NODE`: the profile each is handed and the selected provider. */
   socialIdp?: SocialIdpSeed;
   /** `OAUTH2_VALIDATE_SCOPE`: the four scope lists AM hands the validator. */
   validateScope?: ValidateScopeSeed;
@@ -565,17 +566,31 @@ export interface ValidateScopeSeed {
 }
 
 /**
- * What AM hands a social IdP profile transformation script beyond the shared
- * bindings, as measured on 2026-11-10 (docs/api/12-script-bindings-matrix.md,
- * "Social IdP profile transformation"). The node state comes from
- * `given.sharedState` / `given.transientState`.
+ * What AM hands a social hook's script beyond the shared bindings, as measured
+ * on 2026-11-10 and 2027-01-01 (docs/api/12-script-bindings-matrix.md, "Social
+ * IdP profile transformation" and "Social provider handler node"). Either
+ * hook's `nodeState` sees only `selectedIdp` and `expectProfileInformation`, so
+ * `given.sharedState` / `given.transientState` may seed no other key.
  */
 export interface SocialIdpSeed {
   /**
-   * The provider's profile: the `rawProfile` binding (a Java map). Only string values were measured;
-   * reading any other value faults. Default `{}`.
+   * `SOCIAL_IDP_PROFILE_TRANSFORMATION`: the provider's profile, the
+   * `rawProfile` binding. It is a Java map, and an array or object inside it
+   * is a Java list or map. Default `{}`.
    */
   rawProfile?: JsonObject;
+  /**
+   * `SOCIAL_PROVIDER_HANDLER_NODE`, required there: what the provider's
+   * transform returned, the `normalizedProfile` binding.
+   */
+  normalizedProfile?: JsonObject;
+  /**
+   * `SOCIAL_PROVIDER_HANDLER_NODE`, required there: how `normalizedProfile`
+   * arrives. `"object"`, a plain script object, when a next-gen transform
+   * returned one. `"map"`, a Java map, when it returned `rawProfile` itself or
+   * is a legacy script.
+   */
+  normalizedProfileType?: "object" | "map";
   /**
    * The `selectedIdp` binding, and `nodeState.get("selectedIdp")` unless the
    * case seeds that key itself. Default `"rhino-local-idp"`.
@@ -583,17 +598,21 @@ export interface SocialIdpSeed {
   selectedIdp?: string;
 }
 
-/** What the case asserts about the profile a transformation script returns. */
+/** What the case asserts about the map a social hook's script returns. */
 export interface SocialIdpExpect {
   /**
-   * The normalised profile the handler node receives. Numbers are doubles on
-   * AIC (`4` reaches the node as `4.0`), which JSON cannot tell apart, and a
-   * top-level `undefined` property becomes `null`.
+   * The transform's normalised profile, or the map the handler's script
+   * returned. The node stores the latter as `objectAttributes`, where it adds
+   * the login's entry to `aliasList` and moves `userName` to the state's
+   * `username`; the value here is what the script returned. Numbers are
+   * doubles on AIC (`4` reaches the node as `4.0`), which JSON cannot tell
+   * apart, and `undefined` becomes `null`.
    */
   profile?: ExpectedValue;
   /**
    * `false` when AM fails the journey after the script (measured: the script
-   * evaluated to undefined, null or a string). Default `true`.
+   * evaluated to anything but a map, or the handler's map or state write is one
+   * the node cannot store). Default `true`.
    */
   accepted?: boolean;
 }
@@ -1030,7 +1049,7 @@ export interface Expect {
   accessToken?: AccessTokenExpect;
   /** `OIDC_CLAIMS` only. */
   oidc?: OidcClaimsExpect;
-  /** `SOCIAL_IDP_PROFILE_TRANSFORMATION` only. */
+  /** `SOCIAL_IDP_PROFILE_TRANSFORMATION` and `SOCIAL_PROVIDER_HANDLER_NODE` only. */
   socialIdp?: SocialIdpExpect;
   /** `CONFIG_PROVIDER_NODE` only. */
   configProvider?: ConfigProviderExpect;
@@ -1124,11 +1143,15 @@ export interface OidcClaimsCaseInit {
   expect: Pick<Expect, "oidc" | "openidm" | "http" | "logs" | "identityWrites" | "sessionProperties" | "allowUndeclared">;
 }
 
-/** A `SOCIAL_IDP_PROFILE_TRANSFORMATION` case: the script's value is the normalised profile. */
+/**
+ * A case for either social hook. The script's value is the normalised profile
+ * (`SOCIAL_IDP_PROFILE_TRANSFORMATION`) or the node's `objectAttributes`
+ * (`SOCIAL_PROVIDER_HANDLER_NODE`).
+ */
 export interface SocialIdpCaseInit {
   name: string;
   script: string;
-  context: "SOCIAL_IDP_PROFILE_TRANSFORMATION";
+  context: "SOCIAL_IDP_PROFILE_TRANSFORMATION" | "SOCIAL_PROVIDER_HANDLER_NODE";
   given?: Pick<
     Given,
     | "engine"

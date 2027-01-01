@@ -140,6 +140,7 @@ function classAllowListFor(kase: Case): string[] {
     case "OIDC_CLAIMS":
       return oidcClaimsClassAllowList();
     case "SOCIAL_IDP_PROFILE_TRANSFORMATION":
+    case "SOCIAL_PROVIDER_HANDLER_NODE":
       return socialIdpClassAllowList();
     case "CONFIG_PROVIDER_NODE":
       return configProviderClassAllowList();

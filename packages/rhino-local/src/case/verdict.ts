@@ -106,7 +106,7 @@ export function judge(input: unknown, effects: unknown): Verdict {
     ...(kase.context === "OIDC_CLAIMS"
       ? judgeOidcClaims(kase.expect, recorded, strictness.oidc)
       : []),
-    ...(kase.context === "SOCIAL_IDP_PROFILE_TRANSFORMATION"
+    ...(kase.context === "SOCIAL_IDP_PROFILE_TRANSFORMATION" || kase.context === "SOCIAL_PROVIDER_HANDLER_NODE"
       ? judgeSocialIdp(kase.expect, recorded, strictness.socialIdp)
       : []),
     ...(kase.context === "CONFIG_PROVIDER_NODE"
