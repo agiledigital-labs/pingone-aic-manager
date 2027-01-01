@@ -37,10 +37,12 @@ const PROVIDER: Doc = {
   redirectURI: "https://app.example.com/back", scopes: ["openid", "profile"], scopeDelimiter: " ", pkceMethod: "S256", authenticationIdKey: "sub",
   responseMode: "DEFAULT", transform: "transform", uiConfig: {},
 };
+/** Without `enableNativeNonce`, which an OAuth 2.0 provider may also carry: the type decides. */
+const OIDC: Doc = { _type: { _id: "oidcConfig" } };
 const LOGIN = { profile: { sub: "s1", name: "Ada" } };
 type Setup = {
   provider?: Doc; providers?: Record<string, Doc>; node?: Doc; transform?: string; handler?: string; login?: NonNullable<JourneyOptions["socialLogins"]>[string];
-  before?: string; select?: Doc; users?: Doc[]; to?: Record<string, string>; contexts?: [string, string]; version?: string; options?: JourneyOptions;
+  before?: string; show?: string; select?: Doc; users?: Doc[]; to?: Record<string, string>; contexts?: [string, string]; version?: string; options?: JourneyOptions;
 };
 async function build(setup: Setup = {}): Promise<JourneyEmulator> {
   const script = (text: string, extra: object = {}) => ({ evaluatorVersion: "2.0", script: Buffer.from(text).toString("base64"), ...extra });
@@ -66,8 +68,12 @@ async function build(setup: Setup = {}): Promise<JourneyEmulator> {
         ...(setup.select ? { start: { nodeType: "SelectIdPNode", connections: { socialAuthentication: "social", localAuthentication: "local" } } } : {}),
         social: { nodeType: "SocialProviderHandlerNodeV2", connections: { ACCOUNT_EXISTS: "exists", NO_ACCOUNT: "none", SOCIAL_AUTH_INTERRUPTED: "stopped", ...setup.to } },
         ...Object.fromEntries(["exists", "none", "stopped", "local"].map((id) => [id, { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } }])),
+      } }, outer: { entryNodeId: "inner", nodes: {
+        inner: { nodeType: "InnerTreeEvaluatorNode", connections: { true: "local", false: FAILURE } },
+        local: { nodeType: "ScriptedDecisionNode", connections: { true: SUCCESS } },
       } } },
       nodes: {
+        InnerTreeEvaluatorNode: { inner: { tree: "t" } },
         SelectIdPNode: { start: setup.select ?? {} },
         SocialProviderHandlerNodeV2: { social: { clientType: "BROWSER", usernameAttribute: "userName", storeTokens: false, script: "handler", ...setup.node } },
         ScriptedDecisionNode: {
@@ -77,7 +83,7 @@ async function build(setup: Setup = {}): Promise<JourneyEmulator> {
       },
       scripts: {
         pre: script(setup.before ?? 'nodeState.putShared("selectedIdp", "idp"); nodeState.putShared("pre", 1); action.goTo("true");'),
-        ...Object.fromEntries(["exists", "none", "stopped", "local"].map((id) => [id, script(SHOW.replace('"seen",', `"${id}",`))])),
+        ...Object.fromEntries(["exists", "none", "stopped", "local"].map((id) => [id, script((setup.show ?? SHOW).replace('"seen",', `"${id}",`))])),
         transform: script(setup.transform ?? TRANSFORM, { context: transformContext, ...(setup.version ? { evaluatorVersion: setup.version } : {}) }),
         handler: script(setup.handler ?? HANDLER, { context: handlerContext }),
       },
@@ -117,7 +123,7 @@ describe("SocialProviderHandlerNodeV2: the redirect", () => {
     );
   });
   it("an OpenID Connect provider's has a nonce first, and pkceMethod NONE sends no challenge", async () => {
-    const { body } = await post(await build({ provider: { enableNativeNonce: true, pkceMethod: "NONE" } }));
+    const { body } = await post(await build({ provider: { ...OIDC, pkceMethod: "NONE" } }));
     expect([...sentTo(body).searchParams.keys()]).toEqual(["nonce", "response_type", "client_id", "redirect_uri", "scope", "state"]);
   });
   it.each([
@@ -166,7 +172,7 @@ describe("SocialProviderHandlerNodeV2: the return", () => {
   });
   it("storeTokens keeps the case's access token; an OpenID Connect provider's claims are kept", async () => {
     const [, state] = await login(await build({
-      provider: { enableNativeNonce: true }, node: { storeTokens: true },
+      provider: OIDC, node: { storeTokens: true },
       login: { ...LOGIN, claims: { sub: "s1", iss: "https://idp.example.com" }, accessToken: "at", idToken: "it" },
     }));
     expect(state).toMatchObject({ access_token: "at", id_token: "it", claims_set: { iss: "https://idp.example.com" } });
@@ -198,6 +204,51 @@ describe("SocialProviderHandlerNodeV2: the return", () => {
     const last = await post(emu, first.body, Object.keys(query).length ? query : back(first.body));
     expect([last.status, (last.body as Doc).message]).toEqual([401, "Login failure"]);
   });
+});
+
+describe("what the nodes after it read", () => {
+  const show = (body: string) => `var seen = {}; ${body} callbacksBuilder.hiddenValueCallback("seen", JSON.stringify(seen));`;
+  it("claims_set and socialOAuthData are Java maps, at every depth, and print whole numbers as such", async () => {
+    const [, state] = await login(await build({
+      provider: OIDC, login: { ...LOGIN, claims: { sub: "s1", iat: 1798762246, amr: ["pwd"], address: { city: "X" } } },
+      show: show(`[nodeState.get("claims_set"), nodeState.get("claims_set").address, nodeState.get("socialOAuthData"), nodeState.get("socialOAuthData").get("idp")].forEach(function (map, i) {
+        seen[i] = [Object.prototype.toString.call(map), typeof map.hasOwnProperty, String(map.get("none"))].join(); });
+        seen.text = String(nodeState.get("claims_set"));`),
+    }));
+    const map = "[object JavaMap],undefined,null";
+    expect(state).toEqual({ 0: map, 1: map, 2: map, 3: map, text: '{ "sub": "s1", "iat": 1798762246, "amr": [ "pwd" ], "address": { "city": "X" } }' });
+  });
+  it("outlives a round trip as claims_set does, and an inner tree keeps its transient part", async () => {
+    const emu = await build({ provider: OIDC, login: { ...LOGIN, claims: { sub: "s1", amr: ["pwd"] } } }), first = await post(emu), last = await post(emu, first.body, back(first.body));
+    expect(ended((await post(emu, last.body)).body)[1].claims_set).toEqual({ sub: "s1", amr: ["pwd"] });
+    const inner = await build({ to: { NO_ACCOUNT: SUCCESS } }), sent = await post(inner, {}, { authIndexValue: "outer" });
+    const [id, state] = ended((await post(inner, sent.body, { ...back(sent.body), authIndexValue: "outer" })).body);
+    expect([id, state.username, state.socialOAuthData]).toEqual(["local", "new-s1", undefined]);
+  });
+  it.each([[true, "at"], [false, "changed"]])("storeTokens: %s decides whether the token is in transient state too", async (storeTokens, token) => {
+    const [, state] = await login(await build({ node: { storeTokens }, login: { ...LOGIN, accessToken: "at" }, show: show(`nodeState.putShared("access_token", "changed"); seen.token = nodeState.get("access_token");`) }));
+    expect(state).toEqual({ token });
+  });
+});
+
+describe("whose claims the profile is", () => {
+  const login2 = { profile: { sub: "one" }, claims: { sub: "two" } };
+  it.each([["the userinfo body", {}, "idp-one"], ["the ID token's claims without a userinfo endpoint", { userInfoEndpoint: "" }, "idp-two"]])("%s", async (_name, provider, name) => {
+    const [, state] = await login(await build({ provider: { ...OIDC, ...provider }, login: login2 }));
+    expect(state).toMatchObject({ claims_set: { sub: "two" }, username: name.replace("idp", "new"), objectAttributes: { aliasList: [name] } });
+  });
+  it("an OAuth 2.0 provider has no claims_set, whatever settings it carries", async () => {
+    const emu = await build({ provider: { enableNativeNonce: false }, login: login2 }), first = await post(emu);
+    expect(sentTo(first.body).searchParams.has("nonce")).toBe(false);
+    expect(ended((await post(emu, first.body, back(first.body))).body)[1]).not.toHaveProperty("claims_set");
+  });
+});
+
+it("a fork and a later change of the caller's login leave what each engine replays alone", async () => {
+  const mine = { profile: { sub: "s1", name: "Ada" } }, emu = await build({ login: mine }), first = await post(emu);
+  mine.profile.sub = "changed";
+  const fork = emu.fork();
+  for (const one of [emu, fork]) expect(ended((await post(one, first.body, back(first.body))).body)[1]).toMatchObject({ username: "new-s1" });
 });
 
 describe("SocialProviderHandlerNodeV2: an interrupted login", () => {
@@ -273,6 +324,12 @@ describe("what is not emulated is named", () => {
     ["a login the case does not give", { options: { socialLogins: {} } }, "what the provider idp says"],
     ["a legacy transform", { version: "1.0" }, "legacy SOCIAL_IDP_PROFILE_TRANSFORMATION"],
     ["a script of the other context", { contexts: ["SOCIAL_PROVIDER_HANDLER_NODE", "SOCIAL_PROVIDER_HANDLER_NODE"] }, "transform running a script whose context"],
+    ["a transform that writes selectedIdp", { transform: 'nodeState.putShared("selectedIdp", "new"); ({ id: 1 })' }, "transform writes selectedIdp"],
+    ["a transform that writes expectProfileInformation", { transform: 'nodeState.putTransient("expectProfileInformation", false); ({ id: 1 })' }, "transform writes expectProfileInformation"],
+    ["an OAuth 2.0 provider without a userinfo endpoint", { provider: { userInfoEndpoint: "" } }, "without userInfoEndpoint"],
+    ["a second visit after ACCOUNT_EXISTS", { users: [alias("00000000-0000-4000-8000-000000000001", "a")], to: { ACCOUNT_EXISTS: "social" } }, "other than one visit straight after NO_ACCOUNT"],
+    ["a third visit", { to: { NO_ACCOUNT: "social", SOCIAL_AUTH_INTERRUPTED: "social" } }, "other than one visit straight after NO_ACCOUNT"],
+    ["a second visit for another provider", { handler: 'nodeState.putShared("selectedIdp", "idp2"); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["an alias two accounts hold", { users: [alias("00000000-0000-4000-8000-000000000001", "a"), alias("00000000-0000-4000-8000-000000000002", "b")] }, "several accounts"],
   ])("%s, on the return", async (_name, setup, message) => {
     expectEmulationFailure(new RegExp(`^.*${message}.*$`));
@@ -290,6 +347,9 @@ describe("what is not emulated is named", () => {
     expect((await post(new JourneyEmulator(config, runner, idm))).status).toBe(501);
   });
   it("a login of the wrong shape, when the emulator is built", async () => {
-    await expect(build({ options: { socialLogins: { idp: { claims: {} } as never } } })).rejects.toThrow('socialLogins["idp"].profile must be an object');
+    for (const [logins, message] of [
+      [{ idp: { claims: {} } }, 'socialLogins["idp"].profile must be an object'], [[], "socialLogins must be an object"],
+      [{ idp: { profile: { a: { b: undefined } } } }, "socialLogins.idp.profile.a.b is not a JSON value"], [{ idp: { profile: { a: [NaN] } } }, "socialLogins.idp.profile.a[0] must be a finite number"],
+    ] as const) await expect(build({ options: { socialLogins: logins as never } })).rejects.toThrow(message);
   });
 });

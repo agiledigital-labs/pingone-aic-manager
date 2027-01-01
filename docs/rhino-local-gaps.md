@@ -922,6 +922,10 @@ leaves out:
   named fault
   `oauth2-token-unmeasured/Object.prototype.toString.call(<binding>)` (Sol ctx
   r1 P2-5); the conformance test compares the captured tags unchanged.
+- **Assigning to `session` faults on purpose.** AM throws an `InternalError` for
+  `session.foo = …` and ignores `delete session.getProperty` (measured
+  2026-12-27). Here either fails the run even if the script catches it: a script
+  that does this has a mistake to fix.
 - **Mutating a binding is unmeasured, and faults.** Assigning a map entry or a
   `HashSet` index faults at once. Adding, deleting or redefining a member of a
   map, set, `accessToken` or `identity` cannot be intercepted in this Rhino (no
@@ -981,10 +985,15 @@ leaves out:
   `IdentityUpdateException` without persisting the client identity write
   (measured 2026-11-15). See the
   [identity persistence probes](api/12-script-bindings-matrix.md#clientagent-identity-persistence-verified-2026-11-15).
-  For other grants, `store()` raises `oauth2-token-unmeasured/identity.store()`
-  even if caught. The OIDC claims context persists on every request (measured
-  2027-01-01) and also takes `addAttribute` on an attribute with no value; on one
-  that has a value it faults. `setAttribute` and `store` still fault in the other
+  `authorization_code`, `refresh_token` and the other user grants the README lists
+  persist as `password` does, and a token exchange as its subject's kind does. For
+  any other grant `store()` raises `oauth2-token-unmeasured/identity.store()` even
+  if caught. The OIDC claims context persists on a code exchange, a password grant,
+  a refresh and a userinfo call (measured 2027-01-01), and also takes `addAttribute` on an attribute with no value; on one
+  that has a value it faults. AM's `store()` throws a catchable
+  `IdentityUpdateException` for an attribute it does not know. The harness cannot
+  tell that from one your tenant added, so `store()` faults for a name that is
+  neither a standard one nor in `given.identity.attributes`. `setAttribute` and `store` still fault in the other
   contexts that share this identity view.
 - **The AIC lane** runs only decision-node scripts, so a token-context case is
   reported unsupported there and runs locally only.
@@ -1074,8 +1083,8 @@ login. What they approximate or leave out:
 - **State.** `nodeState.remove`, and reading `selectedIdp` or
   `expectProfileInformation` after the script wrote it, fault. So do a
   transform's own write to `objectAttributes` and a `mergeTransient` of it.
-- **Shared bindings are the decision node's.** `requestHeaders` and
-  `requestParameters` were measured by key count only in the transform. The
+- **Shared bindings are the decision node's.** `requestHeaders` was measured by
+  key count only in the transform. The
   `httpClient`, `openidm`, `secrets`, `utils`, `require`, `jwtAssertion`,
   `jwtValidator`, `policy`, `emailService` and `systemEnv` were measured as
   present only (`typeof`), and so was the handler's `cacheManager`.

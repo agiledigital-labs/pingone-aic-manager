@@ -486,6 +486,8 @@ export class JourneyEmulator {
       declaredOutcomes: this.declared,
       esv: this.esv,
       sessions: structuredClone(options.sessions ?? {}),
+      // A snapshot, which a fork starts from too.
+      socialLogins: socialLogins(options.socialLogins),
     };
     for (const [token, properties] of Object.entries(this.options.sessions!))
       this.live.set(token, liveSession(properties as Record<string, string>, this.nowMs(), true));
@@ -493,7 +495,7 @@ export class JourneyEmulator {
     this.hostCalls = new HostCalls({ realm: config.realm, idm, evidence: this.evidence, missing, http: options.http, idmIds: options.idmIds });
     this.scripts = new ScriptRunner({ config, runner, evidence: this.evidence, missing, esv: this.esv, settings: this.options });
     this.social = new SocialNodes({
-      config, idm, scripts: this.scripts, evidence: this.evidence, calls: this.hostCalls, logins: socialLogins(options.socialLogins),
+      config, idm, scripts: this.scripts, evidence: this.evidence, calls: this.hostCalls, logins: this.options.socialLogins!,
       missing: (name, hint) => this.missing(name, hint), now: () => this.nowMs(), resolve: (provider) => resolveEsv(provider, this.esv, missing),
     });
     const scripts = new OAuthScripts({ config, scripts: this.scripts, evidence: this.evidence, missing, calls: this.hostCalls });
@@ -1036,7 +1038,7 @@ export class JourneyEmulator {
       return this.error(400, "Bad Request");
     }
     let submitted = fromWire(body.callbacks, (name) => this.missing(name), usernames);
-    if (state.social?.phase === "done") state.social.phase = "past";
+    if (state.social?.phase === "done") state.social = { node: state.social.node, phase: "past" };
     if (state.pending && state.social?.phase === "sent" && body.callbacks === undefined) {
       this.evidence.measured("an authId sent back alone finishes a social login when a code comes with it, and otherwise sends the user again, with a new state", "docs/api/09-journeys.md (Social login nodes, 2027-01-01)");
       if (!answersRedirect(request)) delete state.social;

@@ -104,6 +104,9 @@ it("a has-many's named field adds only _rev and _id, whatever it names, and /* t
     }
   }
   expect(added(((await get("a/a1", "many/*,many/bo")).many as Document[])[0])).toEqual({ name: "B1", txts: ["x"], ob: OB, vF: C12, vT: C12, csD: [plain("c/c2")], bod: null });
+  // Another relationship's /* gives this one's records whole as well.
+  expect(added(((await get("a/a1", "o1/*,many/bo")).many as Document[])[0])).toMatchObject({ name: "B1", txts: ["x"] });
+  expect(added((await get("a/a1", "many/*,o1/name")).o1)).toEqual({ name: "B1" });
 });
 
 describe("a linked record that holds a returnByDefault has-one", () => {

@@ -7,6 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { socialIdpClassAllowList } from "../bindings/allowlist.ts";
 import type { CallbackEffect } from "../case/types.ts";
+import { isPlainObject, parseJsonValue } from "../case/util.ts";
 import { isDocument, setOwn } from "../idm/document.ts";
 import type { IdmEmulator } from "../idm/emulator.ts";
 import type { Evidence } from "../idm/provenance.ts";
@@ -29,7 +30,7 @@ export const SOCIAL_OUTCOMES: Readonly<Record<string, readonly string[]>> = Obje
 
 /** What a provider says of the user who signs in there. */
 export type SocialLogin = {
-  /** The body of its userinfo endpoint; for a provider without one, the claims of its ID token. */
+  /** The body of its userinfo endpoint; for a provider without one `claims` is used. */
   readonly profile: Readonly<Record<string, JsonValue>>;
   /** The claims of an OpenID Connect provider's ID token, which the journey keeps as `claims_set`; `profile` when left out. */
   readonly claims?: Readonly<Record<string, JsonValue>>;
@@ -47,17 +48,21 @@ function loginProblem(value: unknown): string | undefined {
   return Object.hasOwn(value, "profile") ? undefined : ".profile must be an object";
 }
 export function socialLogins(given: Readonly<Record<string, SocialLogin>> = {}): Readonly<Record<string, SocialLogin>> {
+  if (!isPlainObject(given)) throw new TypeError("socialLogins must be an object of logins by provider name");
   for (const [name, login] of Object.entries(given)) {
     const problem = loginProblem(login);
     if (problem) throw new TypeError(`socialLogins[${JSON.stringify(name)}]${problem}`);
   }
-  return Object.freeze(structuredClone(given));
+  return Object.freeze(parseJsonValue(given, "socialLogins") as Record<string, SocialLogin>);
 }
 
 /** The journey's state as a node finds it and leaves it. */
 export type SocialState = { shared: Document; transient: Document };
-/** Where a visit of the handler stands: the user is at the provider, or has been back, in this request or an earlier one. */
-export type SocialVisit = { node: string; phase: "sent" | "done" | "past" };
+/**
+ * Where a visit of the handler stands: the user is at the provider; is back and took NO_ACCOUNT in this
+ * request, as the `provider` named; or is back in any other way, after which a visit was not measured.
+ */
+export type SocialVisit = { node: string; phase: "sent" | "past" } | { node: string; phase: "done"; provider: string };
 export type SocialResult = {
   outcome: string | null;
   callbacks: CallbackEffect[];
@@ -166,10 +171,12 @@ export class SocialNodes {
       return this.returned(at);
     }
     if (visit && visit.phase !== "sent") {
-      if (visit.phase === "past" || visit.node !== id) this.o.missing(`a second social login in one journey${visit.node === id ? ", in a later request" : ", at another node"}`);
-      this.measured(`a second visit in the request that finished the login takes ${INTERRUPTED} at once`);
+      if (visit.node !== id) this.o.missing("a second social login in one journey, at another node");
+      if (visit.phase !== "done" || visit.provider !== state.shared.selectedIdp)
+        this.o.missing("a second social login in one journey, other than one visit straight after NO_ACCOUNT with the same selectedIdp");
+      this.measured(`a second visit in the request that took NO_ACCOUNT takes ${INTERRUPTED} at once`);
       delete state.shared.expectProfileInformation;
-      return { outcome: INTERRUPTED, callbacks: [], visit };
+      return { outcome: INTERRUPTED, callbacks: [], visit: { node: id, phase: "past" } };
     }
     return this.send(id, state);
   }
@@ -228,6 +235,10 @@ export class SocialNodes {
     const login = Object.hasOwn(this.o.logins, name) ? this.o.logins[name]! : this.o.missing(`what the provider ${name} says of the user`, "; give it in JourneyOptions.socialLogins");
     this.o.evidence.assumed("the provider accepts any code and its tokens are the case's or random text; its own endpoints are not emulated");
     const oidc = isOidc(provider);
+    if (!provider.userInfoEndpoint && !oidc) this.o.missing(`social provider ${name} without userInfoEndpoint`);
+    if (oidc && !login.claims && provider.userInfoEndpoint) this.o.evidence.assumed("claims_set holds the profile, the case giving no claims for the ID token");
+    // Measured: a provider without a userinfo endpoint has its ID token's claims as the profile.
+    const claims = (login.claims ?? login.profile) as Document, profile = provider.userInfoEndpoint ? (login.profile as Document) : claims;
     const accessToken = login.accessToken ?? token(48);
     const scopes = Array.isArray(provider.scopes) ? provider.scopes : [];
     Object.assign(state.shared, {
@@ -236,14 +247,13 @@ export class SocialNodes {
       scope: scopes.join(" "), token_type: "Bearer", expires_in: 3599, expireTime: this.o.now() + 3_599_000,
       expectProfileInformation: true,
     });
-    if (oidc) {
-      if (!login.claims && provider.userInfoEndpoint) this.o.evidence.assumed("claims_set holds the profile, the case giving no claims for the ID token");
-      state.shared.claims_set = structuredClone((login.claims ?? login.profile) as Document);
-    }
-    const transformed = await this.hook(at, "transform", provider.transform, { selectedIdp: name, rawProfile: login.profile as Document });
+    if (oidc) state.shared.claims_set = structuredClone(claims);
+    const transformed = await this.hook(at, "transform", provider.transform, { selectedIdp: name, rawProfile: profile });
     if ("failed" in transformed) return transformed;
+    for (const [key, was] of [["selectedIdp", name], ["expectProfileInformation", true]] as const)
+      if (state.shared[key] !== was || Object.hasOwn(state.transient, key)) this.o.missing(`a social login whose transform writes ${key} to state`);
     const key = this.text(provider, name, "authenticationIdKey");
-    const subject = Object.hasOwn(login.profile, key) ? login.profile[key] : null;
+    const subject = Object.hasOwn(profile, key) ? profile[key] : null;
     if (subject === null || subject === undefined) {
       this.measured("a profile without the provider's authenticationIdKey fails the login");
       return { ...FAILED, failed: true };
@@ -273,7 +283,7 @@ export class SocialNodes {
     state.transient.objectAttributes = attributes;
     state.transient.socialOAuthData = { [name]: structuredClone(kept) };
     if (config.storeTokens === true) state.transient.access_token = accessToken;
-    return { outcome: account ? "ACCOUNT_EXISTS" : "NO_ACCOUNT", callbacks: [], visit: { node: id, phase: "done" } };
+    return { outcome: account ? "ACCOUNT_EXISTS" : "NO_ACCOUNT", callbacks: [], visit: account ? { node: id, phase: "past" } : { node: id, phase: "done", provider: name } };
   }
   /** A subject as an alias names it: AM holds a profile's number as a double. */
   private subject(value: JsonValue): string {
@@ -301,7 +311,7 @@ export class SocialNodes {
         shared: state.shared, transient: state.transient, callbacks: [], tree: at.tree, inner: at.inner, mustRun: false,
         identityResource: at.resource,
         ...(request.headers ? { headers: { ...request.headers } } : {}),
-        // Measured: the script does not see what the provider sent back.
+        // Measured: the script sees the query without the code and the state, and with the rest.
         parameters: Object.fromEntries(Object.entries(request.query).filter(([key]) => key !== "code" && key !== "state")
           .map(([key, value]) => [key, typeof value === "string" ? [value] : [...value]])),
         social: { context, given },
@@ -325,5 +335,8 @@ export class SocialNodes {
     return { profile: config.profile, map: config.map };
   }
 }
-/** Only the OpenID Connect types have this setting. */
-const isOidc = (provider: NodeDocument): boolean => Object.hasOwn(provider, "enableNativeNonce");
+/** By its type; one of another type by a setting only the OpenID Connect types have, which `send` says is assumed. */
+const isOidc = (provider: NodeDocument): boolean => {
+  const type = isDocument(provider._type) ? provider._type._id : undefined;
+  return type === "oidcConfig" || type !== "oauth2Config" && Object.hasOwn(provider, "enableNativeNonce");
+};

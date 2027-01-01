@@ -2548,6 +2548,10 @@ was deleted and its deletion confirmed. The journey's side of it is in
 - **Undefined:** `rawProfile`, `sharedState`, `transientState`,
   `requestCookies`, `existingSession`, `callbacks`, `callbacksBuilder`,
   `action`, `outcome`, `identity`, `session`, `idRepository`.
+- **`requestParameters`** has the query of the request that brought the user
+  back, without `code` and `state`: `authIndexType`, `authIndexValue`, the
+  provider's `client_id` and `iss`, AM's own `realm`, and a parameter the probe
+  added. Read in the transform.
 - **`logger.getName()`** is
   `scripts.SOCIAL_PROVIDER_HANDLER_NODE.<script id>.(<script name>)`.
 - **`new java.util.HashMap()`** is a `TypeError`: `[JavaPackage

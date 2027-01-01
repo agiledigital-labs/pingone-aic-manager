@@ -291,6 +291,7 @@ describe("OIDC claims scripts that write", () => {
     ["identity.addAttribute()", `identity.addAttribute("mail", "b@example.com");`],
     ["identity.setAttribute()", `identity.setAttribute("frUnindexedString1", ["x"]);`],
     ["identity.setAttribute()", `identity.setAttribute("sn", []);`],
+    ["identity.store()", `identity.setAttribute("zzNoSuch", ["v"]); try { identity.store(); } catch (e) {}`],
   ])("%s faults where AIC's answer is not known: %s", async (what, script) => {
     expectHarnessFault(`oidc-claims-unmeasured/${what}`);
     expect(await faults(`${script} ({ values: {} });`, { identity })).toContain(`oidc-claims-unmeasured/${what}`);
@@ -312,6 +313,8 @@ describe("OIDC claims scripts that write", () => {
   it("has no session on another grant, and faults on a property only AM knows", async () => {
     const none = await run(`({ values: { s: typeof session } });`, {}, { oidc: { userinfo: { s: "undefined" } } });
     expect(none.verdict.pass, none.verdict.summary).toBe(true);
+    const two = await run(`({ values: { s: typeof session } });`, { request: { params: { grant_type: ["authorization_code", "password"] } } }, { oidc: { userinfo: { s: "undefined" } } });
+    expect(two.verdict.pass, two.verdict.summary).toBe(true);
     const code = { request: { params: { grant_type: ["authorization_code"] } } };
     for (const [given, name] of [[{ oidc: { sessionProperties: {} } }, "UserId"], [code, "tier"]] as const) {
       const id = `oidc-claims-unmeasured/session.getProperty("${name}")`;

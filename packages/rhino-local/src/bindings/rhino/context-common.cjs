@@ -519,6 +519,12 @@ function __rhinoLocalCtxCopy(value) {
 // addAttribute of an attribute with no value (OIDC claims, 2027-01-01).
 function __rhinoLocalCtxBuildIdentity(seed, opts) {
   // store() throws for a name AM does not know, and these are IDM's names.
+  // Which others a tenant's AM knows is not here, so the case says.
+  var known = function (name) {
+    return Object.prototype.hasOwnProperty.call(seed.attributes, name) ||
+      Object.keys(__rhinoLocalIdentityPolicy.standard).indexOf(__rhinoLocalIdentityPolicy.canonicalName(name)) !== -1 ||
+      /^(cn|userPassword|fr-(attr|idm)-.+)$/i.test(name);
+  };
   var amName = function (method, name) {
     if (typeof name !== "string") {
       throw __rhinoLocalCtxUnmeasured("identity." + method + "()", "with a " + typeof name + " attribute name");
@@ -610,6 +616,12 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
       var names = Object.keys(pending);
       var i;
       var stored;
+      for (i = 0; i < names.length; i += 1) {
+        if (!known(names[i])) {
+          throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + JSON.stringify(names[i]) +
+            ": AM throws an IdentityUpdateException for an attribute it does not know; for one the tenant has, give it in given.identity.attributes, [] when it has no value");
+        }
+      }
       for (i = 0; i < names.length; i += 1) {
         stored = pending[names[i]].slice();
         Object.defineProperty(attrs, names[i], {

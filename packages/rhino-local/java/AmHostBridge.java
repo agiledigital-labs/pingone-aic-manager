@@ -492,6 +492,26 @@ final class AmHostBridge extends BaseFunction {
               path);
         }
       }
+      if (unwrapped instanceof MapFacade && keptMap(path)) {
+        String separator = "{";
+        for (Map.Entry<String, Object> field : ((MapFacade) unwrapped).delegate().entrySet()) {
+          out.append(separator).append(Json.quote(field.getKey())).append(':');
+          write(field.getValue(), child(path, field.getKey()));
+          separator = ",";
+        }
+        out.append(",".equals(separator) ? "}" : "{}");
+        return this;
+      }
+      if (unwrapped instanceof SequenceFacade && keptMap(path)) {
+        int index = 0;
+        out.append('[');
+        for (Object item : ((SequenceFacade) unwrapped).delegate()) {
+          if (index > 0) out.append(',');
+          write(item, path + "[" + index++ + "]");
+        }
+        out.append(']');
+        return this;
+      }
       if (value instanceof Wrapper) {
         Object raw = ((Wrapper) value).unwrap();
         if (!(raw instanceof CharSequence || raw instanceof Boolean || raw instanceof Number)) {
@@ -558,6 +578,15 @@ final class AmHostBridge extends BaseFunction {
         object((ScriptableObject) value, path);
       }
       return this;
+    }
+
+    /**
+     * Whether this is in one of the two state keys a social login keeps as Java maps, which the next
+     * script is handed as such again. Under any other key a script's own copy would not be.
+     */
+    private boolean keptMap(String path) {
+      return where.startsWith("journey state ")
+          && (path + ".").matches("(?s)(claims_set|socialOAuthData)[.\\[].*");
     }
 
     private void object(ScriptableObject object, String path) {

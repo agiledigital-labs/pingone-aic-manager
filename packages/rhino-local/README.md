@@ -3174,11 +3174,13 @@ const journey = new JourneyEmulator(config, jvm.runner, idm, {
 `SelectIdPNode` offers the enabled providers, or a script puts the name in shared
 `selectedIdp`. `SocialProviderHandlerNodeV2` answers with its `RedirectCallback`. To
 come back from the provider, send that response again with `code` (any text) and the
-`state` from `redirectUrl` in the **query**; send `error` instead, or no `code`, for a
-login the user abandoned. The provider's `transform` then runs on `profile`, the node's
+`state` from `redirectUrl` in the **query**; send `error` instead, or the whole
+response with no `code`, for a login the user abandoned. The response's `authId` alone,
+with no `code`, sends the user out again. The provider's `transform` then runs on `profile`, the node's
 `script` on its result, and the node takes `ACCOUNT_EXISTS` when an IDM user's
 `aliasList` holds `<provider>-<subject>` (doc 09, "Social login nodes"). A login
-may also give `claims` (an OpenID Connect provider's ID token, kept as `claims_set`),
+may also give `claims` (an OpenID Connect provider's ID token, kept as `claims_set`,
+and the profile when the provider has no `userInfoEndpoint`),
 `accessToken` and `idToken`. Both scripts must be next-gen. `clientType: NATIVE`,
 `offerOnlyExisting`, a `SelectIdPNode` in a page, and request objects are faults.
 To skip all this, declare the node's outcome as below.

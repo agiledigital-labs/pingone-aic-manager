@@ -168,7 +168,7 @@ const overlay = (maps: { shared: boolean; transient: boolean }) => `
     ['claims_set', 'socialOAuthData'].forEach(function (key) {
       var kept = __rhinoLocal[bucket][key];
       if (kept !== null && typeof kept === 'object' && !Array.isArray(kept))
-        __rhinoLocal[bucket][key] = __rhinoLocalAsJavaMap(kept);
+        __rhinoLocal[bucket][key] = __rhinoLocalJavaJson(kept, true);
     });
   });
 
@@ -229,7 +229,7 @@ const overlay = (maps: { shared: boolean; transient: boolean }) => `
 /**
  * The bindings of a script an OAuth2 exchange runs. `identity` is the user's own record, live, as
  * `idRepository.getIdentity` gives it, and `session` reads and writes the journey's session: both are
- * set after the context's seed, which binds a fixture identity and no session (docs/api/12, "OIDC claims").
+ * set after the context's seed and replace the fixtures it binds (docs/api/12, "OIDC claims").
  */
 const OAUTH_SEED = {
   OIDC_CLAIMS: "__rhinoLocalSeedOidcClaims",

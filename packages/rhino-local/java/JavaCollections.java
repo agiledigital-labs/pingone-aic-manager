@@ -62,8 +62,8 @@ final class JavaCollections {
   }
 
   /** HostOps "javaJson". */
-  static Object json(Context cx, Scriptable scope, String text) {
-    Object value = MapFacade.present(Json.parse(text));
+  static Object json(Context cx, Scriptable scope, String text, boolean whole) {
+    Object value = MapFacade.present(Json.parse(text), whole);
     return value == null ? null : Context.javaToJS(value, ScriptableObject.getTopLevelScope(scope));
   }
 

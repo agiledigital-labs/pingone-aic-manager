@@ -33,21 +33,24 @@ public final class MapFacade implements Map<String, Object> {
     return map;
   }
 
-  /** JSON as a script sees it here: objects and arrays as facades, every number a double. */
-  static Object present(Object json) {
+  /**
+   * JSON as a script sees it here: objects and arrays as facades, and every number a double, or with
+   * {@code whole} a whole number as it is, which is how AIC prints one it keeps in node state.
+   */
+  static Object present(Object json, boolean whole) {
     if (json instanceof Map) {
       Map<String, Object> out = new LinkedHashMap<String, Object>();
       for (Map.Entry<?, ?> entry : ((Map<?, ?>) json).entrySet()) {
-        out.put(String.valueOf(entry.getKey()), present(entry.getValue()));
+        out.put(String.valueOf(entry.getKey()), present(entry.getValue(), whole));
       }
       return new MapFacade(out);
     }
     if (json instanceof List) {
       List<Object> out = new ArrayList<Object>();
-      for (Object item : (List<?>) json) out.add(present(item));
+      for (Object item : (List<?>) json) out.add(present(item, whole));
       return new SequenceFacade(out);
     }
-    return json instanceof Number ? (Object) Double.valueOf(((Number) json).doubleValue()) : json;
+    return json instanceof Number && !(whole && (json instanceof Integer || json instanceof Long)) ? (Object) Double.valueOf(((Number) json).doubleValue()) : json;
   }
 
   public List<Object> keys() { return new SequenceFacade(new ArrayList<Object>(map.keySet())); }

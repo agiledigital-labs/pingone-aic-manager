@@ -139,7 +139,8 @@ public final class HostOps extends BaseFunction {
         return JavaCollections.items(cx, scope, args.length > 1 ? args[1] : null);
       // A JSON text as the Java map or list AIC hands over (java/MapFacade.java).
       case "javaJson":
-        return JavaCollections.json(cx, scope, (String) Context.jsToJava(args[1], String.class));
+        return JavaCollections.json(cx, scope, (String) Context.jsToJava(args[1], String.class),
+            args.length > 2 && Context.toBoolean(args[2]));
       // The entries of a map from "javaJson", as a script array of [key, value] pairs, or null when
       // the value is not one.
       case "javaMapEntries":

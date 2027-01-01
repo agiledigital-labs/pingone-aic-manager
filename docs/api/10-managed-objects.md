@@ -2411,7 +2411,10 @@ So `manager/manager`, `manager/reports` and `manager/roles` add nothing, and
 - `<f>/*` gives the default fields, the `returnByDefault` relationships, and the computed properties
   that are **not** `returnByDefault` as well. `*_ref/*` leaves those last ones out. On a has-one,
   `<f>/*_ref` acts as `<f>/*`.
-- On a has-many, `<f>/<anything but *>` adds only `_rev` and `_id`, whatever it names.
+- On a has-many, `<f>/<anything but *>` adds only `_rev` and `_id`, whatever it names, unless **any**
+  relationship in the same `_fields` has `/*`. Then every has-many named there is expanded as with
+  `/*`: `aMany/name,aMany2/*` over REST and `many/name`, `o1/*` in an IDM script's read both gave it
+  (measured 2026-12-27). A has-one named beside a `/*` gives only what it names.
 - `*_ref/<name>` acts as `<f>/<name>` on every relationship.
 - The answers to `PATCH`, `PUT` and `POST` with `_fields`, a query, and an IDM script's read agree,
   apart from the next point.

@@ -387,9 +387,10 @@ function parseGiven(raw: unknown, path: string, context: ScriptContext): Given {
   if (raw.oidc !== undefined) {
     given.oidc = parseOidcClaimsSeed(raw.oidc, `${path}.oidc`);
     const grant = given.request?.params?.grant_type;
-    if (given.oidc.sessionProperties && given.request?.params && !(grant?.length === 1 && grant[0] === "authorization_code"))
+    const atUserinfo = /\/userinfo$/.test(given.request?.uri ?? "");
+    if (given.oidc.sessionProperties && (atUserinfo || given.request?.params && !(grant?.length === 1 && grant[0] === "authorization_code")))
       throw new Error(
-        `rhino-local: ${path}.oidc.sessionProperties needs ${path}.request.params.grant_type to be ["authorization_code"]; no other request's script has session`
+        `rhino-local: ${path}.oidc.sessionProperties needs ${path}.request.params.grant_type to be ["authorization_code"] and a token endpoint's URI; no other request's script has session`
       );
   }
   if (raw.socialIdp !== undefined) {

@@ -1014,7 +1014,7 @@ var __rhinoLocalJavaListHost = (function (hostOp) {
     list: function (items, immutable) { return hostOp("javaList", items, immutable === true); },
     items: function (value) { return hostOp("javaListItems", value); },
     set: function (items) { return hostOp("javaSet", items); },
-    json: function (text) { return hostOp("javaJson", text); },
+    json: function (text, whole) { return hostOp("javaJson", text, whole === true); },
     entries: function (value) { return hostOp("javaMapEntries", value); },
   };
 })(typeof __rhinoLocalHostOp === "function" ? __rhinoLocalHostOp : null);
@@ -1102,16 +1102,16 @@ function __rhinoLocalListItems(value) {
 
 // JSON as the Java maps and lists AIC hands over (java/MapFacade.java), every
 // object and array inside included. Without a JVM it is the map stand-in
-// nodeState.getObject uses.
-function __rhinoLocalJavaJson(value) {
+// nodeState.getObject uses. With `whole` a whole number prints as one.
+function __rhinoLocalJavaJson(value, whole) {
   var out;
   var keys;
   var i;
   if (__rhinoLocalJavaListHost !== null) {
-    return __rhinoLocalJavaListHost.json(JSON.stringify(value));
+    return __rhinoLocalJavaListHost.json(JSON.stringify(value), whole);
   }
   if (Array.isArray(value)) {
-    return __rhinoLocalListView(value.map(__rhinoLocalJavaJson));
+    return __rhinoLocalListView(value.map(function (item) { return __rhinoLocalJavaJson(item, whole); }));
   }
   if (value === null || typeof value !== "object") {
     return value;
@@ -1119,7 +1119,7 @@ function __rhinoLocalJavaJson(value) {
   out = {};
   keys = Object.keys(value);
   for (i = 0; i < keys.length; i += 1) {
-    __rhinoLocalSetOwn(out, keys[i], __rhinoLocalJavaJson(value[keys[i]]));
+    __rhinoLocalSetOwn(out, keys[i], __rhinoLocalJavaJson(value[keys[i]], whole));
   }
   return __rhinoLocalAsJavaMap(out);
 }
