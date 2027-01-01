@@ -518,7 +518,9 @@ function __rhinoLocalCtxCheckStore(pending, names) {
     if (codes.indexOf(code) === -1) { codes.push(code); }
   };
   names.forEach(function (name) {
-    var layout = __rhinoLocalIdentityLayout(name);
+    // IDM holds no cn, so the layouts leave it out; the directory requires one.
+    var layout = __rhinoLocalIdentityLayout(name) ||
+      (/^cn$/i.test(name) ? { none: "violation", one: "scalar", many: "unmeasured", syntax: null } : null);
     var given = pending[name];
     if (layout === null) {
       return;
@@ -530,16 +532,19 @@ function __rhinoLocalCtxCheckStore(pending, names) {
     if (rule === "unmeasured") {
       throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + given.length + " values of " + JSON.stringify(name));
     }
-    var before = codes.length;
+    var refused = false;
     given.forEach(function (value) {
       var result = __rhinoLocalIdentityConvert(layout.syntax, value);
       if (result.unmeasured) {
         throw __rhinoLocalCtxUnmeasured("identity.store()", "of " + JSON.stringify(value) + " in " + JSON.stringify(name) + " (" + result.unmeasured + ")");
       }
-      if (result.code !== undefined) { add(result.code); }
+      if (result.code !== undefined) {
+        refused = true;
+        add(result.code);
+      }
     });
     // Malformed text in the custom attributes' JSON wins over its cardinality.
-    if (rule === "violation" && !(layout.syntax === "bag" && codes.length > before)) {
+    if (rule === "violation" && !(layout.syntax === "bag" && refused)) {
       add(65);
     }
   });
@@ -566,7 +571,7 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
     return Object.prototype.hasOwnProperty.call(seed.attributes, name) ||
       Object.keys(__rhinoLocalIdentityPolicy.standard).indexOf(__rhinoLocalIdentityPolicy.canonicalName(name)) !== -1 ||
       __rhinoLocalIdentityPolicy.families.some(function (family) { return family[0].test(name); }) ||
-      /^(cn|userPassword|fr-idm-(custom-attrs|kbaInfo))$/i.test(name);
+      /^(cn|fr-idm-custom-attrs)$/i.test(name);
   };
   var amName = function (method, name) {
     if (typeof name !== "string") {
@@ -609,10 +614,6 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
       amName("setAttribute", name);
       if (!Array.isArray(values)) {
         throw __rhinoLocalCtxUnmeasured("identity.setAttribute()", "with a value that is not an array of strings");
-      }
-      // AM refuses these three at store(), each in its own way.
-      if (values.length === 0 && ["sn", "cn", "inetUserStatus"].indexOf(name) !== -1) {
-        throw __rhinoLocalCtxUnmeasured("identity.setAttribute()", "of no values to " + name + ", which AM refuses to clear");
       }
       for (i = 0; i < values.length; i += 1) {
         // Measured on this wrapper class in a journey (2026-12-27, docs/api/14).

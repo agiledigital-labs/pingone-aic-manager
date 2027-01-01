@@ -284,6 +284,7 @@ describe("OIDC claims scripts that write", () => {
 
   it.each<[string, string, number]>([
     ["displayName", '["a", "b"]', 65], ["fr-attr-str1", '["a", "b"]', 65], ["fr-attr-int1", '["abc"]', 21], ["fr-idm-custom-attrs", '["{", "{"]', 21],
+    ["sn", "[]", 65], ["cn", "[]", 65],
   ])("identity.store() of %s %s throws as the directory refuses it, and writes nothing", async (name, values, code) => {
     const attributes = { ...identity.attributes, sn: ["S"], [name]: ["was"] };
     const { verdict } = await run(`
@@ -296,6 +297,16 @@ describe("OIDC claims scripts that write", () => {
     expect(verdict.pass, verdict.summary).toBe(true);
   }, 60_000);
 
+  it("identity.store() clears no inetUserStatus, and error 21 on two attributes is one error", async () => {
+    const { verdict } = await run(`
+      var said = [], store = function () { try { identity.store(); } catch (e) { said.push(String(e).replace(/^.*errorcode=/, "")); } };
+      identity.setAttribute("inetUserStatus", []); store();
+      identity.setAttribute("inetUserStatus", ["Active"]);
+      identity.setAttribute("fr-attr-int1", ["abc"]); identity.setAttribute("fr-idm-custom-attrs", ["{", "{"]); store();
+      ({ values: { said: said.join("|") } });`, { identity }, { oidc: { userinfo: { said: "InternalError: null|21" } } });
+    expect(verdict.pass, verdict.summary).toBe(true);
+  }, 60_000);
+
   it("fails a case that does not declare a stored write", async () => {
     const { verdict } = await run(`identity.setAttribute("description", ["x"]); identity.store(); ({ values: {} });`, { identity }, {});
     expect(verdict.mismatches.map((m) => m.channel)).toEqual(["identityWrites"]);
@@ -304,10 +315,10 @@ describe("OIDC claims scripts that write", () => {
   it.each([
     ["identity.addAttribute()", `identity.addAttribute("mail", "b@example.com");`],
     ["identity.setAttribute()", `identity.setAttribute("frUnindexedString1", ["x"]);`],
-    ["identity.setAttribute()", `identity.setAttribute("sn", []);`],
+    ["identity.store()", `identity.setAttribute("cn", ["a", "b"]); identity.store();`],
     ["identity.store()", `identity.setAttribute("fr-attr-int1", ["042"]); identity.store();`],
     ["identity.store()", `identity.setAttribute("fr-attr-int1", ["x"]); identity.setAttribute("fr-attr-str1", ["a", "b"]); try { identity.store(); } catch (e) {}`],
-    ...["zzNoSuch", "fr-attr-str999", "fr-idm-zzNoSuch"].map((name): [string, string] => ["identity.store()", `identity.setAttribute("${name}", ["v"]); try { identity.store(); } catch (e) {}`]),
+    ...["zzNoSuch", "userPassword", "fr-idm-kbaInfo", "fr-attr-str999", "fr-idm-zzNoSuch"].map((name): [string, string] => ["identity.store()", `identity.setAttribute("${name}", ["v"]); try { identity.store(); } catch (e) {}`]),
   ])("%s faults where AIC's answer is not known: %s", async (what, script) => {
     expectHarnessFault(`oidc-claims-unmeasured/${what}`);
     expect(await faults(`${script} ({ values: {} });`, { identity })).toContain(`oidc-claims-unmeasured/${what}`);
