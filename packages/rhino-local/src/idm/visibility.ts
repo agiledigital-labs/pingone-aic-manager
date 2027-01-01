@@ -23,6 +23,7 @@ import type { Evidence } from "./provenance.ts";
 import { computation, relationship, RELATIONSHIPS } from "./relationships.ts";
 import type { Document, ManagedType, PropertyConfig } from "./types.ts";
 
+const LINKED = "docs/api/10-managed-objects.md (Fields of a linked record, 2027-01-01)";
 const SOURCE = "docs/api/10-managed-objects.md (What each schema key does, 2026-12-24)";
 
 /** Who is asking: REST, an IDM script, or a journey's `openidm` binding. */
@@ -64,13 +65,32 @@ export type View = {
   readonly changedByPatch?: boolean;
   /** The response of an update, which without `_fields` shows no relationship but those the store attached. */
   readonly attachedOnly?: boolean;
-  /** A linked record's default fields, for a selector below a relationship. */
+  /** The response is this record alone, not a query's page. */
+  readonly single?: boolean;
+  /** A linked record, for a selector below a relationship. */
   readonly far?: (record: string, through: string) => Far | undefined;
 };
-/** `revision`: whether the link is one `config/repo.ds` maps, whose expansion also carries `_refResourceRev`. */
-export type Far = { readonly fields: Document; readonly revision: boolean;
-  /** Its relationships, and the virtual properties its default read leaves out: what naming one through a link returns was not measured. */
-  readonly undecided: ReadonlySet<string> };
+/** A linked record as one caller may see it, for what `_fields` adds of it to a link. */
+export type Far = {
+  /** Its own properties in schema order: those of a default read, and the computed ones it leaves out. */
+  readonly fields: Document;
+  /** The computed properties in `fields` that its default read leaves out. */
+  readonly late: ReadonlySet<string>;
+  readonly links: readonly { readonly name: string; readonly value: JsonValue; readonly byDefault: boolean }[];
+  /** The properties AIC computes from relationships. */
+  readonly computed: ReadonlySet<string>;
+  /** Whether the link is one `config/repo.ds` maps, whose expansion also carries `_refResourceRev`. */
+  readonly revision: boolean;
+  /** What naming a property through the link returns that the emulator cannot give, by property, and whether `*` returns it too. */
+  readonly undecided: ReadonlyMap<string, { readonly why: string; readonly byDefault: boolean }>;
+};
+
+/** Faults where a selector of a linked record asks for something nobody measured, or the emulator does not run. */
+function decided(far: Far, names: readonly string[], everything: boolean, evidence: Evidence): void {
+  for (const [name, { why, byDefault }] of far.undecided) {
+    if (names.includes(name) || everything && byDefault) missing(evidence, `_fields ${why} ${name} of a linked record`, "idm-relationship/read");
+  }
+}
 
 export function view(type: ManagedType, record: Document, selectors: readonly string[], options: View, evidence: Evidence): Document {
   const { lane, wide } = options;
@@ -78,6 +98,7 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
   const source = structuredClone(record);
   const everything = selectors.length === 0 || selectors.includes("*");
   const named: string[] = [];
+  const swept: string[] = [];
   for (const selector of selectors) {
     if (selector === "*") continue;
     if (selector === "*_ref" || selector === "/*_ref") {
@@ -87,7 +108,8 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
     } else if (/^\/?\*_ref\//.test(selector)) {
       evidence.measured("_fields *_ref/<field> reads as <relationship>/<field> of every relationship property", RELATIONSHIPS);
       const below = selector.slice(selector.indexOf("*_ref") + 5);
-      named.push(...properties.filter(([, config]) => relationship(config)).map(([name]) => name + below));
+      swept.push(...properties.filter(([, config]) => relationship(config)).map(([name]) => name + below));
+      named.push(...swept);
       if (platformProperties(type).length > 0) platform(type, selector, evidence);
     } else named.push(selector);
   }
@@ -123,7 +145,11 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
       }
     }
     if (kind && Object.hasOwn(source, name)) {
-      const children = named.filter((selector) => head(selector) === name).map((selector) => pointerParts(selector).slice(1)).filter((rest) => rest.length > 0);
+      const below = (from: readonly string[], sweep: boolean): Child[] => from.filter((selector) => head(selector) === name)
+        .map((selector) => ({ path: pointerParts(selector).slice(1), swept: sweep })).filter(({ path }) => path.some((part) => part !== ""));
+      // `named` holds what `*_ref/` swept up as well.
+      const own = named.filter((selector) => !swept.includes(selector) || selectors.includes(selector));
+      const children = [...below(own, false), ...below(swept, true)];
       if (children.length > 0) source[name] = expanded(name, kind, source[name] as JsonValue, children, starred, options, evidence);
       continue;
     }
@@ -165,25 +191,70 @@ export function view(type: ManagedType, record: Document, selectors: readonly st
   return result;
 }
 
+/** One selector below a relationship: its path in the linked record, and whether `*_ref/` asked for it. */
+type Child = { readonly path: readonly string[]; readonly swept: boolean };
+
 /** A relationship's value with what its selectors ask of the linked records merged into each reference. */
-function expanded(through: string, kind: "one" | "many", value: JsonValue, children: readonly string[][], starred: boolean, options: View, evidence: Evidence): JsonValue {
-  const whole = children.some((rest) => rest.length === 1 && rest[0] === "*") || kind === "many" && starred;
+function expanded(through: string, kind: "one" | "many", value: JsonValue, children: readonly Child[], starred: boolean, options: View, evidence: Evidence): JsonValue {
+  const stars = children.filter(({ path }) => path.length === 1 && (path[0] === "*" || kind === "one" && path[0] === "*_ref"));
+  const whole = stars.length > 0 || kind === "many" && starred;
+  const late = stars.some((one) => !one.swept);
+  // A has-many list answers a named field of its records with their _id and _rev alone.
+  const named = kind === "one" ? children.filter((one) => !stars.includes(one)).map((one) => one.path) : [];
   const one = (item: JsonValue): JsonValue => {
     if (!isDocument(item) || typeof item._ref !== "string") return item;
     const far = options.far?.(item._ref, through);
     if (!far) return item;
+    decided(far, named.map((path) => path[0]!), whole, evidence);
     const merged: Document = { ...item };
     if (far.revision) merged._refResourceRev = far.fields._rev ?? null;
-    // A has-many list answers a named field of its records with their _id and _rev alone.
-    const picked = whole ? Object.keys(far.fields) : kind === "one" ? children.filter((rest) => rest.length === 1).map((rest) => rest[0]!) : [];
-    for (const name of picked) if (far.undecided.has(name)) missing(evidence, `_fields naming the virtual property or relationship ${name} of a linked record`, "idm-relationship/read");
-    for (const name of picked) if (Object.hasOwn(far.fields, name)) setOwn(merged, name, far.fields[name] as JsonValue);
+    for (const [name, held] of Object.entries(far.fields)) {
+      if (name === "_id" || name === "_rev") continue;
+      const asked = named.filter((path) => path[0] === name);
+      if (whole && (late || !far.late.has(name)) || asked.some((path) => path.length === 1 || reached(far, name, held, evidence))) setOwn(merged, name, held);
+    }
     setOwn(merged, "_rev", far.fields._rev ?? null);
     setOwn(merged, "_id", far.fields._id ?? null);
-    return merged;
+    const links = far.links.filter((link) => link.byDefault && (whole || named.some((path) => path[0] === link.name)));
+    for (const link of links) setOwn(merged, link.name, link.value);
+    if (!(kind === "one" && options.single && options.lane !== "script" && links.some((link) => isDocument(link.value)))) return merged;
+    if (options.lane === "journey") missing(evidence, `an AM script's read whose fields reach ${links.map((link) => link.name).join(" and ")}, a returnByDefault relationship, through a has-one`, "idm-relationship/read");
+    if (far.revision) missing(evidence, `_fields that reach ${links.map((link) => link.name).join(" and ")}, a returnByDefault relationship, through a mapped one`, "idm-relationship/read");
+    evidence.measured("a single-record REST response gives an expanded has-one whose linked record holds a returnByDefault has-one as an array of its values, without their names", LINKED);
+    if (links.length > 1) evidence.assumed("in such an array the has-many relationships come before the has-one");
+    const last = links.map((link) => link.name), front = ["_ref", "_refResourceCollection", "_refResourceId", "_refProperties"];
+    return [...front, ...Object.keys(merged).filter((name) => !front.includes(name) && !last.includes(name)),
+      ...links.filter((link) => Array.isArray(link.value)).map((link) => link.name), ...links.filter((link) => !Array.isArray(link.value)).map((link) => link.name)]
+      .map((name) => merged[name] ?? null);
   };
-  evidence.measured("_fields <relationship>/* adds the linked record's default fields; <has-one>/<field> adds that field; <has-many>/<field> adds only _id and _rev", RELATIONSHIPS);
+  evidence.measured("_fields <relationship>/* adds what the linked record's default read returns and its computed properties; <has-one>/<field> adds that field, or nothing for a relationship that is not returnByDefault; <has-many>/<field> adds only _id and _rev", LINKED);
   return Array.isArray(value) ? value.map(one) : one(value);
+}
+
+/** Whether a path below one of a linked record's properties returns the property: an object or a computed list, whole, and nothing of another list. */
+function reached(far: Far, name: string, held: JsonValue, evidence: Evidence): boolean {
+  if (isDocument(held) || far.computed.has(name)) return true;
+  if (!Array.isArray(held)) evidence.assumed("_fields naming a path below a linked record's scalar adds nothing, as one below its array does");
+  return false;
+}
+
+/** What `_fields` on a link's own route adds of the linked record. Unlike a read through the parent, it returns every relationship it names. */
+export function besideLink(far: Far, selectors: readonly string[], evidence: Evidence): Document {
+  const paths = selectors.map(pointerParts), names = paths.map((path) => path[0] ?? "");
+  const everything = names.includes("*"), picked: Document = {};
+  decided(far, names, everything, evidence);
+  for (const [name, held] of Object.entries(far.fields)) {
+    if (name === "_id" || name === "_rev") continue;
+    const asked = paths.filter((path) => path[0] === name);
+    if (everything && !far.late.has(name) || asked.some((path) => path.length === 1 || far.computed.has(name))) setOwn(picked, name, held);
+    else if (asked.length > 0 && isDocument(held)) {
+      const part = project(held, asked.map((path) => path.slice(1).join("/")), evidence, true);
+      if (Object.keys(part).length > 0) setOwn(picked, name, part);
+    } else if (asked.length > 0) reached(far, name, held, evidence);
+  }
+  for (const link of far.links) if (everything && link.byDefault || names.includes(link.name) || names.includes("*_ref")) setOwn(picked, link.name, link.value);
+  evidence.measured("_fields on a link's own route adds _refResourceRev and the linked record's fields that it names, every relationship included, as plain references", LINKED);
+  return picked;
 }
 
 function platform(type: ManagedType, selector: string, evidence: Evidence): never {

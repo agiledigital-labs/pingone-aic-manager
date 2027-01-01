@@ -454,7 +454,6 @@ function __rhinoLocalCtxJsonSafe(value, nested, path) {
   return ok;
 }
 
-// A JSON object (not array) by the same rule.
 // A script's own object, whatever its values are: Object.prototype (or no
 // prototype) and enumerable data properties only.
 function __rhinoLocalCtxIsPlainRecord(value) {
@@ -473,6 +472,7 @@ function __rhinoLocalCtxIsPlainRecord(value) {
   }
 }
 
+// A JSON object (not array) by the same rule.
 function __rhinoLocalCtxIsJsonObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) && __rhinoLocalCtxPlainJson(value);
 }
