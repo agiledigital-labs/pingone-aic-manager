@@ -172,7 +172,7 @@ export class SocialNodes {
     }
     if (visit && visit.phase !== "sent") {
       if (visit.node !== id) this.o.missing("a second social login in one journey, at another node");
-      if (visit.phase !== "done" || visit.provider !== state.shared.selectedIdp)
+      if (visit.phase !== "done" || visit.provider !== state.shared.selectedIdp || Object.hasOwn(state.transient, "selectedIdp"))
         this.o.missing("a second social login in one journey, other than one visit straight after NO_ACCOUNT with the same selectedIdp");
       this.measured(`a second visit in the request that took NO_ACCOUNT takes ${INTERRUPTED} at once`);
       delete state.shared.expectProfileInformation;

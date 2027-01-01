@@ -26,7 +26,7 @@ const b: Document = { txts: { type: "array", items: S }, priv: { ...S, scope: "p
 const types = [
   type("a", { o1: one("b", "aMany"), many: many("b"), o1d: one("b", undefined, true), oe: one("b") }),
   type("b", b), type("c", { cb: many("b", "bo") }),
-  type("s", { o: one("t") }), type("t", { vsT: { ...scripted, returnByDefault: true } }),
+  type("s", { o: one("t") }), type("t", { vsT: { ...scripted, returnByDefault: true }, us: many("c"), w: one("c") }),
   type("alpha_user", { manager: one("alpha_user", "reports"), reports: many("alpha_user", "manager"), effectiveRoles: virt("reports", true), telephoneNumber: S }),
 ];
 
@@ -104,8 +104,11 @@ it("a has-many's named field adds only _rev and _id, whatever it names, and /* t
     }
   }
   expect(added(((await get("a/a1", "many/*,many/bo")).many as Document[])[0])).toEqual({ name: "B1", txts: ["x"], ob: OB, vF: C12, vT: C12, csD: [plain("c/c2")], bod: null });
-  // Another relationship's /* gives this one's records whole as well.
-  expect(added(((await get("a/a1", "o1/*,many/bo")).many as Document[])[0])).toMatchObject({ name: "B1", txts: ["x"] });
+  // Another relationship's /* gives this one's records whole as well; not measured for a type with computed properties kept out of a default read.
+  await make("t/t1", { us: [ref("c/c1")], w: ref("c/c2") });
+  expect(added(((await get("t/t1", "w/*,us/nosuch")).us as Document[])[0])).toEqual({ name: "C1" });
+  expectEmulationFailure(/^.*by another relationship's \/\*.*$/);
+  expect((await call("GET", "a/a1", undefined, { _fields: "o1/*,many/bo" })).status).toBe(501);
   expect(added((await get("a/a1", "many/*,o1/name")).o1)).toEqual({ name: "B1" });
 });
 

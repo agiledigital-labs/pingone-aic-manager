@@ -993,7 +993,7 @@ leaves out:
   that has a value it faults. AM's `store()` throws a catchable
   `IdentityUpdateException` for an attribute it does not know. The harness cannot
   tell that from one your tenant added, so `store()` faults for a name that is
-  neither a standard one nor in `given.identity.attributes`. `setAttribute` and `store` still fault in the other
+  none of: a standard attribute, a general-purpose one of docs/api/14 (`fr-attr-str1` to `fr-attr-str5` and so on), `cn`, `userPassword`, `fr-idm-custom-attrs`, `fr-idm-kbaInfo`, or one in `given.identity.attributes`. `setAttribute` and `store` still fault in the other
   contexts that share this identity view.
 - **The AIC lane** runs only decision-node scripts, so a token-context case is
   reported unsupported there and runs locally only.

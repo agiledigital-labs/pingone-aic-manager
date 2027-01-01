@@ -206,6 +206,8 @@ function expanded(through: string, kind: "one" | "many", value: JsonValue, child
     const far = options.far?.(item._ref, through);
     if (!far) return item;
     decided(far, named.map((path) => path[0]!), whole, evidence);
+    if (whole && stars.length === 0 && far.late.size > 0)
+      missing(evidence, `_fields that expand ${through} by another relationship's /*, where the linked record has computed properties that are not returnByDefault`, "idm-relationship/read");
     const merged: Document = { ...item };
     if (far.revision) merged._refResourceRev = far.fields._rev ?? null;
     for (const [name, held] of Object.entries(far.fields)) {

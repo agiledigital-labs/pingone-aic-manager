@@ -492,7 +492,7 @@ final class AmHostBridge extends BaseFunction {
               path);
         }
       }
-      if (unwrapped instanceof MapFacade && keptMap(path)) {
+      if (unwrapped instanceof MapFacade && inKeptKey) {
         String separator = "{";
         for (Map.Entry<String, Object> field : ((MapFacade) unwrapped).delegate().entrySet()) {
           out.append(separator).append(Json.quote(field.getKey())).append(':');
@@ -502,7 +502,7 @@ final class AmHostBridge extends BaseFunction {
         out.append(",".equals(separator) ? "}" : "{}");
         return this;
       }
-      if (unwrapped instanceof SequenceFacade && keptMap(path)) {
+      if (unwrapped instanceof SequenceFacade && inKeptKey) {
         int index = 0;
         out.append('[');
         for (Object item : ((SequenceFacade) unwrapped).delegate()) {
@@ -584,10 +584,7 @@ final class AmHostBridge extends BaseFunction {
      * Whether this is in one of the two state keys a social login keeps as Java maps, which the next
      * script is handed as such again. Under any other key a script's own copy would not be.
      */
-    private boolean keptMap(String path) {
-      return where.startsWith("journey state ")
-          && (path + ".").matches("(?s)(claims_set|socialOAuthData)[.\\[].*");
-    }
+    private boolean inKeptKey;
 
     private void object(ScriptableObject object, String path) {
       boolean array = object instanceof NativeArray;
@@ -675,6 +672,10 @@ final class AmHostBridge extends BaseFunction {
           if (!first) out.append(',');
           first = false;
           out.append(wire ? wireString(field.getKey()) : Json.quote(field.getKey())).append(':');
+          // By the key itself: a printed path cannot tell "a.b" from b in a.
+          if (active.size() == 1 && where.startsWith("journey state ")) {
+            inKeptKey = "claims_set".equals(field.getKey()) || "socialOAuthData".equals(field.getKey());
+          }
           write(field.getValue(), child(path, field.getKey()));
         }
         out.append('}');

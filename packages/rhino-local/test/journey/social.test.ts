@@ -213,14 +213,17 @@ describe("what the nodes after it read", () => {
       provider: OIDC, login: { ...LOGIN, claims: { sub: "s1", iat: 1798762246, amr: ["pwd"], address: { city: "X" } } },
       show: show(`[nodeState.get("claims_set"), nodeState.get("claims_set").address, nodeState.get("socialOAuthData"), nodeState.get("socialOAuthData").get("idp")].forEach(function (map, i) {
         seen[i] = [Object.prototype.toString.call(map), typeof map.hasOwnProperty, String(map.get("none"))].join(); });
-        seen.text = String(nodeState.get("claims_set"));`),
+        seen.text = String(nodeState.get("claims_set")); seen.object = String(nodeState.getObject("claims_set"));`),
     }));
     const map = "[object JavaMap],undefined,null";
-    expect(state).toEqual({ 0: map, 1: map, 2: map, 3: map, text: '{ "sub": "s1", "iat": 1798762246, "amr": [ "pwd" ], "address": { "city": "X" } }' });
+    expect(state).toEqual({ 0: map, 1: map, 2: map, 3: map, text: '{ "sub": "s1", "iat": 1798762246, "amr": [ "pwd" ], "address": { "city": "X" } }',
+      object: '{ "sub": "s1", "iat": 1798762246.0, "amr": [ "pwd" ], "address": { "city": "X" } }' });
   });
   it("outlives a round trip as claims_set does, and an inner tree keeps its transient part", async () => {
     const emu = await build({ provider: OIDC, login: { ...LOGIN, claims: { sub: "s1", amr: ["pwd"] } } }), first = await post(emu), last = await post(emu, first.body, back(first.body));
     expect(ended((await post(emu, last.body)).body)[1].claims_set).toEqual({ sub: "s1", amr: ["pwd"] });
+    const merged = await build({ provider: OIDC, login: { ...LOGIN, claims: { sub: "s1", amr: ["pwd"] } }, show: show(`nodeState.mergeShared(nodeState.get("claims_set")); seen = [nodeState.get("sub"), nodeState.get("amr")[0]];`) });
+    expect((await login(merged))[1]).toEqual(["s1", "pwd"]);
     const inner = await build({ to: { NO_ACCOUNT: SUCCESS } }), sent = await post(inner, {}, { authIndexValue: "outer" });
     const [id, state] = ended((await post(inner, sent.body, { ...back(sent.body), authIndexValue: "outer" })).body);
     expect([id, state.username, state.socialOAuthData]).toEqual(["local", "new-s1", undefined]);
@@ -330,6 +333,8 @@ describe("what is not emulated is named", () => {
     ["a second visit after ACCOUNT_EXISTS", { users: [alias("00000000-0000-4000-8000-000000000001", "a")], to: { ACCOUNT_EXISTS: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["a third visit", { to: { NO_ACCOUNT: "social", SOCIAL_AUTH_INTERRUPTED: "social" } }, "other than one visit straight after NO_ACCOUNT"],
     ["a second visit for another provider", { handler: 'nodeState.putShared("selectedIdp", "idp2"); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
+    ["a transient selectedIdp at a second visit", { handler: 'nodeState.putTransient("selectedIdp", "idp2"); ({})', to: { NO_ACCOUNT: "social" } }, "other than one visit straight after NO_ACCOUNT"],
+    ["a copy of claims_set under a key that only prints like it", { provider: OIDC, show: 'nodeState.putShared("claims_set.foo", nodeState.get("claims_set")); action.goTo("true");' }, "host object"],
     ["an alias two accounts hold", { users: [alias("00000000-0000-4000-8000-000000000001", "a"), alias("00000000-0000-4000-8000-000000000002", "b")] }, "several accounts"],
   ])("%s, on the return", async (_name, setup, message) => {
     expectEmulationFailure(new RegExp(`^.*${message}.*$`));

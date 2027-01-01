@@ -862,7 +862,7 @@ function __rhinoLocalAssignPlain(target, source) {
   if (!__rhinoLocalIsPlainObject(source)) {
     return;
   }
-  source = __rhinoLocalEntries(source);
+  source = __rhinoLocalEntries(__rhinoLocalFromJavaJson(source));
   var keys = Object.keys(source);
   var i;
   for (i = 0; i < keys.length; i += 1) {
@@ -905,6 +905,7 @@ function __rhinoLocalMergeBucket(bucketName, object) {
   if (!__rhinoLocalIsPlainObject(object)) {
     throw __rhinoLocalMergeRefusal(bucketName === "shared" ? "mergeShared" : "mergeTransient", object);
   }
+  object = __rhinoLocalFromJavaJson(object);
   var bucket = __rhinoLocal[bucketName];
   var keys = Object.keys(object);
   var i;
@@ -1122,6 +1123,23 @@ function __rhinoLocalJavaJson(value, whole) {
     __rhinoLocalSetOwn(out, keys[i], __rhinoLocalJavaJson(value[keys[i]], whole));
   }
   return __rhinoLocalAsJavaMap(out);
+}
+
+// A map __rhinoLocalJavaJson made as plain objects and arrays again, at every
+// depth; anything else as it is.
+function __rhinoLocalFromJavaJson(value) {
+  var entries = __rhinoLocalJavaListHost === null ? null : __rhinoLocalJavaEntries(value);
+  var items;
+  var out = {};
+  var i;
+  if (entries === null) {
+    items = __rhinoLocalJavaListHost === null ? null : __rhinoLocalListItems(value);
+    return items === null ? value : items.map(__rhinoLocalFromJavaJson);
+  }
+  for (i = 0; i < entries.length; i += 1) {
+    __rhinoLocalSetOwn(out, entries[i][0], __rhinoLocalFromJavaJson(entries[i][1]));
+  }
+  return out;
 }
 
 // The [key, value] pairs of a map __rhinoLocalJavaJson made, as it is now, or

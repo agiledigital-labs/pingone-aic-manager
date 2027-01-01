@@ -291,7 +291,7 @@ describe("OIDC claims scripts that write", () => {
     ["identity.addAttribute()", `identity.addAttribute("mail", "b@example.com");`],
     ["identity.setAttribute()", `identity.setAttribute("frUnindexedString1", ["x"]);`],
     ["identity.setAttribute()", `identity.setAttribute("sn", []);`],
-    ["identity.store()", `identity.setAttribute("zzNoSuch", ["v"]); try { identity.store(); } catch (e) {}`],
+    ...["zzNoSuch", "fr-attr-str999", "fr-idm-zzNoSuch"].map((name): [string, string] => ["identity.store()", `identity.setAttribute("${name}", ["v"]); try { identity.store(); } catch (e) {}`]),
   ])("%s faults where AIC's answer is not known: %s", async (what, script) => {
     expectHarnessFault(`oidc-claims-unmeasured/${what}`);
     expect(await faults(`${script} ({ values: {} });`, { identity })).toContain(`oidc-claims-unmeasured/${what}`);
@@ -313,6 +313,9 @@ describe("OIDC claims scripts that write", () => {
   it("has no session on another grant, and faults on a property only AM knows", async () => {
     const none = await run(`({ values: { s: typeof session } });`, {}, { oidc: { userinfo: { s: "undefined" } } });
     expect(none.verdict.pass, none.verdict.summary).toBe(true);
+    const userinfo = { params: { grant_type: ["authorization_code"] }, uri: "https://am.example.com/am/oauth2/alpha/userinfo" };
+    const there = await run(`({ values: { s: typeof session } });`, { request: userinfo }, { oidc: { userinfo: { s: "undefined" } } });
+    expect(there.verdict.pass, there.verdict.summary).toBe(true);
     const two = await run(`({ values: { s: typeof session } });`, { request: { params: { grant_type: ["authorization_code", "password"] } } }, { oidc: { userinfo: { s: "undefined" } } });
     expect(two.verdict.pass, two.verdict.summary).toBe(true);
     const code = { request: { params: { grant_type: ["authorization_code"] } } };

@@ -523,7 +523,8 @@ function __rhinoLocalCtxBuildIdentity(seed, opts) {
   var known = function (name) {
     return Object.prototype.hasOwnProperty.call(seed.attributes, name) ||
       Object.keys(__rhinoLocalIdentityPolicy.standard).indexOf(__rhinoLocalIdentityPolicy.canonicalName(name)) !== -1 ||
-      /^(cn|userPassword|fr-(attr|idm)-.+)$/i.test(name);
+      __rhinoLocalIdentityPolicy.families.some(function (family) { return family[0].test(name); }) ||
+      /^(cn|userPassword|fr-idm-(custom-attrs|kbaInfo))$/i.test(name);
   };
   var amName = function (method, name) {
     if (typeof name !== "string") {

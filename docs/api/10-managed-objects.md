@@ -2415,6 +2415,8 @@ So `manager/manager`, `manager/reports` and `manager/roles` add nothing, and
   relationship in the same `_fields` has `/*`. Then every has-many named there is expanded as with
   `/*`: `aMany/name,aMany2/*` over REST and `many/name`, `o1/*` in an IDM script's read both gave it
   (measured 2026-12-27). A has-one named beside a `/*` gives only what it names.
+  Whether such a has-many also gives the computed properties that are not `returnByDefault` was not
+  measured.
 - `*_ref/<name>` acts as `<f>/<name>` on every relationship.
 - The answers to `PATCH`, `PUT` and `POST` with `_fields`, a query, and an IDM script's read agree,
   apart from the next point.

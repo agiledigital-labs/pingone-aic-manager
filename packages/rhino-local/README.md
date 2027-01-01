@@ -169,6 +169,7 @@ For tests of user persistence, set `given.accessToken.grantType` to `"password"`
 `"urn:ietf:params:oauth:grant-type:jwt-bearer"`, which persist the same way;
 these are the strings AIC's `getGrantType()` returns) and set `given.accessToken.resourceOwnerId` and `given.identity.name` to the
 same user ID. Seed that user's starting attributes in `given.identity.attributes`.
+`store()` of an attribute your tenant added needs it there too, `[]` when it has no value.
 
 For token exchange (`"urn:ietf:params:oauth:grant-type:token-exchange"`), the
 identity belongs to whoever owns the subject token, so also set
